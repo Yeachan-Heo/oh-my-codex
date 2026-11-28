@@ -7154,7 +7154,7 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 		}
 	});
 
-	it("reads legacy skill receipt from HOME/.omx when available during OMX_ROOT user setup", async () => {
+	it("retires managed skills recorded only in the HOME legacy receipt when OMX_ROOT is set", async () => {
 		// This test verifies that setup still reads the legacy receipt from ~/.omx/state/setup/installed-skills.json
 		// even when OMX_ROOT is set to a different directory, to support legacy migrations.
 		const wd = await mkdtemp(join(tmpdir(), "omx-setup-legacy-fallback-"));
@@ -7169,16 +7169,19 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 			await mkdir(omxRoot, { recursive: true });
 			await mkdir(legacyReceiptDir, { recursive: true });
 
-			// Seed the legacy receipt location with a marker to prove setup reads from it
+			// An unmodified OMX-badged skill that is no longer shipped, recorded only in the legacy
+			// HOME receipt. Setup may retire it only if it actually reads that receipt.
+			const retiredSkillDir = join(codexHomeDir, "skills", "omx-4236-retired-skill");
+			const retiredSkillMd = "---\nname: omx-4236-retired-skill\ndescription: \"[OMX] retired fixture\"\n---\n\nbody\n";
+			await mkdir(retiredSkillDir, { recursive: true });
+			await writeFile(join(retiredSkillDir, "SKILL.md"), retiredSkillMd);
 			const legacyReceipt = {
-				managedBy: "oh-my-codex",
 				version: 1,
-				installed: [
-					{
-						name: "legacy-skill",
-						digests: {},
+				skills: {
+					"omx-4236-retired-skill": {
+						files: { "SKILL.md": createHash("sha256").update(retiredSkillMd).digest("hex") },
 					},
-				],
+				},
 			};
 			await writeFile(legacyReceiptPath, JSON.stringify(legacyReceipt, null, 2));
 
@@ -7199,15 +7202,13 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 				delete process.env.OMX_STATE_ROOT;
 				process.chdir(wd);
 
-				// Run user-scope setup, which should read the legacy receipt from HOME/.omx
-				await setup({ scope: "user", installMode: "legacy" });
+				// Plugin-mode user setup consults the HOME legacy receipt when retiring managed skills
+				await setup({ scope: "user", installMode: "plugin" });
 
-				// The current receipt should now be in CODEX_HOME/.omx, not under OMX_ROOT
-				const currentReceiptPath = join(codexHomeDir, ".omx", "state", "setup", "installed-skills.json");
 				assert.equal(
-					existsSync(currentReceiptPath),
-					true,
-					`Current receipt should be written to CODEX_HOME at ${currentReceiptPath}`,
+					existsSync(retiredSkillDir),
+					false,
+					"unmodified retired skill recorded only in the HOME legacy receipt must be retired, proving the receipt was read",
 				);
 
 				// Verify that the legacy receipt location still has the original content
@@ -7216,12 +7217,6 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 					legacyReceiptAfter,
 					legacyReceipt,
 					"Legacy receipt should remain untouched at its original location",
-				);
-				// Also verify setup wrote a valid current receipt
-				const currentReceipt = JSON.parse(await readFile(currentReceiptPath, "utf-8"));
-				assert.ok(
-					typeof currentReceipt === "object" && currentReceipt !== null,
-					"Current receipt should be a valid JSON object",
 				);
 			} finally {
 				process.chdir(previousCwd);
