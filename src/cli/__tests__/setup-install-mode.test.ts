@@ -1,4 +1,4 @@
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -101,6 +101,30 @@ after(async () => {
 	}
 });
 
+/** Protect each test from ambient OMX_ROOT and OMX_STATE_ROOT pollution (#4236 hermeticity) */
+let savedOmxRoot: string | undefined;
+let savedOmxStateRoot: string | undefined;
+
+beforeEach(() => {
+	savedOmxRoot = process.env.OMX_ROOT;
+	savedOmxStateRoot = process.env.OMX_STATE_ROOT;
+	delete process.env.OMX_ROOT;
+	delete process.env.OMX_STATE_ROOT;
+});
+
+afterEach(() => {
+	if (typeof savedOmxRoot === "string") {
+		process.env.OMX_ROOT = savedOmxRoot;
+	} else {
+		delete process.env.OMX_ROOT;
+	}
+	if (typeof savedOmxStateRoot === "string") {
+		process.env.OMX_STATE_ROOT = savedOmxStateRoot;
+	} else {
+		delete process.env.OMX_STATE_ROOT;
+	}
+});
+
 async function withTempCwd(wd: string, fn: () => Promise<void>): Promise<void> {
 	const previousCwd = process.cwd();
 	process.chdir(wd);
@@ -137,11 +161,15 @@ async function withIsolatedUserHome<T>(
 ): Promise<T> {
 	const previousHome = process.env.HOME;
 	const previousCodexHome = process.env.CODEX_HOME;
+	const previousOmxRoot = process.env.OMX_ROOT;
+	const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
 	const homeDir = join(wd, "home");
 	const codexHomeDir = join(homeDir, ".codex");
 	await mkdir(codexHomeDir, { recursive: true });
 	process.env.HOME = homeDir;
 	process.env.CODEX_HOME = codexHomeDir;
+	delete process.env.OMX_ROOT;
+	delete process.env.OMX_STATE_ROOT;
 	try {
 		return await fn(codexHomeDir);
 	} finally {
@@ -152,6 +180,10 @@ async function withIsolatedUserHome<T>(
 		} else {
 			delete process.env.CODEX_HOME;
 		}
+		if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+		else delete process.env.OMX_ROOT;
+		if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+		else delete process.env.OMX_STATE_ROOT;
 	}
 }
 
@@ -162,6 +194,8 @@ async function withDriveQualifiedWindowsCodexHome<T>(
 	const previousCwd = process.cwd();
 	const previousHome = process.env.HOME;
 	const previousCodexHome = process.env.CODEX_HOME;
+	const previousOmxRoot = process.env.OMX_ROOT;
+	const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
 	const codexHomeDir = "C:\\Users\\omx\\.codex";
 	process.chdir(wd);
 	process.env.HOME = wd;
@@ -178,6 +212,10 @@ async function withDriveQualifiedWindowsCodexHome<T>(
 		} else {
 			delete process.env.CODEX_HOME;
 		}
+		if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+		else delete process.env.OMX_ROOT;
+		if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+		else delete process.env.OMX_STATE_ROOT;
 	}
 }
 
@@ -4842,42 +4880,42 @@ describe("omx setup install mode behavior", () => {
 					// Strip model lines from an agent to simulate an older version without model fields
 					const agentPath = join(codexHomeDir, "agents", "planner.toml");
 					const originalContent = await readFile(agentPath, "utf-8");
-					
+
 					// Extract just the lines before model fields begin
 					const lines = originalContent.split("\n");
 					const instructionsIndex = lines.findIndex(line => /^developer_instructions\s*=/.test(line));
 					assert.ok(instructionsIndex > 0, "agent should have developer_instructions");
-					
+
 					// Remove model/model_provider/model_reasoning_effort lines
 					const strippedLines = lines.filter(line =>
 						!/^(model|model_provider|model_reasoning_effort)\s*=/.test(line)
 					);
 					const strippedContent = strippedLines.join("\n");
 					await writeFile(agentPath, strippedContent);
-					
+
 					// Update the manifest to record the stripped version as pristine
 					const manifestPath = join(codexHomeDir, ".omx", "native-agents.json");
 					const manifestContent = await readFile(manifestPath, "utf-8");
 					const manifest = JSON.parse(manifestContent) as { version: number; files: Record<string, unknown> };
-					
+
 					// Calculate sha256 of stripped content
 					const strippedHash = createHash("sha256").update(strippedContent).digest("hex");
-					
+
 					// Update manifest with new hash as pristine marker
 					if (!manifest.files["planner.toml"]) {
 						manifest.files["planner.toml"] = {};
 					}
 					(manifest.files["planner.toml"] as Record<string, unknown>)["sha256"] = strippedHash;
 					await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
-					
+
 					// Verify that model fields are indeed missing before setup
 					const beforeSetup = await readFile(agentPath, "utf-8");
 					assert.ok(!beforeSetup.includes("model ="), "model line should be stripped before setup");
 					assert.ok(!beforeSetup.includes("model_reasoning_effort ="), "model_reasoning_effort should be stripped before setup");
-					
+
 					// Run plain setup (not force) to trigger reconciliation
 					await setup({ scope: "user", installMode: "legacy" });
-					
+
 					// Verify that model fields ARE written (because file is pristine)
 					const finalContent = await readFile(agentPath, "utf-8");
 					assert.ok(finalContent.includes("model ="), "model line should be written back for pristine file");
@@ -6903,15 +6941,676 @@ describe("issue 3918 plugin hook trust self-heal", () => {
 						].join("\n"),
 					);
 
-					await setup({ scope: "user", installMode: "legacy" });
-					assert.doesNotMatch(await readFile(configPath, "utf-8"), /oh-my-codex@oh-my-codex-local:hooks\/hooks\.json:/);
-					assert.equal(existsSync(join(codexHomeDir, "hooks.json")), true);
+				await setup({ scope: "user", installMode: "legacy" });
+				assert.doesNotMatch(await readFile(configPath, "utf-8"), /oh-my-codex@oh-my-codex-local:hooks\/hooks\.json:/);
+				assert.equal(existsSync(join(codexHomeDir, "hooks.json")), true);
 
-					await setup({ scope: "user", installMode: "plugin" });
-					assert.doesNotMatch(await readFile(configPath, "utf-8"), /oh-my-codex@oh-my-codex-local:hooks\/hooks\.json:/);
-					assert.equal(existsSync(join(codexHomeDir, "hooks.json")), false);
-				});
+				await setup({ scope: "user", installMode: "plugin" });
+				assert.doesNotMatch(await readFile(configPath, "utf-8"), /oh-my-codex@oh-my-codex-local:hooks\/hooks\.json:/);
+				assert.equal(existsSync(join(codexHomeDir, "hooks.json")), false);
 			});
+		});
+	} finally {
+		await rm(wd, { recursive: true, force: true });
+	}
+});
+
+});
+
+describe("issue 4236 OMX_ROOT user scope isolation", () => {
+	it("respects OMX_ROOT for backup snapshots while keeping the current receipt under CODEX_HOME", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-omx-root-"));
+		try {
+			const homeDir = join(wd, "home");
+			const omxRoot = join(wd, "omxroot");
+			const codexHomeDir = join(homeDir, ".codex");
+
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(omxRoot, { recursive: true });
+			// Pre-create a config file that will be updated and trigger backups
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				process.env.OMX_ROOT = omxRoot;
+				delete process.env.OMX_STATE_ROOT;
+				process.chdir(wd);
+
+				// Run user-scope setup
+				await setup({ scope: "user", installMode: "legacy" });
+
+				// Backups land under OMX_ROOT/.omx, not HOME/.omx (#4236)
+				const expectedBackupRoot = join(omxRoot, ".omx", "backups", "setup");
+				assert.equal(existsSync(join(homeDir, ".omx", "backups")), false, "no backups under HOME/.omx when OMX_ROOT is set");
+
+				assert.equal(
+					existsSync(expectedBackupRoot),
+					true,
+					`Expected backup root ${expectedBackupRoot} should exist when OMX_ROOT is set`,
+				);
+
+				// Verify backup file has correct relative layout (.codex/config.toml, not flattened name)
+				const timestampDirs = (
+					await readdir(expectedBackupRoot, { withFileTypes: true })
+				)
+					.filter((d) => d.isDirectory())
+					.map((d) => join(expectedBackupRoot, d.name));
+				assert(
+					timestampDirs.length > 0,
+					`Backup timestamp directory should exist under ${expectedBackupRoot}`,
+				);
+				const backupFile = join(timestampDirs[0], ".codex", "config.toml");
+				assert.equal(
+					existsSync(backupFile),
+					true,
+					`Backup file should maintain relative layout at ${backupFile}, not flattened name`,
+				);
+
+				// Verify current skill receipt is under CODEX_HOME when CODEX_HOME and OMX_ROOT differ
+				const expectedCurrentReceiptPath = join(codexHomeDir, ".omx", "state", "setup", "installed-skills.json");
+
+				assert.equal(
+					existsSync(expectedCurrentReceiptPath),
+					true,
+					`Current receipt should be under CODEX_HOME ${expectedCurrentReceiptPath} when CODEX_HOME and OMX_ROOT differ`,
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("preserves backup snapshots under HOME while keeping the current receipt under CODEX_HOME", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-no-omx-root-"));
+		try {
+			const homeDir = join(wd, "home");
+			const codexHomeDir = join(homeDir, ".codex");
+
+			await mkdir(codexHomeDir, { recursive: true });
+			// Pre-create a config file that will be updated and trigger backups
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				delete process.env.OMX_ROOT;
+				delete process.env.OMX_STATE_ROOT;
+				process.chdir(wd);
+
+				// Run user-scope setup
+				await setup({ scope: "user", installMode: "legacy" });
+
+				// Verify backups are under HOME/.omx (original behavior)
+				const expectedBackupRoot = join(homeDir, ".omx", "backups", "setup");
+
+				assert.equal(
+					existsSync(expectedBackupRoot),
+					true,
+					`Expected backup root ${expectedBackupRoot} should exist when OMX_ROOT is not set (preserve original behavior)`,
+				);
+
+				// Verify current skill receipt is under CODEX_HOME
+				const expectedReceiptPath = join(codexHomeDir, ".omx", "state", "setup", "installed-skills.json");
+
+				assert.equal(
+					existsSync(expectedReceiptPath),
+					true,
+					`Current receipt path ${expectedReceiptPath} should exist when OMX_ROOT is not set`,
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("respects OMX_STATE_ROOT for user-scope backup snapshots when OMX_ROOT is unset", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-omx-state-root-"));
+		try {
+			const homeDir = join(wd, "home");
+			const omxStateRoot = join(wd, "state");
+			const codexHomeDir = join(homeDir, ".codex");
+
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(omxStateRoot, { recursive: true });
+			// Pre-create a config file that will be updated and trigger backups
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				delete process.env.OMX_ROOT;
+				process.env.OMX_STATE_ROOT = omxStateRoot;
+				process.chdir(wd);
+
+				// Run user-scope setup
+				await setup({ scope: "user", installMode: "legacy" });
+
+				// Backups land under OMX_STATE_ROOT/.omx, not HOME/.omx (#4236)
+				const expectedBackupRoot = join(omxStateRoot, ".omx", "backups", "setup");
+				assert.equal(existsSync(join(homeDir, ".omx", "backups")), false, "no backups under HOME/.omx when OMX_STATE_ROOT is set");
+
+				assert.equal(
+					existsSync(expectedBackupRoot),
+					true,
+					`Expected backup root ${expectedBackupRoot} should exist when OMX_STATE_ROOT is set`,
+				);
+
+				// Verify backup file has correct relative layout (.codex/config.toml, not flattened name)
+				const timestampDirs = (
+					await readdir(expectedBackupRoot, { withFileTypes: true })
+				)
+					.filter((d) => d.isDirectory())
+					.map((d) => join(expectedBackupRoot, d.name));
+				assert(
+					timestampDirs.length > 0,
+					`Backup timestamp directory should exist under ${expectedBackupRoot}`,
+				);
+				const backupFile = join(timestampDirs[0], ".codex", "config.toml");
+				assert.equal(
+					existsSync(backupFile),
+					true,
+					`Backup file should maintain relative layout at ${backupFile}, not flattened name`,
+				);
+
+				// Verify current skill receipt is under CODEX_HOME when CODEX_HOME and OMX_STATE_ROOT differ
+				const expectedCurrentReceiptPath = join(codexHomeDir, ".omx", "state", "setup", "installed-skills.json");
+
+				assert.equal(
+					existsSync(expectedCurrentReceiptPath),
+					true,
+					`Current receipt should be under CODEX_HOME ${expectedCurrentReceiptPath} when CODEX_HOME and OMX_STATE_ROOT differ`,
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("retires managed skills recorded only in the HOME legacy receipt when OMX_ROOT is set", async () => {
+		// This test verifies that setup still reads the legacy receipt from ~/.omx/state/setup/installed-skills.json
+		// even when OMX_ROOT is set to a different directory, to support legacy migrations.
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-legacy-fallback-"));
+		try {
+			const homeDir = join(wd, "home");
+			const omxRoot = join(wd, "omxroot");
+			const codexHomeDir = join(homeDir, ".codex");
+			const legacyReceiptDir = join(homeDir, ".omx", "state", "setup");
+			const legacyReceiptPath = join(legacyReceiptDir, "installed-skills.json");
+
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(omxRoot, { recursive: true });
+			await mkdir(legacyReceiptDir, { recursive: true });
+
+			// An unmodified OMX-badged skill that is no longer shipped, recorded only in the legacy
+			// HOME receipt. Setup may retire it only if it actually reads that receipt.
+			const retiredSkillDir = join(codexHomeDir, "skills", "omx-4236-retired-skill");
+			const retiredSkillMd = "---\nname: omx-4236-retired-skill\ndescription: \"[OMX] retired fixture\"\n---\n\nbody\n";
+			await mkdir(retiredSkillDir, { recursive: true });
+			await writeFile(join(retiredSkillDir, "SKILL.md"), retiredSkillMd);
+			const legacyReceipt = {
+				version: 1,
+				skills: {
+					"omx-4236-retired-skill": {
+						files: { "SKILL.md": createHash("sha256").update(retiredSkillMd).digest("hex") },
+					},
+				},
+			};
+			await writeFile(legacyReceiptPath, JSON.stringify(legacyReceipt, null, 2));
+
+			// Pre-create a config file
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				process.env.OMX_ROOT = omxRoot; // Different from HOME
+				delete process.env.OMX_STATE_ROOT;
+				process.chdir(wd);
+
+				// Plugin-mode user setup consults the HOME legacy receipt when retiring managed skills
+				await setup({ scope: "user", installMode: "plugin" });
+
+				assert.equal(
+					existsSync(retiredSkillDir),
+					false,
+					"unmodified retired skill recorded only in the HOME legacy receipt must be retired, proving the receipt was read",
+				);
+
+				// Verify that the legacy receipt location still has the original content
+				const legacyReceiptAfter = JSON.parse(await readFile(legacyReceiptPath, "utf-8"));
+				assert.deepEqual(
+					legacyReceiptAfter,
+					legacyReceipt,
+					"Legacy receipt should remain untouched at its original location",
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("properly resolves relative paths and whitespace in OMX_STATE_ROOT", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-relative-state-root-"));
+		try {
+			const stateSubdir = join(wd, "config", "state");
+			const homeDir = join(wd, "home");
+			const codexHomeDir = join(homeDir, ".codex");
+
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(stateSubdir, { recursive: true });
+			// Pre-create a config file that will be updated and trigger backups
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				delete process.env.OMX_ROOT;
+				// Set OMX_STATE_ROOT with leading/trailing whitespace and a relative path
+				process.env.OMX_STATE_ROOT = "  ./config/state  ";
+				process.chdir(wd);
+
+				// Run user-scope setup
+				await setup({ scope: "user", installMode: "legacy" });
+
+				// Trimmed relative OMX_STATE_ROOT resolves against cwd; backups land there, not HOME/.omx (#4236)
+				const expectedBackupRoot = join(stateSubdir, ".omx", "backups", "setup");
+				assert.equal(existsSync(join(homeDir, ".omx", "backups")), false, "no backups under HOME/.omx when OMX_STATE_ROOT is set");
+
+				assert.equal(
+					existsSync(expectedBackupRoot),
+					true,
+					`Expected backup root ${expectedBackupRoot} should exist when OMX_STATE_ROOT is set with whitespace and relative path`,
+				);
+
+				// Verify backup file has correct relative layout (.codex/config.toml, not flattened name)
+				const timestampDirs = (
+					await readdir(expectedBackupRoot, { withFileTypes: true })
+				)
+					.filter((d) => d.isDirectory())
+					.map((d) => join(expectedBackupRoot, d.name));
+				assert(
+					timestampDirs.length > 0,
+					`Backup timestamp directory should exist under ${expectedBackupRoot}`,
+				);
+				const backupFile = join(timestampDirs[0], ".codex", "config.toml");
+				assert.equal(
+					existsSync(backupFile),
+					true,
+					`Backup file should maintain relative layout at ${backupFile}, not flattened name`,
+				);
+
+				// Verify current skill receipt is under CODEX_HOME when CODEX_HOME and OMX_STATE_ROOT differ (with relative path and whitespace)
+				const expectedCurrentReceiptPath = join(codexHomeDir, ".omx", "state", "setup", "installed-skills.json");
+
+				assert.equal(
+					existsSync(expectedCurrentReceiptPath),
+					true,
+					`Current receipt should be under CODEX_HOME ${expectedCurrentReceiptPath} when OMX_STATE_ROOT is set with whitespace and relative path`,
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses to write backups through a symlinked HOME/.omx/backups directory", async () => {
+		if (process.platform === "win32") return; // symlinks behave differently on Windows
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-symlinked-backups-"));
+		try {
+			const homeDir = join(wd, "home");
+			const foreignBackupDir = join(wd, "foreign-backups");
+			const codexHomeDir = join(homeDir, ".codex");
+
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(foreignBackupDir, { recursive: true });
+			await mkdir(join(homeDir, ".omx"), { recursive: true });
+			// Create a symlink from HOME/.omx/backups to foreign directory
+			await symlink(foreignBackupDir, join(homeDir, ".omx", "backups"));
+			// Pre-create a config file that would trigger backups
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				delete process.env.OMX_ROOT;
+				delete process.env.OMX_STATE_ROOT;
+				process.chdir(wd);
+
+				// Setup should refuse to write through the symlinked backups directory
+				await assert.rejects(
+					setup({ scope: "user", installMode: "legacy" }),
+					/Refusing to use unsafe backup ancestor/,
+					"Setup should refuse to use a symlinked backup directory",
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses to write backups through a symlinked OMX_ROOT/.omx/backups directory", async () => {
+		if (process.platform === "win32") return;
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-symlinked-omx-root-backups-"));
+		try {
+			const homeDir = join(wd, "home");
+			const omxRootDir = join(wd, "omxroot");
+			const foreignBackupDir = join(wd, "foreign-backups");
+			const codexHomeDir = join(homeDir, ".codex");
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(foreignBackupDir, { recursive: true });
+			await mkdir(join(omxRootDir, ".omx"), { recursive: true });
+			await symlink(foreignBackupDir, join(omxRootDir, ".omx", "backups"));
+			await writeFile(join(codexHomeDir, "config.toml"), "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				process.env.OMX_ROOT = omxRootDir;
+				delete process.env.OMX_STATE_ROOT;
+				process.chdir(wd);
+				await assert.rejects(
+					setup({ scope: "user", installMode: "legacy" }),
+					/Refusing to use unsafe backup ancestor/,
+				);
+				assert.deepEqual(await readdir(foreignBackupDir), [], "nothing is written through the symlink");
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("respects OMX_STATE_ROOT outside cwd/ancestor topology", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-outside-topo-"));
+		const outsideStateRoot = await mkdtemp(join(tmpdir(), "omx-state-outside-"));
+		try {
+			const homeDir = join(wd, "home");
+			const codexHomeDir = join(homeDir, ".codex");
+
+			await mkdir(codexHomeDir, { recursive: true });
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				delete process.env.OMX_ROOT;
+				process.env.OMX_STATE_ROOT = outsideStateRoot; // Absolute path outside cwd hierarchy
+				process.chdir(wd);
+
+				// Run user-scope setup
+				await setup({ scope: "user", installMode: "legacy" });
+
+				// Backups land under OMX_STATE_ROOT/.omx, not HOME/.omx
+				const expectedBackupRoot = join(outsideStateRoot, ".omx", "backups", "setup");
+				assert.equal(existsSync(join(homeDir, ".omx", "backups")), false, "no backups under HOME/.omx when OMX_STATE_ROOT is set outside cwd");
+
+				assert.equal(
+					existsSync(expectedBackupRoot),
+					true,
+					`Expected backup root ${expectedBackupRoot} should exist when OMX_STATE_ROOT is set outside cwd`,
+				);
+
+				// Verify backup file has correct relative layout
+				const timestampDirs = (
+					await readdir(expectedBackupRoot, { withFileTypes: true })
+				)
+					.filter((d) => d.isDirectory())
+					.map((d) => join(expectedBackupRoot, d.name));
+				assert(
+					timestampDirs.length > 0,
+					`Backup timestamp directory should exist under ${expectedBackupRoot}`,
+				);
+				const backupFile = join(timestampDirs[0], ".codex", "config.toml");
+				assert.equal(
+					existsSync(backupFile),
+					true,
+					`Backup file should maintain relative layout at ${backupFile}`,
+				);
+
+				// Verify current skill receipt is under CODEX_HOME
+				const expectedReceiptPath = join(codexHomeDir, ".omx", "state", "setup", "installed-skills.json");
+				assert.equal(
+					existsSync(expectedReceiptPath),
+					true,
+					`Current receipt should be under CODEX_HOME when OMX_STATE_ROOT is outside cwd`,
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+			await rm(outsideStateRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("refuses to retire legacy skills through a symlinked backup ancestor", async () => {
+		if (process.platform === "win32") return;
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-legacy-skill-symlink-backup-"));
+		try {
+			const homeDir = join(wd, "home");
+			const omxRoot = join(wd, "omxroot");
+			const foreignBackupAncestorDir = join(wd, "foreign-backup-parent");
+			const codexHomeDir = join(homeDir, ".codex");
+			const skillsDir = join(codexHomeDir, "skills");
+
+			// Create basic directory structure
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(foreignBackupAncestorDir, { recursive: true });
+			await mkdir(join(omxRoot, ".omx"), { recursive: true });
+
+			// Create a symlink from OMX_ROOT/.omx/backups/setup to foreign directory
+			// This simulates a symlinked ancestor in the backup path
+			const symlinkPath = join(omxRoot, ".omx", "backups");
+			await symlink(foreignBackupAncestorDir, symlinkPath);
+
+			// Create an OMX-managed legacy skill that will trigger cleanup
+			const retiredSkillName = "omx-legacy-skill-backup-test";
+			const retiredSkillDir = join(skillsDir, retiredSkillName);
+			const retiredSkillMd = `---
+name: ${retiredSkillName}
+description: "[OMX] legacy skill fixture"
+---
+
+body
+`;
+			await mkdir(retiredSkillDir, { recursive: true });
+			await writeFile(join(retiredSkillDir, "SKILL.md"), retiredSkillMd);
+
+			// Create a legacy receipt so setup will try to retire this skill
+			const legacyReceiptDir = join(homeDir, ".omx", "state", "setup");
+			const legacyReceiptPath = join(legacyReceiptDir, "installed-skills.json");
+			await mkdir(legacyReceiptDir, { recursive: true });
+
+			const legacyReceipt = {
+				version: 1,
+				skills: {
+					[retiredSkillName]: {
+						files: { "SKILL.md": createHash("sha256").update(retiredSkillMd).digest("hex") },
+					},
+				},
+			};
+			await writeFile(legacyReceiptPath, JSON.stringify(legacyReceipt, null, 2));
+
+			// Pre-create a config file to ensure setup proceeds to skills cleanup
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				process.env.OMX_ROOT = omxRoot;
+				delete process.env.OMX_STATE_ROOT;
+				process.chdir(wd);
+
+				// Plugin-mode setup should refuse to back up the legacy skill through symlinked ancestor
+				await assert.rejects(
+					setup({ scope: "user", installMode: "plugin" }),
+					/Refusing to use unsafe backup ancestor/,
+					"Setup should refuse to back up legacy skills through symlinked ancestor",
+				);
+
+				// Verify the skill was NOT deleted (backup failed, so removal should not happen)
+				assert.equal(
+					existsSync(retiredSkillDir),
+					true,
+					"Legacy skill should NOT be deleted when backup through symlinked ancestor is refused",
+				);
+
+				// Verify that the foreign backup directory remains empty (nothing was written through the symlink)
+				assert.deepEqual(
+					await readdir(foreignBackupAncestorDir),
+					[],
+					"Nothing should be written through the symlinked backup ancestor",
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
 		} finally {
 			await rm(wd, { recursive: true, force: true });
 		}

@@ -47,6 +47,8 @@ import {
 	detectLegacySkillRootOverlap,
 	omxPlansDir,
 	omxLogsDir,
+	omxRoot,
+	resolveOmxRootCandidate,
 } from "../utils/paths.js";
 import {
 	emitDegradedDurabilityWarning,
@@ -270,6 +272,8 @@ interface SetupRunSummary {
 interface SetupBackupContext {
 	backupRoot: string;
 	baseRoot: string;
+	/** User-controlled anchor; created if missing; only descendants are symlink-checked for backup safety. */
+	anchorRoot: string;
 }
 
 interface LegacySkillOverlapNotice {
@@ -494,16 +498,15 @@ function getBackupContext(
 		return {
 			backupRoot: join(projectRoot, ".omx", "backups", "setup", timestamp),
 			baseRoot: projectRoot,
+			anchorRoot: projectRoot,
 		};
 	}
-	// For user scope, keep backups under ~/.omx/backups (not under CODEX_HOME).
-	// The baseRoot is used for validation scope determination per destination:
-	// - Destinations under CODEX_HOME are validated against CODEX_HOME
-	// - Destinations under ~/.omx are validated against homedir() (or OMX_ROOT if set)
-	const homeDir = homedir();
+	// User-scope backups live under the OMX root (#4236): OMX_ROOT/OMX_STATE_ROOT when set, else ~/.omx.
+	const userOmxDir = omxRoot(homedir());
 	return {
-		backupRoot: join(homeDir, ".omx", "backups", "setup", timestamp),
-		baseRoot: homeDir,
+		backupRoot: join(userOmxDir, "backups", "setup", timestamp),
+		baseRoot: homedir(),
+		anchorRoot: dirname(userOmxDir),
 	};
 }
 
@@ -2043,6 +2046,45 @@ function nativeHookTransactionBackupPath(
 	return join(backupContext.backupRoot, backupRelativePath(backupContext.baseRoot, artifactPath));
 }
 
+/**
+ * Create the parent directories of a backup path under the controlled anchor,
+ * refusing any path outside it and any symlinked or non-directory ancestor.
+ */
+async function ensureSafeBackupParent(
+	backupPath: string,
+	backupContext: SetupBackupContext,
+	subject: string,
+): Promise<void> {
+	const relativeParent = relative(backupContext.anchorRoot, dirname(backupPath));
+	if (
+		isAbsolute(relativeParent) ||
+		relativeParent === ".." ||
+		relativeParent.startsWith(`..${sep}`)
+	) {
+		throw new Error(`Refusing to back up ${subject} outside controlled backup root.`);
+	}
+	// The anchor is the user-chosen OMX_ROOT/OMX_STATE_ROOT (or HOME/project root); create it if needed,
+	// then create and symlink-check every component below it one at a time.
+	await mkdir(backupContext.anchorRoot, { recursive: true });
+	let currentPath = backupContext.anchorRoot;
+	for (const component of relativeParent.split(sep).filter(Boolean)) {
+		currentPath = join(currentPath, component);
+		try {
+			const currentStat = await lstat(currentPath);
+			if (currentStat.isSymbolicLink() || !currentStat.isDirectory()) {
+				throw new Error(`Refusing to use unsafe backup ancestor ${currentPath}.`);
+			}
+		} catch (error) {
+			if (!isMissingPathError(error)) throw error;
+			await mkdir(currentPath);
+			const createdStat = await lstat(currentPath);
+			if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+				throw new Error(`Refusing to use unsafe created backup ancestor ${currentPath}.`);
+			}
+		}
+	}
+}
+
 async function ensureSnapshotBackup(
 	artifact: NativeHookTransactionArtifact,
 	backupContext: SetupBackupContext,
@@ -2053,31 +2095,7 @@ async function ensureSnapshotBackup(
 	if (bytes === null) return false;
 	const backupPath = nativeHookTransactionBackupPath(artifact.path, backupContext);
 	if (!options.dryRun) {
-		const relativeParent = relative(backupContext.baseRoot, dirname(backupPath));
-		if (
-			isAbsolute(relativeParent) ||
-			relativeParent === ".." ||
-			relativeParent.startsWith(`..${sep}`)
-		) {
-			throw new Error(`Refusing to back up ${artifact.path} outside controlled backup root.`);
-		}
-		let currentPath = backupContext.baseRoot;
-		for (const component of relativeParent.split(sep).filter(Boolean)) {
-			currentPath = join(currentPath, component);
-			try {
-				const currentStat = await lstat(currentPath);
-				if (currentStat.isSymbolicLink() || !currentStat.isDirectory()) {
-					throw new Error(`Refusing to use unsafe backup ancestor ${currentPath}.`);
-				}
-			} catch (error) {
-				if (!isMissingPathError(error)) throw error;
-				await mkdir(currentPath);
-				const createdStat = await lstat(currentPath);
-				if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
-					throw new Error(`Refusing to use unsafe created backup ancestor ${currentPath}.`);
-				}
-			}
-		}
+		await ensureSafeBackupParent(backupPath, backupContext, artifact.path);
 		const handle = await open(backupPath, "wx", 0o600);
 		try {
 			await handle.writeFile(bytes);
@@ -2442,19 +2460,32 @@ async function assertManagedDestination(
 
 
 /**
+ * Whether `path` is `root` or inside it. Uses path.relative so a filesystem-root `root`
+ * (`/`) works; `root + sep` would be `//` and miss every descendant.
+ */
+export function isPathWithinRoot(path: string, root: string): boolean {
+	const rel = relative(root, path);
+	return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+/**
  * Determine the validation scope root for a destination based on its location.
  * Canonicalizes paths to handle OS-level symlinks (e.g., /tmp -> /private/tmp on macOS).
  * For project scope: validates against projectRoot (#4352912487)
- * Destinations under CODEX_HOME validate against CODEX_HOME;
- * Destinations under OMX_ROOT (if set) validate against OMX_ROOT (#4352912502);
+ * Destinations under CODEX_HOME validate against CODEX_HOME (Codex-managed paths);
+ * Destinations under OMX_ROOT or OMX_STATE_ROOT (if set) validate against the state root (#4352912502) for OMX-owned paths;
  * other paths (like ~/.omx, ~/.claude) validate against the user's home.
+ *
+ * Critical: Paths under an explicit CODEX_HOME are validated against CODEX_HOME boundary
+ * regardless of OMX_ROOT/OMX_STATE_ROOT settings. The state root only governs OMX-owned
+ * backup/state paths.
  */
 async function getValidationScopeRoot(destinationPath: string): Promise<string> {
 	const absPath = isAbsolute(destinationPath) ? destinationPath : join(process.cwd(), destinationPath);
 	const projectRoot = process.cwd();
 	const codexHomeDir = codexHome();
 	const projectCodexHome = join(projectRoot, ".codex");
-	
+
 	// Canonicalize both paths to handle symlinks consistently
 	const realDestPath = await canonicalizePathToRealForm(absPath);
 	const realCodexHome = await canonicalizePathToRealForm(
@@ -2463,33 +2494,32 @@ async function getValidationScopeRoot(destinationPath: string): Promise<string> 
 	const realProjectCodexHome = await canonicalizePathToRealForm(projectCodexHome);
 	const realProjectRoot = await canonicalizePathToRealForm(projectRoot);
 
-	// Check OMX_ROOT override first (#4352912502)
-	const omxRoot = process.env.OMX_ROOT;
-	if (omxRoot) {
-		const realOmxRoot = await canonicalizePathToRealForm(
-			isAbsolute(omxRoot) ? omxRoot : join(process.cwd(), omxRoot)
-		);
-		if (realDestPath.startsWith(realOmxRoot + sep) || realDestPath === realOmxRoot) {
+	// Check if the destination is under CODEX_HOME first (Codex-managed paths)
+	// Paths under explicit CODEX_HOME validate against CODEX_HOME boundary
+	// regardless of OMX_ROOT/OMX_STATE_ROOT settings (#4236)
+	if (isPathWithinRoot(realDestPath, realCodexHome)) {
+		return realCodexHome; // Return the canonical CODEX_HOME for consistent scope comparison
+	}
+
+	// Check OMX_ROOT override for OMX-owned backup/state paths (#4352912502)
+	// resolvedOmxRoot is always absolute after resolveOmxRootCandidate
+	// OMX_ROOT should be checked before project containment so that explicit OMX_ROOT
+	// configuration takes precedence over project scope detection
+	const resolvedOmxRoot = resolveOmxRootCandidate(process.env.OMX_ROOT) ?? resolveOmxRootCandidate(process.env.OMX_STATE_ROOT);
+	if (resolvedOmxRoot) {
+		const realOmxRoot = await canonicalizePathToRealForm(resolvedOmxRoot);
+		if (isPathWithinRoot(realDestPath, realOmxRoot)) {
 			return realOmxRoot; // Return the canonical OMX_ROOT for consistent scope comparison
 		}
 	}
-	
+
 	// Check if destination is under project root or project .codex (#4352912487)
 	// This indicates project scope files that should validate against projectRoot
-	if (realDestPath.startsWith(realProjectRoot + sep) || realDestPath === realProjectRoot ||
-		realDestPath.startsWith(realProjectCodexHome + sep) || realDestPath === realProjectCodexHome) {
-		// If the destination is under the project root but NOT under user's CODEX_HOME,
-		// it's a project-scoped file that should validate against projectRoot
-		if (!realDestPath.startsWith(realCodexHome + sep) && realDestPath !== realCodexHome) {
-			return realProjectRoot; // Return canonical project root
-		}
+	if (isPathWithinRoot(realDestPath, realProjectRoot) || isPathWithinRoot(realDestPath, realProjectCodexHome)) {
+		// Project scope is determined by location, not by CODEX_HOME
+		return realProjectRoot; // Return canonical project root
 	}
-	
-	// Check if the destination is under CODEX_HOME (using real paths for comparison)
-	if (realDestPath.startsWith(realCodexHome + sep) || realDestPath === realCodexHome) {
-		return realCodexHome; // Return the canonical CODEX_HOME for consistent scope comparison
-	}
-	
+
 	// Otherwise, it's validated against the home directory
 	return await canonicalizePathToRealForm(homedir());
 }
@@ -4673,7 +4703,6 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 		resolvedScope.source === "persisted" ? " (from .omx/setup-scope.json)" : "";
 	const backupContext = getBackupContext(resolvedScope.scope, projectRoot);
 	const skillReceiptPath = installedSkillReceiptPath(resolvedScope.scope, projectRoot);
-	// For user scope, compute the legacy receipt path at $HOME/.omx/state/setup/installed-skills.json
 	const legacySkillReceiptPath = resolvedScope.scope === "user" ? join(homedir(), ".omx", "state", "setup", "installed-skills.json") : undefined;
 	const isPluginInstallMode = resolvedInstallMode?.installMode === "plugin";
 	if (repairPluginCache && !isPluginInstallMode) {
@@ -6740,7 +6769,7 @@ async function removeDirectoryCopyAware(
 	const backupPath = join(backupContext.backupRoot, backupRelativePath(backupContext.baseRoot, sourceDir));
 
 	if (!options.dryRun) {
-		await mkdir(dirname(backupPath), { recursive: true });
+		await ensureSafeBackupParent(backupPath, backupContext, sourceDir);
 		await cp(sourceDir, backupPath, { recursive: true });
 	}
 	if (options.verbose) {
