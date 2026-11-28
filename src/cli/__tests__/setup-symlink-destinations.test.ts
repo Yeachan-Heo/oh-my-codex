@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile, lstat } fro
 import { existsSync } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
-import { backupRelativePath, setup } from '../setup.js';
+import { backupRelativePath, isPathWithinRoot, setup } from '../setup.js';
 
 function setMockHome(home: string): () => void {
   const previousHome = process.env.HOME;
@@ -618,35 +618,12 @@ describe('omx setup symlink destinations', () => {
     }
   });
 
-  it('filesystem-root OMX_ROOT validation works correctly (#4236)', { skip: process.platform === 'win32' }, async () => {
-    // Repro for #4236: When OMX_ROOT=/, the containment check must use path.relative
-    // instead of string.startsWith to avoid the double-separator bug (// instead of /).
-    // With the bug, descendants like /.omx/state would fail the containment check.
-    const root = await mkdtemp(join(tmpdir(), 'omx-setup-fs-root-'));
-    const homeDir = join(root, 'home');
-    const repo = join(root, 'repo');
-    await mkdir(homeDir);
-    await mkdir(repo);
-
-    const previous = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, OMX_ROOT: process.env.OMX_ROOT, OMX_STATE_ROOT: process.env.OMX_STATE_ROOT };
-    const previousCwd = process.cwd();
-    try {
-      process.env.HOME = homeDir;
-      process.env.CODEX_HOME = join(homeDir, '.codex');
-      process.env.OMX_ROOT = '/';
-      delete process.env.OMX_STATE_ROOT;
-      process.chdir(repo);
-      // With the bug, this would fail because /.omx/state wouldn't pass the containment check for /.
-      // With the fix, it should succeed.
-      await setup({ scope: 'user' });
-      assert(existsSync('/.omx/state'), '/.omx/state is created when OMX_ROOT=/');
-    } finally {
-      process.chdir(previousCwd);
-      for (const [key, value] of Object.entries(previous)) {
-        if (typeof value === 'string') process.env[key] = value;
-        else delete process.env[key];
-      }
-      await rm(root, { recursive: true, force: true });
-    }
+  it('isPathWithinRoot treats a filesystem-root scope as containing its descendants (#4236)', () => {
+    assert.equal(isPathWithinRoot('/.omx/state', '/'), true);
+    assert.equal(isPathWithinRoot('/', '/'), true);
+    assert.equal(isPathWithinRoot('/a/b', '/a'), true);
+    assert.equal(isPathWithinRoot('/a/..cache', '/a'), true);
+    assert.equal(isPathWithinRoot('/ab', '/a'), false);
+    assert.equal(isPathWithinRoot('/x/y', '/a'), false);
   });
 });

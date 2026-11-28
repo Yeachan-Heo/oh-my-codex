@@ -2460,21 +2460,21 @@ async function assertManagedDestination(
 
 
 /**
- * Determine the validation scope root for a destination based on its location.
- * Canonicalizes paths to handle OS-level symlinks (e.g., /tmp -> /private/tmp on macOS).
- * For project scope: validates against projectRoot (#4352912487)
- * Destinations under CODEX_HOME validate against CODEX_HOME (Codex-managed paths);
-/**
- * Check if a path is contained within a root directory, handling filesystem root correctly.
- * Uses path.relative to avoid issues when root ends in separator (e.g., / on posix).
+ * Whether `path` is `root` or inside it. Uses path.relative so a filesystem-root `root`
+ * (`/`) works; `root + sep` would be `//` and miss every descendant.
  */
-function isPathWithinRoot(path: string, root: string): boolean {
+export function isPathWithinRoot(path: string, root: string): boolean {
 	const rel = relative(root, path);
-	return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+	return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 
 /**
  * Determine the validation scope root for a destination based on its location.
+ * Canonicalizes paths to handle OS-level symlinks (e.g., /tmp -> /private/tmp on macOS).
+ * For project scope: validates against projectRoot (#4352912487)
+ * Destinations under CODEX_HOME validate against CODEX_HOME (Codex-managed paths);
+ * Destinations under OMX_ROOT or OMX_STATE_ROOT (if set) validate against the state root (#4352912502) for OMX-owned paths;
+ * other paths (like ~/.omx, ~/.claude) validate against the user's home.
  *
  * Critical: Paths under an explicit CODEX_HOME are validated against CODEX_HOME boundary
  * regardless of OMX_ROOT/OMX_STATE_ROOT settings. The state root only governs OMX-owned
@@ -2501,7 +2501,7 @@ async function getValidationScopeRoot(destinationPath: string): Promise<string> 
 		return realCodexHome; // Return the canonical CODEX_HOME for consistent scope comparison
 	}
 
-	// Check OMX_ROOT override for OMX-owned backup/state paths (#4236)
+	// Check OMX_ROOT override for OMX-owned backup/state paths (#4352912502)
 	// resolvedOmxRoot is always absolute after resolveOmxRootCandidate
 	// OMX_ROOT should be checked before project containment so that explicit OMX_ROOT
 	// configuration takes precedence over project scope detection
@@ -2513,7 +2513,7 @@ async function getValidationScopeRoot(destinationPath: string): Promise<string> 
 		}
 	}
 
-	// Check if destination is under project root or project .codex (#4236)
+	// Check if destination is under project root or project .codex (#4352912487)
 	// This indicates project scope files that should validate against projectRoot
 	if (isPathWithinRoot(realDestPath, realProjectRoot) || isPathWithinRoot(realDestPath, realProjectCodexHome)) {
 		// Project scope is determined by location, not by CODEX_HOME
