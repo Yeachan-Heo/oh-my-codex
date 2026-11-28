@@ -587,4 +587,34 @@ describe('omx setup symlink destinations', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('an explicit OMX_ROOT inside the project validates against OMX_ROOT, not the project root (#4236)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-setup-omx-root-in-project-'));
+    const homeDir = join(root, 'home');
+    const repo = join(root, 'repo');
+    const link = join(repo, 'link');
+    const omxRoot = join(link, 'omx');
+    await mkdir(homeDir);
+    await mkdir(join(repo, 'store'), { recursive: true });
+    await symlink(join(repo, 'store'), link);
+
+    const previous = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, OMX_ROOT: process.env.OMX_ROOT, OMX_STATE_ROOT: process.env.OMX_STATE_ROOT };
+    const previousCwd = process.cwd();
+    try {
+      process.env.HOME = homeDir;
+      process.env.CODEX_HOME = join(homeDir, '.codex');
+      process.env.OMX_ROOT = omxRoot;
+      delete process.env.OMX_STATE_ROOT;
+      process.chdir(repo);
+      await setup({ scope: 'user' });
+      assert(existsSync(omxRoot), 'OMX_ROOT content is written through the symlink above OMX_ROOT');
+    } finally {
+      process.chdir(previousCwd);
+      for (const [key, value] of Object.entries(previous)) {
+        if (typeof value === 'string') process.env[key] = value;
+        else delete process.env[key];
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
