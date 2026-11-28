@@ -359,13 +359,21 @@ async function writeInvalidStateDiagnostic(
 interface PersistentWatcherRecord {
   pid: number;
   started_at: string;
+  cwd: string;
+  owner_token: string;
 }
 
 async function readPersistentWatcherRecord(path: string): Promise<PersistentWatcherRecord | null> {
   try {
     const content = JSON.parse(await readFile(path, 'utf-8'));
     if (typeof content === 'object' && content !== null && typeof content.pid === 'number' && typeof content.started_at === 'string') {
-      return content as PersistentWatcherRecord;
+      // For backward compatibility, accept records without cwd/owner_token, but normalize them
+      return {
+        pid: content.pid,
+        started_at: content.started_at,
+        cwd: typeof content.cwd === 'string' ? content.cwd : '',
+        owner_token: typeof content.owner_token === 'string' ? content.owner_token : '',
+      };
     }
     return null;
   } catch {
@@ -391,11 +399,12 @@ async function ensurePersistentWatcherRunning(
   pollMs: number,
   watcherPidPath: string,
   env: NodeJS.ProcessEnv,
+  watcherOwnerToken: string,
   spawnFn?: RunHudAuthorityTickDeps['spawn'],
   killFn?: (pid: number, signal?: number | string) => void,
 ): Promise<number> {
   const existingRecord = await readPersistentWatcherRecord(watcherPidPath);
-  if (existingRecord && isProcessAlive(existingRecord.pid, killFn)) {
+  if (existingRecord && existingRecord.cwd === cwd && isProcessAlive(existingRecord.pid, killFn)) {
     return existingRecord.pid;
   }
 
@@ -429,7 +438,7 @@ async function ensurePersistentWatcherRunning(
   const pid = child.pid;
   if (pid === undefined) throw new Error('failed to spawn persistent authority watcher');
   child.unref();
-  
+
   // Brief delay to allow immediate async errors (e.g., EACCES) to be emitted
   // before we return control to the caller
   await new Promise((resolve) => setImmediate(resolve));
@@ -438,6 +447,8 @@ async function ensurePersistentWatcherRunning(
   const record: PersistentWatcherRecord = {
     pid,
     started_at: new Date().toISOString(),
+    cwd,
+    owner_token: watcherOwnerToken,
   };
   await writeFile(watcherPidPath, JSON.stringify(record, null, 2)).catch(() => {});
   return pid;
@@ -568,13 +579,14 @@ export async function runHudAuthorityTick(
     const watcherPidPath = join(authorityStateDir, 'notify-fallback-authority-watcher.json');
     const markerPath = join(authorityStateDir, 'notify-fallback-authority-tick-marker.json');
     const mergedEnv = { ...process.env, ...(options.env ?? {}), OMX_HUD_AUTHORITY: '1', OMX_HUD_AUTHORITY_MIN_INTERVAL_MS: String(minIntervalMs), OMX_HUD_AUTHORITY_JITTER_MS: String(jitterMaxMs) };
+    const watcherOwnerToken = randomUUID();
 
     // Only use persistent watcher if not using a custom (mocked) runProcess
     const usesPersistentWatcher = deps.runProcess === undefined || deps.runProcess === defaultRunProcess;
 
     if (usesPersistentWatcher) {
       // Ensure persistent watcher is running
-      await ensurePersistentWatcherRunning(nodePath, watcherScript, cwd, notifyScript, pollMs, watcherPidPath, mergedEnv, deps.spawn, deps.kill);
+      await ensurePersistentWatcherRunning(nodePath, watcherScript, cwd, notifyScript, pollMs, watcherPidPath, mergedEnv, watcherOwnerToken, deps.spawn, deps.kill);
 
       // Write marker to trigger authority cycle
       if (!(await writePersistentWatcherMarker(markerPath, fingerprint))) {
@@ -592,8 +604,27 @@ export async function runHudAuthorityTick(
       }
 
       // Only spawn failsafe if marker is still unclaimed (not renamed to .processing)
+      // or if .processing exists but is stale (watcher may have crashed after claiming it)
       const markerProcessingPath = `${markerPath}.processing`;
-      const markerStillUnclaimed = existsSync(markerPath) && !existsSync(markerProcessingPath);
+      let markerStillUnclaimed = existsSync(markerPath) && !existsSync(markerProcessingPath);
+
+      // Check if .processing is stale (older than 10 seconds)
+      if (!markerStillUnclaimed && existsSync(markerProcessingPath)) {
+        try {
+          const processingStats = await stat(markerProcessingPath);
+          const processingAgeMs = Date.now() - processingStats.mtimeMs;
+          const STALE_PROCESSING_MAX_MS = 10_000; // 10 seconds
+          if (processingAgeMs > STALE_PROCESSING_MAX_MS) {
+            markerStillUnclaimed = true;
+            // Clean up the stale .processing file
+            await rm(markerProcessingPath).catch(() => {});
+          }
+        } catch {
+          // If we can't stat the file, treat as unclaimed to be safe
+          markerStillUnclaimed = true;
+        }
+      }
+
       if (markerStillUnclaimed) {
         // Marker is unclaimed and not consumed; fall back to spawning once-mode watcher as failsafe
         await runProcess(

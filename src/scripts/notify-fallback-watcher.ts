@@ -2229,7 +2229,7 @@ async function processPersistentAuthorityMarker(): Promise<PersistentMarkerProce
   try {
     const markerExists = existsSync(authorityTickMarkerPath);
     if (!markerExists) return { processed: false, activitySummary: { active: false, reason: 'no_marker' } };
-    
+
     // Atomically claim the marker by renaming it to .processing.
     // This prevents the HUD failsafe from spawning a duplicate --once process.
     try {
@@ -2239,7 +2239,7 @@ async function processPersistentAuthorityMarker(): Promise<PersistentMarkerProce
       await eventLog({ type: 'authority_marker', reason: 'claim_failed', error: err instanceof Error ? err.message : String(err) });
       return { processed: false, activitySummary: { active: false, reason: 'marker_claimed_by_other' } };
     }
-    
+
     // Marker is now claimed. Process it.
     const authorityBackoff = await resolveAuthorityPrimaryWatcherHealth();
     lastAuthorityBackoff = authorityBackoff;
@@ -2255,7 +2255,7 @@ async function processPersistentAuthorityMarker(): Promise<PersistentMarkerProce
       activitySummary = { active: false, reason: 'primary_watcher_healthy' };
       await writeAuthorityBackoffState();
     }
-    
+
     // Delete the .processing file to signal the HUD tick that processing is complete.
     await unlink(authorityTickMarkerProcessingPath).catch(() => {});
     return { processed: true, activitySummary };
@@ -2272,7 +2272,7 @@ async function runWatcherCycle(): Promise<number> {
   await compactNotifyFallbackDeliveries(stateDir).catch(async (error) => {
     await eventLog({ type: 'fallback_notify_claim', reason: 'compaction_io_skip', error: error instanceof Error ? error.message : String(error) });
   });
-  
+
   // Check for persistent authority marker and process if present
   if (persistentAuthority) {
     const markerResult = await processPersistentAuthorityMarker();
@@ -2289,7 +2289,7 @@ async function runWatcherCycle(): Promise<number> {
     await writePersistentAuthorityState({ last_cycle_activity: 'awaiting_authority_marker' });
     return nextDelayMs;
   }
-  
+
   let processedRolloutCount = 0;
   if (authorityOnly) {
     const authorityBackoff = await resolveAuthorityPrimaryWatcherHealth();
