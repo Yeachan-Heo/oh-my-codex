@@ -762,7 +762,7 @@ describe('runHudAuthorityTick', () => {
 
       try {
         await mkdir(stateDir, { recursive: true });
-        
+
         // Pre-write a watcher PID file for an alive process (use a process we know exists)
         const alivePid = process.pid;
         await writeFile(watcherPidPath, JSON.stringify({ pid: alivePid, started_at: new Date().toISOString() }, null, 2));
@@ -790,9 +790,7 @@ describe('runHudAuthorityTick', () => {
             nowMs: () => 1000,
             random: () => 0,
           },
-        ).catch(() => {
-          // Ignore marker timeout fallback errors
-        });
+        );
 
         // Should not spawn because watcher is alive
         assert.equal(spawnCalled, false, 'should not spawn new watcher when one is alive');
@@ -810,7 +808,7 @@ describe('runHudAuthorityTick', () => {
 
       try {
         await mkdir(stateDir, { recursive: true });
-        
+
         // Pre-write a watcher PID file for a dead process
         const deadPid = 99999;
         await writeFile(watcherPidPath, JSON.stringify({ pid: deadPid, started_at: new Date().toISOString() }, null, 2));
@@ -832,13 +830,11 @@ describe('runHudAuthorityTick', () => {
             nowMs: () => 1000,
             random: () => 0,
           },
-        ).catch(() => {
-          // Ignore marker timeout fallback errors
-        });
+        );
 
         // Should spawn exactly once (the persistent watcher)
         assert.equal(spawnCount, 1, 'should spawn exactly one persistent watcher when previous is dead');
-        
+
         // Verify new PID was recorded (10001 when spawnCount=1)
         const record = JSON.parse(await readFile(watcherPidPath, 'utf-8'));
         assert.equal(record.pid, 10001, 'should have recorded the spawned process PID');
@@ -856,7 +852,7 @@ describe('runHudAuthorityTick', () => {
 
       try {
         await mkdir(stateDir, { recursive: true });
-        
+
         // Start with no watcher
         // Run two concurrent ticks with the same lock timeout
         const sharedSpawner = (nodePath: string, args: string[], options: Record<string, unknown>) => {
@@ -901,7 +897,7 @@ describe('runHudAuthorityTick', () => {
 
       try {
         await mkdir(stateDir, { recursive: true });
-        
+
         // Pre-write a watcher PID file with the current process (which is alive)
         const alivePid = process.pid;
         await writeFile(watcherPidPath, JSON.stringify({ pid: alivePid, started_at: new Date().toISOString() }, null, 2));
@@ -924,9 +920,7 @@ describe('runHudAuthorityTick', () => {
             nowMs: () => 1000,
             random: () => 0,
           },
-        ).catch(() => {
-          // Ignore marker timeout fallback errors
-        });
+        );
 
         // Verify marker was written (proving authority recognized the need to wake watcher)
         assert.ok(existsSync(markerPath), 'marker file should exist after tick');
@@ -991,20 +985,20 @@ describe('runHudAuthorityTick', () => {
 
       try {
         await mkdir(stateDir, { recursive: true });
-        
+
         // Pre-write a dead watcher PID
         const deadPid = 99998;
         await writeFile(watcherPidPath, JSON.stringify({ pid: deadPid, started_at: new Date().toISOString() }, null, 2));
 
         // Inject spawn to track persistent spawns
         await runHudAuthorityTick(
-          { cwd, nodePath: process.execPath, packageRoot: '/pkg', minIntervalMs: 100, jitterMs: 0, timeoutMs: 100 },
+          { cwd, nodePath: process.execPath, packageRoot: '/pkg', minIntervalMs: 100, jitterMs: 0, timeoutMs: 500 },
           {
             spawn: (nodePath, args, options) => {
               // Track persistent watcher spawns (without --once flag)
               const hasOnce = args.includes('--once');
               const hasPersistent = (options as any)?.env?.OMX_HUD_AUTHORITY_PERSISTENT === '1';
-              
+
               if (hasPersistent && !hasOnce) {
                 persistentSpawns += 1;
               }
@@ -1018,9 +1012,7 @@ describe('runHudAuthorityTick', () => {
             nowMs: () => 1000,
             random: () => 0,
           },
-        ).catch(() => {
-          // Ignore fallback errors (marker timeout will trigger once-mode spawn)
-        });
+        );
 
         // Should spawn persistent watcher exactly once before falling back
         assert.equal(persistentSpawns, 1, 'persistent watcher spawn count should be exactly 1');

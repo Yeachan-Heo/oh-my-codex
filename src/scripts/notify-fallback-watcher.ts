@@ -329,6 +329,7 @@ const rolloutDirectoryWatchErrors = new Map<string, string>();
 let rolloutDirectoryWatcherRetryAtMs = 0;
 let stopping = false;
 let shutdownPromise: Promise<void> | null = null;
+let activeWatcherCyclePromise: Promise<void> | null = null;
 let activeNotifyHookChild: ChildProcess | null = null;
 let activeNotifyHookClose: Promise<{ status: number | null; signal: string | null }> | null = null;
 let activeNotifyHookTermination: Promise<boolean> | null = null;
@@ -1285,7 +1286,8 @@ async function registerPidFile(): Promise<void> {
   if (existingPid && existingPid !== process.pid && isPidAlive(existingPid)) {
     // For persistent authority, verify cwd matches before killing to avoid cross-cwd reaping.
     // The pid file is shared when using the same OMX_ROOT across different cwds.
-    if (persistentAuthority && existingRecord?.cwd && !sameFilePath(existingRecord.cwd, cwd)) {
+    const cwdMismatch = persistentAuthority && existingRecord?.cwd && !sameFilePath(existingRecord.cwd, cwd);
+    if (cwdMismatch) {
       await eventLog({
         type: 'watcher_stale_pid_cwd_mismatch',
         stale_pid: existingPid,
@@ -1293,7 +1295,7 @@ async function registerPidFile(): Promise<void> {
         expected_cwd: cwd,
         existing_cwd: existingRecord.cwd,
       });
-      return; // Do not reap; this pid belongs to a different cwd.
+      return; // Do not register this authority; keep the other cwd's pid file.
     }
     try {
       process.kill(existingPid, 'SIGTERM');
@@ -1552,6 +1554,8 @@ async function requestShutdown(reason: string, signal: string | null = null): Pr
   stopping = true;
   closeRolloutDirectoryWatchers();
   shutdownPromise = (async () => {
+    // Wait for any in-flight cycle to settle before writing final state
+    await activeWatcherCyclePromise?.catch(() => undefined);
     await terminateActiveNotifyHookChild();
     await activeDeliveryPromise?.catch(() => undefined);
     // Persistent authority must not write to the primary's state file on shutdown.
@@ -2229,7 +2233,7 @@ async function processPersistentAuthorityMarker(): Promise<PersistentMarkerProce
   try {
     const markerExists = existsSync(authorityTickMarkerPath);
     if (!markerExists) return { processed: false, activitySummary: { active: false, reason: 'no_marker' } };
-    
+
     // Atomically claim the marker by renaming it to .processing.
     // This prevents the HUD failsafe from spawning a duplicate --once process.
     try {
@@ -2239,7 +2243,7 @@ async function processPersistentAuthorityMarker(): Promise<PersistentMarkerProce
       await eventLog({ type: 'authority_marker', reason: 'claim_failed', error: err instanceof Error ? err.message : String(err) });
       return { processed: false, activitySummary: { active: false, reason: 'marker_claimed_by_other' } };
     }
-    
+
     // Marker is now claimed. Process it.
     const authorityBackoff = await resolveAuthorityPrimaryWatcherHealth();
     lastAuthorityBackoff = authorityBackoff;
@@ -2247,15 +2251,17 @@ async function processPersistentAuthorityMarker(): Promise<PersistentMarkerProce
     if (!authorityBackoff.active) {
       // Primary is not healthy, perform control-plane work and capture the activity summary
       activitySummary = await pumpTeamControlPlaneTick();
-      // Update adaptive state before persisting
+      // Update adaptive state once after getting final activity summary
       updateAdaptivePollState(activitySummary);
       await writePersistentAuthorityState({ last_cycle_activity: activitySummary.reason });
     } else {
       // Primary is healthy, skip control-plane work but preserve its state
       activitySummary = { active: false, reason: 'primary_watcher_healthy' };
+      // Update adaptive state for healthy primary (no activity)
+      updateAdaptivePollState(activitySummary);
       await writeAuthorityBackoffState();
     }
-    
+
     // Delete the .processing file to signal the HUD tick that processing is complete.
     await unlink(authorityTickMarkerProcessingPath).catch(() => {});
     return { processed: true, activitySummary };
@@ -2272,14 +2278,13 @@ async function runWatcherCycle(): Promise<number> {
   await compactNotifyFallbackDeliveries(stateDir).catch(async (error) => {
     await eventLog({ type: 'fallback_notify_claim', reason: 'compaction_io_skip', error: error instanceof Error ? error.message : String(error) });
   });
-  
+
   // Check for persistent authority marker and process if present
   if (persistentAuthority) {
     const markerResult = await processPersistentAuthorityMarker();
     if (markerResult.processed) {
-      // Marker processing already updated and wrote state; just compute the next delay.
-      const nextDelayMs = updateAdaptivePollState(markerResult.activitySummary);
-      return nextDelayMs;
+      // Marker processing already updated and wrote state; use the current adaptive_poll state.
+      return adaptivePollState.current_ms;
     }
     // No marker consumed: a persistent authority does authority work only on request.
     // But we still write authority state so the HUD can read adaptive_poll and health status.
@@ -2289,7 +2294,7 @@ async function runWatcherCycle(): Promise<number> {
     await writePersistentAuthorityState({ last_cycle_activity: 'awaiting_authority_marker' });
     return nextDelayMs;
   }
-  
+
   let processedRolloutCount = 0;
   if (authorityOnly) {
     const authorityBackoff = await resolveAuthorityPrimaryWatcherHealth();
@@ -2328,7 +2333,9 @@ async function runWatcherCycle(): Promise<number> {
 async function tick(): Promise<void> {
   if (stopping) return;
   if (await enforceLifecycleGuards()) return;
-  const nextDelayMs = await runWatcherCycle();
+  const cyclePromise = runWatcherCycle();
+  activeWatcherCyclePromise = cyclePromise.then(() => { activeWatcherCyclePromise = null; });
+  const nextDelayMs = await cyclePromise;
   if (await enforceLifecycleGuards()) return;
   setTimeout(() => {
     void tick();
