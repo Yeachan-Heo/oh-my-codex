@@ -354,70 +354,65 @@ describe('codex-review-loop CLI', () => {
     });
   });
 
-  it('concurrent runs use a lock to prevent duplicate posts for the same head', async () => {
+  it('two concurrent --post runs on the same state file post a head only once', async () => {
     await withTmp(async (dir, stateFile) => {
-      const posted: Array<{ pr: number; time: number }> = [];
-      const a: ReviewLoopAdapter = {
+      const posted: number[] = [];
+      const slow: ReviewLoopAdapter = {
         currentLogin: async () => ME,
         fetchPrs: async () => [pr({ number: 7 })],
-        postComment: async (_r, n) => {
-          posted.push({ pr: n, time: Date.now() });
-        },
+        // Both runs have read state before either post lands.
+        postComment: async (_r, n) => { await new Promise((r) => setTimeout(r, 50)); posted.push(n); },
       };
-      // Simulate concurrent access by calling postComment from two separate passes
-      // The lock mechanism should prevent the second one from posting
-      let pass = 0;
-      const a2: ReviewLoopAdapter = {
-        ...a,
-        fetchPrs: async () => {
-          pass += 1;
-          return [pr({ number: 7, headSha: (pass === 1 ? 'aaaa' : 'aaaa') })];
-        },
-      };
-      // First pass succeeds normally
-      await codexReviewLoopCommand(['--repo', 'o/r', '--post'], deps(dir, stateFile, { adapter: a }));
-      assert.equal(posted.length, 1);
-      // Reset and use a mock lock that fails on second attempt
-      posted.length = 0;
-      let lockAttempts = 0;
-      const failingLock = async (): Promise<{ release: () => Promise<void> }> => {
-        lockAttempts += 1;
-        if (lockAttempts > 1) throw new Error('another process is posting for this head');
-        return { release: async () => {} };
-      };
-      await codexReviewLoopCommand(
-        ['--repo', 'o/r', '--post'],
-        deps(dir, stateFile, { adapter: a, acquirePostLock: failingLock }),
-      );
-      // Second attempt to post is blocked by lock
-      assert.equal(posted.length, 0, 'lock prevented posting');
+      await Promise.all([
+        codexReviewLoopCommand(['--repo', 'o/r', '--post'], deps(dir, stateFile, { adapter: slow })),
+        codexReviewLoopCommand(['--repo', 'o/r', '--post'], deps(dir, stateFile, { adapter: slow })),
+      ]);
+      assert.deepEqual(posted, [7]);
+      assert.equal((await readJson(stateFile))[ME].posted.length, 1);
+      assert.deepEqual((await readdir(join(dir, 'state'))).filter((f) => f.endsWith('.lock')), [], 'lock released');
     });
   });
 
-  it('fatal errors from per-PR fetches are caught but fatal auth errors are rethrown', async () => {
+  it('the already-posted re-check runs under the post lock, so a run that waited for it does not re-post', async () => {
     await withTmp(async (dir, stateFile) => {
-      // Per-PR error (404 on commit fetch) should be caught and downgraded to error decision
-      const a1: ReviewLoopAdapter = {
+      const posted: number[] = [];
+      const slow: ReviewLoopAdapter = {
         currentLogin: async () => ME,
-        fetchPrs: async () => [pr({ number: 1, error: 'HTTP 404 on commit fetch' })],
-        postComment: async () => {},
+        fetchPrs: async () => [pr({ number: 7 })],
+        postComment: async (_r, n) => { await new Promise((r) => setTimeout(r, 50)); posted.push(n); },
       };
-      const result = await codexReviewLoopCommand(['--repo', 'o/r'], deps(dir, stateFile, { adapter: a1 }));
-      // Should not throw; the error becomes a decision
-      assert.equal(result, undefined);
+      // A waiting (not failing) lock: the second run blocks until the first releases.
+      let tail: Promise<void> = Promise.resolve();
+      const waitingLock = async (): Promise<{ release: () => Promise<void> }> => {
+        let release!: () => void;
+        const held = new Promise<void>((r) => { release = r; });
+        const prev = tail;
+        tail = prev.then(() => held);
+        await prev;
+        return { release: async () => release() };
+      };
+      await Promise.all([
+        codexReviewLoopCommand(['--repo', 'o/r', '--post'], deps(dir, stateFile, { adapter: slow, acquirePostLock: waitingLock })),
+        codexReviewLoopCommand(['--repo', 'o/r', '--post'], deps(dir, stateFile, { adapter: slow, acquirePostLock: waitingLock })),
+      ]);
+      assert.deepEqual(posted, [7]);
+    });
+  });
 
-      // Fatal error (401) during pass should rethrow
-      const a2: ReviewLoopAdapter = {
-        currentLogin: async () => {
-          throw new FatalReviewLoopError('HTTP 401: not logged in');
-        },
-        fetchPrs: async () => [],
-        postComment: async () => {},
+  it('aborting mid-pass stops the remaining posts', async () => {
+    await withTmp(async (dir, stateFile) => {
+      const posted: number[] = [];
+      const ac = new AbortController();
+      const a: ReviewLoopAdapter = {
+        currentLogin: async () => ME,
+        fetchPrs: async () => [pr({ number: 1 }), pr({ number: 2 }), pr({ number: 3 })],
+        postComment: async (_r, n) => { posted.push(n); ac.abort(); },
       };
       await assert.rejects(
-        codexReviewLoopCommand(['--repo', 'o/r'], deps(dir, stateFile, { adapter: a2 })),
-        FatalReviewLoopError,
+        codexReviewLoopCommand(['--repo', 'o/r', '--post'], deps(dir, stateFile, { adapter: a, signal: ac.signal })),
+        { name: 'AbortError' },
       );
+      assert.deepEqual(posted, [1]);
     });
   });
 
@@ -437,6 +432,8 @@ case "$args" in
   "api user --jq .login") echo "${ME}" ;;
   *"repos/o/missing/pulls"*) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   *"repos/o/flaky/pulls"*) echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1 ;;
+  *"repos/o/auth/pulls?state=open"*) echo '{"number":1,"draft":false,"head":{"sha":"aaa"}}' ;;
+  *"repos/o/auth/pulls/1/reviews"*) echo "gh: Bad credentials (HTTP 401)" >&2; exit 1 ;;
   *"repos/o/r/pulls?state=open"*)
     echo '{"number":1,"draft":false,"head":{"sha":"aaa"}}'
     echo '{"number":2,"draft":true,"head":{"sha":"bbb"}}' ;;
@@ -484,6 +481,12 @@ esac
     await withFakeGh(async () => {
       await assert.rejects(ghAdapter.fetchPrs('o/missing'), FatalReviewLoopError);
       await assert.rejects(ghAdapter.fetchPrs('o/flaky'), (e: Error) => !(e instanceof FatalReviewLoopError) && /502/.test(e.message));
+    });
+  });
+
+  it('a per-PR auth failure aborts the pass instead of becoming a per-PR error', async () => {
+    await withFakeGh(async () => {
+      await assert.rejects(ghAdapter.fetchPrs('o/auth'), (e: Error) => e instanceof FatalReviewLoopError && /401/.test(e.message));
     });
   });
 

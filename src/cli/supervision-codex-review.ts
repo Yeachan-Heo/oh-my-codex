@@ -142,6 +142,9 @@ async function gh(args: string[], input?: string): Promise<string> {
   }
 }
 
+/** A post holds the lock for one gh call (bounded by GH_TIMEOUT_MS) plus one ledger write. */
+const POST_LOCK_TTL_MS = GH_TIMEOUT_MS * 2;
+
 /** Lock file for per-head posting to prevent concurrent duplicate posts. O_EXCL + stale-lock recovery. */
 async function acquirePostLock(file: string, ttlMs: number): Promise<{ release: () => Promise<void> }> {
   const lockFile = `${file}.lock`;
@@ -214,6 +217,8 @@ export const ghAdapter: ReviewLoopAdapter = {
           comments: comments.map((c) => ({ login: c.user?.login ?? '', body: c.body ?? '', createdAt: c.created_at })),
         });
       } catch (e) {
+        // A missing per-PR resource stays isolated; auth/credential/parse failures abort the pass.
+        if (e instanceof FatalReviewLoopError && !/HTTP (404|410)/.test(e.message)) throw e;
         out.push({ ...base, headCommittedAt: '', reviews: [], comments: [], error: e instanceof Error ? e.message : String(e) });
       }
     }
@@ -344,46 +349,51 @@ export async function runCodexReviewLoopPass(opts: CodexReviewLoopOptions, repo:
     for (const d of plan.decisions) {
       deps.signal?.throwIfAborted();
       if (d.decision !== 'post') continue;
-      if (!stop) {
-        // Re-check just before posting: another run may have recorded a block or this head since we read state.
+      if (stop) { d.decision = 'blocked'; d.reason = stop; continue; }
+      // Hold a per-head O_EXCL lock across re-check, post and ledger write so concurrent runs cannot double-post.
+      const lockFn = deps.acquirePostLock ?? acquirePostLock;
+      const lockKey = `${repo}:${d.number}:${d.headSha}`.replace(/[/:]/g, '_');
+      let lock: { release: () => Promise<void> };
+      try {
+        lock = await lockFn(`${deps.stateFile}.head.${lockKey}`, POST_LOCK_TTL_MS);
+      } catch (e) {
+        d.decision = 'skip-posted';
+        d.reason = `another run holds the post lock for this head: ${e instanceof Error ? e.message : String(e)}`;
+        continue;
+      }
+      try {
+        // Re-check under the lock: another run may have recorded a block or this head since we read state.
         const fresh = (await readState(deps.stateFile))[login];
         const freshBlock = blockedUntilOf(fresh);
-        if (freshBlock && ms(freshBlock) > deps.now()) stop = `blocked until ${freshBlock}`;
-        else if (wasPosted(postedOf(fresh), repo, d.number, d.headSha, deps.now())) {
+        if (freshBlock && ms(freshBlock) > deps.now()) {
+          stop = `blocked until ${freshBlock}`;
+          d.decision = 'blocked';
+          d.reason = stop;
+          continue;
+        }
+        if (wasPosted(postedOf(fresh), repo, d.number, d.headSha, deps.now())) {
           d.decision = 'skip-posted';
           d.reason = 'already posted for this head within the last 6h';
           continue;
         }
-      }
-      if (stop) { d.decision = 'blocked'; d.reason = stop; continue; }
-      // Acquire lock to prevent concurrent posts for the same head.
-      const lockFn = deps.acquirePostLock ?? acquirePostLock;
-      let lock: { release: () => Promise<void> } | null = null;
-      // Use a lock file name without path separators (hash the head key)
-      const lockKey = `${repo}:${d.number}:${d.headSha}`.replace(/[/:]/g, '_');
-      try {
-        lock = await lockFn(`${deps.stateFile}.head.${lockKey}`, 5000);
-      } catch (e) {
-        d.decision = 'blocked';
-        d.reason = `could not acquire post lock: ${e instanceof Error ? e.message : String(e)}`;
-        continue;
-      }
-      try {
-        await deps.adapter.postComment(repo, d.number, CODEX_REVIEW_COMMENT);
-      } catch (e) {
-        d.decision = 'error';
-        d.reason = `post failed: ${e instanceof Error ? e.message : String(e)}`;
-        continue;
+        deps.signal?.throwIfAborted();
+        try {
+          await deps.adapter.postComment(repo, d.number, CODEX_REVIEW_COMMENT);
+        } catch (e) {
+          d.decision = 'error';
+          d.reason = `post failed: ${e instanceof Error ? e.message : String(e)}`;
+          continue;
+        }
+        d.decision = 'posted';
+        const progMsg = `posted ${CODEX_REVIEW_COMMENT} on ${repo}#${d.number} ${d.headSha.slice(0, 9)}`;
+        if (opts.json) deps.error(progMsg);
+        else deps.log(progMsg);
+        await updateAccount(deps.stateFile, login, deps.now(), (e) => {
+          e.posted.push({ repo, pr: d.number, headSha: d.headSha, postedAt: new Date(deps.now()).toISOString() });
+        });
       } finally {
         await lock.release();
       }
-      d.decision = 'posted';
-      const progMsg = `posted ${CODEX_REVIEW_COMMENT} on ${repo}#${d.number} ${d.headSha.slice(0, 9)}`;
-      if (opts.json) deps.error(progMsg);
-      else deps.log(progMsg);
-      await updateAccount(deps.stateFile, login, deps.now(), (e) => {
-        e.posted.push({ repo, pr: d.number, headSha: d.headSha, postedAt: new Date(deps.now()).toISOString() });
-      });
     }
   }
   if (opts.json) deps.log(JSON.stringify({ repo, login, post: opts.post, ...plan }));
