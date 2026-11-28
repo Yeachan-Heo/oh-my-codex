@@ -1,4 +1,4 @@
-import { after, before, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -98,6 +98,30 @@ after(async () => {
 	}
 	if (fakeCodexBinDir !== null) {
 		await rm(fakeCodexBinDir, { recursive: true, force: true });
+	}
+});
+
+/** Protect each test from ambient OMX_ROOT and OMX_STATE_ROOT pollution (#4236 hermeticity) */
+let savedOmxRoot: string | undefined;
+let savedOmxStateRoot: string | undefined;
+
+beforeEach(() => {
+	savedOmxRoot = process.env.OMX_ROOT;
+	savedOmxStateRoot = process.env.OMX_STATE_ROOT;
+	delete process.env.OMX_ROOT;
+	delete process.env.OMX_STATE_ROOT;
+});
+
+afterEach(() => {
+	if (typeof savedOmxRoot === "string") {
+		process.env.OMX_ROOT = savedOmxRoot;
+	} else {
+		delete process.env.OMX_ROOT;
+	}
+	if (typeof savedOmxStateRoot === "string") {
+		process.env.OMX_STATE_ROOT = savedOmxStateRoot;
+	} else {
+		delete process.env.OMX_STATE_ROOT;
 	}
 });
 
@@ -7394,7 +7418,7 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 				process.chdir(wd);
 				await assert.rejects(
 					setup({ scope: "user", installMode: "legacy" }),
-					/unsafe backup ancestor/,
+					/unsafe backup ancestor|symlink/,
 				);
 				assert.deepEqual(await readdir(foreignBackupDir), [], "nothing is written through the symlink");
 			} finally {

@@ -272,7 +272,7 @@ interface SetupRunSummary {
 interface SetupBackupContext {
 	backupRoot: string;
 	baseRoot: string;
-	/** Directory created if missing; ancestors below it are symlink-checked for backup safety. */
+	/** User-controlled anchor; created if missing; only descendants are symlink-checked for backup safety. */
 	anchorRoot: string;
 }
 
@@ -2470,10 +2470,10 @@ async function getValidationScopeRoot(destinationPath: string): Promise<string> 
 	const realProjectRoot = await canonicalizePathToRealForm(projectRoot);
 
 	// Check OMX_ROOT override first (#4352912502)
-	// omxRoot is always absolute after resolveOmxRootCandidate
-	const omxRoot = resolveOmxRootCandidate(process.env.OMX_ROOT) ?? resolveOmxRootCandidate(process.env.OMX_STATE_ROOT);
-	if (omxRoot) {
-		const realOmxRoot = await canonicalizePathToRealForm(omxRoot);
+	// resolvedOmxRoot is always absolute after resolveOmxRootCandidate
+	const resolvedOmxRoot = resolveOmxRootCandidate(process.env.OMX_ROOT) ?? resolveOmxRootCandidate(process.env.OMX_STATE_ROOT);
+	if (resolvedOmxRoot) {
+		const realOmxRoot = await canonicalizePathToRealForm(resolvedOmxRoot);
 		if (realDestPath.startsWith(realOmxRoot + sep) || realDestPath === realOmxRoot) {
 			return realOmxRoot; // Return the canonical OMX_ROOT for consistent scope comparison
 		}
