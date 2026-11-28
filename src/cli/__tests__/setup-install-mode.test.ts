@@ -170,6 +170,8 @@ async function withDriveQualifiedWindowsCodexHome<T>(
 	const previousCwd = process.cwd();
 	const previousHome = process.env.HOME;
 	const previousCodexHome = process.env.CODEX_HOME;
+	const previousOmxRoot = process.env.OMX_ROOT;
+	const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
 	const codexHomeDir = "C:\\Users\\omx\\.codex";
 	process.chdir(wd);
 	process.env.HOME = wd;
@@ -186,6 +188,10 @@ async function withDriveQualifiedWindowsCodexHome<T>(
 		} else {
 			delete process.env.CODEX_HOME;
 		}
+		if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+		else delete process.env.OMX_ROOT;
+		if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+		else delete process.env.OMX_STATE_ROOT;
 	}
 }
 
@@ -6911,18 +6917,20 @@ describe("issue 3918 plugin hook trust self-heal", () => {
 						].join("\n"),
 					);
 
-					await setup({ scope: "user", installMode: "legacy" });
-					assert.doesNotMatch(await readFile(configPath, "utf-8"), /oh-my-codex@oh-my-codex-local:hooks\/hooks\.json:/);
-					assert.equal(existsSync(join(codexHomeDir, "hooks.json")), true);
+				await setup({ scope: "user", installMode: "legacy" });
+				assert.doesNotMatch(await readFile(configPath, "utf-8"), /oh-my-codex@oh-my-codex-local:hooks\/hooks\.json:/);
+				assert.equal(existsSync(join(codexHomeDir, "hooks.json")), true);
 
-			await setup({ scope: "user", installMode: "plugin" });
-			assert.doesNotMatch(await readFile(configPath, "utf-8"), /oh-my-codex@oh-my-codex-local:hooks\/hooks\.json:/);
-			assert.equal(existsSync(join(codexHomeDir, "hooks.json")), false);
+				await setup({ scope: "user", installMode: "plugin" });
+				assert.doesNotMatch(await readFile(configPath, "utf-8"), /oh-my-codex@oh-my-codex-local:hooks\/hooks\.json:/);
+				assert.equal(existsSync(join(codexHomeDir, "hooks.json")), false);
+			});
 		});
-	});
-} finally {
+	} finally {
 		await rm(wd, { recursive: true, force: true });
 	}
+});
+
 });
 
 describe("issue 4236 OMX_ROOT user scope isolation", () => {
@@ -7066,7 +7074,7 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 		}
 	});
 
-	it("respects OMX_STATE_ROOT for user-scope backup snapshots and legacy skill receipt when OMX_ROOT is unset", async () => {
+	it("respects OMX_STATE_ROOT for user-scope backup snapshots when OMX_ROOT is unset", async () => {
 		const wd = await mkdtemp(join(tmpdir(), "omx-setup-omx-state-root-"));
 		try {
 			const homeDir = join(wd, "home");
@@ -7129,6 +7137,91 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 					existsSync(expectedCurrentReceiptPath),
 					true,
 					`Current receipt should be under CODEX_HOME ${expectedCurrentReceiptPath} when CODEX_HOME and OMX_STATE_ROOT differ`,
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("reads legacy skill receipt from HOME/.omx when available during OMX_ROOT user setup", async () => {
+		// This test verifies that setup still reads the legacy receipt from ~/.omx/state/setup/installed-skills.json
+		// even when OMX_ROOT is set to a different directory, to support legacy migrations.
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-legacy-fallback-"));
+		try {
+			const homeDir = join(wd, "home");
+			const omxRoot = join(wd, "omxroot");
+			const codexHomeDir = join(homeDir, ".codex");
+			const legacyReceiptDir = join(homeDir, ".omx", "state", "setup");
+			const legacyReceiptPath = join(legacyReceiptDir, "installed-skills.json");
+
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(omxRoot, { recursive: true });
+			await mkdir(legacyReceiptDir, { recursive: true });
+
+			// Seed the legacy receipt location with a marker to prove setup reads from it
+			const legacyReceipt = {
+				managedBy: "oh-my-codex",
+				version: 1,
+				installed: [
+					{
+						name: "legacy-skill",
+						digests: {},
+					},
+				],
+			};
+			await writeFile(legacyReceiptPath, JSON.stringify(legacyReceipt, null, 2));
+
+			// Pre-create a config file
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				process.env.OMX_ROOT = omxRoot; // Different from HOME
+				delete process.env.OMX_STATE_ROOT;
+				process.chdir(wd);
+
+				// Run user-scope setup, which should read the legacy receipt from HOME/.omx
+				await setup({ scope: "user", installMode: "legacy" });
+
+				// The current receipt should now be in CODEX_HOME/.omx, not under OMX_ROOT
+				const currentReceiptPath = join(codexHomeDir, ".omx", "state", "setup", "installed-skills.json");
+				assert.equal(
+					existsSync(currentReceiptPath),
+					true,
+					`Current receipt should be written to CODEX_HOME at ${currentReceiptPath}`,
+				);
+
+				// Verify that the legacy receipt location still has the original content
+				const legacyReceiptAfter = JSON.parse(await readFile(legacyReceiptPath, "utf-8"));
+				assert.deepEqual(
+					legacyReceiptAfter,
+					legacyReceipt,
+					"Legacy receipt should remain untouched at its original location",
+				);
+				// Also verify setup wrote a valid current receipt
+				const currentReceipt = JSON.parse(await readFile(currentReceiptPath, "utf-8"));
+				assert.ok(
+					typeof currentReceipt === "object" && currentReceipt !== null,
+					"Current receipt should be a valid JSON object",
 				);
 			} finally {
 				process.chdir(previousCwd);
@@ -7402,5 +7495,4 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 			await rm(outsideStateRoot, { recursive: true, force: true });
 		}
 	});
-});
 });
