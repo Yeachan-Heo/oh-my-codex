@@ -4,7 +4,7 @@
  * The decision is a pure function over fetched data; gh calls live in `ghAdapter`.
  */
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -139,6 +139,41 @@ async function gh(args: string[], input?: string): Promise<string> {
     return (await child).stdout;
   } catch (e) {
     throw classifyGhError(args, e);
+  }
+}
+
+/** Lock file for per-head posting to prevent concurrent duplicate posts. O_EXCL + stale-lock recovery. */
+async function acquirePostLock(file: string, ttlMs: number): Promise<{ release: () => Promise<void> }> {
+  const lockFile = `${file}.lock`;
+  try {
+    // Create parent directory for the lock file
+    await mkdir(dirname(lockFile), { recursive: true });
+    // Try to acquire exclusive lock. This throws EEXIST if file exists.
+    const h = await open(lockFile, 'wx');
+    await h.writeFile(`${Date.now()}\n`);
+    await h.close();
+    return {
+      release: async () => {
+        await unlink(lockFile).catch(() => {});
+      },
+    };
+  } catch (e) {
+    // Lock exists. Check if it's stale.
+    if ((e as NodeJS.ErrnoException).code === 'EEXIST') {
+      try {
+        const data = await readFile(lockFile, 'utf-8');
+        const lockTime = Number.parseInt(data.trim(), 10);
+        if (Number.isInteger(lockTime) && Date.now() - lockTime > ttlMs) {
+          // Stale lock, remove and retry.
+          await unlink(lockFile).catch(() => {});
+          return acquirePostLock(file, ttlMs);
+        }
+      } catch {
+        // Can't read stale check; treat as held.
+      }
+      throw new Error('another process is posting for this head');
+    }
+    throw e;
   }
 }
 
@@ -290,6 +325,8 @@ export interface ReviewLoopDeps {
   log: (s: string) => void;
   error: (s: string) => void;
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
+  signal?: AbortSignal;
+  acquirePostLock?: (file: string, ttlMs: number) => Promise<{ release: () => Promise<void> }>;
 }
 
 export async function runCodexReviewLoopPass(opts: CodexReviewLoopOptions, repo: string, deps: ReviewLoopDeps): Promise<LoopPlan> {
@@ -305,6 +342,7 @@ export async function runCodexReviewLoopPass(opts: CodexReviewLoopOptions, repo:
   if (opts.post) {
     let stop: string | null = null;
     for (const d of plan.decisions) {
+      deps.signal?.throwIfAborted();
       if (d.decision !== 'post') continue;
       if (!stop) {
         // Re-check just before posting: another run may have recorded a block or this head since we read state.
@@ -318,15 +356,31 @@ export async function runCodexReviewLoopPass(opts: CodexReviewLoopOptions, repo:
         }
       }
       if (stop) { d.decision = 'blocked'; d.reason = stop; continue; }
+      // Acquire lock to prevent concurrent posts for the same head.
+      const lockFn = deps.acquirePostLock ?? acquirePostLock;
+      let lock: { release: () => Promise<void> } | null = null;
+      // Use a lock file name without path separators (hash the head key)
+      const lockKey = `${repo}:${d.number}:${d.headSha}`.replace(/[/:]/g, '_');
+      try {
+        lock = await lockFn(`${deps.stateFile}.head.${lockKey}`, 5000);
+      } catch (e) {
+        d.decision = 'blocked';
+        d.reason = `could not acquire post lock: ${e instanceof Error ? e.message : String(e)}`;
+        continue;
+      }
       try {
         await deps.adapter.postComment(repo, d.number, CODEX_REVIEW_COMMENT);
       } catch (e) {
         d.decision = 'error';
         d.reason = `post failed: ${e instanceof Error ? e.message : String(e)}`;
         continue;
+      } finally {
+        await lock.release();
       }
       d.decision = 'posted';
-      deps.log(`posted ${CODEX_REVIEW_COMMENT} on ${repo}#${d.number} ${d.headSha.slice(0, 9)}`);
+      const progMsg = `posted ${CODEX_REVIEW_COMMENT} on ${repo}#${d.number} ${d.headSha.slice(0, 9)}`;
+      if (opts.json) deps.error(progMsg);
+      else deps.log(progMsg);
       await updateAccount(deps.stateFile, login, deps.now(), (e) => {
         e.posted.push({ repo, pr: d.number, headSha: d.headSha, postedAt: new Date(deps.now()).toISOString() });
       });
@@ -354,16 +408,17 @@ export async function codexReviewLoopCommand(args: readonly string[], overrides:
     return;
   }
   const cwd = overrides.cwd ?? process.cwd();
+  const ac = new AbortController();
   const deps: ReviewLoopDeps = {
     adapter: ghAdapter, cwd, stateFile: defaultStateFile(), now: Date.now,
-    log: console.log, error: console.error, sleep: sleepUnlessAborted, ...overrides,
+    log: console.log, error: console.error, sleep: sleepUnlessAborted, signal: ac.signal,
+    acquirePostLock, ...overrides,
   };
   const repo = opts.repo ?? originRepo(cwd);
   if (opts.watch === null) {
     await runCodexReviewLoopPass(opts, repo, deps);
     return;
   }
-  const ac = new AbortController();
   const onSigint = (): void => ac.abort();
   process.once('SIGINT', onSigint);
   let failures = 0;
@@ -373,7 +428,9 @@ export async function codexReviewLoopCommand(args: readonly string[], overrides:
         await runCodexReviewLoopPass(opts, repo, deps);
         failures = 0;
       } catch (e) {
+        if (ac.signal.aborted) break;
         if (e instanceof FatalReviewLoopError) throw e;
+        if ((e as Error).name === 'AbortError') break;
         failures += 1;
         const msg = e instanceof Error ? e.message : String(e);
         deps.error(`codex-review-loop pass failed (${failures}/${MAX_CONSECUTIVE_FAILURES}): ${msg}`);

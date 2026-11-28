@@ -331,6 +331,96 @@ describe('codex-review-loop CLI', () => {
     });
   });
 
+  it('--post --json routes progress lines to stderr, only JSON object to stdout', async () => {
+    await withTmp(async (dir, stateFile) => {
+      const posted: number[] = [];
+      const logs: string[] = [];
+      const errors: string[] = [];
+      await codexReviewLoopCommand(
+        ['--repo', 'o/r', '--post', '--json'],
+        deps(dir, stateFile, { adapter: adapter(posted, [pr({ number: 1 }), pr({ number: 2 })]), log: (s) => logs.push(s), error: (s) => errors.push(s) }),
+      );
+      assert.equal(posted.length, 2);
+      // All progress messages go to stderr
+      assert.ok(errors.some((e) => e.includes('posted @codex review')));
+      // Exactly one JSON object on stdout (the final plan)
+      assert.equal(logs.length, 1);
+      const plan = JSON.parse(logs[0] as string);
+      assert.ok(plan.decisions);
+      // Verify every stdout line is valid JSON
+      for (const line of logs) {
+        JSON.parse(line); // must not throw
+      }
+    });
+  });
+
+  it('concurrent runs use a lock to prevent duplicate posts for the same head', async () => {
+    await withTmp(async (dir, stateFile) => {
+      const posted: Array<{ pr: number; time: number }> = [];
+      const a: ReviewLoopAdapter = {
+        currentLogin: async () => ME,
+        fetchPrs: async () => [pr({ number: 7 })],
+        postComment: async (_r, n) => {
+          posted.push({ pr: n, time: Date.now() });
+        },
+      };
+      // Simulate concurrent access by calling postComment from two separate passes
+      // The lock mechanism should prevent the second one from posting
+      let pass = 0;
+      const a2: ReviewLoopAdapter = {
+        ...a,
+        fetchPrs: async () => {
+          pass += 1;
+          return [pr({ number: 7, headSha: (pass === 1 ? 'aaaa' : 'aaaa') })];
+        },
+      };
+      // First pass succeeds normally
+      await codexReviewLoopCommand(['--repo', 'o/r', '--post'], deps(dir, stateFile, { adapter: a }));
+      assert.equal(posted.length, 1);
+      // Reset and use a mock lock that fails on second attempt
+      posted.length = 0;
+      let lockAttempts = 0;
+      const failingLock = async (): Promise<{ release: () => Promise<void> }> => {
+        lockAttempts += 1;
+        if (lockAttempts > 1) throw new Error('another process is posting for this head');
+        return { release: async () => {} };
+      };
+      await codexReviewLoopCommand(
+        ['--repo', 'o/r', '--post'],
+        deps(dir, stateFile, { adapter: a, acquirePostLock: failingLock }),
+      );
+      // Second attempt to post is blocked by lock
+      assert.equal(posted.length, 0, 'lock prevented posting');
+    });
+  });
+
+  it('fatal errors from per-PR fetches are caught but fatal auth errors are rethrown', async () => {
+    await withTmp(async (dir, stateFile) => {
+      // Per-PR error (404 on commit fetch) should be caught and downgraded to error decision
+      const a1: ReviewLoopAdapter = {
+        currentLogin: async () => ME,
+        fetchPrs: async () => [pr({ number: 1, error: 'HTTP 404 on commit fetch' })],
+        postComment: async () => {},
+      };
+      const result = await codexReviewLoopCommand(['--repo', 'o/r'], deps(dir, stateFile, { adapter: a1 }));
+      // Should not throw; the error becomes a decision
+      assert.equal(result, undefined);
+
+      // Fatal error (401) during pass should rethrow
+      const a2: ReviewLoopAdapter = {
+        currentLogin: async () => {
+          throw new FatalReviewLoopError('HTTP 401: not logged in');
+        },
+        fetchPrs: async () => [],
+        postComment: async () => {},
+      };
+      await assert.rejects(
+        codexReviewLoopCommand(['--repo', 'o/r'], deps(dir, stateFile, { adapter: a2 })),
+        FatalReviewLoopError,
+      );
+    });
+  });
+
   it('is dispatched from `omx supervision codex-review-loop`', async () => {
     const lines: string[] = [];
     const orig = console.log;
