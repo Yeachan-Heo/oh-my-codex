@@ -421,11 +421,19 @@ async function ensurePersistentWatcherRunning(
   });
 
   // spawn() reports launch failures (ENOENT, EAGAIN) as an async 'error' event and leaves pid unset.
-  // Swallow the event so it cannot kill the HUD, and surface the failure through the caller's catch.
-  child.on?.('error', () => {});
+  // Capture both synchronous and post-pid async errors to surface them through the caller's catch.
+  let asyncError: unknown = null;
+  child.on?.('error', (err) => {
+    asyncError = err;
+  });
   const pid = child.pid;
   if (pid === undefined) throw new Error('failed to spawn persistent authority watcher');
   child.unref();
+  
+  // Brief delay to allow immediate async errors (e.g., EACCES) to be emitted
+  // before we return control to the caller
+  await new Promise((resolve) => setImmediate(resolve));
+  if (asyncError) throw asyncError;
 
   const record: PersistentWatcherRecord = {
     pid,

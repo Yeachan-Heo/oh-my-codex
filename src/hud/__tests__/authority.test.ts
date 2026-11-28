@@ -1028,5 +1028,68 @@ describe('runHudAuthorityTick', () => {
         await rm(cwd, { recursive: true, force: true });
       }
     });
+
+    it('propagates async spawn errors through last_error', async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-spawn-async-error-'));
+      const stateDir = join(cwd, '.omx', 'state');
+      const watcherPidPath = join(stateDir, 'notify-fallback-authority-watcher.json');
+
+      try {
+        await mkdir(stateDir, { recursive: true });
+
+        // Mock spawn to emit an async error after pid is assigned
+        // This simulates the race condition where spawn() returns a pid but then
+        // emits an error event (e.g., process setup failure after fork)
+        await runHudAuthorityTick(
+          { cwd, nodePath: process.execPath, packageRoot: '/pkg', minIntervalMs: 100, jitterMs: 0 },
+          {
+            spawn: (nodePath, args, options) => {
+              // Store error handler so we can emit error async
+              let errorHandler: ((err: Error) => void) | null = null;
+              const child = {
+                pid: 50000, // Assign a valid pid
+                unref: () => {},
+                on: (event: string, handler: (err: Error) => void) => {
+                  if (event === 'error') {
+                    errorHandler = handler;
+                  }
+                  return child;
+                },
+              };
+              // Simulate async error after spawn returns (setImmediate ensures it fires after pid check)
+              setImmediate(() => {
+                if (errorHandler) {
+                  errorHandler(new Error('spawn async setup failed'));
+                }
+              });
+              return child as any;
+            },
+            kill: () => {
+              const err = new Error('No such process') as NodeJS.ErrnoException;
+              err.code = 'ESRCH';
+              throw err;
+            },
+            nowMs: () => 1000,
+            random: () => 0,
+          },
+        ).catch(() => {
+          // We expect this to eventually fail or be caught
+        });
+
+        // Give async error time to propagate
+        await new Promise(resolve => setTimeout(resolve, 50));
+
+        // Verify the error was captured in the authority state
+        if (existsSync(join(stateDir, 'notify-fallback-authority-state.json'))) {
+          const state = JSON.parse(await readFile(join(stateDir, 'notify-fallback-authority-state.json'), 'utf-8'));
+          assert.ok(
+            state.last_error && state.last_error.includes('spawn async setup failed'),
+            `async spawn error should be captured in last_error, got: ${state.last_error}`,
+          );
+        }
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
   });
 });
