@@ -6744,7 +6744,36 @@ async function removeDirectoryCopyAware(
 	const backupPath = join(backupContext.backupRoot, backupRelativePath(backupContext.baseRoot, sourceDir));
 
 	if (!options.dryRun) {
-		await mkdir(dirname(backupPath), { recursive: true });
+		// Validate backup path safety: ensure it's within the controlled backup root and
+		// reject any symlinked ancestors, using the same pattern as ensureSnapshotBackup.
+		const relativeParent = relative(backupContext.anchorRoot, dirname(backupPath));
+		if (
+			isAbsolute(relativeParent) ||
+			relativeParent === ".." ||
+			relativeParent.startsWith(`..${sep}`)
+		) {
+			throw new Error(`Refusing to back up ${sourceDir} outside controlled backup root.`);
+		}
+		// The anchor is the user-chosen OMX_ROOT/OMX_STATE_ROOT (or HOME/project root); create it if needed,
+		// then create and symlink-check every component below it one at a time.
+		await mkdir(backupContext.anchorRoot, { recursive: true });
+		let currentPath = backupContext.anchorRoot;
+		for (const component of relativeParent.split(sep).filter(Boolean)) {
+			currentPath = join(currentPath, component);
+			try {
+				const currentStat = await lstat(currentPath);
+				if (currentStat.isSymbolicLink() || !currentStat.isDirectory()) {
+					throw new Error(`Refusing to use unsafe backup ancestor ${currentPath}.`);
+				}
+			} catch (error) {
+				if (!isMissingPathError(error)) throw error;
+				await mkdir(currentPath);
+				const createdStat = await lstat(currentPath);
+				if (createdStat.isSymbolicLink() || !createdStat.isDirectory()) {
+					throw new Error(`Refusing to use unsafe created backup ancestor ${currentPath}.`);
+				}
+			}
+		}
 		await cp(sourceDir, backupPath, { recursive: true });
 	}
 	if (options.verbose) {
