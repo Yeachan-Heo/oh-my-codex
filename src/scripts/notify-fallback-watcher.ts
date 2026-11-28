@@ -1404,8 +1404,8 @@ async function writeAuthorityBackoffState(): Promise<void> {
   const targetPath = authorityStatePath || statePath;
   const existing = await readJsonObject(targetPath);
   const state = existing && typeof existing === 'object'
-    ? { ...existing, authority_backoff: lastAuthorityBackoff }
-    : { authority_backoff: lastAuthorityBackoff };
+    ? { ...existing, authority_backoff: lastAuthorityBackoff, adaptive_poll: { ...adaptivePollState, enabled: true, base_ms: pollMs, max_ms: idleMaxPollMs } }
+    : { authority_backoff: lastAuthorityBackoff, adaptive_poll: { ...adaptivePollState, enabled: true, base_ms: pollMs, max_ms: idleMaxPollMs } };
   await writeJsonObjectAtomically(targetPath, state).catch(() => {});
 }
 
@@ -2295,11 +2295,11 @@ async function runWatcherCycle(): Promise<number> {
     const authorityBackoff = await resolveAuthorityPrimaryWatcherHealth();
     lastAuthorityBackoff = authorityBackoff;
     if (authorityBackoff.active) {
+      // Update adaptive poll state for both persistent and --once authority modes.
+      // This ensures the HUD reads the correct idle streak and poll delay.
+      const nextDelayMs = updateAdaptivePollState({ active: false, reason: 'primary_watcher_healthy' });
       await writeAuthorityBackoffState();
-      // A persistent authority reschedules with this value; 0 would spin on state I/O.
-      return persistentAuthority
-        ? updateAdaptivePollState({ active: false, reason: 'primary_watcher_healthy' })
-        : processedRolloutCount;
+      return nextDelayMs;
     }
   } else {
     lastAuthorityBackoff = createAuthorityBackoffState('');

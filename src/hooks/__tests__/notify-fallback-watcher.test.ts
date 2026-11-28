@@ -1143,6 +1143,63 @@ describe('notify-fallback watcher', () => {
     }
   });
 
+  it('updates adaptive_poll state when authority_backoff is active', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-authority-adaptive-poll-'));
+    const fakeBinDir = join(wd, 'fake-bin');
+    const tmuxLogPath = join(wd, 'tmux.log');
+    try {
+      await mkdir(join(wd, '.omx', 'logs'), { recursive: true });
+      await mkdir(fakeBinDir, { recursive: true });
+      await writeFile(join(fakeBinDir, 'tmux'), buildFakeTmux(tmuxLogPath));
+      await chmod(join(fakeBinDir, 'tmux'), 0o755);
+      await writeSessionStart(wd, 'sess-authority-adaptive-poll');
+      await writeFile(join(wd, '.omx', 'state', 'notify-fallback.pid'), JSON.stringify({
+        pid: process.pid,
+        cwd: wd,
+        started_at: new Date().toISOString(),
+      }, null, 2));
+      await writeFile(join(wd, '.omx', 'state', 'notify-fallback-state.json'), JSON.stringify({
+        pid: process.pid,
+        cwd: wd,
+        authority_only: false,
+        poll_ms: 250,
+        dispatch_drain: { last_tick_at: new Date().toISOString() },
+        adaptive_poll: {
+          current_ms: 250,
+          idle_streak: 10,
+          last_activity_reason: 'idle',
+        },
+      }, null, 2));
+
+      const watcherScript = new URL('../../../dist/scripts/notify-fallback-watcher.js', import.meta.url).pathname;
+      const notifyHook = new URL('../../../dist/scripts/notify-hook.js', import.meta.url).pathname;
+      const result = spawnSync(
+        process.execPath,
+        [watcherScript, '--once', '--authority-only', '--cwd', wd, '--notify-script', notifyHook, '--poll-ms', '50', '--idle-max-poll-ms', '1000'],
+        {
+          encoding: 'utf-8',
+          env: buildCleanNotifyEnv({
+            PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+            OMX_SESSION_ID: 'sess-authority-adaptive-poll',
+            TMUX: '1',
+            TMUX_PANE: '%42',
+          }),
+        },
+      );
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+
+      const watcherState = JSON.parse(await readFile(join(wd, '.omx', 'state', 'notify-fallback-state.json'), 'utf-8'));
+      assert.equal(watcherState.authority_backoff?.active, true);
+      assert.equal(watcherState.authority_backoff?.reason, 'primary_watcher_healthy');
+      // Verify adaptive_poll was updated and persisted
+      assert.equal(typeof watcherState.adaptive_poll?.current_ms, 'number', 'adaptive_poll.current_ms should be persisted');
+      assert.equal(typeof watcherState.adaptive_poll?.idle_streak, 'number', 'adaptive_poll.idle_streak should be persisted');
+      assert.equal(watcherState.adaptive_poll?.last_activity_reason, 'primary_watcher_healthy', 'activity should be marked as primary_watcher_healthy');
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('disables fallback watcher nudges when deep-interview state is active', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-deep-interview-suppressed-'));
     const fakeBinDir = join(wd, 'fake-bin');
