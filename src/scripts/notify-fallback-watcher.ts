@@ -2247,7 +2247,7 @@ async function processPersistentAuthorityMarker(): Promise<PersistentMarkerProce
     if (!authorityBackoff.active) {
       // Primary is not healthy, perform control-plane work and capture the activity summary
       activitySummary = await pumpTeamControlPlaneTick();
-      // Update adaptive state to get the correct delay for this cycle, then persist.
+      // Update adaptive state before persisting
       updateAdaptivePollState(activitySummary);
       await writePersistentAuthorityState({ last_cycle_activity: activitySummary.reason });
     } else {

@@ -1080,13 +1080,12 @@ describe('runHudAuthorityTick', () => {
         await new Promise(resolve => setTimeout(resolve, 50));
 
         // Verify the error was captured in the authority state
-        if (existsSync(join(stateDir, 'notify-fallback-authority-state.json'))) {
-          const state = JSON.parse(await readFile(join(stateDir, 'notify-fallback-authority-state.json'), 'utf-8'));
-          assert.ok(
-            state.last_error && state.last_error.includes('spawn async setup failed'),
-            `async spawn error should be captured in last_error, got: ${state.last_error}`,
-          );
-        }
+        const state = JSON.parse(await readFile(join(stateDir, 'notify-fallback-authority-state.json'), 'utf-8'));
+        assert.ok(
+          state.last_error && state.last_error.includes('spawn async setup failed'),
+          `async spawn error should be captured in last_error, got: ${state.last_error}`,
+        );
+        assert.equal(existsSync(watcherPidPath), false, 'a failed spawn must not leave a watcher record');
       } finally {
         await rm(cwd, { recursive: true, force: true });
       }
