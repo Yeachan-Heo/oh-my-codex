@@ -7514,4 +7514,105 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 			await rm(outsideStateRoot, { recursive: true, force: true });
 		}
 	});
+
+	it("refuses to retire legacy skills through a symlinked backup ancestor", async () => {
+		if (process.platform === "win32") return;
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-legacy-skill-symlink-backup-"));
+		try {
+			const homeDir = join(wd, "home");
+			const omxRoot = join(wd, "omxroot");
+			const foreignBackupAncestorDir = join(wd, "foreign-backup-parent");
+			const codexHomeDir = join(homeDir, ".codex");
+			const skillsDir = join(codexHomeDir, "skills");
+
+			// Create basic directory structure
+			await mkdir(codexHomeDir, { recursive: true });
+			await mkdir(foreignBackupAncestorDir, { recursive: true });
+			await mkdir(join(omxRoot, ".omx"), { recursive: true });
+
+			// Create a symlink from OMX_ROOT/.omx/backups/setup to foreign directory
+			// This simulates a symlinked ancestor in the backup path
+			const symlinkPath = join(omxRoot, ".omx", "backups");
+			await symlink(foreignBackupAncestorDir, symlinkPath);
+
+			// Create an OMX-managed legacy skill that will trigger cleanup
+			const retiredSkillName = "omx-legacy-skill-backup-test";
+			const retiredSkillDir = join(skillsDir, retiredSkillName);
+			const retiredSkillMd = `---
+name: ${retiredSkillName}
+description: "[OMX] legacy skill fixture"
+---
+
+body
+`;
+			await mkdir(retiredSkillDir, { recursive: true });
+			await writeFile(join(retiredSkillDir, "SKILL.md"), retiredSkillMd);
+
+			// Create a legacy receipt so setup will try to retire this skill
+			const legacyReceiptDir = join(homeDir, ".omx", "state", "setup");
+			const legacyReceiptPath = join(legacyReceiptDir, "installed-skills.json");
+			await mkdir(legacyReceiptDir, { recursive: true });
+
+			const legacyReceipt = {
+				version: 1,
+				skills: {
+					[retiredSkillName]: {
+						files: { "SKILL.md": createHash("sha256").update(retiredSkillMd).digest("hex") },
+					},
+				},
+			};
+			await writeFile(legacyReceiptPath, JSON.stringify(legacyReceipt, null, 2));
+
+			// Pre-create a config file to ensure setup proceeds to skills cleanup
+			const configPath = join(codexHomeDir, "config.toml");
+			await writeFile(configPath, "# existing config\n");
+
+			const previousHome = process.env.HOME;
+			const previousCodexHome = process.env.CODEX_HOME;
+			const previousOmxRoot = process.env.OMX_ROOT;
+			const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+			const previousCwd = process.cwd();
+
+			try {
+				process.env.HOME = homeDir;
+				process.env.CODEX_HOME = codexHomeDir;
+				process.env.OMX_ROOT = omxRoot;
+				delete process.env.OMX_STATE_ROOT;
+				process.chdir(wd);
+
+				// Plugin-mode setup should refuse to back up the legacy skill through symlinked ancestor
+				await assert.rejects(
+					setup({ scope: "user", installMode: "plugin" }),
+					/Refusing to use unsafe backup ancestor/,
+					"Setup should refuse to back up legacy skills through symlinked ancestor",
+				);
+
+				// Verify the skill was NOT deleted (backup failed, so removal should not happen)
+				assert.equal(
+					existsSync(retiredSkillDir),
+					true,
+					"Legacy skill should NOT be deleted when backup through symlinked ancestor is refused",
+				);
+
+				// Verify that the foreign backup directory remains empty (nothing was written through the symlink)
+				assert.deepEqual(
+					await readdir(foreignBackupAncestorDir),
+					[],
+					"Nothing should be written through the symlinked backup ancestor",
+				);
+			} finally {
+				process.chdir(previousCwd);
+				if (typeof previousHome === "string") process.env.HOME = previousHome;
+				else delete process.env.HOME;
+				if (typeof previousCodexHome === "string") process.env.CODEX_HOME = previousCodexHome;
+				else delete process.env.CODEX_HOME;
+				if (typeof previousOmxRoot === "string") process.env.OMX_ROOT = previousOmxRoot;
+				else delete process.env.OMX_ROOT;
+				if (typeof previousOmxStateRoot === "string") process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+				else delete process.env.OMX_STATE_ROOT;
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
 });
