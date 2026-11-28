@@ -2492,16 +2492,10 @@ async function getValidationScopeRoot(destinationPath: string): Promise<string> 
 		return realCodexHome; // Return the canonical CODEX_HOME for consistent scope comparison
 	}
 	
-	// Check if destination is under project root or project .codex (#4352912487)
-	// This indicates project scope files that should validate against projectRoot
-	if (realDestPath.startsWith(realProjectRoot + sep) || realDestPath === realProjectRoot ||
-		realDestPath.startsWith(realProjectCodexHome + sep) || realDestPath === realProjectCodexHome) {
-		// Project scope is determined by location, not by CODEX_HOME
-		return realProjectRoot; // Return canonical project root
-	}
-	
 	// Check OMX_ROOT override for OMX-owned backup/state paths (#4352912502)
 	// resolvedOmxRoot is always absolute after resolveOmxRootCandidate
+	// OMX_ROOT should be checked before project containment so that explicit OMX_ROOT
+	// configuration takes precedence over project scope detection
 	const resolvedOmxRoot = resolveOmxRootCandidate(process.env.OMX_ROOT) ?? resolveOmxRootCandidate(process.env.OMX_STATE_ROOT);
 	if (resolvedOmxRoot) {
 		const realOmxRoot = await canonicalizePathToRealForm(resolvedOmxRoot);
@@ -2510,6 +2504,14 @@ async function getValidationScopeRoot(destinationPath: string): Promise<string> 
 		}
 	}
 	
+	// Check if destination is under project root or project .codex (#4352912487)
+	// This indicates project scope files that should validate against projectRoot
+	if (realDestPath.startsWith(realProjectRoot + sep) || realDestPath === realProjectRoot ||
+		realDestPath.startsWith(realProjectCodexHome + sep) || realDestPath === realProjectCodexHome) {
+		// Project scope is determined by location, not by CODEX_HOME
+		return realProjectRoot; // Return canonical project root
+	}
+
 	// Otherwise, it's validated against the home directory
 	return await canonicalizePathToRealForm(homedir());
 }

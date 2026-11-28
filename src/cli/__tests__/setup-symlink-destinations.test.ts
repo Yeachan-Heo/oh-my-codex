@@ -484,15 +484,15 @@ describe('omx setup symlink destinations', () => {
     // setup should validate CODEX_HOME files against CODEX_HOME, not against OMX_STATE_ROOT.
     // This means intermediate symlinks in the CODEX_HOME path should not cause rejection.
     const root = await mkdtemp(join(tmpdir(), 'omx-setup-codex-omx-state-root-'));
-    const realStore = join(root, 'store');
     const homeDir = join(root, 'home');
+    const realStore = join(homeDir, 'store');
     const repo = join(homeDir, 'repo');
     const symlink_link = join(homeDir, 'link');
     const codexHome = join(symlink_link, 'codex');
 
     // Create directory structure: home/repo, home/link (symlink to store), store/codex
-    await mkdir(realStore);
     await mkdir(homeDir);
+    await mkdir(realStore);
     await mkdir(repo);
     // Create symlink: home/link -> store (this is the intermediate symlink in the CODEX_HOME path)
     await symlink(realStore, symlink_link);
@@ -538,15 +538,15 @@ describe('omx setup symlink destinations', () => {
     // Parallel test for OMX_ROOT: With OMX_ROOT=$HOME, CODEX_HOME=$HOME/link/codex (where link -> $HOME/store),
     // setup should validate CODEX_HOME files against CODEX_HOME, not against OMX_ROOT.
     const root = await mkdtemp(join(tmpdir(), 'omx-setup-codex-omx-root-'));
-    const realStore = join(root, 'store');
     const homeDir = join(root, 'home');
+    const realStore = join(homeDir, 'store');
     const repo = join(homeDir, 'repo');
     const symlink_link = join(homeDir, 'link');
     const codexHome = join(symlink_link, 'codex');
 
     // Create directory structure: home/repo, home/link (symlink to store), store/codex
-    await mkdir(realStore);
     await mkdir(homeDir);
+    await mkdir(realStore);
     await mkdir(repo);
     // Create symlink: home/link -> store
     await symlink(realStore, symlink_link);
