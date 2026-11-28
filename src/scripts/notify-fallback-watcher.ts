@@ -166,8 +166,8 @@ const omxDir = join(runtimeRoot, '.omx');
 const logsDir = join(omxDir, 'logs');
 const stateDir = join(omxDir, 'state');
 const statePath = join(stateDir, 'notify-fallback-state.json');
-// Authority writes to its own state file; never corrupts the primary's state file
-const authorityStatePath = persistentAuthority ? join(stateDir, 'notify-fallback-authority-state.json') : null;
+// Authority writes to its own state file; never corrupts the primary's state file or HUD's authority state
+const authorityStatePath = persistentAuthority ? join(stateDir, 'notify-fallback-persistent-state.json') : null;
 // The HUD writes the marker under its own cwd, not the OMX_ROOT/OMX_STATE_ROOT runtime root.
 const authorityTickMarkerPath = join(cwd, '.omx', 'state', 'notify-fallback-authority-tick-marker.json');
 const authorityTickMarkerProcessingPath = `${authorityTickMarkerPath}.processing`;
@@ -1411,6 +1411,9 @@ async function writeAuthorityBackoffState(): Promise<void> {
 
 async function writePersistentAuthorityState(extra: Record<string, unknown> = {}): Promise<void> {
   if (!authorityStatePath) return;
+  // Skip cycle state writes once stopping is true to prevent race with final shutdown write.
+  // Final shutdown state is written in requestShutdown() after stopping is set.
+  if (stopping && !extra.stop_reason) return;
   await mkdir(stateDir, { recursive: true }).catch(() => {});
   // Authority writes only to its own state file, never to the primary's state file.
   // This protects the primary's dispatch_drain counters and other essential state.

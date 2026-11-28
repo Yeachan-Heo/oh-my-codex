@@ -4970,7 +4970,7 @@ setInterval(() => {}, 1000);
       const wd = await mkdtemp(join(tmpdir(), 'omx-authority-pid-self-'));
       const tempHome = await mkdtemp(join(tmpdir(), 'omx-authority-pid-self-home-'));
       const stateDir = join(wd, '.omx', 'state');
-      const authorityStatePath = join(stateDir, 'notify-fallback-authority-state.json');
+      const authorityStatePath = join(stateDir, 'notify-fallback-persistent-state.json');
       let authority: ReturnType<typeof spawn> | undefined;
       try {
         await mkdir(stateDir, { recursive: true });
@@ -5014,7 +5014,7 @@ setInterval(() => {}, 1000);
       const stateDir = join(wd, '.omx', 'state');
       const markerPath = join(wd, '.omx', 'state', 'notify-fallback-authority-tick-marker.json');
       const primaryStatePath = join(stateDir, 'notify-fallback-state.json');
-      const authorityStatePath = join(stateDir, 'notify-fallback-authority-state.json');
+      const authorityStatePath = join(stateDir, 'notify-fallback-persistent-state.json');
       
       let primary: ReturnType<typeof spawn> | undefined;
       let authority: ReturnType<typeof spawn> | undefined;
@@ -5069,7 +5069,7 @@ setInterval(() => {}, 1000);
         // Verify authority has its own state file
         assert.ok(
           existsSync(authorityStatePath),
-          'authority should write to its own state file (notify-fallback-authority-state.json)',
+          'authority should write to its own state file (notify-fallback-persistent-state.json)',
         );
         const authorityState = JSON.parse(await readFile(authorityStatePath, 'utf-8'));
         assert.ok(
@@ -5112,7 +5112,7 @@ setInterval(() => {}, 1000);
         // Set up idle state by waiting a few cycles without activity
         await sleep(300);
         // Get initial idle streak
-        const statePath = join(stateDir, 'notify-fallback-authority-state.json');
+        const statePath = join(stateDir, 'notify-fallback-persistent-state.json');
         let state = JSON.parse(await readFile(statePath, 'utf-8'));
         const initialIdleStreak = state.adaptive_poll?.idle_streak ?? 0;
         // Before marker: assert idle_streak is positive (we've had idle cycles)
@@ -5261,7 +5261,7 @@ setInterval(() => {}, 1000);
         await sleep(500);
         
         // Verify authority state shows state_missing backoff reason
-        const authorityStateFile = join(stateDir, 'notify-fallback-authority-state.json');
+        const authorityStateFile = join(stateDir, 'notify-fallback-persistent-state.json');
         const state = JSON.parse(await readFile(authorityStateFile, 'utf-8'));
         assert.strictEqual(
           state.authority_backoff?.reason,
@@ -5296,7 +5296,7 @@ setInterval(() => {}, 1000);
         await sleep(500);
         
         // Verify authority state shows tick_missing backoff reason
-        const authorityStateFile = join(stateDir, 'notify-fallback-authority-state.json');
+        const authorityStateFile = join(stateDir, 'notify-fallback-persistent-state.json');
         const state = JSON.parse(await readFile(authorityStateFile, 'utf-8'));
         assert.strictEqual(
           state.authority_backoff?.reason,
@@ -5361,7 +5361,7 @@ setInterval(() => {}, 1000);
         );
         
         // Verify that authority wrote to its own state file with stop_reason
-        const authorityStatePath = join(stateDir, 'notify-fallback-authority-state.json');
+        const authorityStatePath = join(stateDir, 'notify-fallback-persistent-state.json');
         assert.ok(
           existsSync(authorityStatePath),
           'authority should write its own state file on shutdown',
