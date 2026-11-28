@@ -5084,6 +5084,49 @@ setInterval(() => {}, 1000);
       }
     });
 
+    it('persistent authority never writes the HUD authority state file', async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-authority-hud-state-'));
+      const tempHome = await mkdtemp(join(tmpdir(), 'omx-authority-hud-state-home-'));
+      const stateDir = join(wd, '.omx', 'state');
+      const markerPath = join(stateDir, 'notify-fallback-authority-tick-marker.json');
+      const hudStatePath = join(stateDir, 'notify-fallback-authority-state.json');
+      let authority: ReturnType<typeof spawn> | undefined;
+      try {
+        await mkdir(stateDir, { recursive: true });
+        await mkdir(join(wd, '.omx', 'logs'), { recursive: true });
+        // Same schema src/hud/authority.ts writes for its spawn cooldown.
+        const hudState = JSON.stringify({
+          owner: 'hud',
+          pid: process.pid,
+          cwd: wd,
+          heartbeat_at: new Date(1_000).toISOString(),
+          last_spawn_at: new Date(1_000).toISOString(),
+          next_allowed_at: new Date(6_000).toISOString(),
+          cooldown_ms: 5_000,
+          jitter_ms: 0,
+          last_status: 'spawned',
+          last_reason: 'spawned',
+        }, null, 2);
+        await writeFile(hudStatePath, hudState);
+
+        authority = await startPersistentAuthority(wd, tempHome);
+        await waitFor(async () => existsSync(join(stateDir, 'notify-fallback-authority.pid')), 2000, 25);
+        for (let i = 0; i < 3; i++) {
+          await writeFile(markerPath, JSON.stringify({ fingerprint: `hud-${i}` }));
+          await waitFor(async () => !existsSync(markerPath), 2000, 25);
+          await sleep(100);
+        }
+        authority.kill('SIGTERM');
+        await waitFor(async () => authority?.exitCode !== null || authority?.signalCode !== null, 3000, 25);
+
+        assert.equal(await readFile(hudStatePath, 'utf-8'), hudState, 'HUD authority state must be left untouched');
+      } finally {
+        authority?.kill('SIGKILL');
+        await rm(wd, { recursive: true, force: true });
+        await rm(tempHome, { recursive: true, force: true });
+      }
+    });
+
     it('resets idle streak when control-plane work is performed via marker', async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-authority-idle-reset-'));
       const tempHome = await mkdtemp(join(tmpdir(), 'omx-authority-idle-reset-home-'));
