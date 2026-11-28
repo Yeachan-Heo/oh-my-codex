@@ -5015,7 +5015,7 @@ setInterval(() => {}, 1000);
       const markerPath = join(wd, '.omx', 'state', 'notify-fallback-authority-tick-marker.json');
       const primaryStatePath = join(stateDir, 'notify-fallback-state.json');
       const authorityStatePath = join(stateDir, 'notify-fallback-persistent-state.json');
-
+      
       let primary: ReturnType<typeof spawn> | undefined;
       let authority: ReturnType<typeof spawn> | undefined;
       try {
@@ -5040,7 +5040,7 @@ setInterval(() => {}, 1000);
         // Start authority
         authority = await startPersistentAuthority(wd, tempHome);
         await waitFor(async () => existsSync(join(stateDir, 'notify-fallback-authority.pid')), 2000, 25);
-
+        
         // Trigger a few authority cycles without control-plane work (to exercise writePersistentAuthorityState)
         for (let i = 0; i < 3; i++) {
           await writeFile(markerPath, JSON.stringify({ fingerprint: `cycle-${i}` }));
@@ -5220,10 +5220,10 @@ setInterval(() => {}, 1000);
         }
         authority = await startPersistentAuthority(wd, tempHome);
         await waitFor(async () => existsSync(join(stateDir, 'notify-fallback-authority.pid')), 2000, 25);
-
+        
         // Allow authority to stabilize and start cycling
         await sleep(200);
-
+        
         // Track initial activity count to detect processing
         const readLogLines = async (): Promise<Array<Record<string, unknown>>> => {
           try {
@@ -5233,25 +5233,25 @@ setInterval(() => {}, 1000);
             return [];
           }
         };
-
+        
         // Write first marker
         await writeFile(markerPath, JSON.stringify({ fingerprint: 'first' }));
-
+        
         // Try to write second marker quickly while first might still be in .processing state
         // Wait a very short time to try to catch the window where first is claimed but not yet fully processed
         await sleep(5);
         await writeFile(markerPath, JSON.stringify({ fingerprint: 'second' }));
-
+        
         // Wait for both markers to be consumed
         await waitFor(async () => {
           const marker = existsSync(markerPath);
           const processing = existsSync(markerProcessingPath);
           return !marker && !processing;
         }, 3000, 25);
-
+        
         // Verify that markers were processed by checking logs and state
         const logLines = await readLogLines();
-
+        
         // With the rename-claim protection, both markers should be claimed and processed successfully.
         // If there are claim_failed events, it means the rename-claim wasn't working correctly.
         const claimFailures = logLines.filter(
@@ -5260,7 +5260,7 @@ setInterval(() => {}, 1000);
         const processingErrors = logLines.filter(
           (entry: Record<string, unknown>) => entry.type === 'authority_marker' && entry.reason === 'processing_error',
         );
-
+        
         assert.equal(
           claimFailures.length,
           0,
@@ -5271,7 +5271,7 @@ setInterval(() => {}, 1000);
           0,
           'markers should be processed without errors',
         );
-
+        
         // Verify that at least some dispatch drain work happened (markers were processed with active work)
         const dispatchEvents = logLines.filter(
           (entry: Record<string, unknown>) => entry.type === 'dispatch_drain_tick',
@@ -5302,7 +5302,7 @@ setInterval(() => {}, 1000);
         authority = await startPersistentAuthority(wd, tempHome);
         await waitFor(async () => existsSync(join(stateDir, 'notify-fallback-authority.pid')), 2000, 25);
         await sleep(500);
-
+        
         // Verify authority state shows state_missing backoff reason
         const authorityStateFile = join(stateDir, 'notify-fallback-persistent-state.json');
         const state = JSON.parse(await readFile(authorityStateFile, 'utf-8'));
@@ -5337,7 +5337,7 @@ setInterval(() => {}, 1000);
         authority = await startPersistentAuthority(wd, tempHome);
         await waitFor(async () => existsSync(join(stateDir, 'notify-fallback-authority.pid')), 2000, 25);
         await sleep(500);
-
+        
         // Verify authority state shows tick_missing backoff reason
         const authorityStateFile = join(stateDir, 'notify-fallback-persistent-state.json');
         const state = JSON.parse(await readFile(authorityStateFile, 'utf-8'));
@@ -5363,7 +5363,7 @@ setInterval(() => {}, 1000);
       try {
         await mkdir(stateDir, { recursive: true });
         await mkdir(logsDir, { recursive: true });
-
+        
         // Create primary state file with specific content
         const primaryStatePath = join(stateDir, 'notify-fallback-state.json');
         const initialPrimaryState = {
@@ -5374,27 +5374,27 @@ setInterval(() => {}, 1000);
           dispatch_drain: { run_count: 100, last_tick_at: new Date().toISOString() },
         };
         await writeFile(primaryStatePath, JSON.stringify(initialPrimaryState));
-
+        
         // Record the primary pid
         const primaryPidPath = join(stateDir, 'notify-fallback.pid');
         await writeFile(primaryPidPath, JSON.stringify({ pid: 9999, cwd: wd, started_at: new Date().toISOString() }));
-
+        
         // Start persistent authority
         authority = await startPersistentAuthority(wd, tempHome);
         await waitFor(async () => existsSync(join(stateDir, 'notify-fallback-authority.pid')), 2000, 25);
-
+        
         // Let it run briefly to generate authority state
         await sleep(200);
-
+        
         // Get primary state content BEFORE shutdown (as bytes for byte-identical check)
         const primaryStateBefore = await readFile(primaryStatePath, 'utf-8');
-
+        
         // Trigger shutdown via signal
         authority.kill('SIGTERM');
-
+        
         // Wait for authority to exit
         await waitForExit(authority, 5000);
-
+        
         // Verify primary state file is BYTE-IDENTICAL (untouched)
         const primaryStateAfter = await readFile(primaryStatePath, 'utf-8');
         assert.strictEqual(
@@ -5402,7 +5402,7 @@ setInterval(() => {}, 1000);
           primaryStateBefore,
           'primary state file must be byte-identical after authority shutdown; persistent authority must not write to primary state file',
         );
-
+        
         // Verify that authority wrote to its own state file with stop_reason
         const authorityStatePath = join(stateDir, 'notify-fallback-persistent-state.json');
         assert.ok(
@@ -5431,14 +5431,14 @@ setInterval(() => {}, 1000);
       const cwdB = await mkdtemp(join(tmpdir(), 'omx-authority-cwd-mismatch-b-'));
       const tempHome = await mkdtemp(join(tmpdir(), 'omx-authority-cwd-mismatch-home-'));
       const stateDir = join(wd, '.omx', 'state');
-
+      
       // Create a fake stale process to simulate a watcher from a different cwd
       const stalePid = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
       let authority: ReturnType<typeof spawn> | undefined;
       try {
         await mkdir(stateDir, { recursive: true });
         await mkdir(join(wd, '.omx', 'logs'), { recursive: true });
-
+        
         // A live authority recorded for cwdB in the shared authority pid file (same OMX state dir).
         const pidFilePath = join(stateDir, 'notify-fallback-authority.pid');
         const stalePidRecord = {
@@ -5449,20 +5449,20 @@ setInterval(() => {}, 1000);
         };
         await writeFile(pidFilePath, JSON.stringify(stalePidRecord));
         const pidFileContentBefore = JSON.stringify(stalePidRecord);
-
+        
         // Start persistent authority for cwd A (wd)
         authority = await startPersistentAuthority(wd, tempHome);
         // The pid file already exists, so wait for the startup log entry instead of file creation.
         const logPath = join(wd, '.omx', 'logs', `notify-fallback-${new Date().toISOString().slice(0, 10)}.jsonl`);
         await waitFor(async () => existsSync(logPath) && (await readFile(logPath, 'utf-8')).includes('watcher_stale_pid'), 3000, 25).catch(() => undefined);
         await sleep(300);
-
+        
         // Verify that the stale process is still alive (authority must NOT have killed it)
         assert.ok(
           isAlive(stalePid.pid as number),
           'persistent authority must NOT kill a watcher whose cwd does not match; cross-cwd reaping is prevented',
         );
-
+        
         // Verify that the PID file still records the old process (not updated to authority pid)
         const pidFileContentAfter = await readFile(pidFilePath, 'utf-8');
         assert.strictEqual(
