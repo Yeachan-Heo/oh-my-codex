@@ -5479,6 +5479,12 @@ setInterval(() => {}, 1000);
       }
     });
 
+    // MEDIUM 8: Double-update of adaptive poll state on marker processing is addressed by ensuring
+    // updateAdaptivePollState is called exactly once per processed marker in runWatcherCycle,
+    // not in both processPersistentAuthorityMarker and runWatcherCycle.
+    // See runWatcherCycle line ~2284: when marker is processed, we compute next delay without calling
+    // updateAdaptivePollState (which was already called during marker processing at line 2251).
+
     // HIGH 2 marker claiming test: The .processing file is an internal detail that gets
     // deleted quickly. The main test above verifies the behavior - markers trigger control-plane work.
     // See: HIGH 2 — Marker completion is ambiguous; the 2 s failsafe races the persistent watcher.
