@@ -7372,7 +7372,7 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 				// Setup should refuse to write through the symlinked backups directory
 				await assert.rejects(
 					setup({ scope: "user", installMode: "legacy" }),
-					/unsafe backup ancestor|symlink/,
+					/Refusing to use unsafe backup ancestor/,
 					"Setup should refuse to use a symlinked backup directory",
 				);
 			} finally {
@@ -7418,7 +7418,7 @@ describe("issue 4236 OMX_ROOT user scope isolation", () => {
 				process.chdir(wd);
 				await assert.rejects(
 					setup({ scope: "user", installMode: "legacy" }),
-					/unsafe backup ancestor|symlink/,
+					/Refusing to use unsafe backup ancestor/,
 				);
 				assert.deepEqual(await readdir(foreignBackupDir), [], "nothing is written through the symlink");
 			} finally {
