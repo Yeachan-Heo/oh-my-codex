@@ -478,4 +478,113 @@ describe('omx setup symlink destinations', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('respects CODEX_HOME boundary regardless of OMX_STATE_ROOT with intermediate symlink (#4236)', async () => {
+    // Repro from #4236: With OMX_STATE_ROOT=$HOME, CODEX_HOME=$HOME/link/codex (where link -> $HOME/store),
+    // setup should validate CODEX_HOME files against CODEX_HOME, not against OMX_STATE_ROOT.
+    // This means intermediate symlinks in the CODEX_HOME path should not cause rejection.
+    const root = await mkdtemp(join(tmpdir(), 'omx-setup-codex-omx-state-root-'));
+    const realStore = join(root, 'store');
+    const homeDir = join(root, 'home');
+    const repo = join(homeDir, 'repo');
+    const symlink_link = join(homeDir, 'link');
+    const codexHome = join(symlink_link, 'codex');
+
+    // Create directory structure: home/repo, home/link (symlink to store), store/codex
+    await mkdir(realStore);
+    await mkdir(homeDir);
+    await mkdir(repo);
+    // Create symlink: home/link -> store (this is the intermediate symlink in the CODEX_HOME path)
+    await symlink(realStore, symlink_link);
+
+    const previousHome = process.env.HOME;
+    const previousCodexHome = process.env.CODEX_HOME;
+    const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+    const previousCwd = process.cwd();
+
+    try {
+      // Set OMX_STATE_ROOT to home directory
+      process.env.HOME = homeDir;
+      process.env.OMX_STATE_ROOT = homeDir;
+      process.env.CODEX_HOME = codexHome;
+      process.chdir(repo);
+
+      // This should succeed: CODEX_HOME validation should use codexHome as the scope,
+      // not homeDir (OMX_STATE_ROOT). The intermediate symlink at home/link should not cause rejection.
+      await setup({ scope: 'user' });
+      assert(existsSync(codexHome), 'CODEX_HOME should be created under the symlinked path');
+    } finally {
+      process.chdir(previousCwd);
+      if (typeof previousHome === 'string') {
+        process.env.HOME = previousHome;
+      } else {
+        delete process.env.HOME;
+      }
+      if (typeof previousCodexHome === 'string') {
+        process.env.CODEX_HOME = previousCodexHome;
+      } else {
+        delete process.env.CODEX_HOME;
+      }
+      if (typeof previousOmxStateRoot === 'string') {
+        process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+      } else {
+        delete process.env.OMX_STATE_ROOT;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('respects CODEX_HOME boundary regardless of OMX_ROOT with intermediate symlink (#4236)', async () => {
+    // Parallel test for OMX_ROOT: With OMX_ROOT=$HOME, CODEX_HOME=$HOME/link/codex (where link -> $HOME/store),
+    // setup should validate CODEX_HOME files against CODEX_HOME, not against OMX_ROOT.
+    const root = await mkdtemp(join(tmpdir(), 'omx-setup-codex-omx-root-'));
+    const realStore = join(root, 'store');
+    const homeDir = join(root, 'home');
+    const repo = join(homeDir, 'repo');
+    const symlink_link = join(homeDir, 'link');
+    const codexHome = join(symlink_link, 'codex');
+
+    // Create directory structure: home/repo, home/link (symlink to store), store/codex
+    await mkdir(realStore);
+    await mkdir(homeDir);
+    await mkdir(repo);
+    // Create symlink: home/link -> store
+    await symlink(realStore, symlink_link);
+
+    const previousHome = process.env.HOME;
+    const previousCodexHome = process.env.CODEX_HOME;
+    const previousOmxRoot = process.env.OMX_ROOT;
+    const previousCwd = process.cwd();
+
+    try {
+      // Set OMX_ROOT to home directory
+      process.env.HOME = homeDir;
+      process.env.OMX_ROOT = homeDir;
+      process.env.CODEX_HOME = codexHome;
+      process.chdir(repo);
+
+      // This should succeed: CODEX_HOME validation should use codexHome as the scope,
+      // not homeDir (OMX_ROOT). The intermediate symlink at home/link should not cause rejection.
+      await setup({ scope: 'user' });
+      assert(existsSync(codexHome), 'CODEX_HOME should be created under the symlinked path');
+    } finally {
+      process.chdir(previousCwd);
+      if (typeof previousHome === 'string') {
+        process.env.HOME = previousHome;
+      } else {
+        delete process.env.HOME;
+      }
+      if (typeof previousCodexHome === 'string') {
+        process.env.CODEX_HOME = previousCodexHome;
+      } else {
+        delete process.env.CODEX_HOME;
+      }
+      if (typeof previousOmxRoot === 'string') {
+        process.env.OMX_ROOT = previousOmxRoot;
+      } else {
+        delete process.env.OMX_ROOT;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
