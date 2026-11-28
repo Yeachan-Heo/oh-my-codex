@@ -24,6 +24,7 @@ export const POSTED_TTL_MS = 6 * 60 * 60 * 1000;
 export const MAX_CONSECUTIVE_FAILURES = 5;
 const MAX_BACKOFF_SECONDS = 3600;
 const GH_TIMEOUT_MS = 60_000;
+const ACCOUNT_STATE_LOCK_TTL_MS = GH_TIMEOUT_MS * 3; // Allow extra time for account state updates
 
 /** Auth, missing repo, or unparseable output: retrying cannot help, so the command exits non-zero. */
 export class FatalReviewLoopError extends Error {}
@@ -114,9 +115,9 @@ export function decideReviewLoop(
 // ---------------------------------------------------------------------------
 
 export interface ReviewLoopAdapter {
-  currentLogin(): Promise<string>;
-  fetchPrs(repo: string): Promise<PrSnapshot[]>;
-  postComment(repo: string, number: number, body: string): Promise<void>;
+  currentLogin(signal?: AbortSignal): Promise<string>;
+  fetchPrs(repo: string, signal?: AbortSignal): Promise<PrSnapshot[]>;
+  postComment(repo: string, number: number, body: string, signal?: AbortSignal): Promise<void>;
 }
 
 const FATAL_GH = /HTTP (401|403|404|410)|gh auth login|not logged in|bad credentials|could not resolve to a repository/i;
@@ -132,8 +133,8 @@ function classifyGhError(args: string[], e: unknown): Error {
   return new Error(`${label}: ${text}`);
 }
 
-async function gh(args: string[], input?: string): Promise<string> {
-  const child = execFileAsync('gh', args, { maxBuffer: 64 * 1024 * 1024, timeout: GH_TIMEOUT_MS });
+async function gh(args: string[], input?: string, signal?: AbortSignal): Promise<string> {
+  const child = execFileAsync('gh', args, { maxBuffer: 64 * 1024 * 1024, timeout: GH_TIMEOUT_MS, signal });
   if (input !== undefined) child.child.stdin?.end(input);
   try {
     return (await child).stdout;
@@ -185,30 +186,33 @@ function parseJson<T>(text: string, what: string): T {
 }
 
 /** `--paginate --jq` prints one compact JSON object per line (old gh concatenates raw arrays). */
-async function ghList<T>(path: string, jq = '.[]'): Promise<T[]> {
-  const out = await gh(['api', '--paginate', path, '--jq', jq]);
+async function ghList<T>(path: string, jq = '.[]', signal?: AbortSignal): Promise<T[]> {
+  const out = await gh(['api', '--paginate', path, '--jq', jq], undefined, signal);
   return out.split('\n').filter((l) => l.trim()).map((l) => parseJson<T>(l, path));
 }
 
 export const ghAdapter: ReviewLoopAdapter = {
-  async currentLogin() {
-    const login = (await gh(['api', 'user', '--jq', '.login'])).trim();
+  async currentLogin(signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const login = (await gh(['api', 'user', '--jq', '.login'], undefined, signal)).trim();
     if (!login) throw new FatalReviewLoopError('could not resolve the gh login (gh api user)');
     return login;
   },
-  async fetchPrs(repo) {
+  async fetchPrs(repo, signal?: AbortSignal) {
     const open = await ghList<{ number: number; draft?: boolean; head: { sha: string } }>(
       `repos/${repo}/pulls?state=open&per_page=100`,
       '.[] | {number, draft, head: {sha: .head.sha}}',
+      signal,
     );
     const out: PrSnapshot[] = [];
     for (const { number, draft, head } of open) {
+      signal?.throwIfAborted();
       const base = { number, draft: Boolean(draft), headSha: head.sha };
       try {
         const [reviews, comments, commit] = await Promise.all([
-          ghList<{ user?: { login: string } | null; commit_id: string }>(`repos/${repo}/pulls/${number}/reviews?per_page=100`),
-          ghList<{ user?: { login: string } | null; body?: string; created_at: string }>(`repos/${repo}/issues/${number}/comments?per_page=100`),
-          gh(['api', `repos/${repo}/commits/${head.sha}`]).then((s) => parseJson<{ commit: { committer: { date: string } } }>(s, `commit ${head.sha}`)),
+          ghList<{ user?: { login: string } | null; commit_id: string }>(`repos/${repo}/pulls/${number}/reviews?per_page=100`, '.[]', signal),
+          ghList<{ user?: { login: string } | null; body?: string; created_at: string }>(`repos/${repo}/issues/${number}/comments?per_page=100`, '.[]', signal),
+          gh(['api', `repos/${repo}/commits/${head.sha}`], undefined, signal).then((s) => parseJson<{ commit: { committer: { date: string } } }>(s, `commit ${head.sha}`)),
         ]);
         out.push({
           ...base,
@@ -224,8 +228,9 @@ export const ghAdapter: ReviewLoopAdapter = {
     }
     return out;
   },
-  async postComment(repo, number, body) {
-    await gh(['api', `repos/${repo}/issues/${number}/comments`, '-F', 'body=@-'], body);
+  async postComment(repo, number, body, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    await gh(['api', `repos/${repo}/issues/${number}/comments`, '-F', 'body=@-'], body, signal);
   },
 };
 
@@ -310,16 +315,22 @@ function postedOf(entry: AccountState | undefined): PostedEntry[] {
   );
 }
 
-/** Re-read, apply, prune expired blocks and ledger entries, write atomically. No lock: single-user CLI, and callers re-check the ledger right before each post. */
+/** Re-read, apply, prune expired blocks and ledger entries, write atomically under O_EXCL lock. */
 async function updateAccount(file: string, login: string, now: number, fn: (e: { blocked: string | null; posted: PostedEntry[] }) => void): Promise<void> {
-  const state = await readState(file);
-  const cur = { blocked: blockedUntilOf(state[login]), posted: postedOf(state[login]) };
-  fn(cur);
-  const next: AccountState = {};
-  if (cur.blocked && ms(cur.blocked) > now) next.blocked_until = cur.blocked;
-  const live = cur.posted.filter((p) => now - ms(p.postedAt) < POSTED_TTL_MS);
-  if (live.length > 0) next.posted = live;
-  await writeStateAtomic(file, { ...state, [login]: next });
+  const lockKey = login.replace(/[/:]/g, '_');
+  const lock = await acquirePostLock(`${file}.account.${lockKey}`, ACCOUNT_STATE_LOCK_TTL_MS);
+  try {
+    const state = await readState(file);
+    const cur = { blocked: blockedUntilOf(state[login]), posted: postedOf(state[login]) };
+    fn(cur);
+    const next: AccountState = {};
+    if (cur.blocked && ms(cur.blocked) > now) next.blocked_until = cur.blocked;
+    const live = cur.posted.filter((p) => now - ms(p.postedAt) < POSTED_TTL_MS);
+    if (live.length > 0) next.posted = live;
+    await writeStateAtomic(file, { ...state, [login]: next });
+  } finally {
+    await lock.release();
+  }
 }
 
 export interface ReviewLoopDeps {
@@ -332,11 +343,13 @@ export interface ReviewLoopDeps {
   sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
   acquirePostLock?: (file: string, ttlMs: number) => Promise<{ release: () => Promise<void> }>;
+  login?: string; // Resolved once per watch session, not every pass
 }
 
 export async function runCodexReviewLoopPass(opts: CodexReviewLoopOptions, repo: string, deps: ReviewLoopDeps): Promise<LoopPlan> {
-  const login = await deps.adapter.currentLogin();
-  const prs = await deps.adapter.fetchPrs(repo);
+  const login = deps.login ?? (await deps.adapter.currentLogin(deps.signal));
+  deps.signal?.throwIfAborted();
+  const prs = await deps.adapter.fetchPrs(repo, deps.signal);
   const state = await readState(deps.stateFile);
   const stored = blockedUntilOf(state[login]);
   const plan = decideReviewLoop(prs, { now: deps.now(), login, repo, stateBlockedUntil: stored, posted: postedOf(state[login]) });
@@ -378,7 +391,7 @@ export async function runCodexReviewLoopPass(opts: CodexReviewLoopOptions, repo:
         }
         deps.signal?.throwIfAborted();
         try {
-          await deps.adapter.postComment(repo, d.number, CODEX_REVIEW_COMMENT);
+          await deps.adapter.postComment(repo, d.number, CODEX_REVIEW_COMMENT, deps.signal);
         } catch (e) {
           d.decision = 'error';
           d.reason = `post failed: ${e instanceof Error ? e.message : String(e)}`;
@@ -429,6 +442,9 @@ export async function codexReviewLoopCommand(args: readonly string[], overrides:
     await runCodexReviewLoopPass(opts, repo, deps);
     return;
   }
+  // Resolve login once per watch session, not every pass. This ensures that if gh login changes mid-watch,
+  // the account key remains consistent for state updates.
+  deps.login = await deps.adapter.currentLogin(deps.signal);
   const onSigint = (): void => ac.abort();
   process.once('SIGINT', onSigint);
   let failures = 0;

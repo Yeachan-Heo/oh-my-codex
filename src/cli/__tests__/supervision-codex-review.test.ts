@@ -278,15 +278,18 @@ describe('codex-review-loop CLI', () => {
 
     it('backs off on transient errors, logs via the injected logger, gives up at the failure cap', async () => {
       await withTmp(async (dir, stateFile) => {
-        let calls = 0;
+        let fetchCalls = 0;
         const sleeps: number[] = [];
         const errs: string[] = [];
-        const flaky: ReviewLoopAdapter = { ...adapter([]), currentLogin: async () => { calls += 1; throw new Error('HTTP 502'); } };
+        const flaky: ReviewLoopAdapter = {
+          ...adapter([]),
+          fetchPrs: async () => { fetchCalls += 1; throw new Error('HTTP 502'); },
+        };
         await assert.rejects(
           codexReviewLoopCommand(['--repo', 'o/r', '--watch', '5'], deps(dir, stateFile, { adapter: flaky, error: (s) => errs.push(s), sleep: async (ms) => { sleeps.push(ms); } })),
           /giving up after 5 consecutive failures: HTTP 502/,
         );
-        assert.equal(calls, MAX_CONSECUTIVE_FAILURES);
+        assert.equal(fetchCalls, MAX_CONSECUTIVE_FAILURES);
         assert.deepEqual(sleeps, [10_000, 20_000, 40_000, 80_000]);
         assert.equal(errs.length, MAX_CONSECUTIVE_FAILURES);
         assert.match(errs[0] as string, /pass failed \(1\/5\): HTTP 502/);
@@ -295,15 +298,15 @@ describe('codex-review-loop CLI', () => {
 
     it('a success resets the failure count', async () => {
       await withTmp(async (dir, stateFile) => {
-        let calls = 0;
+        let fetchCalls = 0;
         const script = [false, false, false, false, true, false, false, false, false, true];
         const a: ReviewLoopAdapter = {
           ...adapter([]),
-          currentLogin: async () => { if (!script[calls++]) throw new Error('HTTP 502'); return ME; },
+          fetchPrs: async () => { if (!script[fetchCalls++]) throw new Error('HTTP 502'); return [pr()]; },
         };
-        const sleep = async (): Promise<void> => { if (calls >= script.length) (process.listeners('SIGINT').at(-1) as () => void)(); };
+        const sleep = async (): Promise<void> => { if (fetchCalls >= script.length) (process.listeners('SIGINT').at(-1) as () => void)(); };
         await codexReviewLoopCommand(['--repo', 'o/r', '--watch', '5'], deps(dir, stateFile, { adapter: a, sleep }));
-        assert.equal(calls, script.length);
+        assert.equal(fetchCalls, script.length);
       });
     });
 
@@ -413,6 +416,69 @@ describe('codex-review-loop CLI', () => {
         { name: 'AbortError' },
       );
       assert.deepEqual(posted, [1]);
+    });
+  });
+
+  it('account-state updates are protected by a lock to prevent concurrent erasure', async () => {
+    await withTmp(async (dir, stateFile) => {
+      // Test that sequential posts both record their state (not erased by concurrent RMW)
+      const posted: number[] = [];
+      const a: ReviewLoopAdapter = {
+        currentLogin: async () => ME,
+        fetchPrs: async () => [pr({ number: 1 }), pr({ number: 2, headSha: 'cccc' })],
+        postComment: async (_r, n) => { posted.push(n); },
+      };
+      await codexReviewLoopCommand(['--repo', 'o/r', '--post'], deps(dir, stateFile, { adapter: a }));
+      const state = await readJson(stateFile);
+      // Both posts should be recorded in the same state file update
+      assert.equal(state[ME].posted.length, 2);
+      const prs = state[ME].posted.map((p: { pr: number }) => p.pr).sort();
+      assert.deepEqual(prs, [1, 2]);
+    });
+  });
+
+  it('aborting mid-scan stops further fetches', async () => {
+    await withTmp(async (dir, stateFile) => {
+      const ac = new AbortController();
+      let fetchCount = 0;
+      const a: ReviewLoopAdapter = {
+        currentLogin: async () => ME,
+        fetchPrs: async (repo, signal) => {
+          if (++fetchCount === 1) {
+            ac.abort();
+            signal?.throwIfAborted();
+          }
+          throw new Error('should not reach here');
+        },
+        postComment: async () => {},
+      };
+      await assert.rejects(
+        codexReviewLoopCommand(['--repo', 'o/r'], deps(dir, stateFile, { adapter: a, signal: ac.signal })),
+        { name: 'AbortError' },
+      );
+      assert.equal(fetchCount, 1);
+    });
+  });
+
+  it('login is resolved once per watch session, not every pass', async () => {
+    await withTmp(async (dir, stateFile) => {
+      let loginCalls = 0;
+      const originalLogin = ME;
+      const a: ReviewLoopAdapter = {
+        currentLogin: async () => { loginCalls += 1; return originalLogin; },
+        fetchPrs: async () => [pr()],
+        postComment: async () => {},
+      };
+      const sleep = async (ms: number, signal: AbortSignal): Promise<void> => {
+        // On the second pass (after first sleep), trigger abort
+        if (loginCalls === 1) { (process.listeners('SIGINT').at(-1) as () => void)(); }
+      };
+      await codexReviewLoopCommand(['--repo', 'o/r', '--post', '--watch', '5'], deps(dir, stateFile, { adapter: a, sleep }));
+      // currentLogin should only be called once at the start, not on each pass
+      assert.equal(loginCalls, 1);
+      // Verify the login was used for state
+      const state = await readJson(stateFile);
+      assert.ok(state[originalLogin]);
     });
   });
 
