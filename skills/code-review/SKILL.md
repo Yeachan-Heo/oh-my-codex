@@ -49,10 +49,17 @@ single-PR review and follows the normal flow below.
    PR head SHA before reviewing. This keeps the task visible in the OMX TUI and its
    source isolated. Do not start the next PR until the current task has completed its
    required lanes, gates, publication, and post-submit checks.
-2. Dispatch only the task-card invocation to that window:
+2. Start each reviewer in explicit `batch-child` mode. Include the PR URL and verified
+   head SHA in the task prompt, along with this instruction: "This is a batch-child
+   review. Return the source-bound receipt, lane and gate verdicts, and findings to the
+   coordinator. Do not submit a GitHub review, issue comment, or any other publication."
+   Do not rely on the PR URL alone to carry batch context. The coordinator is the only
+   actor that publishes the result for this PR.
 
    ```text
    $oh-my-codex:code-review <PR URL>
+   Mode: batch-child
+   Expected head: <verified PR head SHA>
    ```
 
    Keep the window and task available for follow-up. Maintain a per-PR binding of the
@@ -68,18 +75,23 @@ single-PR review and follows the normal flow below.
 
 ### Clean-result trigger
 
-For a batch review, if and only if both required lanes and every blocking quality gate
-complete cleanly with no findings/watch items, leave an issue comment containing
-`@codex` on that PR to request the repository's configured Codex review. Do not post
-that trigger when local findings or blockers remain, when evidence is incomplete, or
-when the same head already has an active trigger. Verify the comment was posted. If
-GitHub reports a quota or publication failure, do not retry in a loop; record the
-failure and continue only when safe. For this clean batch case, the `@codex` issue
+For a batch review, the coordinator is the sole publisher. If and only if both required
+lanes and every blocking quality gate complete cleanly with no findings/watch items, the
+coordinator leaves an issue comment containing `@codex` on that PR to request the
+repository's configured Codex review. Immediately before either batch publication path,
+the coordinator re-fetches the PR head and confirms it matches the SHA in the source-bound
+lane and gate evidence. If the head differs or cannot be verified, do not publish; rerun
+the review on the current head. Include the reviewed SHA in the `@codex` comment, then
+re-fetch the head after posting. If it changed during publication, record the race and
+do not claim a clean handoff for the new head; remove the just-created trigger if safely
+supported, otherwise report the race and do not send another trigger before re-review.
+Do not post a trigger when local findings or blockers remain, when evidence is
+incomplete, or when the same head already has an active trigger. Verify the comment was
+posted. If GitHub reports a quota or publication failure, do not retry in a loop; record
+the failure and continue only when safe. For this clean batch case, the `@codex` issue
 comment is the handoff: do not also submit a local `APPROVE` review. If a batch review
-has findings or a non-clean gate/lane result, publish the normal scoped review with the
-appropriate `COMMENT` or `REQUEST_CHANGES` event instead. Single-PR reviews keep the
-normal publication contract below unless the user explicitly asks for this clean-result
-trigger.
+has findings or a non-clean gate/lane result, the coordinator publishes the normal scoped
+review with the appropriate `COMMENT` or `REQUEST_CHANGES` event.
 
 ## Inputs
 
@@ -276,13 +288,21 @@ merge-ready without the required evidence.
 
 ## GitHub PR publication
 
-When the user provides a GitHub PR link for review (or asks to review a PR), finish
-the analysis by publishing the result to that PR as a **PR review with inline review
-comments**, not a single issue comment; do not wait for a separate "publish" request.
-If the user explicitly asks for a read-only review, return the report without
+When the user provides a GitHub PR link for a standalone review (or asks to review one),
+finish the analysis by publishing the result to that PR as a **PR review with inline
+review comments**, not a single issue comment; do not wait for a separate "publish"
+request. If the user explicitly asks for a read-only review, return the report without
 publishing. A review is a GitHub review submission; an inline review comment is a
 `pulls/{n}/comments` object anchored to the diff and linked by
 `pull_request_review_id`.
+
+**Batch-child publication rule:** A task explicitly launched in `batch-child` mode by
+the coordinator above is review-only. It returns its source-bound receipt, lane and gate
+verdicts, and findings to the coordinator without calling the GitHub reviews endpoint or
+posting any issue/review comments. The coordinator alone publishes the batch result using
+the clean-result trigger or the normal scoped-review path above. This rule applies only
+when the task prompt explicitly supplies `Mode: batch-child`; a PR URL by itself never
+selects this mode.
 
 - Bind to the reviewed source: resolve the PR head SHA, confirm it matches the
   reviewed commit, and pass it as `commit_id`. Do not publish against a changed
