@@ -4862,6 +4862,8 @@ function splitBeadsShellSegments(command: string): string[] {
   return splitShellCommandSegments(command.replace(/>&/g, ">\0").replace(/&>/g, "\0>"));
 }
 
+const BEADS_PIPE_FILTERS = new Set(["head", "tail", "grep", "wc", "sort", "uniq", "cut", "jq", "cat", "less"]);
+
 function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsCommandClassification {
   // Beads is trusted metadata: every bd invocation is allowed in every phase.
   // Do not parse bd subcommands or flags. Split only on shell command
@@ -4872,6 +4874,13 @@ function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsComma
   if (bdSegments === 0) return { present: false, allowed: false };
   if (bdSegments !== segments.length) {
     return { present: true, allowed: false, reason: "Beads commands must not be chained with non-bd shell commands" };
+  }
+  // `bd ... | X`: X must be a read-only filter, so `| sh` / `| xargs rm` still warn.
+  const pipesIntoNonFilter = segments.some((segment) =>
+    (segment.match(/(?:[^|'"]|'[^']*'|"[^"]*")+/g) ?? []).slice(1).some((stage) =>
+      !BEADS_PIPE_FILTERS.has(tokenizeShellWords(stage)[0] ?? "")));
+  if (pipesIntoNonFilter) {
+    return { present: true, allowed: false, reason: `Beads output may only be piped into read-only filters (${[...BEADS_PIPE_FILTERS].join(", ")})` };
   }
   return { present: true, allowed: true, isReadOnly: true };
 }
