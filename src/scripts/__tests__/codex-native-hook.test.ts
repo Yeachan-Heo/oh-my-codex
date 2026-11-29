@@ -13117,15 +13117,17 @@ exit 0
         "bd list &",
         "bd list --json | jq '.[] | .id' | sort | uniq",
         "bd list | grep 'a|b'",
+        "bd update --help | sed -n '1,160p'",
+        "bd close --help | sed -n '1,100p'",
+        "bd show scout-12 --json | python3 -c 'import json,sys; x=json.load(sys.stdin)[0]; print(x[\"id\"],x[\"title\"],x[\"status\"]); print(x[\"acceptance_criteria\"])'",
+        "bd list | head",
+        "bd list | sh",
       ];
       const blockedCommands = [
         "bd --db .beads/issues.db create 'Issue' && git commit -m 'evil'",
         "bd --db .beads/issues.db status OMX-1; rm -rf dist",
         "bd --db .beads/issues.db create 'Issue' || echo fallback",
         "bd --db .beads/issues.db list; echo done",
-        "bd list | sh",
-        "bd list | xargs rm -rf",
-        "bd show OMX-1 | tee src/a.ts",
       ];
 
       const run = (command: string, index: number) => dispatchCodexNativeHook(
@@ -13150,9 +13152,16 @@ exit 0
         assert.ok(result.outputJson, `expected mixed bd/non-bd command to be blocked: ${command}`);
         const advisory = String(result.outputJson.systemMessage ?? result.outputJson.reason ?? "");
         assert.ok(
-          advisory.includes("must not be chained") || advisory.includes("read-only filters"),
+          advisory.includes("must not be chained"),
           `expected non-bd chaining advisory for: ${command} (got: ${advisory})`,
         );
+        assert.ok(!/blocked/i.test(advisory), `advisory must not claim a block: ${advisory}`);
+      }
+      // No workflow write gate exists since #3497: bd adds no Beads-specific message
+      // to a project-file write, and the non-bd write behaves identically.
+      for (const [index, command] of ["bd list > src/index.ts", "bd show X | tee src/a.ts", "echo hi > src/index.ts"].entries()) {
+        const result = await run(command, allowedCommands.length + blockedCommands.length + index);
+        assert.equal(result.outputJson, null, `unexpected Beads advisory for write: ${command}`);
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });
