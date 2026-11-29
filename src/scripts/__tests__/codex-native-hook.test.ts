@@ -13058,7 +13058,7 @@ exit 0
     }
   });
 
-  it("blocks shell-chained Beads commands to prevent smuggling unsafe operations (#4200)", async () => {
+  it("allows any bd command and blocks only non-bd chaining (#4239)", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-chaining-blocks-"));
     try {
       const stateDir = join(cwd, ".omx", "state");
@@ -13096,36 +13096,58 @@ exit 0
         cwd,
       );
 
+      const allowedCommands = [
+        "bd --db .beads/issues.db create 'Issue title'",
+        "bd --db .beads/issues.db update OMX-1 --title 'Issue title'",
+        "bd --db .beads/issues.db edit OMX-1 --title 'Issue title'",
+        "bd --db .beads/issues.db comments add OMX-1 'evidence'",
+        "bd --db .beads/issues.db close OMX-1",
+        "bd --db .beads/issues.db reopen OMX-1",
+        "bd --db .beads/issues.db status OMX-1 | grep active",
+        "bd --db .beads/issues.db list | head -20",
+        "bd --db .beads/issues.db list | grep bad",
+        "bd comments --help | head -80; bd update --help | head -100",
+        "bd --db .beads/issues.db show OMX-1 | head -n 50 && bd --db .beads/issues.db ready --json | wc -l",
+        "bd --db .beads/issues.db dep add OMX-1 OMX-2 | head",
+        "bd --profile --db .beads/issues.db list | head",
+        "bd --db .beads/issues.db list > out.txt",
+        "bd --db .beads/issues.db status OMX-1 2>&1",
+        "bd list; bd ready",
+        "bd list && bd ready",
+        "bd list &",
+      ];
       const blockedCommands = [
         "bd --db .beads/issues.db create 'Issue' && git commit -m 'evil'",
         "bd --db .beads/issues.db status OMX-1; rm -rf dist",
-        "bd --db .beads/issues.db list | grep bad",
-        "(bd --db .beads/issues.db create 'Issue')",
         "bd --db .beads/issues.db create 'Issue' || echo fallback",
-        "bd --db .beads/issues.db status OMX-1 | grep active",
-        "bd --db .beads/issues.db create 'Issue' > output.txt",
-        "bd --db .beads/issues.db status OMX-1 2>&1",
-        "bd --db .beads/issues.db list $(cat config.txt)",
+        "bd --db .beads/issues.db list; echo done",
       ];
 
+      const run = (command: string, index: number) => dispatchCodexNativeHook(
+        {
+          hook_event_name: "PreToolUse", cwd,
+          session_id: "sess-beads-chaining",
+          thread_id: "thread-beads-chaining",
+          agent_id: "thread-beads-chaining",
+          tool_name: "Bash",
+          tool_use_id: `tool-beads-chaining-${index}`,
+          tool_input: { command },
+        },
+        { cwd },
+      );
+
+      for (const [index, command] of allowedCommands.entries()) {
+        const result = await run(command, index);
+        assert.equal(result.outputJson, null, `expected bd command to be allowed: ${command}`);
+      }
       for (const [index, command] of blockedCommands.entries()) {
-        const result = await dispatchCodexNativeHook(
-          {
-            hook_event_name: "PreToolUse",
-            cwd,
-            session_id: "sess-beads-chaining",
-            thread_id: "thread-beads-chaining",
-            agent_id: "thread-beads-chaining",
-            tool_name: "Bash",
-            tool_use_id: `tool-beads-chaining-${index}`,
-            tool_input: { command },
-          },
-          { cwd },
-        );
-        assert.ok(result.outputJson, `expected shell-chained Beads command to be blocked: ${command}`);
-        // Advisory-only output includes systemMessage, not reason field
+        const result = await run(command, allowedCommands.length + index);
+        assert.ok(result.outputJson, `expected mixed bd/non-bd command to be blocked: ${command}`);
         const advisory = String(result.outputJson.systemMessage ?? result.outputJson.reason ?? "");
-        assert.ok(advisory.includes("single literal"), `expected advisory to mention single literal invocation for: ${command} (got: ${advisory})`);
+        assert.ok(
+          advisory.includes("must not be chained"),
+          `expected non-bd chaining advisory for: ${command} (got: ${advisory})`,
+        );
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -13246,11 +13268,10 @@ exit 0
           },
           { cwd },
         );
-        // Quoted punctuation should be preserved in tokenization
-        const advisory = String(result.outputJson?.systemMessage ?? result.outputJson?.reason ?? "");
-        assert.ok(
-          !advisory.includes("single literal"),
-          `expected Beads command with quoted punctuation to be allowed: ${command} (got: ${advisory})`,
+        assert.equal(
+          result.outputJson,
+          null,
+          `expected Beads command with quoted punctuation to be allowed: ${command}`,
         );
       }
     } finally {
@@ -13317,15 +13338,15 @@ exit 0
 
       // The final systemMessage should include BOTH:
       // 1. Lore guidance about git commit needing to satisfy Lore format
-      // 2. Beads guidance about single literal invocation
+      // 2. Beads guidance about non-bd chaining
       const systemMessage = String(outputJson.systemMessage ?? "");
       assert.ok(
         systemMessage.includes("Lore") || systemMessage.includes("git commit"),
         `expected Lore guidance in merged message, got: ${systemMessage}`,
       );
       assert.ok(
-        systemMessage.includes("single literal"),
-        `expected Beads single-literal warning in merged message, got: ${systemMessage}`,
+        systemMessage.includes("must not be chained"),
+        `expected Beads non-bd chaining warning in merged message, got: ${systemMessage}`,
       );
     } finally {
       if (original === undefined) delete process.env.OMX_LORE_COMMIT_GUARD;
@@ -13386,15 +13407,15 @@ exit 0
 
       // The final systemMessage should include BOTH:
       // 1. Destructive command warning
-      // 2. Beads single-literal invocation guidance
+      // 2. Beads non-bd chaining guidance
       const systemMessage = String(outputJson.systemMessage ?? "");
       assert.ok(
         systemMessage.includes("Destructive") || systemMessage.includes("rm -rf"),
         `expected destructive warning in merged message, got: ${systemMessage}`,
       );
       assert.ok(
-        systemMessage.includes("single literal"),
-        `expected Beads single-literal warning in merged message, got: ${systemMessage}`,
+        systemMessage.includes("must not be chained"),
+        `expected Beads non-bd chaining warning in merged message, got: ${systemMessage}`,
       );
     } finally {
       await rm(cwd, { recursive: true, force: true });
