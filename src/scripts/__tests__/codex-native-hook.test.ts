@@ -13115,12 +13115,17 @@ exit 0
         "bd list; bd ready",
         "bd list && bd ready",
         "bd list &",
+        "bd list --json | jq '.[] | .id' | sort | uniq",
+        "bd list | grep 'a|b'",
       ];
       const blockedCommands = [
         "bd --db .beads/issues.db create 'Issue' && git commit -m 'evil'",
         "bd --db .beads/issues.db status OMX-1; rm -rf dist",
         "bd --db .beads/issues.db create 'Issue' || echo fallback",
         "bd --db .beads/issues.db list; echo done",
+        "bd list | sh",
+        "bd list | xargs rm -rf",
+        "bd show OMX-1 | tee src/a.ts",
       ];
 
       const run = (command: string, index: number) => dispatchCodexNativeHook(
@@ -13145,7 +13150,7 @@ exit 0
         assert.ok(result.outputJson, `expected mixed bd/non-bd command to be blocked: ${command}`);
         const advisory = String(result.outputJson.systemMessage ?? result.outputJson.reason ?? "");
         assert.ok(
-          advisory.includes("must not be chained"),
+          advisory.includes("must not be chained") || advisory.includes("read-only filters"),
           `expected non-bd chaining advisory for: ${command} (got: ${advisory})`,
         );
       }
