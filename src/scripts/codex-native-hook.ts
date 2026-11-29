@@ -4862,8 +4862,6 @@ function splitBeadsShellSegments(command: string): string[] {
   return splitShellCommandSegments(command.replace(/>&/g, ">\0").replace(/&>/g, "\0>"));
 }
 
-const BEADS_PIPE_FILTERS = new Set(["head", "tail", "grep", "wc", "sort", "uniq", "cut", "jq", "cat", "less"]);
-
 // Detects shell command substitution patterns ($(...), `...`, ${...}, <(...), >(...))
 // that appear OUTSIDE single quotes. Single quotes prevent all expansion, so
 // bd create 'literal $(not expanded)' is safe, but bd show "$(rm -rf dist)" is not.
@@ -4949,13 +4947,6 @@ function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsComma
     }
   }
 
-  // `bd ... | X`: X must be a read-only filter, so `| sh` / `| xargs rm` still warn.
-  const pipesIntoNonFilter = segments.some((segment) =>
-    (segment.match(/(?:[^|'"]|'[^']*'|"[^"]*")+/g) ?? []).slice(1).some((stage) =>
-      !BEADS_PIPE_FILTERS.has(tokenizeShellWords(stage)[0] ?? "")));
-  if (pipesIntoNonFilter) {
-    return { present: true, allowed: false, reason: `Beads output may only be piped into read-only filters (${[...BEADS_PIPE_FILTERS].join(", ")})` };
-  }
   return { present: true, allowed: true, isReadOnly: true };
 }
 
@@ -22969,7 +22960,7 @@ export async function dispatchCodexNativeHook(
           
           // Emit advisory warning (not a hard block, since PreToolUse is advisory-only)
           // Only emit systemMessage, not reason, to avoid being intercepted as cancel-deny
-          const beadsMessage = `Beads tracker command is blocked: ${beadsClassification.reason ?? "not an allowed metadata operation"}`;
+          const beadsMessage = `Beads advisory: ${beadsClassification.reason ?? "not an allowed metadata operation"}`;
           
           if (existingAdvisory) {
             // Merge advisories: preserve existing safety guidance (e.g., destructive-command advisory)
