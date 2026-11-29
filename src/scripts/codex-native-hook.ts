@@ -4875,6 +4875,11 @@ function bdSegmentContainsShellSubstitution(segment: string): boolean {
 
     // Handle quote transitions
     if (quoteState === null) {
+      // A backslash makes the next character literal (\' does not open a quote).
+      if (char === "\\") {
+        i += 1;
+        continue;
+      }
       // Entering a quote
       if (char === "'") {
         quoteState = "'";
@@ -4907,6 +4912,8 @@ function bdSegmentContainsShellSubstitution(segment: string): boolean {
         i += 1; // Skip the escaped character
       } else if (char === '"') {
         quoteState = null;
+      } else if (char === "`" || (char === "$" && (next === "(" || next === "{"))) {
+        return true; // Double quotes still expand $(...), `...` and ${...}
       }
     } else if (quoteState === "$'") {
       // ANSI-C quotes: check for end (accounting for escaped quotes)

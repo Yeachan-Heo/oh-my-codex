@@ -13324,6 +13324,8 @@ exit 0
         'bd create "$(touch /tmp/pwned)"',
         'bd list --title "$(whoami)"',
         'bd update OMX-1 "${desc}"',
+        "bd show \\'$(touch /tmp/pwned)\\'",
+        'bd create "x `touch /tmp/pwned`"',
       ];
 
       // Commands with shell substitution inside single quotes should be allowed
@@ -13332,6 +13334,7 @@ exit 0
         "bd create 'literal `backtick`'",
         "bd create 'literal ${not expanded}'",
         "bd show 'text with $(literal) in it'",
+        'bd show "price \\$(5)"',
       ];
 
       for (const [index, command] of blockedSubstitutionCommands.entries()) {
