@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 export interface GitLayout {
@@ -60,6 +61,20 @@ export function findGitLayout(startCwd: string): GitLayout | null {
     if (parent === dir) return null;
     dir = parent;
   }
+}
+
+/** Append `pattern` to the repo's `info/exclude` (never `.gitignore`) when missing. */
+export function appendGitInfoExclude(cwd: string, pattern: string): void {
+  const excludePath = resolve(cwd, execFileSync('git', ['rev-parse', '--git-path', 'info/exclude'], {
+    cwd,
+    encoding: 'utf-8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  }).trim());
+  const existing = existsSync(excludePath) ? readFileSync(excludePath, 'utf-8') : '';
+  if (existing.split(/\r?\n/).includes(pattern)) return;
+  mkdirSync(dirname(excludePath), { recursive: true });
+  writeFileSync(excludePath, `${existing}${existing === '' || existing.endsWith('\n') ? '' : '\n'}${pattern}\n`);
 }
 
 export function readGitLayoutFile(baseDir: string, ...parts: string[]): string | null {

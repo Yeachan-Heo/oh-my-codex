@@ -8,6 +8,7 @@ import {
   type AutoresearchKeepPolicy,
   type AutoresearchMissionContract,
 } from './contracts.js';
+import { appendGitInfoExclude } from '../utils/git-layout.js';
 import { renderCodeGraphInstructions, resolveWorktreeToolContext, type WorktreeToolContext } from '../utils/worktree-tool-context.js';
 
 export type AutoresearchCandidateStatus = 'candidate' | 'noop' | 'abort' | 'interrupted';
@@ -186,21 +187,9 @@ function tryResolveGitCommit(worktreePath: string, ref: string): string | null {
   return resolved || null;
 }
 
-async function writeGitInfoExclude(worktreePath: string, pattern: string): Promise<void> {
-  const excludePath = readGit(worktreePath, ['rev-parse', '--git-path', 'info/exclude']);
-  const existing = existsSync(excludePath)
-    ? await readFile(excludePath, 'utf-8')
-    : '';
-  const lines = new Set(existing.split(/\r?\n/).filter(Boolean));
-  if (lines.has(pattern)) return;
-  const next = `${existing}${existing.endsWith('\n') || existing.length === 0 ? '' : '\n'}${pattern}\n`;
-  await ensureParentDir(excludePath);
-  await writeFile(excludePath, next, 'utf-8');
-}
-
 async function ensureRuntimeExcludes(worktreePath: string): Promise<void> {
   for (const file of AUTORESEARCH_WORKTREE_EXCLUDES) {
-    await writeGitInfoExclude(worktreePath, file);
+    appendGitInfoExclude(worktreePath, file);
   }
 }
 
