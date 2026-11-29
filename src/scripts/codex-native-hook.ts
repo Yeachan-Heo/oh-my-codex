@@ -4912,6 +4912,29 @@ function beadsOperationIsReadOnly(operation: string): boolean {
   return ["list", "ready", "show", "dep", "status"].includes(operation);
 }
 
+// Check if command contains dangerous shell metacharacters outside single quotes
+// Rejects $(, backticks, ${, <(, >( anywhere except inside single quotes
+function containsDangerousShellMetaOutsideSingleQuotes(command: string): boolean {
+  let inSingleQuote = false;
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index] ?? "";
+    if (char === "'") {
+      inSingleQuote = !inSingleQuote;
+      continue;
+    }
+    if (inSingleQuote) continue;
+    // Check for dangerous patterns outside single quotes
+    if (char === "$") {
+      const next = command[index + 1] ?? "";
+      if (next === "(" || next === "{" || next === "`") return true;
+    }
+    if (char === "`") return true;
+    if (char === "<" && command[index + 1] === "(") return true;
+    if (char === ">" && command[index + 1] === "(") return true;
+  }
+  return false;
+}
+
 // Strict whitelist grammar for read-only compound bd commands (#4239). Anything else is rejected.
 //   command := segment ((';' | '&&') segment)*
 //   segment := 'bd' ['--db' WORD] (help [WORD] | --help | SUB ('--help'|'-h') | READSUB args) ('|' filter){0,2}
@@ -4971,6 +4994,11 @@ function classifyBeadsMetadataCommand(cwd: string, command: string): BeadsComman
   const tokens = shellTokenizeLiteralCommand(command);
   const bdExecutableIndex = tokens ? findLiteralBdExecutableIndex(tokens) : -1;
   if (!startsWithBd && !hasCompoundBd && bdExecutableIndex === -1) return { present: false, allowed: false };
+
+  // Reject dangerous shell metacharacters outside single quotes
+  if (containsDangerousShellMetaOutsideSingleQuotes(command)) {
+    return { present: true, allowed: false, reason: "Beads tracker command contains dangerous shell metacharacters ($(, backticks, ${, <(, >(})" };
+  }
 
   if (!tokens || bdExecutableIndex !== 0) {
     if (isBdReadOnlyCompoundCommand(cwd, command)) return { present: true, allowed: true, isReadOnly: true };

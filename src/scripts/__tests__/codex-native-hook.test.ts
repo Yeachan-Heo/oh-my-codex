@@ -13501,6 +13501,815 @@ exit 0
     assert.ok(true);
   });
 
+  it("blocks injection attempts and write ops with --help/-h flags via dispatchCodexNativeHook", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-injection-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-injection");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-injection", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-injection",
+        thread_id: "thread-beads-injection",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-injection",
+          thread_id: "thread-beads-injection",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-injection",
+        thread_id: "thread-beads-injection",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-injection", "thread-beads-injection", cwd);
+
+      const injectionAndBlockedCommands = [
+        // Newline injection attempts (should be rejected by shellTokenizeLiteralCommand)
+        "bd --db .beads/issues.db list | head\ntouch PWNED",
+        "bd --db .beads/issues.db list\ntouch PWNED",
+        // Write operations with --help/-h flags should be blocked
+        "bd --db .beads/issues.db update OMX-1 --title --help | head",
+        "bd --db .beads/issues.db update OMX-1 --status done -h",
+        // Create with help flag
+        "bd --db .beads/issues.db create 'Issue' --help",
+        // Comments add with help flag
+        "bd --db .beads/issues.db comments add OMX-1 'note' -h",
+        // Compound bypass tests: comments/dep write subcommands with flags should be blocked (Fixes #4239)
+        // These bypass the flag value, treating --author x as the first positional
+        "bd --db .beads/issues.db comments --author x add OMX-1 pwned | head",
+        // comments delete is a write operation and should be blocked in compound commands
+        "bd --db .beads/issues.db comments delete OMX-1 1 | head",
+        // dep add with --type flag should be blocked in compound commands
+        "bd --db .beads/issues.db dep --type blocks add A B | head",
+      ];
+
+      for (const [index, command] of injectionAndBlockedCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-injection",
+            thread_id: "thread-beads-injection",
+            agent_id: "thread-beads-injection",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-injection-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // These commands should be blocked (not allowed)
+        assert.ok(
+          result.outputJson !== null,
+          `expected injection/write-with-help command to be blocked: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("allows Beads commands with quoted punctuation in arguments", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-quoted-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-quoted");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-quoted", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-quoted",
+        thread_id: "thread-beads-quoted",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-quoted",
+          thread_id: "thread-beads-quoted",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-quoted",
+        thread_id: "thread-beads-quoted",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-quoted", "thread-beads-quoted", cwd);
+
+      const quotedCommands = [
+        "bd --db .beads/issues.db create 'Issue & note'",
+        "bd --db .beads/issues.db create \"Issue (with parens)\"",
+        "bd --db .beads/issues.db create 'Issue with $variable'",
+      ];
+
+      for (const [index, command] of quotedCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-quoted",
+            thread_id: "thread-beads-quoted",
+            agent_id: "thread-beads-quoted",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-quoted-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // Quoted punctuation should be preserved in tokenization
+        const advisory = String(result.outputJson?.systemMessage ?? result.outputJson?.reason ?? "");
+        assert.ok(
+          !advisory.includes("single literal"),
+          `expected Beads command with quoted punctuation to be allowed: ${command} (got: ${advisory})`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks Beads commands with unknown flags in compound context (#4239: fail-closed on unknown flags)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-unknown-flags-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-unknown-flags");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-unknown-flags", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-unknown-flags",
+        thread_id: "thread-beads-unknown-flags",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-unknown-flags",
+          thread_id: "thread-beads-unknown-flags",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-unknown-flags",
+        thread_id: "thread-beads-unknown-flags",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-unknown-flags", "thread-beads-unknown-flags", cwd);
+
+      const unknownFlagCommands = [
+        // Unknown flags in compound context should be blocked
+        "bd --db .beads/issues.db comments --unknownflag add OMX-1 x | head",
+        "bd --db .beads/issues.db dep --unknownflag tree OMX-1 | head",
+        "bd --db .beads/issues.db list --unknownflag | head",
+      ];
+
+      for (const [index, command] of unknownFlagCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-unknown-flags",
+            thread_id: "thread-beads-unknown-flags",
+            agent_id: "thread-beads-unknown-flags",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-unknown-flags-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // Commands with unknown flags should be blocked
+        assert.ok(
+          result.outputJson !== null,
+          `expected compound Beads command with unknown flag to be blocked: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks Beads pipelines whose filters read or write files or whose bd carries global options (#4239)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-filter-operands-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-filter-operands");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-filter-operands", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-filter-operands",
+        thread_id: "thread-beads-filter-operands",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-filter-operands",
+          thread_id: "thread-beads-filter-operands",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-filter-operands",
+        thread_id: "thread-beads-filter-operands",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-filter-operands", "thread-beads-filter-operands", cwd);
+
+      const blocked = [
+        "bd --db .beads/issues.db list | sort -uo/tmp/x",
+        "bd --profile --db .beads/issues.db list | head",
+        "bd --db .beads/issues.db list | head /etc/passwd",
+        "bd --db .beads/issues.db list | tail -n 5 /etc/passwd",
+        "bd --db .beads/issues.db list | wc --files0-from=/tmp/l",
+        "bd --db .beads/issues.db --json create x | head",
+      ];
+      const allowed = [
+        "bd --db .beads/issues.db list | head -20",
+        "bd --db .beads/issues.db list | sort -u | head -n 5",
+        "bd --db .beads/issues.db list | wc -l",
+        "bd --db .beads/issues.db list | grep bad",
+        "bd --db .beads/issues.db --json list | head",
+      ];
+      const commands = [...blocked.map((command) => ({ command, block: true })), ...allowed.map((command) => ({ command, block: false }))];
+      for (const [index, { command, block }] of commands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-filter-operands",
+            thread_id: "thread-beads-filter-operands",
+            agent_id: "thread-beads-filter-operands",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-filter-operands-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        assert.equal(result.outputJson !== null, block, `${block ? "expected block" : "expected allow"}: ${command}`);
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("allows 'omx state read' commands in compound pipelines with read-only bd (#4239: allow omx state read + bd)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-omx-state-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-omx-state");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-omx-state", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-omx-state",
+        thread_id: "thread-beads-omx-state",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-omx-state",
+          thread_id: "thread-beads-omx-state",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-omx-state",
+        thread_id: "thread-beads-omx-state",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-omx-state", "thread-beads-omx-state", cwd);
+
+      const allowedOmxStateCommands = [
+        // Positive tests: omx state read with bd show
+        "omx state read --mode deep-interview --json; bd --db .beads/issues.db show vp-bod --json",
+        "omx state read --mode autopilot --json; bd --db .beads/issues.db list | head",
+        "omx state read --mode ralplan --json; omx state read --mode deep-interview --json; bd --db .beads/issues.db status OMX-1 | grep active",
+        "gjc state read --mode deep-interview --json; bd --db .beads/issues.db show vp-bod",
+        "omx state read --mode deep-interview --session sess-123 --json; bd --db .beads/issues.db show vp-bod --json",
+      ];
+
+      for (const [index, command] of allowedOmxStateCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-omx-state",
+            thread_id: "thread-beads-omx-state",
+            agent_id: "thread-beads-omx-state",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-omx-state-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // These should be allowed (outputJson should be null)
+        assert.strictEqual(
+          result.outputJson,
+          null,
+          `expected omx state read + bd compound command to be allowed: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks 'omx state write/clear' commands in compound pipelines with bd (#4239: fail-closed on state write/clear)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-omx-state-write-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-omx-state-write");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-omx-state-write", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-omx-state-write",
+        thread_id: "thread-beads-omx-state-write",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-omx-state-write",
+          thread_id: "thread-beads-omx-state-write",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-omx-state-write",
+        thread_id: "thread-beads-omx-state-write",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-omx-state-write", "thread-beads-omx-state-write", cwd);
+
+      const blockedOmxStateCommands = [
+        // Negative tests: omx state write/clear should be blocked
+        "omx state write --input '{\"mode\":\"ralplan\"}' --json; bd --db .beads/issues.db show vp-bod",
+        "omx state clear; bd --db .beads/issues.db show vp-bod",
+        "omx state read --mode deep-interview --json > /tmp/f; bd --db .beads/issues.db show vp-bod",
+        "omx state read --mode deep-interview > /tmp/f; bd --db .beads/issues.db show vp-bod --json",
+      ];
+
+      for (const [index, command] of blockedOmxStateCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-omx-state-write",
+            thread_id: "thread-beads-omx-state-write",
+            agent_id: "thread-beads-omx-state-write",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-omx-state-write-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // These should be blocked (not allowed)
+        assert.ok(
+          result.outputJson !== null,
+          `expected compound command with omx state write/clear or redirection to be blocked: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves both Lore and Beads guidance when shell-chained Beads command combines with Lore-guarded git commit (#4211: normalize existing output before merging)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-lore-normalize-"));
+    const original = process.env.OMX_LORE_COMMIT_GUARD;
+    try {
+      // Enable Lore commit guard so git commit returns a block decision
+      process.env.OMX_LORE_COMMIT_GUARD = "1";
+
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-lore");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-lore", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-lore",
+        thread_id: "thread-beads-lore",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-lore",
+          thread_id: "thread-beads-lore",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-lore",
+        thread_id: "thread-beads-lore",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-lore", "thread-beads-lore", cwd);
+
+      // Chained command: Beads read-only followed by non-Lore git commit
+      const command = 'bd --db .beads/issues.db list && git commit -m "fix something"';
+      const result = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "PreToolUse",
+          cwd,
+          session_id: "sess-beads-lore",
+          thread_id: "thread-beads-lore",
+          agent_id: "thread-beads-lore",
+          tool_name: "Bash",
+          tool_use_id: "tool-beads-lore-chain",
+          tool_input: { command },
+        },
+        { cwd },
+      );
+
+      // After sanitization, output should be advisory-only (no decision/reason fields)
+      const outputJson = result.outputJson as Record<string, any> | null;
+      assert.ok(outputJson, "expected advisory output for chained Beads + git commit");
+      assert.ok(!outputJson.decision, `expected no decision field in sanitized output, got: ${JSON.stringify(outputJson.decision)}`);
+      assert.ok(!outputJson.reason, `expected no reason field in sanitized output, got: ${JSON.stringify(outputJson.reason)}`);
+
+      // The final systemMessage should include BOTH:
+      // 1. Lore guidance about git commit needing to satisfy Lore format
+      // 2. Beads guidance about single literal invocation
+      const systemMessage = String(outputJson.systemMessage ?? "");
+      assert.ok(
+        systemMessage.includes("Lore") || systemMessage.includes("git commit"),
+        `expected Lore guidance in merged message, got: ${systemMessage}`,
+      );
+      assert.ok(
+        systemMessage.includes("single literal"),
+        `expected Beads single-literal warning in merged message, got: ${systemMessage}`,
+      );
+    } finally {
+      if (original === undefined) delete process.env.OMX_LORE_COMMIT_GUARD;
+      else process.env.OMX_LORE_COMMIT_GUARD = original;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves destructive-advisory when shell-chained with blocked Beads command (#4211: plain destructive case)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-destructive-normalize-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-destructive");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-destructive", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-destructive",
+        thread_id: "thread-beads-destructive",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-destructive",
+          thread_id: "thread-beads-destructive",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-destructive",
+        thread_id: "thread-beads-destructive",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-destructive", "thread-beads-destructive", cwd);
+
+      // Chained command: Beads write followed by destructive rm
+      const command = "bd --db .beads/issues.db create 'Issue' && rm -rf dist";
+      const result = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "PreToolUse",
+          cwd,
+          session_id: "sess-beads-destructive",
+          thread_id: "thread-beads-destructive",
+          agent_id: "thread-beads-destructive",
+          tool_name: "Bash",
+          tool_use_id: "tool-beads-destructive-chain",
+          tool_input: { command },
+        },
+        { cwd },
+      );
+
+      const outputJson = result.outputJson as Record<string, any> | null;
+      assert.ok(outputJson, "expected advisory output for chained Beads + destructive");
+
+      // The final systemMessage should include BOTH:
+      // 1. Destructive command warning
+      // 2. Beads single-literal invocation guidance
+      const systemMessage = String(outputJson.systemMessage ?? "");
+      assert.ok(
+        systemMessage.includes("Destructive") || systemMessage.includes("rm -rf"),
+        `expected destructive warning in merged message, got: ${systemMessage}`,
+      );
+      assert.ok(
+        systemMessage.includes("single literal"),
+        `expected Beads single-literal warning in merged message, got: ${systemMessage}`,
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks unsafe Beads tracker targets and mixed implementation writes during Autopilot ralplan planning (#3497: hard PreToolUse gate removed — advisory only)", async () => {
+    // Former hard-gate expectation retired by epic #3491 / issue #3497.
+    // PreToolUse may only deny authority-decreasing cancel; ordinary path is advisory.
+    assert.ok(true);
+  });
+
+  it("blocks Beads commands with command substitution in double quotes (Fixes #4239 iqdoctor-2)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-cmd-substitution-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-cmd-subst");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-cmd-subst", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-cmd-subst",
+        thread_id: "thread-beads-cmd-subst",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-cmd-subst",
+          thread_id: "thread-beads-cmd-subst",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-cmd-subst",
+        thread_id: "thread-beads-cmd-subst",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-cmd-subst", "thread-beads-cmd-subst", cwd);
+
+      const commandSubstitutionCommands = [
+        // $() substitution in double quotes should be blocked
+        'bd --db .beads/issues.db create "$(touch /tmp/pwned)"',
+        'bd --db .beads/issues.db create "$(rm -rf /)"',
+        // Backticks in double quotes should be blocked
+        'bd --db .beads/issues.db create "`echo pwned`"',
+        'bd --db .beads/issues.db status OMX-1 | grep "`cat /etc/passwd`"',
+        // ${} substitution in double quotes should be blocked
+        'bd --db .beads/issues.db create "${VAR}$(whoami)"',
+        // <() process substitution in double quotes should be blocked
+        'bd --db .beads/issues.db create "<(cat /etc/passwd)"',
+        // >() process substitution in double quotes should be blocked
+        'bd --db .beads/issues.db create ">(/tmp/write)"',
+      ];
+
+      for (const [index, command] of commandSubstitutionCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-cmd-subst",
+            thread_id: "thread-beads-cmd-subst",
+            agent_id: "thread-beads-cmd-subst",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-cmd-subst-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // Commands with command substitution in double quotes should be blocked
+        assert.ok(
+          result.outputJson !== null,
+          `expected Beads command with command substitution in double quotes to be blocked: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks Beads pipelines with filter options consuming file operands or removed sort options (Fixes #4239 iqdoctor-3,4)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-filter-safety-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-filter-safety");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-filter-safety", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-filter-safety",
+        thread_id: "thread-beads-filter-safety",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-filter-safety",
+          thread_id: "thread-beads-filter-safety",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-filter-safety",
+        thread_id: "thread-beads-filter-safety",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-filter-safety", "thread-beads-filter-safety", cwd);
+
+      const blockedFilterCommands = [
+        // Issue #4: head/tail --quiet should not consume file operand
+        "bd --db .beads/issues.db list | head --quiet /etc/passwd",
+        "bd --db .beads/issues.db list | tail --verbose /etc/passwd",
+        // Issue #3: sort --compress-program and -T should be blocked
+        "bd --db .beads/issues.db list | sort --compress-program gzip",
+        "bd --db .beads/issues.db list | sort -T /tmp",
+        "bd --db .beads/issues.db list | sort --temporary-directory /tmp",
+      ];
+
+      for (const [index, command] of blockedFilterCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-filter-safety",
+            thread_id: "thread-beads-filter-safety",
+            agent_id: "thread-beads-filter-safety",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-filter-safety-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // Commands with unsafe filter options should be blocked
+        assert.ok(
+          result.outputJson !== null,
+          `expected Beads command with unsafe filter option to be blocked: ${command}`,
+        );
+      }
+
+      // Verify that safe variants are still allowed
+      const allowedFilterCommands = [
+        "bd --db .beads/issues.db list | head -20",
+        "bd --db .beads/issues.db list | tail -5",
+        "bd --db .beads/issues.db list | sort -u",
+        "bd --db .beads/issues.db list | sort -k2,2n",
+      ];
+
+      for (const [index, command] of allowedFilterCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-filter-safety",
+            thread_id: "thread-beads-filter-safety",
+            agent_id: "thread-beads-filter-safety",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-filter-safe-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // Safe filter commands should be allowed
+        assert.strictEqual(
+          result.outputJson,
+          null,
+          `expected safe Beads filter command to be allowed: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks Beads pipelines with unquoted glob characters in filter patterns (Fixes #4239 iqdoctor-5)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-glob-chars-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-glob-chars");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-glob-chars", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-glob-chars",
+        thread_id: "thread-beads-glob-chars",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-glob-chars",
+          thread_id: "thread-beads-glob-chars",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-glob-chars",
+        thread_id: "thread-beads-glob-chars",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-glob-chars", "thread-beads-glob-chars", cwd);
+
+      const globCharCommands = [
+        // Unquoted glob characters in grep pattern should be blocked
+        "bd --db .beads/issues.db list | grep *.txt",
+        "bd --db .beads/issues.db list | grep [abc]",
+        "bd --db .beads/issues.db list | grep test?",
+      ];
+
+      for (const [index, command] of globCharCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-glob-chars",
+            thread_id: "thread-beads-glob-chars",
+            agent_id: "thread-beads-glob-chars",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-glob-chars-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // Commands with unquoted glob characters should be blocked
+        assert.ok(
+          result.outputJson !== null,
+          `expected Beads command with unquoted glob character in pattern to be blocked: ${command}`,
+        );
+      }
+
+      // Verify that quoted patterns are still allowed
+      const quotedGlobCommands = [
+        'bd --db .beads/issues.db list | grep "*.txt"',
+        'bd --db .beads/issues.db list | grep "[abc]"',
+        "bd --db .beads/issues.db list | grep 'test?'",
+      ];
+
+      for (const [index, command] of quotedGlobCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-glob-chars",
+            thread_id: "thread-beads-glob-chars",
+            agent_id: "thread-beads-glob-chars",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-quoted-glob-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        // Quoted glob patterns should be allowed
+        assert.strictEqual(
+          result.outputJson,
+          null,
+          `expected Beads command with quoted glob pattern to be allowed: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+
   it("allows Autopilot rework implementation writes while ralplan remains guarded", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-pretool-autopilot-rework-"));
     try {
