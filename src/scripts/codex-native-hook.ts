@@ -4864,6 +4864,70 @@ function splitBeadsShellSegments(command: string): string[] {
 
 const BEADS_PIPE_FILTERS = new Set(["head", "tail", "grep", "wc", "sort", "uniq", "cut", "jq", "cat", "less"]);
 
+// Detects shell command substitution patterns ($(...), `...`, ${...}, <(...), >(...))
+// that appear OUTSIDE single quotes. Single quotes prevent all expansion, so
+// bd create 'literal $(not expanded)' is safe, but bd show "$(rm -rf dist)" is not.
+function bdSegmentContainsShellSubstitution(segment: string): boolean {
+  let quoteState: null | "'" | '"' | "$'" = null;
+  for (let i = 0; i < segment.length; i += 1) {
+    const char = segment[i] ?? "";
+    const next = segment[i + 1] ?? "";
+
+    // Handle quote transitions
+    if (quoteState === null) {
+      // A backslash makes the next character literal (\' does not open a quote).
+      if (char === "\\") {
+        i += 1;
+        continue;
+      }
+      // Entering a quote
+      if (char === "'") {
+        quoteState = "'";
+        continue;
+      }
+      if (char === '"') {
+        quoteState = '"';
+        continue;
+      }
+      if (char === "$" && next === "'") {
+        quoteState = "$'";
+        i += 1;
+        continue;
+      }
+
+      // Check for substitution patterns outside quotes
+      if (char === "$" && next === "(") return true; // $(...)
+      if (char === "`") return true; // `...`
+      if (char === "$" && next === "{") return true; // ${...}
+      if (char === "<" && next === "(") return true; // <(...)
+      if (char === ">" && next === "(") return true; // >(...)
+    } else if (quoteState === "'") {
+      // Single quotes: no expansion, check for end
+      if (char === "'") {
+        quoteState = null;
+      }
+    } else if (quoteState === '"') {
+      // Double quotes: check for end (accounting for escaped quotes)
+      if (char === "\\" && (next === '"' || next === "\\" || next === "$" || next === "`")) {
+        i += 1; // Skip the escaped character
+      } else if (char === '"') {
+        quoteState = null;
+      } else if (char === "`" || (char === "$" && (next === "(" || next === "{"))) {
+        return true; // Double quotes still expand $(...), `...` and ${...}
+      }
+    } else if (quoteState === "$'") {
+      // ANSI-C quotes: check for end (accounting for escaped quotes)
+      if (char === "\\" && next !== "") {
+        i += 1; // Skip the escaped character
+      } else if (char === "'") {
+        quoteState = null;
+      }
+    }
+  }
+
+  return false;
+}
+
 function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsCommandClassification {
   // Beads is trusted metadata: every bd invocation is allowed in every phase.
   // Do not parse bd subcommands or flags. Split only on shell command
@@ -4875,6 +4939,16 @@ function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsComma
   if (bdSegments !== segments.length) {
     return { present: true, allowed: false, reason: "Beads commands must not be chained with non-bd shell commands" };
   }
+
+  // Check for shell substitution patterns in bd segments. These bypass the
+  // destructive-command guard by allowing arbitrary command execution via
+  // $(...), `...`, ${...}, <(...), or >(...).
+  for (const segment of segments) {
+    if (bdSegmentContainsShellSubstitution(segment)) {
+      return { present: true, allowed: false, reason: "Beads commands may not contain shell substitution ($(...), `...`, ${...}, <(...), or >(...)). Use plain bd arguments only." };
+    }
+  }
+
   // `bd ... | X`: X must be a read-only filter, so `| sh` / `| xargs rm` still warn.
   const pipesIntoNonFilter = segments.some((segment) =>
     (segment.match(/(?:[^|'"]|'[^']*'|"[^"]*")+/g) ?? []).slice(1).some((stage) =>

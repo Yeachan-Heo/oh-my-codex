@@ -13284,6 +13284,109 @@ exit 0
     }
   });
 
+  it("blocks Beads commands containing shell substitution patterns (#4239)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-substitution-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-subst");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-subst", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-subst",
+        thread_id: "thread-beads-subst",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-subst",
+          thread_id: "thread-beads-subst",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-subst",
+        thread_id: "thread-beads-subst",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-subst", "thread-beads-subst", cwd);
+
+      // Commands with shell substitution should be blocked
+      const blockedSubstitutionCommands = [
+        'bd show "$(rm -rf dist)"',
+        'bd show `rm -rf dist`',
+        'bd show "${x}"',
+        'bd show <(cat x)',
+        'bd create "$(touch /tmp/pwned)"',
+        'bd list --title "$(whoami)"',
+        'bd update OMX-1 "${desc}"',
+        "bd show \\'$(touch /tmp/pwned)\\'",
+        'bd create "x `touch /tmp/pwned`"',
+      ];
+
+      // Commands with shell substitution inside single quotes should be allowed
+      const allowedSingleQuotedCommands = [
+        "bd create 'literal $(not expanded)'",
+        "bd create 'literal `backtick`'",
+        "bd create 'literal ${not expanded}'",
+        "bd show 'text with $(literal) in it'",
+        'bd show "price \\$(5)"',
+      ];
+
+      for (const [index, command] of blockedSubstitutionCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-subst",
+            thread_id: "thread-beads-subst",
+            agent_id: "thread-beads-subst",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-subst-blocked-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        assert.ok(
+          result.outputJson,
+          `expected Beads command with shell substitution to be blocked: ${command}`,
+        );
+        const advisory = String(result.outputJson.systemMessage ?? result.outputJson.reason ?? "");
+        assert.ok(
+          advisory.includes("shell substitution"),
+          `expected shell substitution advisory for: ${command} (got: ${advisory})`,
+        );
+      }
+
+      for (const [index, command] of allowedSingleQuotedCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-subst",
+            thread_id: "thread-beads-subst",
+            agent_id: "thread-beads-subst",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-subst-allowed-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        assert.equal(
+          result.outputJson,
+          null,
+          `expected Beads command with single-quoted substitution syntax to be allowed: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("preserves both Lore and Beads guidance when shell-chained Beads command combines with Lore-guarded git commit (#4211: normalize existing output before merging)", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-lore-normalize-"));
     const original = process.env.OMX_LORE_COMMIT_GUARD;
