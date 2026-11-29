@@ -4912,6 +4912,58 @@ function beadsOperationIsReadOnly(operation: string): boolean {
   return ["list", "ready", "show", "dep", "status"].includes(operation);
 }
 
+// Strict whitelist grammar for read-only compound bd commands (#4239). Anything else is rejected.
+//   command := segment ((';' | '&&') segment)*
+//   segment := 'bd' ['--db' WORD] (help [WORD] | --help | SUB ('--help'|'-h') | READSUB args) ('|' filter){0,2}
+const BD_PLAIN_WORD = /^[A-Za-z0-9._/:=@%+,-]+$/;
+const BD_COMPOUND_FORBIDDEN = /['"\\$`*?\[{~<>()#\n\r]/;
+const BD_SAFE_VALUE_FLAG = /^--(?:status|type)=[A-Za-z0-9._,-]+$/;
+
+function isBdReadOnlyCompoundFilter(words: string[]): boolean {
+  const [name, ...args] = words;
+  if (name === "head" || name === "tail") {
+    return args.length === 0
+      || (args.length === 1 && /^-\d+$/.test(args[0]!))
+      || (args.length === 2 && args[0] === "-n" && /^\d+$/.test(args[1]!));
+  }
+  if (name === "wc") return args.length === 1 && args[0] === "-l";
+  if (name !== "grep" || args.length === 0) return false;
+  const flags = args.slice(0, -1);
+  return !args[args.length - 1]!.startsWith("-")
+    && new Set(flags).size === flags.length
+    && flags.every((flag) => ["-i", "-v", "-n", "-c", "-E"].includes(flag));
+}
+
+function isBdReadOnlyCompoundSegment(cwd: string, segment: string): boolean {
+  const stages = segment.split("|");
+  if (stages.length > 3) return false;
+  const [bdWords, ...filters] = stages.map((stage) => stage.trim().split(/\s+/));
+  if (!bdWords || bdWords.some((word) => !BD_PLAIN_WORD.test(word)) || bdWords[0] !== "bd") return false;
+  if (!filters.every((words) => words.every((word) => BD_PLAIN_WORD.test(word)) && isBdReadOnlyCompoundFilter(words))) return false;
+  let rest = bdWords.slice(1);
+  if (rest[0] === "--db") {
+    if (!rest[1] || !isAllowedBeadsDbPath(cwd, rest[1])) return false;
+    rest = rest.slice(2);
+  }
+  const [sub, ...args] = rest;
+  if (!sub) return false;
+  if (sub === "--help") return args.length === 0;
+  if (sub.startsWith("-")) return false;
+  if (sub === "help") return args.length <= 1 && args.every((arg) => !arg.startsWith("-"));
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) return true;
+  if (!["list", "show", "ready", "status", "dep", "comments"].includes(sub)) return false;
+  const positionals = args.filter((arg) => !arg.startsWith("-"));
+  if (!args.every((arg) => !arg.startsWith("-") || arg === "--json" || BD_SAFE_VALUE_FLAG.test(arg))) return false;
+  if (sub === "dep") return positionals.length >= 1 && (positionals[0] === "list" || positionals[0] === "tree");
+  if (sub === "comments") return positionals[0] !== "add";
+  return true;
+}
+
+function isBdReadOnlyCompoundCommand(cwd: string, command: string): boolean {
+  if (BD_COMPOUND_FORBIDDEN.test(command)) return false;
+  return command.trim().split(/;|&&/).every((segment) => segment.trim() !== "" && isBdReadOnlyCompoundSegment(cwd, segment));
+}
+
 function classifyBeadsMetadataCommand(cwd: string, command: string): BeadsCommandClassification {
   const trimmedCommand = command.trim();
   const startsWithBd = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"$`]*"|'[^']*'|[^\s"'$`;&|<>]+)\s+)*bd(?:\s|$)/.test(trimmedCommand);
@@ -4921,6 +4973,7 @@ function classifyBeadsMetadataCommand(cwd: string, command: string): BeadsComman
   if (!startsWithBd && !hasCompoundBd && bdExecutableIndex === -1) return { present: false, allowed: false };
 
   if (!tokens || bdExecutableIndex !== 0) {
+    if (isBdReadOnlyCompoundCommand(cwd, command)) return { present: true, allowed: true, isReadOnly: true };
     return { present: true, allowed: false, reason: "Beads tracker command must be a single literal bd invocation" };
   }
 

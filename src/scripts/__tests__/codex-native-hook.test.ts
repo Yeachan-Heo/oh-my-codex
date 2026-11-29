@@ -13099,10 +13099,8 @@ exit 0
       const blockedCommands = [
         "bd --db .beads/issues.db create 'Issue' && git commit -m 'evil'",
         "bd --db .beads/issues.db status OMX-1; rm -rf dist",
-        "bd --db .beads/issues.db list | grep bad",
         "(bd --db .beads/issues.db create 'Issue')",
         "bd --db .beads/issues.db create 'Issue' || echo fallback",
-        "bd --db .beads/issues.db status OMX-1 | grep active",
         "bd --db .beads/issues.db create 'Issue' > output.txt",
         "bd --db .beads/issues.db status OMX-1 2>&1",
         "bd --db .beads/issues.db list $(cat config.txt)",
@@ -13126,6 +13124,102 @@ exit 0
         // Advisory-only output includes systemMessage, not reason field
         const advisory = String(result.outputJson.systemMessage ?? result.outputJson.reason ?? "");
         assert.ok(advisory.includes("single literal"), `expected advisory to mention single literal invocation for: ${command} (got: ${advisory})`);
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("allows only the strict read-only compound bd grammar (#4239)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-grammar-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-grammar");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-grammar", cwd });
+      const scope = { session_id: "sess-beads-grammar", thread_id: "thread-beads-grammar" };
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1, active: true, skill: "ralplan", phase: "planning", ...scope,
+        active_skills: [{ skill: "ralplan", phase: "planning", active: true, ...scope }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true, mode: "ralplan", current_phase: "planning", ...scope,
+      });
+      await writeCanonicalLeaderFixture(stateDir, scope.session_id, scope.thread_id, cwd);
+
+      const allowed = [
+        "bd comments --help | head -80; bd update --help | head -100",
+        "bd --db .beads/issues.db list | head -20",
+        "bd --db .beads/issues.db list | grep bad",
+        "bd --db .beads/issues.db status OMX-1 | grep -i active",
+        "bd --db .beads/issues.db show OMX-1 | head -n 50 && bd --db .beads/issues.db ready --json | wc -l",
+        "bd --db .beads/issues.db dep tree OMX-1 | tail -5",
+        "bd --db .beads/issues.db comments OMX-1 | head | tail -n 3",
+        "bd --db .beads/issues.db update --help | head -100",
+        "bd help create | head",
+      ];
+      const blocked = [
+        // thread: option-arity guessing / global boolean swallowing the verb
+        "bd --db .beads/issues.db comments --author add OMX-1 | head",
+        "bd --db .beads/issues.db --json create list | head",
+        "bd --profile --db .beads/issues.db list | head",
+        "bd --db .beads/issues.db comments add OMX-1 | head",
+        "bd --db .beads/issues.db dep add OMX-1 OMX-2 | head",
+        "bd --db .beads/issues.db dep add OMX-1 OMX-2 --help | head",
+        "bd --db .beads/issues.db update ISSUE --title help | head",
+        // thread: filters reading or writing files, glued/long options
+        "bd --db .beads/issues.db list | sort -o/tmp/out",
+        "bd --db .beads/issues.db list | sort --compress-program=sh",
+        "bd --db .beads/issues.db list | sort -T /tmp",
+        "bd --db .beads/issues.db list | head /etc/passwd",
+        "bd --db .beads/issues.db list | head --quiet /etc/passwd",
+        "bd --db .beads/issues.db list | wc /etc/passwd",
+        "bd --db .beads/issues.db list | grep foo /etc/passwd",
+        "bd --db .beads/issues.db list | cat /etc/passwd",
+        "bd --db .beads/issues.db list | sed -n p",
+        "bd --db .beads/issues.db list | awk 1",
+        "bd --db .beads/issues.db list | less",
+        "bd --db .beads/issues.db list | head | head | head",
+        // thread: substitution / expansion / quoting
+        "bd --db .beads/issues.db show \"$(touch /tmp/pwned)\" | head",
+        "bd --db .beads/issues.db show `touch /tmp/pwned` | head",
+        "bd --db \".beads/$DB\" list | head",
+        "bd --db .beads/$DB list | head",
+        "bd --db .beads/issues.db list | grep *",
+        "bd --db .beads/issues.db list | grep 'foo\"bar'*.txt",
+        "bd --db .beads/issues.db list | grep -E 'foo|bar'",
+        "bd --db .beads/issues.db dep * | head",
+        "bd --db .beads/issues.db list | grep a?",
+        "bd --db .beads/issues.db list | grep [a]",
+        "bd --db .beads/issues.db list | grep {a,b}",
+        "bd --db ~/.beads/issues.db list | head",
+        "bd --db .beads/../x.db list | head",
+        // thread: redirection, chaining, newlines, comments
+        "bd --db .beads/issues.db list > out.txt",
+        "bd --db .beads/issues.db list 2>&1 | head",
+        "bd --db .beads/issues.db list &",
+        "bd --db .beads/issues.db list || rm x",
+        "bd --db .beads/issues.db list; rm -rf dist",
+        "bd --db .beads/issues.db list | head\nrm -rf dist",
+        "bd --db .beads/issues.db list # c | head",
+        "bd --db .beads/issues.db list;",
+        "FOO=1 bd --db .beads/issues.db list | head",
+        "bd --db .beads/issues.db list | head\\",
+      ];
+      const run = (command: string, index: number) => dispatchCodexNativeHook(
+        {
+          hook_event_name: "PreToolUse", cwd, ...scope, agent_id: scope.thread_id, tool_name: "Bash",
+          tool_use_id: `tool-beads-grammar-${index}`, tool_input: { command },
+        },
+        { cwd },
+      );
+      for (const [index, command] of allowed.entries()) {
+        assert.equal((await run(command, index)).outputJson, null, `expected allowed: ${command}`);
+      }
+      for (const [index, command] of blocked.entries()) {
+        const out = (await run(command, index)).outputJson;
+        assert.ok(out, `expected blocked: ${command}`);
+        assert.ok(String(out.systemMessage ?? out.reason ?? "").includes("single literal"), `expected block message: ${command}`);
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });
