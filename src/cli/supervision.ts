@@ -31,8 +31,10 @@ import { codexHome } from '../utils/paths.js';
 import { REPEAT_PROBLEM_REGISTRY, sourcesFor } from './supervision-registry.js';
 import type { CheckArea, RepeatProblem, RepeatProblemHistory, Severity } from './supervision-registry.js';
 import { IQDOCTOR_HISTORY } from './supervision-history.iqdoctor.js';
+import { codexReviewLoopCommand } from './supervision-codex-review.js';
 import { checkNativeAgentConfigDrift, checkPluginVersionDiagnostics, resolveDoctorPaths, resolveDoctorScope } from './doctor.js';
 
+export const CODEX_REVIEW_LOOP_USAGE = 'omx supervision codex-review-loop [--repo owner/name] [--post] [--watch <seconds>]';
 export const SUPERVISION_REPO = 'Yeachan-Heo/oh-my-codex';
 export const SUPERVISION_MARKER_PREFIX = 'omx-supervision:fingerprint=';
 export const DEFAULT_WINDOW_SECONDS = 10;
@@ -43,6 +45,7 @@ export const SUPERVISION_HELP = `omx supervision - Live OMX session health check
 
 Usage:
   omx supervision [options] [<user-prompt>]
+  ${CODEX_REVIEW_LOOP_USAGE}
 
 Inspects the running OMX sessions (or the most recent one when none is running),
 runs deterministic health checks, optionally analyses failures with spark explore
@@ -1573,6 +1576,7 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
 }
 
 export async function supervisionCommand(args: string[]): Promise<void> {
+  if (args[0] === 'codex-review-loop') return codexReviewLoopCommand(args.slice(1));
   const options = parseSupervisionArgs(args);
   if (options.help) {
     console.log(SUPERVISION_HELP);
