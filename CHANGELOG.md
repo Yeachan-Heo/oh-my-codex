@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **ISOLATE WORKTREE LAUNCH STATE ROOT (#4245):** `omx --worktree=<name>` now resolves `OMX_ROOT` to the worktree path instead of the source checkout, so any number of worktree lanes can run from one repo without colliding on a single session pointer (`session_pointer_owner_conflict`). The worktree's git `info/exclude` gets `.omx/` so OMX state never dirties it. Explicit `OMX_ROOT` / `OMX_STATE_ROOT` still wins.
+
 ## [0.22.29] - 2026-11-26
 
 Minor release extends Beads command support to every workflow phase and fixes command detection regressions introduced during the stabilization.

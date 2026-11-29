@@ -222,6 +222,7 @@ import {
 } from "../team/worktree.js";
 import { resolveVerifiedDetachedTeamContext, type VerifiedDetachedTeamContext } from "../team/state-root.js";
 import { ensureReusableNodeModules } from "../utils/repo-deps.js";
+import { appendGitInfoExclude } from "../utils/git-layout.js";
 import { findLatestSession } from "../session-history/search.js";
 import { extractCodexDirectoryOverride, formatResumeBlock, resolveEffectiveSessionCwd } from "./resume-hint.js";
 import { resolveWorktreeToolContext, worktreeToolContextEnv } from "../utils/worktree-tool-context.js";
@@ -3976,13 +3977,21 @@ function hasExplicitOmxRootEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   );
 }
 
+/**
+ * A launch worktree is an isolated checkout, so it also gets an isolated OMX
+ * state root: the worktree path itself. Sharing the source repo root made two
+ * concurrent worktree lanes from one checkout fight over a single session
+ * pointer (`session_pointer_owner_conflict`), which forced every caller to
+ * invent its own per-lane OMX_ROOT. An explicit OMX_ROOT / OMX_STATE_ROOT still
+ * wins and is never overridden here.
+ */
 export function resolveDisposableWorktreeOmxRootForLaunch(
-  ensuredWorktree: { enabled: true; repoRoot: string } | { enabled: false } | undefined,
+  ensuredWorktree: { enabled: true; worktreePath: string } | { enabled: false } | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
   if (!ensuredWorktree?.enabled) return undefined;
   if (hasExplicitOmxRootEnv(env)) return undefined;
-  return ensuredWorktree.repoRoot;
+  return ensuredWorktree.worktreePath;
 }
 
 interface MadmaxWorktreeRuntimeContext {
@@ -4041,7 +4050,7 @@ export function captureMadmaxWorktreeRuntimeContext(options: {
 }
 
 function applyDisposableWorktreeOmxRootForLaunch(
-  ensuredWorktree: { enabled: true; repoRoot: string } | { enabled: false } | undefined,
+  ensuredWorktree: { enabled: true; worktreePath: string } | { enabled: false } | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   const omxRootOverride = resolveDisposableWorktreeOmxRootForLaunch(
@@ -4050,6 +4059,11 @@ function applyDisposableWorktreeOmxRootForLaunch(
   );
   if (!omxRootOverride) return;
   env.OMX_ROOT = omxRootOverride;
+  try {
+    appendGitInfoExclude(omxRootOverride, ".omx/");
+  } catch (error) {
+    console.warn(`[omx] could not exclude .omx/ from git status in ${omxRootOverride}: ${error instanceof Error ? error.message : error}`);
+  }
 }
 
 function applyWorktreeToolContextForLaunch(
