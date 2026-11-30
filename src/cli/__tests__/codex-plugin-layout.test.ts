@@ -81,9 +81,9 @@ function visibleInlineText(markdown: string, referenceLabels: ReadonlySet<string
         return `\0${index}\0`;
       })
     // Resolve references from their source labels before removing other link syntax.
-    .replace(/(?<!\\)\[([^\[\]]+)\](?:\((?:[^()]|\([^()]*\))*\)|\[([^\[\]]*)\])/g,
-      (link, label: string, reference: string | undefined) => {
-        if (reference === undefined) return label;
+    .replace(/(?<!\\)\[([^\[\]]+)\](?:(\((?:[^()]|\([^()]*\))*\))|\[([^\[\]]*)\]|(?!\[))/g,
+      (link, label: string, inlineTarget: string | undefined, reference: string | undefined) => {
+        if (inlineTarget !== undefined) return label;
         const rawLabel = (reference || label).replace(inlineSlot, (_slot, index: string) => inlineTokens[Number(index)].source);
         return referenceLabels.has(normalizeReferenceLabel(rawLabel)) ? label : link;
       });
@@ -2001,11 +2001,14 @@ process.stdin.on('end', () => {
     ]);
   });
 
-  it('uses visible labels for defined full and collapsed Markdown reference links', () => {
+  it('uses visible labels for defined Markdown reference links', () => {
     const markdown = [
       '- [scoped setup][Setup   Guide].',
       '- [scoped setup][].',
       '- [`scoped setup`][].',
+      '- [scoped setup].',
+      '- [`scoped setup`].',
+      '- [missing].',
       '- [scoped setup][missing].',
       '- [scoped setup][hidden].',
       '- [scoped setup][invalid].',
@@ -2024,6 +2027,9 @@ process.stdin.on('end', () => {
       'scoped setup',
       'scoped setup',
       'scoped setup',
+      'scoped setup',
+      'scoped setup',
+      '[missing]',
       '[scoped setup][missing]',
       '[scoped setup][hidden]',
       '[scoped setup][invalid]',
