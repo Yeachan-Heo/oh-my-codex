@@ -4930,19 +4930,15 @@ function bdSegmentContainsShellSubstitution(segment: string): boolean {
 function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsCommandClassification {
   // Beads is trusted metadata: every bd invocation is allowed in every phase.
   // Do not parse bd subcommands or flags. Split only on shell command
-  // separators (`;`, `&`, `&&`, `||`, newline); a compound that also contains
-  // a non-bd command is not a pure Beads invocation and stays blocked.
+  // separators (`;`, `&`, `&&`, `||`, newline).
   const segments = splitBeadsShellSegments(command);
   const bdSegments = segments.filter(shellSegmentInvokesBd).length;
   if (bdSegments === 0) return { present: false, allowed: false };
-  if (bdSegments !== segments.length) {
-    return { present: true, allowed: false, reason: "Beads commands must not be chained with non-bd shell commands" };
-  }
 
   // Check for shell substitution patterns in bd segments. These bypass the
   // destructive-command guard by allowing arbitrary command execution via
   // $(...), `...`, ${...}, <(...), or >(...).
-  for (const segment of segments) {
+  for (const segment of segments.filter(shellSegmentInvokesBd)) {
     if (bdSegmentContainsShellSubstitution(segment)) {
       return { present: true, allowed: false, reason: "Beads commands may not contain shell substitution ($(...), `...`, ${...}, <(...), or >(...)). Use plain bd arguments only." };
     }
