@@ -311,7 +311,7 @@ Expected:
 
 ---
 
-## Demo 9: Autoresearch Showcase Hub
+## Demo 9: Compare Bayesian Optimization and Random Search
 
 Use the [noisy Bayesian optimization brief](./missions/noisy-bayesopt-highdim/mission.md) to compare the shipped `bayesian_gp` configuration with naive `random_search`. Score both with the same seeds (17, 29, and 43), the same search budget (48 evaluations per seed), and 24 final resamples per seed.
 
