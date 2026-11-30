@@ -142,7 +142,9 @@ This demo showcases the **tmux-based multi-agent orchestration** system that spa
 
 ### Quick Start
 
-Complete the [Team demo setup](#team-demo-setup) before launching a Team with three Codex and three Claude Code workers:
+Complete the [Team demo setup](#team-demo-setup). In the dedicated tmux window, use `tmux resize-window -y 48` as a starting height for six workers. If tmux cannot fit another pane, increase the height and retry in a dedicated window without leftover panes.
+
+Launch three Codex and three Claude Code workers:
 
 ```bash
 OMX_MULTIPLEXER=tmux \
@@ -159,7 +161,9 @@ TEAM_NAME="e2e-team-demo" # Replace with the printed name.
 omx team status "$TEAM_NAME"
 ```
 
-To resume an interrupted Team, run `omx team resume "$TEAM_NAME"`. After the tasks complete, shut down the Team:
+If you detach while the Team is running, reattach to the same tmux session, return to the Team window, and rerun the status command above.
+
+After the tasks complete, shut down the Team:
 
 ```bash
 omx team shutdown "$TEAM_NAME"
