@@ -6,12 +6,18 @@ Follow [Getting Started](./docs/getting-started.html) to install OMX and choose 
 
 Demos 8 and 9 use files from the [OMX source repository](https://github.com/Yeachan-Heo/oh-my-codex). Clone it and enter its root.
 
-- **Demo 8** uses a clean clone with user-scope setup. If project setup added files in your clone, use a separate clean clone with user-scope setup for this demo.
+- **Demo 8** uses the OMX source clone with the [Team demo setup](#team-demo-setup).
 - **Demo 9** can reuse user-scope setup. If you use project scope, run setup from the OMX clone before launching Codex there.
+
+### Team demo setup
+
+Run Demos 7 and 8 only in a trusted, disposable environment. Under the default worker launch policy, OMX passes `--dangerously-bypass-approvals-and-sandbox` to Codex executors and `--dangerously-skip-permissions` to Claude Code executors. Workers can access files outside the demo checkout.
+
+Use a clean, disposable Git checkout with user-scope OMX setup and authenticated worker CLIs. If project setup added local files, use a separate clean clone. From the clone root, run `git status --porcelain --untracked-files=all` and proceed when it prints no changes. Open a new window in your attached tmux session (`Ctrl-b c` with the default prefix) and enter the clone root there. Interactive Team needs a dedicated window without unrelated panes. See the [Team runtime guidance](./README.md#team-runtime).
 
 ## Verify Installation
 
-After scoped setup, check the installation and active Codex profile from the demo project.
+After scoped setup, check the installation and active Codex profile from the demo project. To use project-scope setup, clear any explicit `CODEX_HOME` in the launch shell first, as described in [A good first session](./README.md#a-good-first-session).
 
 ```bash
 omx doctor
@@ -23,7 +29,7 @@ Doctor checks the local setup. The smoke test should return `OMX-EXEC-OK` from t
 
 ## Demo 1: Native Agent Roles
 
-Start Codex CLI in any project directory:
+Start Codex CLI from the same shell and directory you used to [verify installation](#verify-installation). With project-scope setup, launch from the prepared project:
 
 ```bash
 omx
@@ -171,31 +177,46 @@ omx team shutdown "$TEAM_NAME"
 
 ## Demo 7: `omx team api` Rich CLI Interop Demonstration
 
-Start a disposable Team with at least one worker in the current checkout using the [Team runtime guidance](./README.md#team-runtime). Use `e2e team demo` as the task text for the examples below, or substitute the name printed after `Team started:` in every command. With `jq` installed, confirm the Team is active with `omx team status e2e-team-demo` before using the API examples.
+Complete the [Team demo setup](#team-demo-setup) and install `jq`. Use a Codex worker profile that permits the Team API to record the startup ACK, task claim, and completion in the Team state directory. The worker receives that directory as `OMX_TEAM_STATE_ROOT`. With default roots it is the leader checkout's `.omx/state`, outside the worker worktree.
+
+Start one Codex `explore` worker with a concrete read-only task:
+
+```bash
+OMX_TEAM_WORKER_CLI_MAP=codex omx team 1:explore "Report Git HEAD"
+```
+
+Use the name printed after `Team started:` in every API and lifecycle command. The examples below use `report-git-head`. Confirm the Team is active and let its startup task finish before creating your own demo task:
+
+```bash
+omx team status "report-git-head"
+omx team api list-tasks --input '{"team_name":"report-git-head"}' --json
+```
+
+Review any approval prompt in the worker pane and approve the scoped Team state operation for this demo. If the profile denies those operations, use the teardown guidance below for the existing Team before restarting with a profile that permits the scoped writes. The startup task should be `completed` and report the checkout's commit.
 
 All mutations should use CLI interop (`omx team api ... --json`) with the stable JSON envelope.
 
 ### 7.1 Task lifecycle (claim-safe)
 
 ```bash
-CREATE_JSON=$(omx team api create-task --input '{"team_name":"e2e-team-demo","subject":"Demo lifecycle","description":"Claim-safe lifecycle demo","owner":"worker-1"}' --json)
+CREATE_JSON=$(omx team api create-task --input '{"team_name":"report-git-head","subject":"Demo lifecycle","description":"Claim-safe lifecycle demo","owner":"worker-1"}' --json)
 TASK_ID=$(echo "$CREATE_JSON" | jq -r '.data.task.id')
 
-CLAIM_JSON=$(omx team api claim-task --input "{\"team_name\":\"e2e-team-demo\",\"task_id\":\"$TASK_ID\",\"worker\":\"worker-1\",\"expected_version\":1}" --json)
+CLAIM_JSON=$(omx team api claim-task --input "{\"team_name\":\"report-git-head\",\"task_id\":\"$TASK_ID\",\"worker\":\"worker-1\",\"expected_version\":1}" --json)
 CLAIM_TOKEN=$(echo "$CLAIM_JSON" | jq -r '.data.claimToken')
 
-omx team api transition-task-status --input "{\"team_name\":\"e2e-team-demo\",\"task_id\":\"$TASK_ID\",\"from\":\"in_progress\",\"to\":\"completed\",\"claim_token\":\"$CLAIM_TOKEN\"}" --json
+omx team api transition-task-status --input "{\"team_name\":\"report-git-head\",\"task_id\":\"$TASK_ID\",\"from\":\"in_progress\",\"to\":\"completed\",\"claim_token\":\"$CLAIM_TOKEN\"}" --json
 ```
 
 ### 7.2 Mailbox/message flow
 
 ```bash
-omx team api send-message --input '{"team_name":"e2e-team-demo","from_worker":"leader-fixed","to_worker":"worker-1","body":"ACK: worker-1 ready"}' --json
-omx team api broadcast --input '{"team_name":"e2e-team-demo","from_worker":"leader-fixed","body":"Sync checkpoint"}' --json
-MAILBOX_JSON=$(omx team api mailbox-list --input '{"team_name":"e2e-team-demo","worker":"worker-1"}' --json)
+omx team api send-message --input '{"team_name":"report-git-head","from_worker":"leader-fixed","to_worker":"worker-1","body":"ACK: worker-1 ready"}' --json
+omx team api broadcast --input '{"team_name":"report-git-head","from_worker":"leader-fixed","body":"Sync checkpoint"}' --json
+MAILBOX_JSON=$(omx team api mailbox-list --input '{"team_name":"report-git-head","worker":"worker-1"}' --json)
 MESSAGE_ID=$(echo "$MAILBOX_JSON" | jq -r '.data.messages[0].message_id // empty')
-omx team api mailbox-mark-notified --input "{\"team_name\":\"e2e-team-demo\",\"worker\":\"worker-1\",\"message_id\":\"$MESSAGE_ID\"}" --json
-omx team api mailbox-mark-delivered --input "{\"team_name\":\"e2e-team-demo\",\"worker\":\"worker-1\",\"message_id\":\"$MESSAGE_ID\"}" --json
+omx team api mailbox-mark-notified --input "{\"team_name\":\"report-git-head\",\"worker\":\"worker-1\",\"message_id\":\"$MESSAGE_ID\"}" --json
+omx team api mailbox-mark-delivered --input "{\"team_name\":\"report-git-head\",\"worker\":\"worker-1\",\"message_id\":\"$MESSAGE_ID\"}" --json
 ```
 
 ### 7.3 Complete operations matrix (broad coverage)
@@ -203,38 +224,43 @@ omx team api mailbox-mark-delivered --input "{\"team_name\":\"e2e-team-demo\",\"
 Use these commands as individual examples. Use `cleanup` as an alternative to the shutdown in section 7.4, after the verification checks.
 
 ```bash
-omx team api read-task --input '{"team_name":"e2e-team-demo","task_id":"<TASK_ID>"}' --json
-omx team api list-tasks --input '{"team_name":"e2e-team-demo"}' --json
-omx team api update-task --input '{"team_name":"e2e-team-demo","task_id":"<TASK_ID>","description":"Updated via CLI interop"}' --json
-omx team api release-task-claim --input '{"team_name":"e2e-team-demo","task_id":"<TASK_ID>","claim_token":"<CLAIM_TOKEN>","worker":"worker-1"}' --json
-omx team api read-config --input '{"team_name":"e2e-team-demo"}' --json
-omx team api read-manifest --input '{"team_name":"e2e-team-demo"}' --json
-omx team api read-worker-status --input '{"team_name":"e2e-team-demo","worker":"worker-1"}' --json
-omx team api read-worker-heartbeat --input '{"team_name":"e2e-team-demo","worker":"worker-1"}' --json
-omx team api update-worker-heartbeat --input '{"team_name":"e2e-team-demo","worker":"worker-1","pid":12345,"turn_count":12,"alive":true}' --json
-omx team api write-worker-inbox --input '{"team_name":"e2e-team-demo","worker":"worker-1","content":"# Inbox update\nProceed with task 2."}' --json
-omx team api write-worker-identity --input '{"team_name":"e2e-team-demo","worker":"worker-9","index":9,"role":"executor"}' --json
-omx team api append-event --input '{"team_name":"e2e-team-demo","type":"task_completed","worker":"worker-1","task_id":"<TASK_ID>","reason":"demo"}' --json
-omx team api get-summary --input '{"team_name":"e2e-team-demo"}' --json
-omx team api write-shutdown-request --input '{"team_name":"e2e-team-demo","worker":"worker-1","requested_by":"leader-fixed"}' --json
-omx team api read-shutdown-ack --input '{"team_name":"e2e-team-demo","worker":"worker-1"}' --json
-omx team api read-monitor-snapshot --input '{"team_name":"e2e-team-demo"}' --json
-omx team api write-monitor-snapshot --input '{"team_name":"e2e-team-demo","snapshot":{"taskStatusById":{"1":"completed"},"workerAliveByName":{"worker-1":true},"workerStateByName":{"worker-1":"idle"},"workerTurnCountByName":{"worker-1":12},"workerTaskIdByName":{"worker-1":"1"},"mailboxNotifiedByMessageId":{},"completedEventTaskIds":{"1":true}}}' --json
-omx team api read-task-approval --input '{"team_name":"e2e-team-demo","task_id":"<TASK_ID>"}' --json
-omx team api write-task-approval --input '{"team_name":"e2e-team-demo","task_id":"<TASK_ID>","status":"approved","reviewer":"leader-fixed","decision_reason":"demo approval","required":true}' --json
-omx team api cleanup --input '{"team_name":"e2e-team-demo"}' --json
+omx team api read-task --input '{"team_name":"report-git-head","task_id":"<TASK_ID>"}' --json
+omx team api list-tasks --input '{"team_name":"report-git-head"}' --json
+omx team api update-task --input '{"team_name":"report-git-head","task_id":"<TASK_ID>","description":"Updated via CLI interop"}' --json
+omx team api release-task-claim --input '{"team_name":"report-git-head","task_id":"<TASK_ID>","claim_token":"<CLAIM_TOKEN>","worker":"worker-1"}' --json
+omx team api read-config --input '{"team_name":"report-git-head"}' --json
+omx team api read-manifest --input '{"team_name":"report-git-head"}' --json
+omx team api read-worker-status --input '{"team_name":"report-git-head","worker":"worker-1"}' --json
+omx team api read-worker-heartbeat --input '{"team_name":"report-git-head","worker":"worker-1"}' --json
+omx team api update-worker-heartbeat --input '{"team_name":"report-git-head","worker":"worker-1","pid":12345,"turn_count":12,"alive":true}' --json
+omx team api write-worker-inbox --input '{"team_name":"report-git-head","worker":"worker-1","content":"# Inbox update\nProceed with task 2."}' --json
+omx team api write-worker-identity --input '{"team_name":"report-git-head","worker":"worker-9","index":9,"role":"executor"}' --json
+omx team api append-event --input '{"team_name":"report-git-head","type":"task_completed","worker":"worker-1","task_id":"<TASK_ID>","reason":"demo"}' --json
+omx team api get-summary --input '{"team_name":"report-git-head"}' --json
+omx team api write-shutdown-request --input '{"team_name":"report-git-head","worker":"worker-1","requested_by":"leader-fixed"}' --json
+omx team api read-shutdown-ack --input '{"team_name":"report-git-head","worker":"worker-1"}' --json
+omx team api read-monitor-snapshot --input '{"team_name":"report-git-head"}' --json
+omx team api write-monitor-snapshot --input '{"team_name":"report-git-head","snapshot":{"taskStatusById":{"1":"completed"},"workerAliveByName":{"worker-1":true},"workerStateByName":{"worker-1":"idle"},"workerTurnCountByName":{"worker-1":12},"workerTaskIdByName":{"worker-1":"1"},"mailboxNotifiedByMessageId":{},"completedEventTaskIds":{"1":true}}}' --json
+omx team api read-task-approval --input '{"team_name":"report-git-head","task_id":"<TASK_ID>"}' --json
+omx team api write-task-approval --input '{"team_name":"report-git-head","task_id":"<TASK_ID>","status":"approved","reviewer":"leader-fixed","decision_reason":"demo approval","required":true}' --json
+omx team api cleanup --input '{"team_name":"report-git-head"}' --json
 ```
 
-### 7.4 Verification expectations
+### 7.4 Verification and teardown
 
 ```bash
-# Envelope checks (schema_version + operation + ok)
-omx team api get-summary --input '{"team_name":"e2e-team-demo"}' --json | jq -e '.schema_version == "1.0" and .operation == "get-summary" and (.ok == true or .ok == false)'
-
-# Team lifecycle checks
-omx team status "e2e-team-demo"
-omx team shutdown "e2e-team-demo"
+omx team api get-summary --input '{"team_name":"report-git-head"}' --json | jq -e '.schema_version == "1.0" and .operation == "get-summary" and .ok == true'
+omx team status "report-git-head"
+omx team api list-tasks --input '{"team_name":"report-git-head"}' --json
 ```
+
+Check the entire queue, including tasks created at Team startup. Wait for pending and in-progress tasks to finish and resolve blocked tasks before shutdown or API `cleanup`.
+
+```bash
+omx team shutdown "report-git-head"
+```
+
+If shutdown reports `shutdown_gate_blocked`, inspect the queue again before retrying. If it reports `shutdown_confirm_issues_required`, review the failed tasks before retrying with `omx team shutdown report-git-head --confirm-issues`. If you intentionally abandon the disposable demo Team, use `omx team shutdown report-git-head --force --confirm-issues`. Forced shutdown can interrupt work and merge worker commits into the demo branch, as described in [Demo 8](#demo-8-one-shot-e2e-script-copypaste).
 
 Success criteria:
 - All `omx team api` examples return valid JSON envelopes.
@@ -244,9 +270,7 @@ Success criteria:
 
 ## Demo 8: One-Shot E2E Script (Copy/Paste)
 
-Use the clean clone and user-scope setup from [Setup](#setup). Open a new window in your attached tmux session (`Ctrl-b c` with the default prefix), then enter the clone root. Interactive Team needs a dedicated window without unrelated panes. See the [Team runtime guidance](./README.md#team-runtime). Run `git status --porcelain --untracked-files=all` and proceed when it prints no changes. The helper requires `jq` and authenticated Codex and Claude Code CLIs.
-
-Run this demo only in a trusted, disposable environment. Under the default worker launch policy, OMX passes `--dangerously-bypass-approvals-and-sandbox` to the demo's Codex executors and `--dangerously-skip-permissions` to its Claude Code executors. Workers can access files outside the clean clone.
+Complete the [Team demo setup](#team-demo-setup) in the OMX source clone. The helper requires `jq` and authenticated Codex and Claude Code CLIs.
 
 The window also needs enough rows for the worker panes. Interactive Team makes repeated vertical splits before it balances the layout. From the dedicated window, use `tmux resize-window -y 48` as a starting size for the six-worker example. If tmux reports `no space for new pane`, increase the height further and retry from a dedicated window without leftover panes.
 

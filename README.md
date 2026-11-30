@@ -144,6 +144,8 @@ If you want plain Codex with no extra workflow layer, you probably do not need O
 
 After installation and [scoped setup](#recommended-default-flow), run these checks from the shell and project directory where you will launch OMX.
 
+For project-scope setup, clear any explicit `CODEX_HOME` in the launch shell before these checks. Doctor inspects the project's `.codex`, while `omx exec` and `omx` honor a nonempty override. If you use a custom home intentionally, [check the assets in that launch profile](./docs/troubleshooting.md#install-success-vs-real-execution-success).
+
 ```bash
 omx doctor
 codex login status
@@ -314,7 +316,7 @@ Most users should think of OMX as **better task routing + better workflow + bett
 
 1. If Codex CLI already exists, verify it with `codex --version` and install or update OMX with `npm install -g oh-my-codex`; otherwise install `@openai/codex` separately first if you want npm to manage Codex
 2. After install or real OMX version bumps, run `omx setup --scope project --merge-agents` from the target git project or `omx setup --scope user` for user-level Codex setup, or use `omx update` when you also want npm to check for and install the latest build before refreshing setup
-3. Run `omx doctor`
+3. Run `omx doctor` after the [project-scope `CODEX_HOME` check](#a-good-first-session), when applicable
 4. Run a real execution smoke test: `codex login status` and `omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"`
 5. Run `omx` in the verified directory. If using project-scope setup in a separate worktree, [prepare and verify that worktree first](#a-good-first-session).
 6. Use `$deep-interview "..."` when the request or boundaries are still unclear
