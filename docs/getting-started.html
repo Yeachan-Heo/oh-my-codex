@@ -56,10 +56,10 @@ codex login status
 omx exec --skip-git-repo-check -C . &quot;Reply with exactly OMX-EXEC-OK&quot;</code></pre>
 
       <h2>Recommended Launch</h2>
-      <pre><code>omx --worktree=feat/task --madmax --xhigh # trusted git repo, named launch worktree
-omx --worktree=fix/flaky-tests --madmax --xhigh   # concurrent trusted session, separate worktree
-omx                                              # standard launch</code></pre>
-      <p><code>--madmax</code> maps to Codex <code>--dangerously-bypass-approvals-and-sandbox</code>, so use it only in trusted repositories and environments. Prefer a named <code>--worktree=&lt;name&gt;</code> with <code>--madmax</code> when launching from a git repository; if you are outside git, omit <code>--worktree</code>. For multiple concurrent <code>--madmax</code> sessions, give each session a distinct named worktree instead of sharing one checkout.</p>
+      <p>Run <code>omx</code> from the directory where you ran the setup checks. For project-scope setup in a separate worktree, create or enter the target worktree first, run project setup and repeat the checks there, then launch with <code>omx</code> from that worktree. A new worktree starts from committed Git files, so local project guidance and generated hook files may be absent.</p>
+      <p>For user-scope setup in a trusted git repository, a named launch worktree is available for each session:</p>
+      <pre><code>omx --worktree=feat/task --madmax --xhigh</code></pre>
+      <p><code>--madmax</code> maps to Codex <code>--dangerously-bypass-approvals-and-sandbox</code>, so use it only in trusted repositories and environments. Outside git, omit <code>--worktree</code>. For concurrent <code>--madmax</code> sessions, give each session a distinct worktree.</p>
       <p><code>--worktree</code> or <code>-w</code> with no name creates or reuses a detached launch worktree. Treat that unnamed form as a one-off convenience: after the source checkout advances, a later unnamed launch can fail with <code>worktree_target_mismatch</code> until the old detached worktree is removed. <code>--worktree=&lt;name&gt;</code>, <code>--worktree &lt;name&gt;</code>, or <code>-w &lt;name&gt;</code> creates or reuses a named launch worktree and branch. OMX consumes the worktree flag before starting Codex.</p>
 
       <h2>First Run Walkthrough</h2>
@@ -68,7 +68,7 @@ omx                                              # standard launch</code></pre>
         <li>Install or update OMX globally.</li>
         <li>Run the scoped setup command above with the <a href="#setup-delivery-mode">delivery mode</a> you want. To update an existing installation and refresh its setup in one step, use <code>omx update</code>.</li>
         <li>Run <code>omx doctor</code>, then the <code>codex login status</code> plus <code>omx exec</code> smoke test above.</li>
-        <li>Start Codex CLI with <code>omx --madmax --xhigh</code> for a normal strong trusted session, or add <code>--worktree=&lt;task&gt;</code> when launching from a git repository.</li>
+        <li>Run <code>omx</code> from the verified directory. With project-scope setup, prepare and verify any separate worktree before launching there.</li>
         <li>Give Codex a focused task for direct execution. Use <code>$autopilot "ship the auth change"</code> when you want supervised delivery through <code>$deep-interview -&gt; $ralplan -&gt; $ultragoal</code>.</li>
         <li>Use <code>$deep-interview</code>, <code>$ralplan</code>, <code>$ultragoal</code>, or <code>$team</code> directly only when you intentionally want an individual stage or execution surface.</li>
       </ol>

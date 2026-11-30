@@ -152,17 +152,18 @@ omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
 
 `omx doctor` catches missing OMX files, hooks, and runtime prerequisites. The real smoke test catches auth, profile, and provider/base-URL problems that only appear when Codex performs an actual request.
 
-Launch OMX the recommended way from a git project:
+Launch OMX from the directory you just verified:
 
 ```bash
-omx --worktree=feat/task --madmax --xhigh
+omx
 ```
 
-On macOS/Linux interactive terminals with `tmux` available, this starts the
-leader in OMX-managed detached tmux by default so the HUD/runtime panes can be
-created and recovered. `--worktree` also moves the launch into a separate git
-checkout, which is the safer default when using `--madmax`. Replace
-`feat/task` with a branch-like name for the task.
+For project-scope setup in a separate worktree, create or enter the target
+worktree first. Run project setup and the checks above there, then run `omx`
+from that worktree. A newly created launch worktree starts from committed Git
+files, so local setup files such as an uncommitted `AGENTS.md` or generated
+`.codex/hooks.json` may be absent. See [Madmax and worktree launch safety](#madmax-and-worktree-launch-safety)
+for optional launch flags.
 
 ### Concurrent standard conversations
 
@@ -200,8 +201,9 @@ sandbox guardrails, so only use it in trusted repositories and environments.
 `--high` and `--xhigh` are shorthand for `-c model_reasoning_effort="high|xhigh"`; a normal strong session is `omx --madmax --xhigh` (or `omx --worktree=feat/task --madmax --xhigh` from a git project).
 
 When you use `--madmax` from a git repository, prefer a worktree launch instead
-of running directly in the current checkout. For repeatable or concurrent work,
-use a named worktree:
+of running directly in the current checkout. For project-scope setup, prepare
+and verify the target worktree as described in [A good first session](#a-good-first-session).
+For repeatable or concurrent work with user-scope setup, use a named worktree:
 
 ```bash
 omx --worktree=feature/auth --madmax --xhigh
@@ -314,7 +316,7 @@ Most users should think of OMX as **better task routing + better workflow + bett
 2. After install or real OMX version bumps, run `omx setup --scope project --merge-agents` from the target git project or `omx setup --scope user` for user-level Codex setup, or use `omx update` when you also want npm to check for and install the latest build before refreshing setup
 3. Run `omx doctor`
 4. Run a real execution smoke test: `codex login status` and `omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"`
-5. Launch with a named worktree from a git repo, for example `omx --worktree=feat/task --madmax --xhigh`; if you run concurrent `--madmax` sessions, use distinct named worktrees such as `--worktree=feature/auth`
+5. Run `omx` in the verified directory. If using project-scope setup in a separate worktree, [prepare and verify that worktree first](#a-good-first-session).
 6. Use `$deep-interview "..."` when the request or boundaries are still unclear
 7. Use `$ralplan "..."` to approve the plan and review tradeoffs
 8. Use `$ultragoal` or `$team` when the task needs durable or parallel execution; add `/goal` when durable objective/checkpoint structure should be explicit

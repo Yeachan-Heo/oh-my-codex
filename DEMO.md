@@ -171,6 +171,8 @@ omx team shutdown "$TEAM_NAME"
 
 ## Demo 7: `omx team api` Rich CLI Interop Demonstration
 
+Start a disposable Team with at least one worker in the current checkout using the [Team runtime guidance](./README.md#team-runtime). Use `e2e team demo` as the task text for the examples below, or substitute the name printed after `Team started:` in every command. With `jq` installed, confirm the Team is active with `omx team status e2e-team-demo` before using the API examples.
+
 All mutations should use CLI interop (`omx team api ... --json`) with the stable JSON envelope.
 
 ### 7.1 Task lifecycle (claim-safe)
@@ -197,6 +199,8 @@ omx team api mailbox-mark-delivered --input "{\"team_name\":\"e2e-team-demo\",\"
 ```
 
 ### 7.3 Complete operations matrix (broad coverage)
+
+Use these commands as individual examples. Use `cleanup` as an alternative to the shutdown in section 7.4, after the verification checks.
 
 ```bash
 omx team api read-task --input '{"team_name":"e2e-team-demo","task_id":"<TASK_ID>"}' --json
@@ -244,6 +248,8 @@ Use the clean clone and user-scope setup from [Setup](#setup). Open a new window
 
 Run this demo only in a trusted, disposable environment. Under the default worker launch policy, OMX passes `--dangerously-bypass-approvals-and-sandbox` to the demo's Codex executors and `--dangerously-skip-permissions` to its Claude Code executors. Workers can access files outside the clean clone.
 
+The window also needs enough rows for the worker panes. Interactive Team makes repeated vertical splits before it balances the layout. From the dedicated window, use `tmux resize-window -y 48` as a starting size for the six-worker example. If tmux reports `no space for new pane`, increase the height further and retry from a dedicated window without leftover panes.
+
 ```bash
 WORKER_COUNT=6 \
 OMX_MULTIPLEXER=tmux \
@@ -253,6 +259,8 @@ OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude \
 ```
 
 The helper runs the task and mailbox checks, then force-cleans its demo team. Forced cleanup skips worker acknowledgments and can interrupt active demo tasks. Shutdown can checkpoint uncommitted worker edits and merge worker commits into the demo checkout's current branch. If preservation fails, Team retains the worktrees and state for recovery.
+
+If the helper exits during `[8/8] shutdown + cleanup`, the error JSON may be hidden. Use the name printed after `Team started:` (or in `TEAM_NAME_RESOLVED=`) in `omx team status <team-name>`. Use `omx team api read-config --input '{"team_name":"<team-name>"}' --json` to locate any retained worker worktrees. Inspect their changes before retrying cleanup.
 
 Expected:
 - Team starts with 6 mixed workers.
@@ -286,7 +294,8 @@ Use the [noisy Bayesian optimization brief](./missions/noisy-bayesopt-highdim/mi
 1. Choose an unused mission slug for each run. The paths below use `bayesopt-report`. Create its mission directory, `.omx/specs/autoresearch-bayesopt-report/`, and save the scoring example below there as `score.py`. Use a Python environment with NumPy and scikit-learn installed.
 2. From the checkout root, start `$deep-interview --autoresearch` in Codex and select `prompt-architect-artifact` validation. Give the interview `PYTHONDONTWRITEBYTECODE=1 python3 .omx/specs/autoresearch-bayesopt-report/score.py` as the evaluator command. Agree on a validator prompt that asks the architect to check both scores, the shared evaluation settings, and how the GP configuration's supplied active dimensions affect the comparison.
 3. Set the report path to `.omx/specs/autoresearch-bayesopt-report/report.md` and the completion artifact path to `.omx/specs/autoresearch-bayesopt-report/completion.json`. Use your chosen slug in the command and all paths. Check that the evaluator command is recorded in the interview's `result.json` launch handoff.
-4. After approving the mission, use `$autoresearch` with that handoff. Run the evaluator from the checkout root and use both scores as evidence in the report. Completion requires the report and `completion.json` with architect approval. See the [Autoresearch completion artifact contract](./skills/autoresearch/SKILL.md#prompt-architect-artifact).
+4. After approving the mission, invoke `$autoresearch` with the path to `result.json`, the mission slug, and the confirmed validation settings. Supply `validation_mode: prompt-architect-artifact`, the agreed `validator_prompt`, `output_artifact_path` for `report.md`, and `completion_artifact_path` for `completion.json`, using the paths in step 3. Ask Autoresearch to initialize those settings in the active mode state.
+5. In the active session, check those settings with `omx state read --mode autoresearch --json` before running the evaluator. Run it from the checkout root and use both scores as evidence in the report. Completion requires the report and `completion.json` with architect approval. See the [Autoresearch completion artifact contract](./skills/autoresearch/SKILL.md#prompt-architect-artifact).
 
 The scoring example changes the algorithm in a temporary copy of the benchmark configuration. It writes one JSON object with scores keyed by strategy and a `pass` field that records whether both strategies met the benchmark threshold. Per-seed diagnostics go to standard error.
 
@@ -372,7 +381,7 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 
 #### Example: Custom Configuration
 
-Follow the same [setup and worker permission guidance as Demo 8](#demo-8-one-shot-e2e-script-copypaste).
+Follow the same [setup and worker permission guidance as Demo 8](#demo-8-one-shot-e2e-script-copypaste). The eight-worker layout needs more height. From the dedicated window, use `tmux resize-window -y 256` as a starting size.
 
 ```bash
 # Run with 8 workers and custom task
