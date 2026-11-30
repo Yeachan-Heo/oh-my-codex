@@ -13661,6 +13661,7 @@ exit 0
         'bd list | bd show `rm -rf dist`',
         'printf x |& bd show "$(touch /tmp/pwned)"',
         "bd show $'foo\\'|bar' \"$(id)\"",
+        'bd show >| /dev/null "$(id)"',
       ];
 
       for (const [index, command] of blockedPipelineCommands.entries()) {
