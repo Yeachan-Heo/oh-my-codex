@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "child_process";
+import { readDirectiveLines } from "../utils/directives.js";
 import { accessSync, closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "fs";
 import { appendFile, lstat, mkdir, open, readFile, readdir, realpath, stat, unlink, writeFile } from "fs/promises";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "path";
@@ -2419,7 +2420,6 @@ async function buildSessionStartContext(
   const projectMemoryPath = resolveProjectMemoryPath(cwd);
   const projectMemory = projectMemoryPath ? await readJsonIfExists(projectMemoryPath) : null;
   if (projectMemory && projectMemoryPath) {
-    const directives = Array.isArray(projectMemory.directives) ? projectMemory.directives : [];
     const notes = Array.isArray(projectMemory.notes) ? projectMemory.notes : [];
     const techStack = safeContextSnippet(projectMemory.techStack);
     const conventions = safeContextSnippet(projectMemory.conventions);
@@ -2430,11 +2430,8 @@ async function buildSessionStartContext(
     if (techStack && !alreadyInStartupInstructions("Stack", techStack)) summary.push(`- stack: ${techStack}`);
     if (conventions && !alreadyInStartupInstructions("Conventions", conventions)) summary.push(`- conventions: ${conventions}`);
     if (build && !alreadyInStartupInstructions("Build", build)) summary.push(`- build: ${build}`);
-    if (directives.length > 0) {
-      const firstDirective = directives[0] as Record<string, unknown>;
-      const directive = safeContextSnippet(firstDirective.directive);
-      if (directive && !alreadyInStartupInstructions("Directive", directive)) summary.push(`- directive: ${directive}`);
-    }
+    // Same reader as the AGENTS overlay; skip lines the startup overlay already carries.
+    summary.push(...(await readDirectiveLines(cwd)).filter(line => !startupInstructions.includes(line)));
     if (notes.length > 0) {
       const firstNote = notes[0] as Record<string, unknown>;
       const note = safeContextSnippet(firstNote.content);

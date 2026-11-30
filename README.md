@@ -308,6 +308,8 @@ It adds a better working layer around it:
 - **OMX skills** make common workflows reusable
 - **`.omx/`** stores plans, logs, memory, and runtime state
 
+**Standing directives** live in `.omx/project-memory.json`: `omx project-memory add-directive --input '{"directive":"...","priority":"high","ttl":"1d"}' --json` (or `expires_at` as an ISO time), `list-directives`, and `remove-directive --input '{"id":"dir-xxxxxxxx"}' --json`. Expired directives are ignored and pruned on the next write. Active `high` directives (newest first, capped by count and characters, ids cited) are injected by the AGENTS overlay (own section) and native SessionStart (which skips ones the overlay already carries), and re-read for every team task assignment. `remove-directive <id>` also accepts the id positionally. Limits: 2000 characters each, 50 active.
+
 Most users should think of OMX as **better task routing + better workflow + better runtime**, not as a command surface to operate manually all day.
 
 ## Start here if you are new
