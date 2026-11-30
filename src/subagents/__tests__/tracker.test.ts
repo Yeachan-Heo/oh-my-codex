@@ -5,7 +5,8 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { __setCrossProcessPublishBarrierForTest, __setCrossProcessQuarantineBarrierForTest, consumeDirectChildReopenContext, CrossProcessLockLostError, buildSubagentResumeLedger, CROSS_PROCESS_LOCK_ARTIFACT_SWEEP_CAP, CROSS_PROCESS_LOCK_LEASE_MS, createSubagentTrackingState, crossProcessLockPath, DESCRIPTIVE_ADAPTED_PROVENANCE, fenceNativeSubagentAuthorities, forceGlobalAuthorityDenial, recordNativeSubagentAuthorityObservation, recordSubagentTurn, recordSubagentTurnForSession, NATIVE_SUBAGENT_PROVENANCE, readProcessStartIdentity, readSubagentTrackingState, readSubagentTrackingStateStrict, repairPersistedRootIdentity, revokeNativeSubagentAuthorities, selectReusableSubagentEntry, subagentTrackingPath, summarizeSubagentSession, withCrossProcessFileLockSync, writeSubagentTrackingState } from '../tracker.js';
+import { __setCrossProcessPublishBarrierForTest, __setCrossProcessQuarantineBarrierForTest, consumeDirectChildReopenContext, CrossProcessLockLostError, SILVER_RULE_GUIDANCE, buildSubagentResumeLedger, CROSS_PROCESS_LOCK_ARTIFACT_SWEEP_CAP, CROSS_PROCESS_LOCK_LEASE_MS, createSubagentTrackingState, crossProcessLockPath, DESCRIPTIVE_ADAPTED_PROVENANCE, fenceNativeSubagentAuthorities, forceGlobalAuthorityDenial, recordNativeSubagentAuthorityObservation, recordSubagentTurn, recordSubagentTurnForSession, NATIVE_SUBAGENT_PROVENANCE, readProcessStartIdentity, readSubagentTrackingState, readSubagentTrackingStateStrict, repairPersistedRootIdentity, revokeNativeSubagentAuthorities, selectReusableSubagentEntry, subagentTrackingPath, summarizeSubagentSession, withCrossProcessFileLockSync, writeSubagentTrackingState } from '../tracker.js';
+import { LEADER_CONDUCTOR_SILVER_RULE } from '../../leader/contract.js';
 import { NATIVE_SUBAGENT_ROLE_ROUTING_MARKER_FILE, readRoleRoutingMarker, writeRoleRoutingMarker } from '../role-routing-marker.js';
 
 const CROSS_PROCESS_LOCK_HOLDER_SOURCE = `
@@ -203,7 +204,7 @@ describe('subagents/tracker', () => {
       assert.match(context, /resume_agent\("direct"\)/);
       assert.doesNotMatch(context, /resume_agent\("root"\)|resume_agent\("nested"\)|resume_agent\("revoked"\)/);
       const persisted = JSON.parse(readFileSync(path, 'utf8'));
-      assert.match(persisted.sessions.root.threads.direct.resume_requested_at, /^\d{4}-\d{2}-\d{2}T/);
+      assert.equal(persisted.sessions.root.threads.direct.resume_requested_at, undefined);
       assert.equal(persisted.sessions.root.threads.root.resume_requested_at, undefined);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -937,6 +938,23 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('emits the canonical Silver Rule when no saved subagent is reopenable', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-4250-tracker-no-reopen-target-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
+      writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads: {
+        child: { thread_id: 'child', kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'unavailable', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 },
+      } } } }));
+      const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
+      assert.match(context, /No compatible saved subagent id is currently marked reopenable/);
+      assert.doesNotMatch(context, /resume_agent\("child"\)/);
+      assert.ok(context.includes(LEADER_CONDUCTOR_SILVER_RULE), 'no-reopen-target SessionStart carries the canonical Silver Rule');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('emits unavailable warning when explicit unsupported native subagent evidence is provided', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3866-tracker-unsupported-evidence-'));
     try {
@@ -960,6 +978,9 @@ describe('subagents/tracker', () => {
       assert.match(contextUnavailable, /Warning: resume_agent tool is not available/);
       assert.doesNotMatch(contextUnavailable, /resume_agent\(/);
       assert.match(contextUnavailable, /Do not spawn a same-role\/same-lane replacement/);
+      assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
+      assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
+      assert.match(contextUnavailable, /Ordinary missing-result continuation with no verified handle reports "independent review unavailable" and never spawns a replacement; only an authorized Repair Re-review of a committed repair may launch a clean-start reviewer/);
       
       // With unsupported evidence but without availableTools, still unavailable (not unknown)
       const contextUnavailableNoTools = consumeDirectChildReopenContext(cwd, {
@@ -974,6 +995,7 @@ describe('subagents/tracker', () => {
       // Without unsupported evidence, back to unknown state (no tools in inventory)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
       assert.match(contextUnknown, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextUnknown, /never spawns a replacement; only an authorized Repair Re-review of a committed repair may launch a clean-start reviewer/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -1013,12 +1035,12 @@ describe('subagents/tracker', () => {
       recordNativeSubagentAuthorityObservation(cwd, { sessionIds: ['canonical', 'root'], childThreadId: 'child', parentThreadId: 'root', rootNativeSessionId: 'root' });
       const first = consumeDirectChildReopenContext(cwd, { sessionId: 'canonical', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
       assert.match(first, /resume_agent\("child"\)/);
-      const requestedAt = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8')).sessions.canonical.threads.child.resume_requested_at;
-      assert.match(requestedAt, /^\d{4}-\d{2}-\d{2}T/);
+      // Discovery is read-only: listing a reopen handle must not record a resume request.
+      assert.equal(JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8')).sessions.canonical.threads.child.resume_requested_at, undefined);
       recordNativeSubagentAuthorityObservation(cwd, { sessionIds: ['canonical', 'other-root'], childThreadId: 'child', parentThreadId: 'other-root', rootNativeSessionId: 'other-root' });
       assert.equal(consumeDirectChildReopenContext(cwd, { sessionId: 'canonical', rootNativeSessionId: 'root', source: 'resume' }), null);
       const revoked = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
-      assert.equal(revoked.sessions.canonical.threads.child.resume_requested_at, requestedAt);
+      assert.equal(revoked.sessions.canonical.threads.child.resume_requested_at, undefined);
       assert.equal(revoked.sessions.canonical.threads.child.reopen_authority_revoked, true);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -1046,38 +1068,6 @@ describe('subagents/tracker', () => {
       const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
       assert.equal(state.sessions.canonical.threads.child.resume_requested_at, undefined);
       assert.equal(state.sessions.canonical.threads.child.reopen_authority_revoked, true);
-    } finally {
-      __setCrossProcessPublishBarrierForTest(null);
-      await stopChild(competitor);
-      rmSync(cwd, { recursive: true, force: true });
-    }
-  });
-
-  it('serializes queued revocation behind completed reopen publication', async () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-contended-reopen-first-'));
-    const readyPath = join(cwd, 'revoke-contended');
-    const resultPath = join(cwd, 'revoke-result.json');
-    let competitor: ReturnType<typeof spawn> | undefined;
-    try {
-      recordNativeSubagentAuthorityObservation(cwd, { sessionIds: ['canonical', 'root'], childThreadId: 'child', parentThreadId: 'root', rootNativeSessionId: 'root', authorityEvidence: 'valid' });
-      __setCrossProcessPublishBarrierForTest(() => {
-        competitor = spawnAuthorityCompetitor(cwd, 'revoke', readyPath, resultPath);
-        waitForFileSync(readyPath, 10_000);
-      });
-      const first = consumeDirectChildReopenContext(cwd, { sessionId: 'canonical', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
-      __setCrossProcessPublishBarrierForTest(null);
-      assert.match(first, /resume_agent\("child"\)/);
-      const requestedAt = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8')).sessions.canonical.threads.child.resume_requested_at;
-      assert.match(requestedAt, /^\d{4}-\d{2}-\d{2}T/);
-      assert.ok(competitor);
-      await waitForChildExit(competitor);
-      const result = JSON.parse(readFileSync(resultPath, 'utf8'));
-      assert.equal(result.observedContention, true);
-      assert.equal(result.result, 'revoked');
-      assert.equal(consumeDirectChildReopenContext(cwd, { sessionId: 'canonical', rootNativeSessionId: 'root', source: 'resume' }), null);
-      const revoked = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
-      assert.equal(revoked.sessions.canonical.threads.child.resume_requested_at, requestedAt);
-      assert.equal(revoked.sessions.canonical.threads.child.reopen_authority_revoked, true);
     } finally {
       __setCrossProcessPublishBarrierForTest(null);
       await stopChild(competitor);

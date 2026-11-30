@@ -25,7 +25,6 @@ export interface RepeatProblem {
 export type RepeatProblemHistory = Readonly<Record<string, readonly number[]>>;
 
 export const REPEAT_PROBLEM_REGISTRY: readonly RepeatProblem[] = [
-  { id: 'silver-rule-lane-reuse', area: 'leader', title: 'Silver Rule: replacement subagent spawned while a reusable lane exists', severity: 'medium', repro: 'persistent' },
   { id: 'ralplan-lane-reuse', area: 'leader', title: 'ralplan active with default/improvised reviewer subagents', severity: 'high', repro: 'persistent' },
   { id: 'native-subagent-blocker', area: 'leader', title: 'Native subagent support/capacity blocker recorded while a workflow is active', severity: 'high', repro: 'persistent' },
   { id: 'hud-cpu-load', area: 'resource', title: 'hud --watch above 2% of a core (#4202 gate)', severity: 'high', repro: 'sampled' },

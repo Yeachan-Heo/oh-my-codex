@@ -5,7 +5,6 @@ import type { RepeatProblemHistory } from './supervision-registry.js';
  * repeat-problem check ids. Fixture data: replace with a per-user history to reuse the checks.
  */
 export const IQDOCTOR_HISTORY: RepeatProblemHistory = {
-  'silver-rule-lane-reuse': [2511, 2512, 2599, 3098],
   'ralplan-lane-reuse': [2511, 2512, 2599, 2600],
   'native-subagent-blocker': [2870, 2658],
   'hud-cpu-load': [4201, 4202],

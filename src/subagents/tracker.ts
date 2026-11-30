@@ -5,7 +5,7 @@ import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { AGENT_DEFINITIONS } from '../agents/definitions.js';
 import { getBaseStateDir } from '../state/paths.js';
-import { isUnsupportedNativeSubagentEvidenceForScope } from '../leader/contract.js';
+import { isUnsupportedNativeSubagentEvidenceForScope, LEADER_CONDUCTOR_SILVER_RULE } from '../leader/contract.js';
 
 
 import { codexAgentsDir, projectCodexAgentsDir } from '../utils/paths.js';
@@ -1398,7 +1398,7 @@ function persistedReopenAuthorityWarning(reason: string): string {
   return [
     '[Persisted subagent reopen]',
     `- Warning: persisted subagent authority was excluded (${reason}); no resume authority or bookkeeping was granted.`,
-    '- Silver rule: do not spawn a same-role/same-lane replacement solely because persisted reopen authority was unavailable; continue in the root or another compatible existing lane.',
+    SILVER_RULE_GUIDANCE,
   ].join('\n');
 }
 
@@ -1407,7 +1407,7 @@ function persistedReopenLegacyNotice(excludedCount: number, source: string): str
     '[Persisted subagent reopen]',
     `- SessionStart source: ${source}; saved subagent ids found: 0.`,
     `- Notice: ${excludedCount} persisted subagent record(s) were excluded as non-authoritative or legacy; no resume authority or bookkeeping was granted.`,
-    '- Silver rule: do not spawn a same-role/same-lane replacement solely because persisted reopen authority was unavailable; continue in the root or another compatible existing lane.',
+    SILVER_RULE_GUIDANCE,
   ].join('\n');
 }
 
@@ -1646,6 +1646,8 @@ export function quarantinePersistedRootAuthority(
   });
 }
 
+export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
+
 /** Strict, lock-serialized authority consumption for SessionStart persisted reopen output. */
 export function consumeDirectChildReopenContext(
   cwd: string,
@@ -1753,13 +1755,7 @@ export function consumeDirectChildReopenContext(
     const failedTargets = savedSubagents.filter((entry) => entry.resumeFailedAt || entry.resumeFailureReason);
     const now = new Date().toISOString();
     const resumeAgentAvailability = getResumeAgentAvailability(context.availableTools, context.unsupportedNativeSubagentEvidence);
-    // Only record resume requests when the tool is provably available; unknown does not warrant recording intent to call
-    if (resumeAgentAvailability === 'available' && reopenTargets.length) {
-      for (const target of reopenTargets) {
-        session.threads[target.threadId] = { ...session.threads[target.threadId]!, resume_requested_at: now };
-      }
-    }
-    if ((resumeAgentAvailability === 'available' && reopenTargets.length) || changed) {
+    if (changed) {
       session.updated_at = now;
       lock.assertOwnership();
       writeSubagentTrackingStateSync(cwd, state, lock.publish);
@@ -1789,7 +1785,7 @@ export function consumeDirectChildReopenContext(
     } else {
       lines.push('- No compatible saved subagent id is currently marked reopenable; do not spawn a replacement merely because reopen was unavailable.');
     }
-    lines.push('- Silver rule: when follow-up work targets an existing role/lane, reuse the matching reopened id; avoid duplicate same-type subagent spawns.');
+    lines.push(SILVER_RULE_GUIDANCE);
     if (resumeAgentAvailability === 'available') {
       lines.push('- If resume_agent fails, surface a clear warning with the id and reason, then continue in the root or another compatible existing lane; do not spawn a new agent solely because reopen failed.');
     }
