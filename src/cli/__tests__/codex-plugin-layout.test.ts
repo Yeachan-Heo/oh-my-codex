@@ -8,6 +8,7 @@ import { buildMergedConfig } from '../../config/generator.js';
 import type { CatalogManifest } from '../../catalog/schema.js';
 import { getSetupInstallableSkillNames } from '../../catalog/installable.js';
 import { writeSessionStart } from '../../hooks/session.js';
+import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from '../../planning/markdown-structure.js';
 import { readSubagentTrackingState, recordSubagentTurnForSession } from '../../subagents/tracker.js';
 import {
   buildOmxPluginMcpManifest,
@@ -62,6 +63,54 @@ const pluginHooksPath = join(pluginRoot, 'hooks', 'hooks.json');
 const pluginHookLauncherPath = join(pluginRoot, 'hooks', 'codex-native-hook.mjs');
 const marketplacePath = join(root, '.agents', 'plugins', 'marketplace.json');
 const omxBin = join(root, 'dist', 'cli', 'omx.js');
+
+function visibleListItemOpenings(markdown: string): string[] {
+  const listItemMarker = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/;
+  const items: string[][] = [];
+  let item: string[] | undefined;
+  let itemIndent = 0;
+  let fenceIndent = 0;
+  let visibility = INITIAL_MARKDOWN_VISIBILITY_STATE;
+
+  for (const sourceLine of markdown.split(/\r?\n/)) {
+    // Measure Markdown indentation in columns, including tab stops.
+    const line = sourceLine.split('\t').reduce((expanded, segment) => {
+      const padding = 4 - (expanded.length % 4);
+      return expanded + ' '.repeat(padding) + segment;
+    });
+    const leadingSpace = line.match(/^ */)?.[0].length ?? 0;
+    // A nonblank dedent ends a fence contained by a list item.
+    if (visibility.fence && leadingSpace < fenceIndent && line.trim()) {
+      visibility = INITIAL_MARKDOWN_VISIBILITY_STATE;
+    }
+    const marker = visibility.fence ? undefined : line.match(listItemMarker)?.[0];
+    const continuationIndent = leadingSpace >= itemIndent ? itemIndent : 0;
+    const indent = visibility.fence ? Math.min(leadingSpace, fenceIndent) : marker?.length ?? continuationIndent;
+    const inspection = inspectMarkdownLine(visibility, line.slice(indent));
+    if (!visibility.fence && inspection.nextState.fence) fenceIndent = indent;
+    visibility = inspection.nextState;
+
+    if (inspection.scanState !== 'normal' || /^\s*(?:$|[#>])/.test(inspection.visibleText)) {
+      item = undefined;
+      // A blank line can separate blocks within the same list item.
+      if (line.trim() && leadingSpace < itemIndent) itemIndent = 0;
+      continue;
+    }
+    if (marker) {
+      item = [];
+      itemIndent = marker.length;
+      items.push(item);
+    } else if (!item && leadingSpace < itemIndent) {
+      itemIndent = 0;
+    }
+    item?.push(inspection.visibleText);
+  }
+
+  return items.map((lines) => {
+    const prose = lines.join(' ').replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
+    return prose.split(/\. /, 1)[0].replace(/\.$/, '');
+  });
+}
 
 type PluginMcpManifest = {
   mcpServers?: Record<string, {
@@ -1797,11 +1846,69 @@ process.stdin.on('end', () => {
     }
   });
 
+  it('extracts setup list item openings from visible Markdown prose', () => {
+    const markdown = [
+      '```markdown',
+      '- Fenced example.',
+      '```',
+      '- ~~~',
+      '\tTab-indented code.',
+      '  - List-contained fenced example.',
+      '  ~~~',
+      '* Plugin mode requires the installed **OMX CLI** and',
+      '    scoped setup. Follow the setup guide.',
+      '+ Legacy setup installs standalone prompts and skills as well as `native agent TOMLs`.',
+    ].join('\n');
+
+    assert.deepEqual(visibleListItemOpenings(markdown), [
+      'Plugin mode requires the installed OMX CLI and scoped setup',
+      'Legacy setup installs standalone prompts and skills as well as native agent TOMLs',
+    ]);
+  });
+
+  it('keeps top-level Markdown fence indentation independent of a preceding list item', () => {
+    const markdown = [
+      '- Introduction.',
+      '```markdown',
+      '    ```',
+      '- Top-level fenced example.',
+      '```',
+      '- Visible guidance.',
+    ].join('\n');
+
+    assert.deepEqual(visibleListItemOpenings(markdown), ['Introduction', 'Visible guidance']);
+  });
+
+  it('ends a list-contained Markdown fence on dedent', () => {
+    const markdown = [
+      '- List example.',
+      '  ~~~markdown',
+      '  - List-contained fenced example.',
+      '~~~',
+      '- Top-level fenced example.',
+      '~~~',
+      '- Visible guidance.',
+      '- Unclosed list fence example.',
+      '',
+      '  ~~~markdown',
+      '  - List-contained fenced example.',
+      '- Visible sibling guidance.',
+    ].join('\n');
+
+    assert.deepEqual(visibleListItemOpenings(markdown), [
+      'List example',
+      'Visible guidance',
+      'Unclosed list fence example',
+      'Visible sibling guidance',
+    ]);
+  });
+
   it('documents marketplace-aware cache semantics without replacing full setup', async () => {
     const staleCachePath = '~/.codex/plugins/cache/omc/oh-my-codex';
+    const troubleshootingPath = 'docs/troubleshooting.md';
     const docsToCheck = [
       'README.md',
-      'docs/troubleshooting.md',
+      troubleshootingPath,
       'docs/hooks-extension.md',
       'skills/doctor/SKILL.md',
       'skills/omx-setup/SKILL.md',
@@ -1809,16 +1916,27 @@ process.stdin.on('end', () => {
       'plugins/oh-my-codex/skills/omx-setup/SKILL.md',
     ];
 
+    const docs = new Map<string, string>();
     for (const docPath of docsToCheck) {
       const content = await readFile(join(root, docPath), 'utf-8');
       assert.equal(content.includes(staleCachePath), false, `${docPath} should not hard-code stale omc cache path`);
+      docs.set(docPath, content);
     }
 
-    const combinedDocs = await Promise.all(docsToCheck.map((docPath) => readFile(join(root, docPath), 'utf-8')));
-    const combined = combinedDocs.join('\n');
+    const troubleshooting = docs.get(troubleshootingPath);
+    assert.ok(troubleshooting, `${troubleshootingPath} should contain setup guidance`);
+    const setupOpenings = visibleListItemOpenings(troubleshooting);
+    assert.ok(
+      setupOpenings.includes('Plugin mode requires the installed OMX CLI and scoped setup'),
+      `${troubleshootingPath} should document the OMX CLI and scoped setup prerequisites for plugin mode`,
+    );
+    assert.ok(
+      setupOpenings.includes('Legacy setup installs standalone prompts and skills as well as native agent TOMLs'),
+      `${troubleshootingPath} should document the standalone assets and native agent TOMLs installed by legacy setup`,
+    );
+
+    const combined = [...docs.values()].join('\n');
     assert.match(combined, /plugins\/cache\/\$MARKETPLACE_NAME\/oh-my-codex\/\$VERSION\//);
-    assert.match(combined, /\bplugin mode requires\b[^.\n]*\bOMX CLI\b[^.\n]*\bscoped setup\b/i);
-    assert.match(combined, /\blegacy setup installs\b[^.\n]*\bstandalone prompts\b[^.\n]*\bskills\b[^.\n]*\bnative agent TOMLs\b/i);
     assert.match(combined, /plugin-scoped companion metadata for official Codex lifecycle hooks/i);
     assert.match(combined, /legacy\/fallback native Codex hook registrations|legacy setup mode installs prompts\/native agents and \.codex\/hooks\.json/i);
   });
