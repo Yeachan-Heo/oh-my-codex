@@ -4973,8 +4973,7 @@ function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsComma
   // Pipeline stages count too: check for bd in any stage to decide whether to scan for substitution.
   // However, a segment counts as a Beads invocation for the ALLOWANCE only when its FIRST
   // pipeline stage is bd. This prevents `rm -rf dist | bd list` from getting the Beads allowance.
-  // Comments are not commands: `echo "$(date)" # | bd` has no bd stage.
-  const bdSegments = splitBeadsShellSegments(stripShellCommentsForConductorScan(command)).filter((segment) => splitPipelineStages(segment).some(shellSegmentInvokesBd));
+  const bdSegments = splitBeadsShellSegments(command).filter((segment) => splitPipelineStages(segment).some(shellSegmentInvokesBd));
   if (bdSegments.length === 0) return { present: false, allowed: false };
 
   // Check for shell substitution patterns in bd segments. These bypass the
