@@ -4900,6 +4900,7 @@ function bdSegmentContainsShellSubstitution(segment: string): boolean {
       if (char === "$" && next === "{") return true; // ${...}
       if (char === "<" && next === "(") return true; // <(...)
       if (char === ">" && next === "(") return true; // >(...)
+      if ((char === "@" || char === "?" || char === "*" || char === "+" || char === "!") && next === "(") return true; // extglobs: @(...), ?(...), *(...), +(...), !(...)
     } else if (quoteState === "'") {
       // Single quotes: no expansion, check for end
       if (char === "'") {
