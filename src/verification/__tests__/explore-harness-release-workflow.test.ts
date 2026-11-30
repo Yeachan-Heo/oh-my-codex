@@ -112,6 +112,11 @@ describe('native release workflow', () => {
       assert.equal(releaseUploadRunsAfterVerifier(workflow, uploadName, 'success'), true, `${uploadName} must run after successful verification`);
       assert.equal(releaseUploadRunsAfterVerifier(workflow, uploadName, 'failure'), false, `${uploadName} must not run when verification fails`);
     }
+
+    // Verify artifact naming prevents rerun collisions
+    assert.match(workflow, /publish-native-assets:[\s\S]*actions\/download-artifact@v8[\s\S]*pattern:\s*native-\*[\s\S]*merge-multiple:\s*false/, 'publish-native-assets must restrict downloads to native-* pattern with merge-multiple=false');
+    assert.match(workflow, /name:\s*release-asset-bundle/, 'artifact bundle must be named release-asset-bundle to avoid native-* pattern collision');
+    assert.match(workflow, /smoke-verify-native:[\s\S]*actions\/download-artifact@v8[\s\S]*name:\s*release-asset-bundle/, 'smoke-verify-native must download the release-asset-bundle artifact');
   });
 
   it('fails closed before manifest generation when downloaded artifacts share a basename', () => {
