@@ -124,6 +124,8 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Never fork the Leader\/author context/i);
       assert.doesNotMatch(codeReviewSkill, /Re-launch both lanes|reviewed-sha|reviewed SHA and/i);
       assert.match(codeReviewSkill, /changed, stale, or unbound input is a Fresh Review, except a committed source-only authorized repair with every other input unchanged, which binds a NEW review to the revised source/i);
+      assert.match(codeReviewSkill, /A new head pushed by an external PR author \(not the confirmed repair owner\) is a Fresh Review/i);
+      assert.doesNotMatch(codeReviewSkill, /A new head pushed by an external PR author is a Fresh Review\./i);
     });
 
     it('covers complete evidence termination', () => {
