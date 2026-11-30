@@ -252,7 +252,7 @@ OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude \
 ./src/scripts/demo-team-e2e.sh
 ```
 
-The helper runs the task and mailbox checks, then force-cleans its demo team. The forced cleanup skips worker acknowledgments and can interrupt active demo tasks.
+The helper runs the task and mailbox checks, then force-cleans its demo team. Forced cleanup skips worker acknowledgments and can interrupt active demo tasks. Shutdown can checkpoint uncommitted worker edits and merge worker commits into the demo checkout's current branch. If preservation fails, Team retains the worktrees and state for recovery.
 
 Expected:
 - Team starts with 6 mixed workers.
