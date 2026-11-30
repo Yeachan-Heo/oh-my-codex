@@ -104,7 +104,7 @@ describe('code-review skill contract', () => {
 
     it('covers missing lane resumption with evidence reuse', () => {
       assert.match(codeReviewSkill, /Resuming Missing Lane.*one lane has evidence, other missing/i);
-      assert.match(codeReviewSkill, /Re-launch the missing lane only/i);
+      assert.match(codeReviewSkill, /Resume the missing lane only through its exact verified reviewer handle.*report `independent review unavailable`/i);
       assert.match(codeReviewSkill, /Carry prior evidence from the complete lane/i);
     });
 
@@ -115,9 +115,15 @@ describe('code-review skill contract', () => {
     });
 
     it('covers repair re-review with source change', () => {
-      assert.match(codeReviewSkill, /Repair Re-review.*implementation changed source.*authorized repair owner/i);
-      assert.match(codeReviewSkill, /Re-launch both lanes on the revised scope/i);
-      assert.match(codeReviewSkill, /Include prior findings as context/i);
+      assert.match(codeReviewSkill, /Repair Re-review.*committed source-only repair.*authorized repair owner.*every other receipt input unchanged/i);
+      assert.match(codeReviewSkill, /Resume each first-round reviewer \(same verified handle\) when available/i);
+      assert.match(codeReviewSkill, /clean-start reviewer with the prior findings and their dispositions plus `git diff <source-identity-commit>\.\.<repair-head>`/i);
+      assert.match(codeReviewSkill, /An uncommitted repair is not eligible.*run fresh independent lanes over the full current scope/i);
+      assert.match(codeReviewSkill, /full input binding \(scope, Base Commit, dirty-file hashes, requirements, configured gates\).*on any mismatch, report `independent review unavailable`/i);
+      assert.match(codeReviewSkill, /raising only new P0\/P1 issues in the delta/i);
+      assert.match(codeReviewSkill, /Never fork the Leader\/author context/i);
+      assert.doesNotMatch(codeReviewSkill, /Re-launch both lanes|reviewed-sha|reviewed SHA and/i);
+      assert.match(codeReviewSkill, /changed, stale, or unbound input is a Fresh Review, except a committed source-only authorized repair with every other input unchanged, which binds a NEW review to the revised source/i);
     });
 
     it('covers complete evidence termination', () => {
@@ -157,8 +163,10 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Base commit or uncommitted changes differ/i);
       assert.match(codeReviewSkill, /Requirements or acceptance criteria are updated/i);
       assert.match(codeReviewSkill, /Configured quality gates change/i);
-      assert.match(codeReviewSkill, /Validation inputs\/results are unavailable or stale/i);
-      assert.match(codeReviewSkill, /Required lanes.*are missing or unavailable/i);
+      assert.doesNotMatch(codeReviewSkill, /Validation inputs\/results are unavailable or stale/i);
+      assert.doesNotMatch(codeReviewSkill, /Required lanes.*are missing or unavailable/i);
+      assert.match(codeReviewSkill, /incomplete results.*do not invalidate an otherwise-valid binding/i);
+      assert.match(codeReviewSkill, /missing or unverifiable identity never approves or establishes merge readiness/i);
     });
 
     it('records each lane result with recommendation, findings, and artifact', () => {

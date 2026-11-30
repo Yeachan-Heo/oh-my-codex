@@ -46,7 +46,7 @@ describe('leader conductor contract', () => {
     assert.deepEqual(LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES, [
       'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
       'Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-      'On SessionStart, if resume_agent is available, eagerly attempt resume_agent(<subagent id>) for every saved subagent id before spawning any replacement agent. If resume_agent is unavailable, continue in the root or another compatible existing lane; do not spawn a replacement solely because reopen is unavailable.',
+      'On SessionStart, if resume_agent is available, eagerly attempt resume_agent(<subagent id>) for every saved subagent id before spawning any replacement agent. If resume_agent is unavailable, continue in the root or another compatible existing lane (never for a required independent review: report "independent review unavailable"); do not spawn a replacement solely because reopen is unavailable.',
       'ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
     ]);
 
@@ -69,10 +69,23 @@ describe('leader conductor contract', () => {
         `- ${LEADER_CONDUCTOR_SILVER_RULE}`,
         '- Conductor mode is a Main-root contract only; typed subagents never receive this block.',
         '- Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-        '- On SessionStart, if resume_agent is available, eagerly attempt resume_agent(<subagent id>) for every saved subagent id before spawning any replacement agent. If resume_agent is unavailable, continue in the root or another compatible existing lane; do not spawn a replacement solely because reopen is unavailable.',
+        '- On SessionStart, if resume_agent is available, eagerly attempt resume_agent(<subagent id>) for every saved subagent id before spawning any replacement agent. If resume_agent is unavailable, continue in the root or another compatible existing lane (never for a required independent review: report "independent review unavailable"); do not spawn a replacement solely because reopen is unavailable.',
         '- ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
       ].join('\n'),
     );
+  });
+
+  it('narrows the Silver Rule to clean-start reviewers with same-reviewer re-review', () => {
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Independent review and critic lanes start on a clean context/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /never fork the Leader or author context/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /never substitute the root or author for a required independent review/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /independent review unavailable/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /re-review resumes the same first-round reviewer when its handle is available/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Ordinary missing-result continuation with no verified handle.*never spawns a replacement; only an authorized Repair Re-review of a committed repair may launch a clean-start reviewer/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /git diff <source-identity-commit>\.\.<head>/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /only new P0\/P1 issues in the delta/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Leader's judgment/);
+    assert.doesNotMatch(LEADER_CONDUCTOR_SILVER_RULE, /reuse or resume the assigned specialized agent/);
   });
 
   it('classifies and authorizes Conductor writes by phase/lane/action/artifact, not path alone', () => {

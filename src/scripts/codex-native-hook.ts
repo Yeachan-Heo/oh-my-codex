@@ -22,6 +22,7 @@ import {
   fenceNativeSubagentAuthorities,
   forceGlobalAuthorityDenial,
   consumeDirectChildReopenContext,
+  SILVER_RULE_GUIDANCE,
   isTrustedSubagentThread,
   readSubagentSessionSummary,
   readSubagentTrackingState,
@@ -2349,7 +2350,7 @@ async function buildPersistedSubagentReopenContext(
     return [
       "[Persisted subagent reopen]",
       "- Warning: persisted subagent authority could not be evaluated; no resume authority or bookkeeping was granted.",
-      "- Silver rule: do not spawn a same-role/same-lane replacement solely because persisted reopen was unavailable; continue in the root or another compatible existing lane.",
+      SILVER_RULE_GUIDANCE,
     ].join("\n");
   }
 }
