@@ -95,7 +95,6 @@ export function parseMcpCliArgs(args: string[]): ParsedMcpCliArgs {
   const [toolName, ...rest] = args;
   let input: Record<string, unknown> = {};
   let json = false;
-  let positionalId: string | undefined;
 
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i];
@@ -113,14 +112,9 @@ export function parseMcpCliArgs(args: string[]): ParsedMcpCliArgs {
     if (token === "--help" || token === "-h" || token === "help") {
       return { toolName: null, input: {}, json: false, help: true };
     }
-    if (toolName === "remove-directive" && !token.startsWith("-") && positionalId === undefined) {
-      positionalId = token; // omx project-memory remove-directive <id>
-      continue;
-    }
     throw new Error(`Unknown argument: ${token}`);
   }
 
-  if (positionalId !== undefined) input = { ...input, id: positionalId };
   return { toolName, input, json, help: false };
 }
 
@@ -247,8 +241,6 @@ async function loadMemoryDescriptor(
         write: "project_memory_write",
         "add-note": "project_memory_add_note",
         "add-directive": "project_memory_add_directive",
-        "list-directives": "project_memory_list_directives",
-        "remove-directive": "project_memory_remove_directive",
       },
     handle: handleMemoryToolCall,
   };

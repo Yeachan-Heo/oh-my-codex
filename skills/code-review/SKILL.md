@@ -72,8 +72,8 @@ single-PR review and follows the normal flow below.
 
 The local scoped review is the single public approval authority. The coordinator
 re-fetches the PR head immediately before publishing; if it differs from the receipt's
-SHA, do not publish and re-review. Publish via GitHub PR publication below;
-`@codex review` never replaces the local review.
+SHA, do not publish and re-review. Publish via GitHub PR publication below. `@codex
+review` stays an optional repo-policy trigger and never replaces the local review.
 
 ## Inputs
 
@@ -308,10 +308,6 @@ selects this mode.
   review threads (`path`/`line`). The REST API can delete only pending reviews; if a
   submitted body-only review already exists, update its body to point at the
   structured review or supersede it instead of duplicating content.
-- After a standalone `APPROVE` is verified, re-fetch the PR head; if it still matches
-  the approved `commit_id`, post a separate top-level issue comment `@codex review`.
-  If the head changed, skip the trigger and re-review. Do not use this for
-  `batch-child`; retain the coordinator's clean-result trigger.
 
 ## Quality Gates
 

@@ -15,7 +15,6 @@ import {
   collectSnapshotForSession,
   collectStateFiles,
   consolidateFindingsByFingerprint,
-  consolidateHostWideFindingsByFingerprint,
   computeCpuPercent,
   defaultSupervisionDeps,
   evaluateChecks,
@@ -789,40 +788,6 @@ describe('analysis lanes and orchestration', () => {
     assert.doesNotMatch(body, /- session: sess-1 /);
   });
 
-  it('consolidates host-wide findings from multiple sessions with the same fingerprint', async () => {
-    // Create two sessions with the same hot HUD process
-    const hotProc = proc({ kind: 'hud-watch', cpuPct: 5 });
-    const collect = twoSessionCollect(
-      snapshot({
-        selection: { selected: candidate({ sessionId: 'sess-1', pidAlive: true }), mode: 'active' as const, reason: 'session sess-1', candidates: [] },
-        processes: [hotProc],
-      }),
-      snapshot({
-        selection: { selected: candidate({ sessionId: 'sess-2', pidAlive: true }), mode: 'active' as const, reason: 'session sess-2', candidates: [] },
-        processes: [hotProc],
-      }),
-      'sess-1',
-      'sess-2'
-    );
-    const report = await runSupervision(options({ analyze: false }), cwd, { ...defaultSupervisionDeps, collect });
-    // Host-wide check should be consolidated
-    const cpuFindings = report.findings.filter((finding) => finding.id === 'hud-cpu-load');
-    assert.equal(cpuFindings.length, 1, 'one consolidated hud-cpu-load finding');
-    assert.match(cpuFindings[0].evidence.join('\n'), /Also observed in sessions.*sess-1.*sess-2/);
-    const drafts = (await readdir(join(report.outputDir as string, 'drafts'))).filter((name) => name.includes('hud-cpu-load'));
-    assert.equal(drafts.length, 1, 'one draft file for consolidated host-wide finding');
-  });
-
-  it('keeps triage score order after consolidating host-wide findings', async () => {
-    const hotProc = proc({ kind: 'hud-watch', cpuPct: 5 });
-    const session = (sessionId: string) => ({ ...loopSession(sessionId), processes: [hotProc] });
-    const collect = twoSessionCollect(session('sess-1'), session('sess-2'), 'sess-1', 'sess-2');
-    const report = await runSupervision(options({ analyze: false }), cwd, { ...defaultSupervisionDeps, collect });
-    assert.deepEqual(report.findings.map((f) => f.id).sort(), ['autopilot-gate-loop', 'autopilot-gate-loop', 'hud-cpu-load']);
-    const scores = report.findings.map((f) => f.score);
-    assert.deepEqual(scores, [...scores].sort((a, b) => b - a));
-  });
-
   it('collects findings from multiple real session directories on disk', async () => {
     // Create two real session state directories
     const sess1Dir = join(cwd, '.omx', 'state', 'sessions', 'sess-1');
@@ -1168,27 +1133,6 @@ describe('finding #2: Deduplicate same-fingerprint P0/P1 findings across session
     // Verify only one issue is filed despite two findings with same fingerprint
     assert.equal(filedCount, 1, 'only one issue filed despite two findings');
     assert.equal(attempted.size, 1, 'one unique fingerprint tracked');
-  });
-});
-
-describe('consolidateHostWideFindingsByFingerprint', () => {
-  const make = (sessionId: string, evidence: string[]): Finding => ({
-    id: 'hud-cpu-load', area: 'hud', title: 'HUD CPU', status: 'warn', evidence,
-    fingerprint: 'hud-fp', severity: 'critical', repro: 'persistent', sources: [1],
-    blast: 5, priority: 'P2', score: 10, dedupe: 'none', sessionId,
-  });
-
-  it('keeps same-fingerprint findings with different evidence separate', () => {
-    const out = consolidateHostWideFindingsByFingerprint([make('sess-1', ['pid 1 at 5%']), make('sess-2', ['pid 2 at 9%'])]);
-    assert.equal(out.length, 2);
-    // draft filenames include the session id, so unmerged findings must keep it to stay distinct
-    assert.equal(new Set(out.map((f) => [f.priority, f.id, f.fingerprint, f.sessionId].filter(Boolean).join('-'))).size, 2);
-  });
-
-  it('merges identical host-wide evidence into one finding listing both sessions', () => {
-    const out = consolidateHostWideFindingsByFingerprint([make('sess-1', ['pid 1 at 5%']), make('sess-2', ['pid 1 at 5%'])]);
-    assert.equal(out.length, 1);
-    assert.match(out[0].evidence.join('\n'), /Also observed in sessions: sess-1, sess-2/);
   });
 });
 

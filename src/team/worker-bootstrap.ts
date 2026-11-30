@@ -802,7 +802,6 @@ export function generateInitialInbox(
     taskHints?: Record<string, TaskHintSummary>;
     approvedContextSummary?: ApprovedRepositoryContextSummary;
     approvedContextSection?: string;
-    standingDirectives?: string;
     workerGoalInstruction?: TeamWorkerGoalInstruction;
   } = {},
 ): string {
@@ -878,7 +877,7 @@ ${options.approvedContextSummary.content}
 ## Your Assigned Tasks
 
 ${taskList}
-${options.standingDirectives ? `\n## Standing project directives (override the task description above)\n\n${options.standingDirectives}\n` : ""}${approvedContextSection}${workerGoalSection}
+${approvedContextSection}${workerGoalSection}
 ## Instructions
 
 1. Load and follow the worker skill from the first existing path:
@@ -947,7 +946,6 @@ export function generateTaskAssignmentInbox(
   task: TeamTask,
   options?: {
     approvedContextSection?: string;
-    standingDirectives?: string;
   },
 ): string;
 export function generateTaskAssignmentInbox(
@@ -957,7 +955,6 @@ export function generateTaskAssignmentInbox(
   taskDescription: string,
   options?: {
     approvedContextSection?: string;
-    standingDirectives?: string;
   },
 ): string;
 export function generateTaskAssignmentInbox(
@@ -966,11 +963,9 @@ export function generateTaskAssignmentInbox(
   taskOrId: TeamTask | string,
   taskDescriptionArg?: string | {
     approvedContextSection?: string;
-    standingDirectives?: string;
   },
   optionsArg: {
     approvedContextSection?: string;
-    standingDirectives?: string;
   } = {},
 ): string {
   const options = typeof taskDescriptionArg === "string"
@@ -1011,9 +1006,6 @@ export function generateTaskAssignmentInbox(
   const approvedContextSection = options.approvedContextSection
     ? `\n## Approved Handoff Context\n\n${options.approvedContextSection}\n`
     : "";
-  const standingDirectivesSection = options.standingDirectives
-    ? `\n## Standing project directives (override the task description above)\n\n${options.standingDirectives}\n`
-    : "";
 
   return `# New Task Assignment
 
@@ -1023,7 +1015,7 @@ export function generateTaskAssignmentInbox(
 ## Task Description
 
 ${taskDescription}
-${standingDirectivesSection}${approvedContextSection}
+${approvedContextSection}
 ${workerGoalSection}
 ## Instructions
 

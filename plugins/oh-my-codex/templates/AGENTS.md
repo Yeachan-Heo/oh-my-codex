@@ -234,10 +234,6 @@ This section is the single source of truth for durable state ownership, hook bou
 - `.omx/ultragoal/goals.json` is the leader-owned plan and `.omx/ultragoal/ledger.jsonl` is its durable audit trail. Workers report task evidence only; they do not create worker ledgers, mutate Ultragoal artifacts, or checkpoint goals.
 - Shell commands and hooks do not mutate hidden Codex goal state. The active agent uses `get_goal`, `create_goal`, and `update_goal` only at the documented gates, then checkpoints with a fresh `get_goal` snapshot.
 
-### Standing directives
-
-- Persist rules with `project_memory_add_directive` (`priority: "high"` to inject; optional `ttl` such as `2h`/`1d` or ISO `expires_at`), review with `project_memory_list_directives`, retire with `project_memory_remove_directive` by id. Expired directives are ignored and pruned on write.
-
 ## Setup
 
 Execute `omx setup` to install all components. Execute `omx doctor` to verify installation.

@@ -33,7 +33,6 @@ import {
   getStateDir,
 } from "../mcp/state-paths.js";
 import { generateCodebaseMap } from "./codebase-map.js";
-import { readDirectiveLines } from "../utils/directives.js";
 import { buildExploreRoutingGuidance } from "./explore-routing.js";
 import {
   SKILL_ACTIVE_STATE_FILE,
@@ -258,6 +257,14 @@ async function readProjectMemorySummary(cwd: string): Promise<string> {
     if (data.techStack) parts.push(`- Stack: ${data.techStack}`);
     if (data.conventions) parts.push(`- Conventions: ${data.conventions}`);
     if (data.build) parts.push(`- Build: ${data.build}`);
+    if (data.directives && Array.isArray(data.directives)) {
+      const highPriority = data.directives.filter(
+        (d: { priority?: string }) => d.priority === "high",
+      );
+      for (const d of highPriority.slice(0, 3)) {
+        parts.push(`- Directive: ${d.directive}`);
+      }
+    }
     return parts.join("\n");
   } catch {
     return "";
@@ -370,17 +377,6 @@ export async function generateOverlay(
     text: `**Native Subagent Routing:**\n${truncate(getNativeSubagentRoutingInstructions(), 700)}`,
     optional: false,
   });
-
-  // Directives get their own section (never cut by the Project Context cap), first among the optional
-  // sections so overflow drops it last; same reader/formatter as SessionStart.
-  const directiveLines = await readDirectiveLines(cwd);
-  if (directiveLines.length > 0) {
-    sections.push({
-      key: "directives",
-      text: `**Standing Directives:**\n${directiveLines.join("\n")}`,
-      optional: true,
-    });
-  }
 
   // Codebase map (max 1000 chars) - optional, injected at session start for token-efficient exploration
   if (codebaseMap) {

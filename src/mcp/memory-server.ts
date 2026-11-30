@@ -10,20 +10,14 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { join } from 'path';
-import { randomBytes } from 'crypto';
 import { existsSync, readFileSync, statSync } from 'fs';
 import { withCrossProcessFileLockSync } from '../subagents/tracker.js';
 import { parseNotepadPruneDaysOld } from './memory-validation.js';
 import { autoStartStdioMcpServer } from './bootstrap.js';
 import { resolveWorkingDirectoryForState } from './state-paths.js';
-import { resolveProjectMemoryPath } from '../utils/paths.js';
-import {
-  MAX_ACTIVE_DIRECTIVES, MAX_DIRECTIVE_CHARS, directiveId, isDirectiveActive, resolveExpiry,
-  type Directive,
-} from '../utils/directives.js';
 
 function getMemoryPath(wd: string): string {
-  return resolveProjectMemoryPath(wd) ?? join(wd, '.omx', 'project-memory.json');
+  return join(wd, '.omx', 'project-memory.json');
 }
 
 function getNotepadPath(wd: string): string {
@@ -36,7 +30,7 @@ interface ProjectMemory {
   conventions?: string;
   structure?: string;
   notes?: Array<{ category: string; content: string; timestamp: string }>;
-  directives?: Directive[];
+  directives?: Array<{ directive: string; priority: string; context?: string; timestamp: string }>;
 }
 
 function readProjectMemory(path: string): ProjectMemory {
@@ -101,25 +95,9 @@ export function buildMemoryServerTools() {
           directive: { type: 'string', description: 'The directive text' },
           priority: { type: 'string', enum: ['high', 'normal'] },
           context: { type: 'string' },
-          expires_at: { type: 'string', description: 'ISO time after which the directive is ignored' },
-          ttl: { type: 'string', description: 'Lifetime such as 30m, 2h, 1d (ignored if expires_at is set)' },
           workingDirectory: { type: 'string' },
         },
         required: ['directive'],
-      },
-    },
-    {
-      name: 'project_memory_list_directives',
-      description: 'List active (unexpired) directives with id, priority, created time and expiry.',
-      inputSchema: { type: 'object', properties: { workingDirectory: { type: 'string' } } },
-    },
-    {
-      name: 'project_memory_remove_directive',
-      description: 'Remove a directive by id. Unknown ids are an error.',
-      inputSchema: {
-        type: 'object',
-        properties: { id: { type: 'string' }, workingDirectory: { type: 'string' } },
-        required: ['id'],
       },
     },
     // Notepad tools
@@ -213,24 +191,16 @@ export async function handleMemoryToolCall(request: {
     };
   }
 
-  const memoryWrite = ['project_memory_write', 'project_memory_add_note', 'project_memory_add_directive', 'project_memory_remove_directive'].includes(name);
+  const memoryWrite = ['project_memory_write', 'project_memory_add_note', 'project_memory_add_directive'].includes(name);
   const notepadWrite = ['notepad_write_priority', 'notepad_write_working', 'notepad_write_manual', 'notepad_prune'].includes(name);
   if (memoryWrite || notepadWrite) {
     const path = memoryWrite ? getMemoryPath(wd) : getNotepadPath(wd);
     return withCrossProcessFileLockSync(path, (lock) => handleMemoryOperation(name, a, wd, (contents) => {
       lock.assertOwnership();
-      lock.publish(memoryWrite ? pruneExpiredDirectives(contents) : contents);
+      lock.publish(contents);
     }));
   }
   return handleMemoryOperation(name, a, wd);
-}
-
-/** The one prune point: every project-memory write drops expired directives. */
-function pruneExpiredDirectives(contents: string): string {
-  const data = JSON.parse(contents) as ProjectMemory;
-  if (!Array.isArray(data.directives)) return contents;
-  data.directives = data.directives.filter((d) => isDirectiveActive(d));
-  return JSON.stringify(data, null, 2);
 }
 
 function handleMemoryOperation(
@@ -249,7 +219,6 @@ function handleMemoryOperation(
       } catch {
         data = {};
       }
-      if (Array.isArray(data.directives)) data.directives = data.directives.filter((d) => isDirectiveActive(d));
       const section = a.section as string | undefined;
       if (section && section !== 'all' && section in data) {
         return text((data as Record<string, unknown>)[section]);
@@ -293,41 +262,13 @@ function handleMemoryOperation(
       if (existsSync(memPath)) {
         data = readProjectMemory(memPath);
       }
-      const active = (data.directives ?? []).filter((d) => isDirectiveActive(d));
-      const body = a.directive as string;
-      if (body.length > MAX_DIRECTIVE_CHARS) return fail(`directive_limit: max ${MAX_DIRECTIVE_CHARS} characters per directive`);
-      if (active.length >= MAX_ACTIVE_DIRECTIVES) return fail(`directive_limit: ${MAX_ACTIVE_DIRECTIVES} active directives; remove one first`);
-      let expiresAt: string | undefined;
-      try { expiresAt = resolveExpiry(a.expires_at, a.ttl); } catch (e) { return fail((e as Error).message); }
-      const now = new Date().toISOString();
-      const id = `dir-${randomBytes(4).toString('hex')}`;
-      active.push({
-        id,
-        directive: body,
+      if (!data.directives) data.directives = [];
+      data.directives.push({
+        directive: a.directive as string,
         priority: (a.priority as string) || 'normal',
         context: a.context as string | undefined,
-        timestamp: now,
-        ...(expiresAt ? { expires_at: expiresAt } : {}),
+        timestamp: new Date().toISOString(),
       });
-      data.directives = active; // expired entries are pruned on write
-      publish!(JSON.stringify(data, null, 2));
-      return text({ success: true, id, directiveCount: active.length });
-    }
-
-    case 'project_memory_list_directives': {
-      const memPath = getMemoryPath(wd);
-      const all = existsSync(memPath) ? readProjectMemory(memPath).directives ?? [] : [];
-      return text(all.filter((d) => isDirectiveActive(d)).map((d) => ({
-        id: directiveId(d), priority: d.priority, directive: d.directive, created: d.timestamp, expires_at: d.expires_at ?? null,
-      })));
-    }
-
-    case 'project_memory_remove_directive': {
-      const memPath = getMemoryPath(wd);
-      const data: ProjectMemory = existsSync(memPath) ? readProjectMemory(memPath) : {};
-      const all = data.directives ?? [];
-      if (!all.some((d) => directiveId(d) === a.id)) return fail(`unknown directive id: ${String(a.id)}`);
-      data.directives = all.filter((d) => isDirectiveActive(d) && directiveId(d) !== a.id);
       publish!(JSON.stringify(data, null, 2));
       return text({ success: true, directiveCount: data.directives.length });
     }
@@ -478,10 +419,6 @@ function handleMemoryOperation(
 }
 
 server.setRequestHandler(CallToolRequestSchema, handleMemoryToolCall);
-
-function fail(message: string) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify({ error: message }) }], isError: true };
-}
 
 function text(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
