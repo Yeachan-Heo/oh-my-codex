@@ -13718,6 +13718,31 @@ exit 0
           `expected pipeline command with substitution outside bd to be allowed: ${command}`,
         );
       }
+
+      // Regression test for #4268: destructive write piped to bd should NOT get Beads allowance
+      const regressionCommand = 'rm -rf dist | bd list';
+      const regressionResult = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "PreToolUse",
+          cwd,
+          session_id: "sess-beads-pipeline",
+          thread_id: "thread-beads-pipeline",
+          agent_id: "thread-beads-pipeline",
+          tool_name: "Bash",
+          tool_use_id: "tool-beads-pipeline-regression",
+          tool_input: { command: regressionCommand },
+        },
+        { cwd },
+      );
+      assert.ok(
+        regressionResult.outputJson,
+        `expected 'rm -rf dist | bd list' to be blocked by write-intent scanner, not granted Beads allowance: ${regressionCommand}`,
+      );
+      const regressionAdvisory = String(regressionResult.outputJson.systemMessage ?? regressionResult.outputJson.reason ?? "");
+      assert.ok(
+        !regressionAdvisory.includes("shell substitution"),
+        `expected 'rm -rf dist | bd list' to be blocked for write-intent reason, not Beads substitution: ${regressionAdvisory}`,
+      );
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

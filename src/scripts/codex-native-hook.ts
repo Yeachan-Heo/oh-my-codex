@@ -4970,22 +4970,36 @@ function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsComma
   // Beads is trusted metadata: every bd invocation is allowed in every phase.
   // Do not parse bd subcommands or flags. Split only on shell command
   // separators (`;`, `&`, `&&`, `||`, newline).
-  // Pipeline stages count too: `echo a | bd show ...` invokes bd. The pipe
-  // split only detects bd; the substitution scan covers the whole segment, so
-  // a mis-split `|` (`$'..|..'`, `>|`, `@(a|b)`) cannot hide a substitution.
+  // Pipeline stages count too: check for bd in any stage to decide whether to scan for substitution.
+  // However, a segment counts as a Beads invocation for the ALLOWANCE only when its FIRST
+  // pipeline stage is bd. This prevents `rm -rf dist | bd list` from getting the Beads allowance.
   const bdSegments = splitBeadsShellSegments(command).filter((segment) => splitPipelineStages(segment).some(shellSegmentInvokesBd));
   if (bdSegments.length === 0) return { present: false, allowed: false };
 
   // Check for shell substitution patterns in bd segments. These bypass the
   // destructive-command guard by allowing arbitrary command execution via
   // $(...), `...`, ${...}, <(...), or >(...).
+  // A positive scan may only produce allowed:false, never an allowance.
   for (const segment of bdSegments) {
     if (bdSegmentContainsShellSubstitution(segment)) {
       return { present: true, allowed: false, reason: "Beads commands may not contain shell substitution ($(...), `...`, ${...}, <(...), or >(...)). Use plain bd arguments only." };
     }
   }
 
-  return { present: true, allowed: true, isReadOnly: true };
+  // Grant allowance only if the first pipeline stage of at least one bd segment starts with bd.
+  // If bd is detected but only in later stages (e.g., `rm -rf dist | bd list`), do not grant
+  // the allowance; let the command fall through to the normal write-intent checks.
+  const hasBeadsFirstStage = bdSegments.some((segment) => {
+    const stages = splitPipelineStages(segment);
+    return stages.length > 0 && shellSegmentInvokesBd(stages[0]);
+  });
+
+  if (hasBeadsFirstStage) {
+    return { present: true, allowed: true, isReadOnly: true };
+  }
+
+  // bd is present but not as the first stage; do not grant allowance
+  return { present: false, allowed: false };
 }
 
 function readPreToolUseCommand(payload: CodexHookPayload): string {
