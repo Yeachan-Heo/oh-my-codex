@@ -280,7 +280,7 @@ OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude \
 
 The helper runs the task and mailbox checks, then force-cleans its demo team. Forced cleanup skips worker acknowledgments and can interrupt active demo tasks. Shutdown can checkpoint uncommitted worker edits and merge worker commits into the demo checkout's current branch. If preservation fails, Team retains the worktrees and state for recovery.
 
-If the helper exits during `[8/8] shutdown + cleanup`, the error JSON may be hidden. Use the name printed after `Team started:` (or in `TEAM_NAME_RESOLVED=`) in `omx team status <team-name>`. Use `omx team api read-config --input '{"team_name":"<team-name>"}' --json` to locate any retained worker worktrees. Inspect their changes before retrying cleanup.
+The helper prints cleanup errors to stderr. If the final cleanup step fails, the helper retries once on exit and returns the first failure's exit status. To inspect retained state, use the name printed after `Team started:` (or in `TEAM_NAME_RESOLVED=`) in `omx team status <team-name>`. Use `omx team api read-config --input '{"team_name":"<team-name>"}' --json` to locate any retained worker worktrees. Inspect their changes before retrying cleanup.
 
 Expected:
 - Team starts with 6 mixed workers.
