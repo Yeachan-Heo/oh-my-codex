@@ -11,7 +11,7 @@ Demos 8 and 9 use files from the [OMX source repository](https://github.com/Yeac
 
 ### Team demo setup
 
-Run Demos 7 and 8 only in a trusted, disposable environment. Under the default worker launch policy, OMX passes `--dangerously-bypass-approvals-and-sandbox` to Codex executors and `--dangerously-skip-permissions` to Claude Code executors. Workers can access files outside the demo checkout.
+Run the Team examples in this guide only in a trusted, disposable environment. Under the default worker launch policy, OMX passes `--dangerously-bypass-approvals-and-sandbox` to Codex executors and `--dangerously-skip-permissions` to Claude Code executors. Workers can access files outside the demo checkout.
 
 Use a clean, disposable Git checkout with user-scope OMX setup and authenticated worker CLIs. If project setup added local files, use a separate clean clone. From the clone root, run `git status --porcelain --untracked-files=all` and proceed when it prints no changes. Open a new window in your attached tmux session (`Ctrl-b c` with the default prefix) and enter the clone root there. Interactive Team needs a dedicated window without unrelated panes. See the [Team runtime guidance](./README.md#team-runtime).
 
@@ -91,7 +91,7 @@ Skills are automatically discovered by Codex CLI. In a Codex session:
 
 **Expected:** Autopilot supervises Deep Interview, Ralplan, then Ultragoal. Ultragoal executes and verifies the approved work using durable checkpoints.
 
-From an attached tmux OMX CLI session, request Team when coordinated workers are needed.
+Complete the [Team demo setup](#team-demo-setup) before running this Team example in an attached tmux OMX CLI session.
 
 ```text
 > $team 3:executor "fix all TypeScript errors"
@@ -141,6 +141,8 @@ This demo showcases the **tmux-based multi-agent orchestration** system that spa
 - **Mailbox Communication**: Structured message passing between workers
 
 ### Quick Start
+
+Complete the [Team demo setup](#team-demo-setup) before starting the workers.
 
 Use a deterministic task slug so the team name is predictable:
 
