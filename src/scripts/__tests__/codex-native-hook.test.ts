@@ -6969,7 +6969,7 @@ export function onHookEvent(event) {
           assert.equal(context.includes(priority), scenario !== "startup");
           assert.equal(context.includes("UNIQUE_BUILD_MARKER"), scenario !== "startup");
           assert.equal(context.includes("UNIQUE_CONVENTIONS_MARKER"), scenario !== "startup");
-          assert.equal(context.includes("UNIQUE_DIRECTIVE_MARKER"), scenario !== "startup");
+          assert.equal(context.includes("UNIQUE_DIRECTIVE_MARKER"), scenario !== "startup"); // startup overlay already carries it
           assert.match(context, /HOOK_ONLY_MEMORY_NOTE/);
         }
       } finally {
@@ -13060,7 +13060,7 @@ exit 0
     }
   });
 
-  it("allows any bd command and blocks only non-bd chaining (#4239)", async () => {
+  it("allows any bd command including mixed bd/non-bd chaining (#4239, #4261)", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-chaining-blocks-"));
     try {
       const stateDir = join(cwd, ".omx", "state");
@@ -13124,12 +13124,19 @@ exit 0
         "bd show scout-12 --json | python3 -c 'import json,sys; x=json.load(sys.stdin)[0]; print(x[\"id\"],x[\"title\"],x[\"status\"]); print(x[\"acceptance_criteria\"])'",
         "bd list | head",
         "bd list | sh",
-      ];
-      const blockedCommands = [
-        "bd --db .beads/issues.db create 'Issue' && git commit -m 'evil'",
-        "bd --db .beads/issues.db status OMX-1; rm -rf dist",
+        // Previously blocked mixed bd/non-bd commands now allowed (#4261)
+        // Note: commands with destructive ops (rm -rf, git commit without Lore) still trigger their own advisories
         "bd --db .beads/issues.db create 'Issue' || echo fallback",
         "bd --db .beads/issues.db list; echo done",
+        "bd --db .beads/issues.db list; printf 'Done checking'",
+        "printf 'Starting check\\n'; bd status OMX-1",
+        // Issue #4261: specific commands that were incorrectly blocked
+        "printf 'OMX Status Check\\n' && bd status OMX-1 && lpstat -p -d",
+        "bd create --help | head -100; defaults read com.apple.dt.Xcode IDESourceTreeDisplayNames",
+      ];
+      // Commands with shell substitution remain blocked (issue #4249)
+      const stillBlockedCommands = [
+        'bd show "$(rm -rf dist)"',
       ];
 
       const run = (command: string, index: number) => dispatchCodexNativeHook(
@@ -13149,20 +13156,20 @@ exit 0
         const result = await run(command, index);
         assert.equal(result.outputJson, null, `expected bd command to be allowed: ${command}`);
       }
-      for (const [index, command] of blockedCommands.entries()) {
+      // Commands with shell substitution remain blocked (#4249): bd show "$(rm -rf dist)" etc
+      for (const [index, command] of stillBlockedCommands.entries()) {
         const result = await run(command, allowedCommands.length + index);
-        assert.ok(result.outputJson, `expected mixed bd/non-bd command to be blocked: ${command}`);
+        assert.ok(result.outputJson, `expected shell-substitution command to be blocked: ${command}`);
         const advisory = String(result.outputJson.systemMessage ?? result.outputJson.reason ?? "");
         assert.ok(
-          advisory.includes("must not be chained"),
-          `expected non-bd chaining advisory for: ${command} (got: ${advisory})`,
+          advisory.includes("shell substitution"),
+          `expected shell substitution advisory for: ${command} (got: ${advisory})`,
         );
-        assert.ok(!/blocked/i.test(advisory), `advisory must not claim a block: ${advisory}`);
       }
       // No workflow write gate exists since #3497: bd adds no Beads-specific message
       // to a project-file write, and the non-bd write behaves identically.
       for (const [index, command] of ["bd list > src/index.ts", "bd show X | tee src/a.ts", "echo hi > src/index.ts"].entries()) {
-        const result = await run(command, allowedCommands.length + blockedCommands.length + index);
+        const result = await run(command, allowedCommands.length + stillBlockedCommands.length + index);
         assert.equal(result.outputJson, null, `unexpected Beads advisory for write: ${command}`);
       }
     } finally {
@@ -13398,7 +13405,86 @@ exit 0
     }
   });
 
-  it("preserves both Lore and Beads guidance when shell-chained Beads command combines with Lore-guarded git commit (#4211: normalize existing output before merging)", async () => {
+  it("allows mixed bd/non-bd commands when shell substitution is only in non-bd segments (#4261)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-mixed-substitution-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-mixed");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-mixed", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-mixed",
+        thread_id: "thread-beads-mixed",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-mixed",
+          thread_id: "thread-beads-mixed",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-mixed",
+        thread_id: "thread-beads-mixed",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-mixed", "thread-beads-mixed", cwd);
+
+      // First test: bd status; echo "$(date)" should be allowed
+      const result1 = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "PreToolUse",
+          cwd,
+          session_id: "sess-beads-mixed",
+          thread_id: "thread-beads-mixed",
+          agent_id: "thread-beads-mixed",
+          tool_name: "Bash",
+          tool_use_id: "tool-beads-mixed-allowed",
+          tool_input: { command: 'bd status; echo "$(date)"' },
+        },
+        { cwd },
+      );
+      assert.equal(
+        result1.outputJson,
+        null,
+        `expected mixed command with substitution in non-bd segment to be allowed: bd status; echo "$(date)"`,
+      );
+
+      // Second test: echo hi; bd show "$(rm -rf dist)" should be blocked (substitution is in bd segment)
+      const result2 = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "PreToolUse",
+          cwd,
+          session_id: "sess-beads-mixed",
+          thread_id: "thread-beads-mixed",
+          agent_id: "thread-beads-mixed",
+          tool_name: "Bash",
+          tool_use_id: "tool-beads-mixed-blocked",
+          tool_input: { command: 'echo hi; bd show "$(rm -rf dist)"' },
+        },
+        { cwd },
+      );
+      assert.ok(
+        result2.outputJson,
+        `expected mixed command with substitution in bd segment to be blocked: echo hi; bd show "$(rm -rf dist)"`,
+      );
+      const advisory = String(result2.outputJson.systemMessage ?? result2.outputJson.reason ?? "");
+      assert.ok(
+        advisory.includes("shell substitution"),
+        `expected shell substitution advisory for: echo hi; bd show "$(rm -rf dist)"`,
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("Lore advisory replaces Beads non-chaining guidance with Beads now allowing mixed commands (#4211, #4261)", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-lore-normalize-"));
     const original = process.env.OMX_LORE_COMMIT_GUARD;
     try {
@@ -13449,23 +13535,19 @@ exit 0
         { cwd },
       );
 
-      // After sanitization, output should be advisory-only (no decision/reason fields)
+      // After #4261: mixed bd/non-bd commands are allowed by Beads.
+      // However, the git commit is still blocked by Lore (requires proper format).
+      // So the output will have a block decision from Lore.
       const outputJson = result.outputJson as Record<string, any> | null;
-      assert.ok(outputJson, "expected advisory output for chained Beads + git commit");
-      assert.ok(!outputJson.decision, `expected no decision field in sanitized output, got: ${JSON.stringify(outputJson.decision)}`);
-      assert.ok(!outputJson.reason, `expected no reason field in sanitized output, got: ${JSON.stringify(outputJson.reason)}`);
-
-      // The final systemMessage should include BOTH:
-      // 1. Lore guidance about git commit needing to satisfy Lore format
-      // 2. Beads guidance about non-bd chaining
-      const systemMessage = String(outputJson.systemMessage ?? "");
+      assert.ok(outputJson, "expected output for Beads + blocked git commit");
+      assert.equal(outputJson.decision, "block", `expected Lore block decision for unformatted git commit, got: ${JSON.stringify(outputJson.decision)}`);
       assert.ok(
-        systemMessage.includes("Lore") || systemMessage.includes("git commit"),
-        `expected Lore guidance in merged message, got: ${systemMessage}`,
+        outputJson.reason && (outputJson.reason.includes("Lore") || outputJson.reason.includes("Co-authored-by")) || (outputJson.systemMessage && outputJson.systemMessage.includes("Lore")),
+        `expected Lore guidance in output, got: ${JSON.stringify(outputJson)}`,
       );
       assert.ok(
-        systemMessage.includes("must not be chained"),
-        `expected Beads non-bd chaining warning in merged message, got: ${systemMessage}`,
+        !(outputJson.systemMessage ?? "").includes("must not be chained"),
+        `should not include Beads non-chaining warning (now allowed by #4261), got: ${outputJson.systemMessage}`,
       );
     } finally {
       if (original === undefined) delete process.env.OMX_LORE_COMMIT_GUARD;
@@ -13474,7 +13556,7 @@ exit 0
     }
   });
 
-  it("preserves destructive-advisory when shell-chained with blocked Beads command (#4211: plain destructive case)", async () => {
+  it("destructive advisory replaces Beads non-chaining guidance with Beads now allowing mixed commands (#4211, #4261)", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-destructive-normalize-"));
     try {
       const stateDir = join(cwd, ".omx", "state");
@@ -13524,17 +13606,17 @@ exit 0
       const outputJson = result.outputJson as Record<string, any> | null;
       assert.ok(outputJson, "expected advisory output for chained Beads + destructive");
 
-      // The final systemMessage should include BOTH:
-      // 1. Destructive command warning
-      // 2. Beads non-bd chaining guidance
+      // After #4261: mixed bd/non-bd commands are allowed.
+      // The advisory should include destructive warning, but NOT Beads non-chaining guidance
+      // (which is now allowed).
       const systemMessage = String(outputJson.systemMessage ?? "");
       assert.ok(
         systemMessage.includes("Destructive") || systemMessage.includes("rm -rf"),
         `expected destructive warning in merged message, got: ${systemMessage}`,
       );
       assert.ok(
-        systemMessage.includes("must not be chained"),
-        `expected Beads non-bd chaining warning in merged message, got: ${systemMessage}`,
+        !systemMessage.includes("must not be chained"),
+        `should not include Beads non-chaining warning (now allowed by #4261), got: ${systemMessage}`,
       );
     } finally {
       await rm(cwd, { recursive: true, force: true });

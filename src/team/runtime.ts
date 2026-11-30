@@ -154,6 +154,7 @@ import { coordinationPlansEqual, synthesizeCoordinationPlan, synthesizeCoordinat
 import { loadRolePrompt } from './role-router.js';
 import { composeRoleInstructionsForRole } from '../agents/native-config.js';
 import { codexPromptsDir } from '../utils/paths.js';
+import { readDirectiveLines } from '../utils/directives.js';
 import { isTerminalPhase, type TeamPhase, type TerminalPhase } from './orchestrator.js';
 import {
   resolveTeamWorkerLaunchDiagnostics,
@@ -4096,6 +4097,7 @@ export async function startTeam(
         rolePromptContent: rawRolePromptContent ?? undefined,
         worktreeRootAgentsCanonical: Boolean(workerWorkspace.worktreePath),
         taskHints: effectiveDecompositionMetadata?.task_hints,
+        standingDirectives: (await readDirectiveLines(leaderCwd)).join('\n'),
         approvedContextSection,
         approvedContextSummary: approvedContextSection
           ? undefined
@@ -5238,7 +5240,9 @@ export async function assignTask(
           delegation: task.delegation ?? synthesizeDelegationPlan(task),
           coordination: task.coordination?.source === 'explicit' ? task.coordination : currentCoordinationPlan,
         }, cwd)) ?? claim.task;
-    const inbox = generateTaskAssignmentInbox(workerName, sanitized, taskForInbox, { approvedContextSection });
+    // Re-read on every assignment so directives added mid-run reach active workers.
+    const standingDirectives = (await readDirectiveLines(cwd)).join('\n');
+    const inbox = generateTaskAssignmentInbox(workerName, sanitized, taskForInbox, { approvedContextSection, standingDirectives });
     const maxAssignRetries = 2;
     const assignRetryDelayS = 2;
     let outcome: DispatchOutcome = { ok: false, transport: 'none', reason: 'not_attempted' };

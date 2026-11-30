@@ -10,7 +10,7 @@ import { DEFAULT_MAX_WORKERS } from '../team/state.js';
 import { sanitizeTeamName } from '../team/tmux-session.js';
 import { readTeamEvents, waitForTeamEvent } from '../team/state/events.js';
 import type { TeamEvent } from '../team/state.js';
-import { parseWorktreeMode, type WorktreeMode } from '../team/worktree.js';
+import { isGitRepository, parseWorktreeMode, type WorktreeMode } from '../team/worktree.js';
 import { classifyTaskSize } from '../hooks/task-size-detector.js';
 import {
   readApprovedExecutionLaunchHintOutcome,
@@ -1386,6 +1386,27 @@ async function persistTeamShutdownModeState(
 }
 
 
+const EXPLICIT_TICKET_ID = /(?:\b[A-Z][A-Z0-9]+-\d+\b|#\d+\b)/;
+
+export function buildLaunchPreflightLines(
+  cwd: string,
+  task: string,
+  metadata: { decomposition_source: string; fallback_reason?: string },
+): string[] {
+  const lines = [
+    `cwd: ${cwd}`,
+    `decomposition_source: ${metadata.decomposition_source}`,
+  ];
+  if (metadata.fallback_reason) lines.push(`fallback_reason: ${metadata.fallback_reason}`);
+  if (metadata.decomposition_source === 'legacy_text' && EXPLICIT_TICKET_ID.test(task) && !isGitRepository(cwd)) {
+    lines.push(
+      'warning: task looks like it names explicit ticket ids, but cwd is not inside a git repository and no DAG handoff is available; ' +
+      'workers get generic text lanes, not the named tickets. Relaunch from the intended repository if this is not intended.',
+    );
+  }
+  return lines;
+}
+
 async function renderStartSummary(runtime: TeamRuntime, staffingPlan?: FollowupStaffingPlan): Promise<void> {
   console.log(`Team started: ${runtime.teamName}`);
   console.log(`tmux target: ${runtime.sessionName}`);
@@ -1811,5 +1832,6 @@ export async function teamCommand(args: string[], _options: TeamCliOptions = {})
   if (executionPlan.overOrchestrationNotice) {
     console.log(`${executionPlan.overOrchestrationNotice.code}: ${executionPlan.overOrchestrationNotice.message}`);
   }
+  if (executionPlan.metadata) for (const line of buildLaunchPreflightLines(cwd, parsed.task, executionPlan.metadata)) console.log(line);
   await renderStartSummary(runtime, staffingPlan);
 }
