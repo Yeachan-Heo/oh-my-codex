@@ -142,40 +142,30 @@ This demo showcases the **tmux-based multi-agent orchestration** system that spa
 
 ### Quick Start
 
-Complete the [Team demo setup](#team-demo-setup) before starting the workers.
-
-Use a deterministic task slug so the team name is predictable:
+Complete the [Team demo setup](#team-demo-setup) before launching a Team with three Codex and three Claude Code workers:
 
 ```bash
-export TEAM_TASK="e2e team demo"
-export TEAM_NAME="e2e-team-demo"   # slugified from TEAM_TASK
+OMX_MULTIPLEXER=tmux \
+OMX_TEAM_WORKER_LAUNCH_MODE=interactive \
+OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude \
+OMX_TEAM_WORKER_LAUNCH_ARGS='-c model_reasoning_effort="low"' \
+omx team 6:executor "e2e team demo"
+```
 
-# Mixed worker CLIs (5+ workers, codex + claude)
-export OMX_TEAM_WORKER_CLI=auto
-export OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude
-export OMX_TEAM_WORKER_LAUNCH_ARGS='-c model_reasoning_effort="low"'
+OMX prints `Team started: <team-name>` and `workers: 6`. Set `TEAM_NAME` to the name it prints, then check worker health and task status:
 
-# 5-worker baseline
-omx team 5:executor "parallel team smoke"
-
-# 6-worker mixed-CLI E2E run
-omx team 6:executor "$TEAM_TASK"
-
-# Discover team command help
-omx team --help
-omx team api --help
-
-# Lifecycle commands
+```bash
+TEAM_NAME="e2e-team-demo" # Replace with the printed name.
 omx team status "$TEAM_NAME"
-omx team resume "$TEAM_NAME"
+```
+
+To resume an interrupted Team, run `omx team resume "$TEAM_NAME"`. After the tasks complete, shut down the Team:
+
+```bash
 omx team shutdown "$TEAM_NAME"
 ```
 
-**Expected:**
-- Team starts with 5+ workers and prints `Team started: <team-name>` plus worker counts.
-- Mixed CLI map runs Codex workers and Claude workers in one team.
-- `status` shows task distribution and worker health.
-- `shutdown` cleans up workers and team state.
+Use `omx team --help` and `omx team api --help` for other commands.
 
 ## Demo 7: `omx team api` Rich CLI Interop Demonstration
 
