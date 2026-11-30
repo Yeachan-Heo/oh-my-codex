@@ -13662,6 +13662,8 @@ exit 0
         'printf x |& bd show "$(touch /tmp/pwned)"',
         "bd show $'foo\\'|bar' \"$(id)\"",
         'bd show >| /dev/null "$(id)"',
+        'bd show @(foo|bar) "$(id)"',
+        'echo "$(date)" | bd create --title x',
       ];
 
       for (const [index, command] of blockedPipelineCommands.entries()) {
@@ -13692,7 +13694,6 @@ exit 0
       // Commands that should still be ALLOWED: substitution is not in bd segments
       const allowedPipelineCommands = [
         'bd status; echo "$(date)"',
-        'echo "$(date)" | bd create --title x',
         'bd create --help | head -100; printf x',
       ];
 
