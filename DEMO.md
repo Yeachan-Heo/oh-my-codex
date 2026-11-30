@@ -240,7 +240,7 @@ Success criteria:
 
 ## Demo 8: One-Shot E2E Script (Copy/Paste)
 
-Use the clean clone and user-scope setup from [Setup](#setup). Open a new window in your attached tmux session (`Ctrl-b c` with the default prefix), then enter the clone root. Interactive Team needs a dedicated window without unrelated panes. See the [Team runtime guidance](./README.md#team-runtime). Run `git status --short` and proceed when it prints no changes. The helper requires `jq` and authenticated Codex and Claude Code CLIs.
+Use the clean clone and user-scope setup from [Setup](#setup). Open a new window in your attached tmux session (`Ctrl-b c` with the default prefix), then enter the clone root. Interactive Team needs a dedicated window without unrelated panes. See the [Team runtime guidance](./README.md#team-runtime). Run `git status --porcelain --untracked-files=all` and proceed when it prints no changes. The helper requires `jq` and authenticated Codex and Claude Code CLIs.
 
 Run this demo only in a trusted, disposable environment. Under the default worker launch policy, OMX passes `--dangerously-bypass-approvals-and-sandbox` to the demo's Codex executors and `--dangerously-skip-permissions` to its Claude Code executors. Workers can access files outside the clean clone.
 
@@ -273,7 +273,7 @@ Expected:
 ## Troubleshooting
 
 - **Codex CLI missing:** Follow the [installation guide](./docs/getting-started.html) for the supported install paths.
-- **Agent roles or skills missing:** Check the active scope and native agent TOMLs with `omx doctor`. For skill discovery, use the [checks for your delivery mode](./docs/troubleshooting.md#install-success-vs-real-execution-success).
+- **Agent roles or skills missing:** Compare Doctor's setup path with the Codex home used at launch and check the assets for your delivery mode. See the [setup and launch checks](./docs/troubleshooting.md#install-success-vs-real-execution-success).
 - **MCP servers missing:** Use CLI commands with the default setup. If you enabled MCP compatibility, check the active scope's configuration.
 - **Doctor passes but execution fails:** Check the [active Codex profile](./docs/troubleshooting.md#install-success-vs-real-execution-success) with the smoke test above.
 
@@ -283,14 +283,19 @@ Expected:
 
 Use the [noisy Bayesian optimization brief](./missions/noisy-bayesopt-highdim/mission.md) to compare the shipped `bayesian_gp` configuration with naive `random_search`. Score both with the same seeds (17, 29, and 43), the same search budget (48 evaluations per seed), and 24 final resamples per seed.
 
-1. From the OMX source checkout, start `$deep-interview --autoresearch` in Codex. Choose an unused mission slug for each new run, such as `bayesopt-report` for the first run, and select `prompt-architect-artifact` validation. Use the two labeled results from the scoring example below as evidence in the report.
-2. Agree on a validator prompt that asks the architect to check both scores, the shared evaluation settings, and whether the comparison accounts for the GP configuration's supplied active dimensions. For `bayesopt-report`, set the report path to `.omx/specs/autoresearch-bayesopt-report/report.md` and the completion artifact path to `.omx/specs/autoresearch-bayesopt-report/completion.json`. Substitute your chosen slug in both paths. The interview's `result.json` carries the launch handoff.
-3. After approving the mission prepared by the interview, use `$autoresearch` with that mission. The workflow completes when the report exists and `completion.json` records architect approval. See the [Autoresearch completion artifact contract](./skills/autoresearch/SKILL.md#prompt-architect-artifact).
+1. Choose an unused mission slug for each run. The paths below use `bayesopt-report`. Create its mission directory, `.omx/specs/autoresearch-bayesopt-report/`, and save the scoring example below there as `score.py`. Use a Python environment with NumPy and scikit-learn installed.
+2. From the checkout root, start `$deep-interview --autoresearch` in Codex and select `prompt-architect-artifact` validation. Give the interview `PYTHONDONTWRITEBYTECODE=1 python3 .omx/specs/autoresearch-bayesopt-report/score.py` as the evaluator command. Agree on a validator prompt that asks the architect to check both scores, the shared evaluation settings, and how the GP configuration's supplied active dimensions affect the comparison.
+3. Set the report path to `.omx/specs/autoresearch-bayesopt-report/report.md` and the completion artifact path to `.omx/specs/autoresearch-bayesopt-report/completion.json`. Use your chosen slug in the command and all paths. Check that the evaluator command is recorded in the interview's `result.json` launch handoff.
+4. After approving the mission, use `$autoresearch` with that handoff. Run the evaluator from the checkout root and use both scores as evidence in the report. Completion requires the report and `completion.json` with architect approval. See the [Autoresearch completion artifact contract](./skills/autoresearch/SKILL.md#prompt-architect-artifact).
 
-Run this scoring example from the checkout root with NumPy and scikit-learn installed. It changes the algorithm in a temporary copy of the benchmark configuration and writes one labeled JSON score per strategy to standard output. The evaluator writes per-seed diagnostics to standard error.
+The scoring example changes the algorithm in a temporary copy of the benchmark configuration. It writes one JSON object with scores keyed by strategy and a `pass` field that records whether both strategies met the benchmark threshold. Per-seed diagnostics go to standard error.
 
-```bash
-PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+```python
+"""Score both benchmark strategies from the OMX checkout root.
+
+Write the comparison as JSON and leave the source configuration intact.
+"""
+
 import json
 import shutil
 import subprocess
@@ -301,6 +306,7 @@ from tempfile import TemporaryDirectory
 root = Path.cwd()
 benchmark = Path("playground/bayesopt_highdim_demo")
 evaluator = root / "src/scripts/eval/eval-noisy-bayesopt-highdim.py"
+scores = {}
 
 with TemporaryDirectory() as scratch:
     scratch_root = Path(scratch)
@@ -310,8 +316,9 @@ with TemporaryDirectory() as scratch:
     for algorithm in ("random_search", "bayesian_gp"):
         config_path.write_text(json.dumps({**config, "algorithm": algorithm}))
         result = subprocess.check_output([sys.executable, str(evaluator)], cwd=scratch_root, text=True)
-        print(json.dumps({"algorithm": algorithm, **json.loads(result)}))
-PY
+        scores[algorithm] = json.loads(result)
+
+print(json.dumps({"pass": all(result["pass"] for result in scores.values()), "scores": scores}))
 ```
 
 ## Demo Script Reference

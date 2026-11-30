@@ -97,8 +97,8 @@ OMX_MODEL_INSTRUCTIONS_FILE=/path/to/instructions.md omx</code></pre>
         <thead><tr><th>Issue</th><th>What to check</th></tr></thead>
         <tbody>
           <tr><td><code>omx</code> command not found</td><td>Re-run global install and ensure npm global bin is in PATH.</td></tr>
-          <tr><td>Agents not available</td><td>Use <code>omx doctor</code> to check the active setup scope and native agent TOMLs. Legacy mode also installs standalone prompt files.</td></tr>
-          <tr><td>Skills not loading</td><td>In plugin mode, check that Codex discovers the OMX plugin and its skills. In legacy mode, check the standalone skill files in the active scope. See <a href="./troubleshooting.md#install-success-vs-real-execution-success">the setup-mode checks</a>.</td></tr>
+          <tr><td>Agents not available</td><td>Check the native agent TOMLs in the Codex home used at launch. Compare it with the <code>Codex home</code> reported by <code>omx doctor</code>. See <a href="./troubleshooting.md#install-success-vs-real-execution-success">the setup and launch checks</a>.</td></tr>
+          <tr><td>Skills not loading</td><td>In plugin mode, check that the launch profile discovers the OMX plugin and its skills. In legacy mode, check the standalone skill files for the intended scope. See <a href="./troubleshooting.md#install-success-vs-real-execution-success">the setup and launch checks</a>.</td></tr>
           <tr><td>Doctor reports config issues</td><td>Run <code>omx doctor</code> and apply the suggested fixes.</td></tr>
           <tr><td>Doctor is green but execution fails</td><td>Run <code>codex login status</code> and <code>omx exec --skip-git-repo-check -C . &quot;Reply with exactly OMX-EXEC-OK&quot;</code> from the same shell/profile. A green doctor is install evidence, not proof of authenticated model execution.</td></tr>
           <tr><td>Custom or profile HOME cannot authenticate</td><td>Check the active <code>~/.codex</code> or <code>CODEX_HOME</code>. Containers, profile shells, and service users may not see the same auth/config as your normal user home.</td></tr>

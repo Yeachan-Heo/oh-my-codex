@@ -27,7 +27,7 @@
       <ol>
         <li><code>$deep-interview</code> - clarify intent, boundaries, and non-goals when the task is still fuzzy.</li>
         <li><code>$ralplan</code> - approve the plan and tradeoffs before execution; completion/skipping requires recorded Architect review evidence followed by Critic review evidence, not just PRD/test-spec files.</li>
-        <li><code>$ultragoal</code> - execute and verify through durable goal and ledger checkpoints. For <a href="./ultragoal.md#commands">CLI completion</a>, ordinary mode requires targeted verification. Use <code>--strict</code> to enforce the final cleanup, independent review, and architecture-invariant checks. Follow any review gates required by the workflow you invoke. Use <code>$team</code> for work that warrants parallel execution and <code>$ultraqa</code> when the verification plan calls for adversarial QA.</li>
+        <li><code>$ultragoal</code> - execute and verify through durable goal and ledger checkpoints. For <a href="./ultragoal.md#commands">CLI completion</a>, ordinary mode requires targeted verification. On the final <code>omx ultragoal checkpoint --status complete</code> invocation, pass <code>--strict</code> and <code>--quality-gate-json &lt;file&gt;</code> to enforce the final cleanup, independent review, and architecture-invariant checks. Follow any review gates required by the workflow you invoke. Use <code>$team</code> for work that warrants parallel execution and <code>$ultraqa</code> when the verification plan calls for adversarial QA.</li>
       </ol>
 
       <h2>Execution Modes</h2>
