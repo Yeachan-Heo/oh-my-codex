@@ -64,6 +64,35 @@ const pluginHookLauncherPath = join(pluginRoot, 'hooks', 'codex-native-hook.mjs'
 const marketplacePath = join(root, '.agents', 'plugins', 'marketplace.json');
 const omxBin = join(root, 'dist', 'cli', 'omx.js');
 
+function visibleInlineText(markdown: string): string {
+  const codeSpans: string[] = [];
+  let prose = markdown
+    .replace(/\0/g, '\uFFFD')
+    .replace(/(?<![\\`])(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)|<!--[\s\S]*?-->/g,
+      (_token, _backticks, code: string | undefined) => {
+        if (code === undefined) return '';
+        // Keep code span contents literal while removing prose formatting.
+        const hasPadding = code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0;
+        const index = codeSpans.length;
+        codeSpans.push(hasPadding ? code.slice(1, -1) : code);
+        return `\0${index}\0`;
+      })
+    .replace(/\[([^\[\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, '$1');
+
+  let previous: string;
+  // Inner spans can share a closing delimiter run with an outer span.
+  do {
+    previous = prose;
+    prose = prose
+      .replace(/(?<![\\*])(\*{1,3})(?![\s*])([^*]+?)(?<![\s\\])\1/g, '$2')
+      .replace(/(?<![\w\\])(_{1,3})(?![\s_])([^_]+?)(?<![\s\\])\1(?![A-Za-z0-9])/g, '$2');
+  } while (prose !== previous);
+
+  return prose.replace(/\0(\d+)\0/g, (_token, index: string) => codeSpans[Number(index)])
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function visibleListItemOpenings(markdown: string): string[] {
   const listItemMarker = /^ {0,3}(?:[-*+]|\d{1,9}[.)])( +)/;
   const preBlockOpen = /^ {0,3}<pre(?:[ \t>]|$)/i;
@@ -81,7 +110,7 @@ function visibleListItemOpenings(markdown: string): string[] {
       const padding = 4 - (expanded.length % 4);
       return expanded + ' '.repeat(padding) + segment;
     });
-    const leadingSpace = line.match(/^ */)?.[0].length ?? 0;
+    const leadingSpace = line.search(/[^ ]|$/);
     const hasContent = line.trim().length > 0;
     if (preIndent !== undefined) {
       if (leadingSpace >= preIndent || !hasContent) {
@@ -123,11 +152,7 @@ function visibleListItemOpenings(markdown: string): string[] {
   }
 
   return items.map((lines) => {
-    const prose = lines.join(' ')
-      .replace(/\[([^\[\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
-      .replace(/[`*_]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const prose = visibleInlineText(lines.join(' '));
     return prose.split(/\. /, 1)[0].replace(/\.$/, '');
   });
 }
@@ -1883,6 +1908,30 @@ process.stdin.on('end', () => {
     assert.deepEqual(visibleListItemOpenings(markdown), [
       'Plugin mode requires the installed OMX CLI and scoped setup',
       'Legacy setup installs standalone prompts and skills as well as native agent TOMLs',
+    ]);
+  });
+
+  it('preserves literal inline text and ignores comments outside code spans', () => {
+    const markdown = [
+      '- _OMX CLI_ and scoped setup<!-- prerequisite -->.',
+      '- **`OMX CLI`** and scoped setup.',
+      '- *OMX **CLI*** and scoped setup.',
+      '- __OMX _CLI___ and scoped setup.',
+      '- OM_X CLI and scoped setup.',
+      '- OM*X CLI and scoped setup.',
+      '- `OM_X CLI` and scoped setup.',
+      '- OMX CLI and `scoped setup<!-- prerequisite -->`.',
+    ].join('\n');
+
+    assert.deepEqual(visibleListItemOpenings(markdown), [
+      'OMX CLI and scoped setup',
+      'OMX CLI and scoped setup',
+      'OMX CLI and scoped setup',
+      'OMX CLI and scoped setup',
+      'OM_X CLI and scoped setup',
+      'OM*X CLI and scoped setup',
+      'OM_X CLI and scoped setup',
+      'OMX CLI and scoped setup<!-- prerequisite -->',
     ]);
   });
 
