@@ -4957,6 +4957,7 @@ function splitPipelineStages(segment: string): string[] {
     if (char === "|") {
       if (current.trim()) stages.push(current);
       current = "";
+      if (segment[index + 1] === "&") index += 1; // `|&` pipes stderr too
       continue;
     }
     current += char;
@@ -4969,20 +4970,16 @@ function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsComma
   // Beads is trusted metadata: every bd invocation is allowed in every phase.
   // Do not parse bd subcommands or flags. Split only on shell command
   // separators (`;`, `&`, `&&`, `||`, newline).
-  const segments = splitBeadsShellSegments(command);
-  const bdSegments = segments.filter(shellSegmentInvokesBd).length;
-  if (bdSegments === 0) return { present: false, allowed: false };
+  // Pipeline stages count too: `echo a | bd show ...` invokes bd.
+  const bdStages = splitBeadsShellSegments(command).flatMap(splitPipelineStages).filter(shellSegmentInvokesBd);
+  if (bdStages.length === 0) return { present: false, allowed: false };
 
   // Check for shell substitution patterns in bd segments. These bypass the
   // destructive-command guard by allowing arbitrary command execution via
   // $(...), `...`, ${...}, <(...), or >(...).
-  // Also check bd invocations inside pipelines (split each segment on `|`).
-  for (const segment of segments) {
-    const stages = splitPipelineStages(segment);
-    for (const stage of stages) {
-      if (shellSegmentInvokesBd(stage) && bdSegmentContainsShellSubstitution(stage)) {
-        return { present: true, allowed: false, reason: "Beads commands may not contain shell substitution ($(...), `...`, ${...}, <(...), or >(...)). Use plain bd arguments only." };
-      }
+  for (const stage of bdStages) {
+    if (bdSegmentContainsShellSubstitution(stage)) {
+      return { present: true, allowed: false, reason: "Beads commands may not contain shell substitution ($(...), `...`, ${...}, <(...), or >(...)). Use plain bd arguments only." };
     }
   }
 

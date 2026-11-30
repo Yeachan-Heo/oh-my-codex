@@ -13659,6 +13659,7 @@ exit 0
         'echo a | bd show "$(rm -rf dist)"',
         'bd status; printf x | bd show "$(touch /tmp/pwned)"',
         'bd list | bd show `rm -rf dist`',
+        'printf x |& bd show "$(touch /tmp/pwned)"',
       ];
 
       for (const [index, command] of blockedPipelineCommands.entries()) {
