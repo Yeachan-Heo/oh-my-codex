@@ -4932,9 +4932,20 @@ function splitPipelineStages(segment: string): string[] {
   // This allows us to check each pipeline stage for bd invocations.
   const stages: string[] = [];
   let current = "";
-  let quote: "'" | '"' | null = null;
+  let quote: "'" | '"' | "$'" | null = null;
   for (let index = 0; index < segment.length; index += 1) {
     const char = segment[index] ?? "";
+    if (!quote && char === "$" && segment[index + 1] === "'") {
+      quote = "$'"; // ANSI-C quoting: `\'` inside does not close it
+      current += "$'";
+      index += 1;
+      continue;
+    }
+    if (quote === "$'" && char === "'") {
+      quote = null;
+      current += char;
+      continue;
+    }
     if (char === "'" || char === '"') {
       if (quote === char) {
         quote = null;

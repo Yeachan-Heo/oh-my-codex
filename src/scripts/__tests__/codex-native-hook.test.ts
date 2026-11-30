@@ -13660,6 +13660,7 @@ exit 0
         'bd status; printf x | bd show "$(touch /tmp/pwned)"',
         'bd list | bd show `rm -rf dist`',
         'printf x |& bd show "$(touch /tmp/pwned)"',
+        "bd show $'foo\\'|bar' \"$(id)\"",
       ];
 
       for (const [index, command] of blockedPipelineCommands.entries()) {
