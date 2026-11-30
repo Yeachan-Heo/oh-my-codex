@@ -4001,9 +4001,9 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const tracking = JSON.parse(await readFile(join(stateDir, "subagent-tracking.json"), "utf-8")) as {
         sessions?: Record<string, { threads?: Record<string, { resume_requested_at?: string }> }>;
       };
-      assert.match(
-        tracking.sessions?.[sessionId]?.threads?.["thread-architect-reopen"]?.resume_requested_at ?? "",
-        /^\d{4}-\d{2}-\d{2}T/,
+      assert.equal(
+        tracking.sessions?.[sessionId]?.threads?.["thread-architect-reopen"]?.resume_requested_at,
+        undefined,
       );
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -4052,7 +4052,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         assert.equal(tracking.sessions[rootNativeSessionId].threads[rootNativeSessionId].resume_requested_at, undefined);
         assert.equal(tracking.sessions[rootNativeSessionId].threads[rootNativeSessionId].direct_child_root_id, undefined);
         assert.equal(tracking.sessions[rootNativeSessionId].leader_thread_id, rootNativeSessionId);
-        assert.match(tracking.sessions[canonicalSessionId].threads[childId].resume_requested_at, /^\d{4}-\d{2}-\d{2}T/);
+        assert.equal(tracking.sessions[canonicalSessionId].threads[childId].resume_requested_at, undefined);
       } finally {
         await rm(cwd, { recursive: true, force: true });
       }
@@ -4097,7 +4097,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.equal(tracking.sessions[canonicalSessionId].threads[rootNativeSessionId].kind, "leader");
       assert.equal(tracking.sessions[canonicalSessionId].leader_thread_id, rootNativeSessionId);
       assert.equal(tracking.sessions[canonicalSessionId].threads[rootNativeSessionId].resume_requested_at, undefined);
-      assert.match(tracking.sessions[canonicalSessionId].threads[childId].resume_requested_at, /^\d{4}-\d{2}-\d{2}T/);
+      assert.equal(tracking.sessions[canonicalSessionId].threads[childId].resume_requested_at, undefined);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -4567,7 +4567,9 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
       assert.match(additionalContext, /resume_agent\("thread-critic-reuse"\)/);
-      assert.match(additionalContext, /avoid duplicate same-type subagent spawns/);
+      assert.match(additionalContext, /Independent review and critic lanes start on a clean context.*never substitute the root or author for a required independent review/);
+      assert.match(additionalContext, /independent review unavailable/);
+      assert.match(additionalContext, /resumes the same first-round reviewer when its handle is available/);
       assert.match(additionalContext, /do not spawn a new agent solely because reopen failed/);
       assert.doesNotMatch(additionalContext, /spawn.*critic.*replacement/i);
     } finally {

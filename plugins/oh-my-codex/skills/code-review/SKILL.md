@@ -97,12 +97,12 @@ When a user requests `continue` or provides existing artifacts, check the source
 | Condition | Action |
 |-----------|--------|
 | **Fresh Review** (no prior receipt, OR source/requirements/gates changed) | Launch both code-reviewer and architect lanes in parallel on clean contexts. Treat prior artifacts as context only; do not reuse evidence. |
-| **Resuming Missing Lane** (one lane has evidence, other missing, source/requirements/gates unchanged) | Re-launch the missing lane only. Carry prior evidence from the complete lane. |
+| **Resuming Missing Lane** (one lane has evidence, other missing, source/requirements/gates unchanged) | Resume the missing lane only through its exact verified reviewer handle; if the handle is absent or unverified, report `independent review unavailable` and do not launch a replacement. Carry prior evidence from the complete lane. |
 | **Resuming Missing Validation** (both lanes returned, validation incomplete, source/requirements/gates unchanged) | Collect missing validation inputs/results. Reuse lane evidence. |
-| **Repair Re-review** (implementation changed source after prior review, authorized repair owner confirmed) | Re-launch both lanes on the revised scope. Include prior findings as context; preserve dispositions unless new evidence justifies reopening. Carry repair authorization through the review. A new head pushed by an external PR author is a Fresh Review. |
+| **Repair Re-review** (committed source-only repair after prior review, authorized repair owner confirmed, every other receipt input unchanged: scope, requirements, configured gates, and other bound inputs) | Resume each first-round reviewer (same verified handle) when available; otherwise launch a clean-start reviewer with the prior findings and their dispositions plus `git diff <source-identity-commit>..<repair-head>`, scoped to verifying those findings and raising only new P0/P1 issues in the delta. Never fork the Leader/author context. Carry repair authorization through the review. An uncommitted repair is not eligible. A new head pushed by an external PR author (not the confirmed repair owner) is a Fresh Review. If scope, requirements, gates, or any other bound input changed, run fresh independent lanes over the full current scope. |
 | **Complete Evidence** (all lanes returned, all validation complete, source/requirements/gates unchanged) | Return the existing scoped result and stop. No re-review needed. |
 
-**Binding Rules**: A source-bound receipt tracks scope identity (commit, uncommitted changes, file hashes), requirements, configured gates, and lane results. Missing or unverifiable bindings (stale/unbound artifacts, changed source not signed by repair authorization) prevent evidence reuse. Invalidation triggers a fresh review; partial evidence loss triggers lane resumption, not full restart.
+**Binding Rules**: A source-bound receipt tracks scope identity (commit, uncommitted changes, file hashes), requirements, configured gates, and lane results. Precedence, checked in order: (1) changed, stale, or unbound input is a Fresh Review, except a committed source-only authorized repair with every other input unchanged, which binds a NEW review to the revised source (Repair Re-review); (2) incomplete results (a missing lane or missing validation) do not invalidate an otherwise-valid binding; (3) a missing result resumes only through the exact verified reviewer handle, recorded on that lane's Artifact entry and matching the receipt's full input binding (scope, Base Commit, dirty-file hashes, requirements, configured gates) and lane; on any mismatch, report `independent review unavailable` (a Repair Re-review follows its own row); (4) missing or unverifiable bindings prevent evidence reuse, and missing or unverifiable identity never approves or establishes merge readiness.
 
 ## Execution
 
@@ -220,13 +220,13 @@ LANE RESULTS
   code-reviewer:
     Recommendation: APPROVE | REQUEST CHANGES | COMMENT
     Finding Severity: CRITICAL (N) | HIGH (N) | MEDIUM (N) | LOW (N)
-    Artifact: [reference or hash]
+    Artifact: [reference or hash; reviewer handle, bound to Base Commit]
     Status: complete | unavailable
   
   architect:
     Status: CLEAR | WATCH | BLOCK
     Finding Severity: CRITICAL (N) | HIGH (N) | MEDIUM (N) | LOW (N)
-    Artifact: [reference or hash]
+    Artifact: [reference or hash; reviewer handle, bound to Base Commit]
     Status: complete | unavailable
   
   [custom gates]:
@@ -256,8 +256,6 @@ FINAL RECOMMENDATION
 - Base commit or uncommitted changes differ from the initial review (source changed)
 - Requirements or acceptance criteria are updated
 - Configured quality gates change (gates added, removed, or mode changed)
-- Validation inputs/results are unavailable or stale
-- Required lanes (code-reviewer or architect) are missing or unavailable
 
 **Reuse Rules**: Evidence may be reused across continuation requests only if all binding conditions match and the receipt status is `bound`. A `stale` or `unbound` receipt requires fresh review. Missing or unverifiable bindings never establish approval.
 

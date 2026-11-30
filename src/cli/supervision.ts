@@ -392,23 +392,6 @@ function tier(value: number, warnAt: number, failAt: number): CheckStatus {
 const hudProcs = (snapshot: SupervisionSnapshot) => snapshot.processes.filter((proc) => proc.kind === 'hud-watch');
 
 const CHECK_RUNNERS: Record<string, CheckDefinition['run']> = {
-  'silver-rule-lane-reuse': (snapshot) => {
-      const ledger = sessionLedger(snapshot);
-      if (!ledger) return { status: 'pass', evidence: ['no subagent tracking for the selected session'] };
-      const groups = new Map<string, string[]>();
-      for (const entry of ledger.savedSubagents) {
-        if (entry.status === 'unavailable' || !entry.role) continue;
-        const key = `${entry.role}/${entry.laneId ?? entry.role}`;
-        groups.set(key, [...(groups.get(key) ?? []), entry.threadId]);
-      }
-      const duplicated = [...groups.entries()].filter(([, ids]) => ids.length > 1);
-      if (duplicated.length === 0) return { status: 'pass', evidence: [`${ledger.savedSubagents.length} saved subagent(s), one reusable entry per role/lane`] };
-      return {
-        status: 'warn',
-        key: duplicated.map(([key]) => key).sort().join(','),
-        evidence: duplicated.map(([key, ids]) => `role/lane ${key} has ${ids.length} reusable entries (${ids.join(', ')}); Silver Rule says reuse/resume before spawning`),
-      };
-    },
   'ralplan-lane-reuse': (snapshot) => {
       const ralplan = activeModes(snapshot).find((record) => record.mode === 'ralplan');
       const ledger = sessionLedger(snapshot);

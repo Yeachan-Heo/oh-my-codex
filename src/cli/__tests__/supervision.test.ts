@@ -110,11 +110,6 @@ function result(id: string, snap: SupervisionSnapshot): CheckResult {
 
 /** pass fixture and fail fixture per check; every check must appear here. */
 const FIXTURES: Record<string, { pass: () => SupervisionSnapshot; fail: () => SupervisionSnapshot; failStatus: 'warn' | 'fail' }> = {
-  'silver-rule-lane-reuse': {
-    failStatus: 'warn',
-    pass: () => snapshot({ state: { ...snapshot().state, subagentTracking: tracking({ a: { role: 'executor', lane_id: 'impl' } }) } }),
-    fail: () => snapshot({ state: { ...snapshot().state, subagentTracking: tracking({ a: { role: 'executor', lane_id: 'impl' }, b: { role: 'executor', lane_id: 'impl' } }) } }),
-  },
   'ralplan-lane-reuse': {
     failStatus: 'warn',
     pass: () => snapshot({ state: { ...snapshot().state, modes: [mode('ralplan', { active: true })], subagentTracking: tracking({ a: { role: 'critic' } }) } }),
