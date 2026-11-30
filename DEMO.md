@@ -250,52 +250,7 @@ OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude \
 ./src/scripts/demo-team-e2e.sh
 ```
 
-Equivalent manual one-shot command block:
-
-```bash
-set -euo pipefail
-
-export TEAM_TASK="e2e team demo"
-export TEAM_NAME="e2e-team-demo"
-export OMX_MULTIPLEXER=tmux
-export OMX_TEAM_WORKER_LAUNCH_MODE=interactive
-export OMX_TEAM_WORKER_CLI=auto
-export OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude
-export OMX_TEAM_WORKER_LAUNCH_ARGS='-c model_reasoning_effort="low"'
-
-echo "[1/8] start team (6 workers mixed codex/claude)"
-omx team 6:executor "$TEAM_TASK"
-
-echo "[2/8] lifecycle status"
-omx team status "$TEAM_NAME"
-
-echo "[3/8] create task"
-CREATE_JSON=$(omx team api create-task --input "{\"team_name\":\"$TEAM_NAME\",\"subject\":\"one-shot lifecycle\",\"description\":\"demo task\",\"owner\":\"worker-1\"}" --json)
-TASK_ID=$(echo "$CREATE_JSON" | jq -r '.data.task.id')
-
-echo "[4/8] claim task"
-CLAIM_JSON=$(omx team api claim-task --input "{\"team_name\":\"$TEAM_NAME\",\"task_id\":\"$TASK_ID\",\"worker\":\"worker-1\",\"expected_version\":1}" --json)
-CLAIM_TOKEN=$(echo "$CLAIM_JSON" | jq -r '.data.claimToken')
-
-echo "[5/8] transition task -> completed"
-omx team api transition-task-status --input "{\"team_name\":\"$TEAM_NAME\",\"task_id\":\"$TASK_ID\",\"from\":\"in_progress\",\"to\":\"completed\",\"claim_token\":\"$CLAIM_TOKEN\"}" --json
-
-echo "[6/8] mailbox flow"
-omx team api send-message --input "{\"team_name\":\"$TEAM_NAME\",\"from_worker\":\"leader-fixed\",\"to_worker\":\"worker-1\",\"body\":\"ACK one-shot\"}" --json
-MAILBOX_JSON=$(omx team api mailbox-list --input "{\"team_name\":\"$TEAM_NAME\",\"worker\":\"worker-1\"}" --json)
-MESSAGE_ID=$(echo "$MAILBOX_JSON" | jq -r '.data.messages[0].message_id // empty')
-omx team api mailbox-mark-notified --input "{\"team_name\":\"$TEAM_NAME\",\"worker\":\"worker-1\",\"message_id\":\"$MESSAGE_ID\"}" --json
-omx team api mailbox-mark-delivered --input "{\"team_name\":\"$TEAM_NAME\",\"worker\":\"worker-1\",\"message_id\":\"$MESSAGE_ID\"}" --json
-
-echo "[7/8] summary envelope check"
-omx team api get-summary --input "{\"team_name\":\"$TEAM_NAME\"}" --json | jq -e '.schema_version == "1.0" and .operation == "get-summary" and .ok == true'
-
-echo "[8/8] shutdown + cleanup"
-omx team shutdown "$TEAM_NAME"
-omx team api cleanup --input "{\"team_name\":\"$TEAM_NAME\"}" --json
-
-echo "E2E demo complete."
-```
+The helper runs the task and mailbox checks and includes cleanup for its demo team.
 
 Expected:
 - Team starts with 6 mixed workers.
