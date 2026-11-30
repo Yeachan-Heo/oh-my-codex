@@ -4954,7 +4954,7 @@ function splitPipelineStages(segment: string): string[] {
       current += char;
       continue;
     }
-    if (char === "|") {
+    if (char === "|" && !current.endsWith(">")) { // `>|` is a clobber redirection, not a pipe
       if (current.trim()) stages.push(current);
       current = "";
       if (segment[index + 1] === "&") index += 1; // `|&` pipes stderr too

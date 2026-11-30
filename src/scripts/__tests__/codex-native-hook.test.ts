@@ -13695,6 +13695,7 @@ exit 0
       const allowedPipelineCommands = [
         'bd status; echo "$(date)"',
         'bd create --help | head -100; printf x',
+        'printf "%s" "$(date)" >| bd',
       ];
 
       for (const [index, command] of allowedPipelineCommands.entries()) {
