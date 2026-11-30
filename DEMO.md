@@ -240,7 +240,7 @@ Success criteria:
 
 ## Demo 8: One-Shot E2E Script (Copy/Paste)
 
-Use the clean clone and user-scope setup from [Setup](#setup). Run `git status --short` from the clone root and proceed when it prints no changes. Run the helper from an attached tmux session with `jq` and authenticated Codex and Claude CLIs. Pass the worker map and interactive launch mode in the helper's environment.
+Use the clean clone and user-scope setup from [Setup](#setup). Open a new window in your attached tmux session (`Ctrl-b c` with the default prefix), then enter the clone root. Interactive Team needs a dedicated window without unrelated panes. See the [Team runtime guidance](./README.md#team-runtime). Run `git status --short` and proceed when it prints no changes. The helper requires `jq` and authenticated Codex and Claude CLIs.
 
 ```bash
 WORKER_COUNT=6 \
@@ -279,9 +279,11 @@ Expected:
 
 ## Demo 9: Autoresearch Showcase Hub
 
-Use a checked-in showcase brief as a starting point. For example, the [noisy Bayesian optimization mission](./missions/noisy-bayesopt-highdim/mission.md) provides a research question and evaluation constraints.
+Use the [noisy Bayesian optimization brief](./missions/noisy-bayesopt-highdim/mission.md) as background for a research report comparing two search strategies under the same evaluation budget. This example validates the report through architect review.
 
-From the OMX source checkout, use `$deep-interview --autoresearch` in Codex to adapt a showcase brief into a mission and choose its validation mode. Then run `$autoresearch` with that mission. Follow the [current Autoresearch skill](./skills/autoresearch/SKILL.md#recommended-flow) for the required artifacts. The showcase shell launcher uses the retired `omx autoresearch` command.
+1. From the OMX source checkout, start `$deep-interview --autoresearch` in Codex. Set the mission slug to `bayesopt-report` and choose `prompt-architect-artifact` validation. Use `PYTHONDONTWRITEBYTECODE=1 python3 src/scripts/eval/eval-noisy-bayesopt-highdim.py` as the benchmark scoring command from the clone root. Scoring requires NumPy and scikit-learn. Use its `pass` and `score` fields as evidence in the report.
+2. Agree on a validator prompt that asks the architect to check that both strategies use the same budget and that the evidence supports the recommendation. Set the report path to `.omx/specs/autoresearch-bayesopt-report/report.md` and the completion artifact path to `.omx/specs/autoresearch-bayesopt-report/completion.json`. The interview's `result.json` carries the launch handoff.
+3. After approving the mission prepared by the interview, use `$autoresearch` with that mission. The workflow completes when the report exists and `completion.json` records architect approval. See the [Autoresearch completion artifact contract](./skills/autoresearch/SKILL.md#prompt-architect-artifact).
 
 ## Demo Script Reference
 
@@ -333,6 +335,8 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 | `1` | Task lifecycle or API call failed |
 
 #### Example: Custom Configuration
+
+Use the same dedicated tmux window and clean-checkout prerequisites as Demo 8.
 
 ```bash
 # Run with 8 workers and custom task
