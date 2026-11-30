@@ -34,6 +34,10 @@ import {
   type UserInstallStamp,
 } from '../scripts/postinstall-advisory.js';
 import { hydrateOmxRuntimeNonFatal } from '../scripts/postinstall.js';
+import {
+  resolveCachedNativeBinaryPath,
+  hydrateNativeBinary,
+} from './native-assets.js';
 export {
   isInstallVersionBump,
   readUserInstallStamp,
@@ -345,6 +349,95 @@ function runDevGlobalUpdate(
   }
 }
 
+async function recoverDevRuntimeIfMissing(
+  runtimePath: string | undefined,
+  installedVersion: string | null,
+  ownership: PackageManagerOwnership | null | undefined,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  env: NodeJS.ProcessEnv = process.env,
+  spawnProcess: SpawnSyncLike = spawnSync,
+): Promise<void> {
+  // If hydration succeeded or we're not on a dev version, nothing to do.
+  if (runtimePath || !installedVersion?.endsWith('-dev')) return;
+
+  // Try to build from cargo in the installed package directory.
+  const globalInstallRoot = ownership?.globalInstallRoot;
+  const packageRoot = globalInstallRoot ? join(globalInstallRoot, PACKAGE_NAME) : null;
+  if (packageRoot && existsSync(packageRoot)) {
+    const cargoCheck = spawnProcess('cargo', ['--version'], {
+      encoding: 'utf-8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 5000,
+      windowsHide: true,
+    });
+    if (cargoCheck.status === 0) {
+      console.log('[omx] Building native omx-runtime (cargo build -p omx-runtime)...');
+      const buildResult = spawnProcess('cargo', ['build', '-p', 'omx-runtime', '--release'], {
+        cwd: packageRoot,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 300000,
+        windowsHide: true,
+        env: ownership?.environment,
+      });
+      if (buildResult.status === 0) {
+        // Build succeeded; find the binary and place it in the cache.
+        const targetDir = join(packageRoot, 'target', 'release');
+        const binary = platform === 'win32' ? 'omx-runtime.exe' : 'omx-runtime';
+        const builtBinary = join(targetDir, binary);
+        if (existsSync(builtBinary)) {
+          try {
+            const cachedPath = resolveCachedNativeBinaryPath(
+              'omx-runtime',
+              installedVersion,
+              platform,
+              arch,
+              env,
+            );
+            await mkdir(dirname(cachedPath), { recursive: true });
+            await writeFile(cachedPath, await readFile(builtBinary));
+            if (platform !== 'win32') chmodSync(cachedPath, 0o755);
+            console.log(`[omx] Installed built omx-runtime to cache: ${cachedPath}`);
+            return;
+          } catch (error) {
+            // Fall through to stable fallback.
+          }
+        }
+      } else {
+        const buildError = String(buildResult.stderr || '').trim();
+        console.log(`[omx] Cargo build failed: ${buildError || 'exit ' + buildResult.status}`);
+      }
+    }
+  }
+
+  // Try to fetch from latest stable release.
+  try {
+    const latestStable = await fetchLatestVersion();
+    if (latestStable && !latestStable.endsWith('-dev')) {
+      console.log(`[omx] Fetching native omx-runtime from latest stable release (${latestStable})...`);
+      const runtimeFromStable = await hydrateNativeBinary('omx-runtime', {
+        packageRoot: packageRoot ?? undefined,
+        env,
+        platform,
+        arch,
+      });
+      if (runtimeFromStable) {
+        console.log(`[omx] Installed omx-runtime ${latestStable} from release assets; dev package will use stable runtime.`);
+        return;
+      }
+    }
+  } catch {
+    // Fall through to final warning.
+  }
+
+  // All recovery attempts failed.
+  console.log(
+    '[omx] [WARNING] omx-runtime could not be recovered. Native runtime features remain disabled.\n' +
+    '[omx] [WARNING] To fix this, run: omx doctor --fix',
+  );
+}
+
 export function runGlobalUpdate(
   installSourceOrSpawnProcess: string | SpawnSyncLike = STABLE_INSTALL_SOURCE,
   spawnProcessOrPlatform: SpawnSyncLike | NodeJS.Platform = spawnSync,
@@ -575,6 +668,7 @@ interface UpdateDependencies {
   runDeferredGlobalUpdate: (cwd: string, ownership?: PackageManagerOwnership) => RunDeferredUpdateResult;
   runSetupRefresh: (cwd: string, ownership?: PackageManagerOwnership) => Promise<RunSetupRefreshResult>;
   hydrateRuntime: (ownership?: PackageManagerOwnership) => Promise<string | undefined>;
+  recoverDevRuntime: (runtimePath: string | undefined, installedVersion: string | null, ownership: PackageManagerOwnership | null | undefined) => Promise<void>;
   writeUpdateState: typeof writeUpdateState;
 }
 
@@ -601,6 +695,15 @@ const defaultUpdateDependencies: UpdateDependencies = {
     packageRoot: ownership?.packageRoot,
     env: ownership?.environment,
   }),
+  recoverDevRuntime: (runtimePath, installedVersion, ownership) => recoverDevRuntimeIfMissing(
+    runtimePath,
+    installedVersion,
+    ownership,
+    process.platform,
+    process.arch,
+    process.env,
+    spawnSync,
+  ),
   writeUpdateState,
 }
 
@@ -916,7 +1019,11 @@ async function executeUpdate(
   // Installation already replaced the package with --ignore-scripts. Repair
   // the version-keyed native cache before setup so a setup failure cannot
   // strand the successfully installed package without omx-runtime.
-  await dependencies.hydrateRuntime(ownership ?? undefined);
+  const runtimePath = await dependencies.hydrateRuntime(ownership ?? undefined);
+  const installedVersion = await dependencies.getInstalledVersionAfterUpdate(ownership ?? undefined);
+  if (channelConfig.channel === 'dev') {
+    await dependencies.recoverDevRuntime(runtimePath, installedVersion, ownership);
+  }
 
   const setupRefreshResult = await dependencies.runSetupRefresh(cwd, ownership ?? undefined);
   if (!setupRefreshResult.ok) {
@@ -925,7 +1032,6 @@ async function executeUpdate(
     );
     return { status: 'failed', currentVersion: current, latestVersion: latest };
   }
-  const installedVersion = await dependencies.getInstalledVersionAfterUpdate(ownership ?? undefined);
   const installedRevision = channelConfig.channel === 'dev'
     ? ((await dependencies.getInstalledRevisionAfterUpdate(ownership ?? undefined)) ?? result.revision ?? null)
     : null;

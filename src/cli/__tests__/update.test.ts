@@ -1831,6 +1831,105 @@ describe('persisted merge policy update replay', () => {
   });
 });
 
+describe('dev runtime recovery after update', () => {
+  it('succeeds with no-op if runtime is already present', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-dev-runtime-'));
+    const originalLog = console.log;
+    const logs: string[] = [];
+    let recoverCalls = 0;
+
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(' '));
+    };
+
+    try {
+      await runImmediateUpdate(cwd, {
+        getCurrentVersion: async () => '0.21.3-dev',
+        fetchLatestVersion: async () => '0.21.2',
+        runGlobalUpdate: () => ({ ok: true, stderr: '', revision: 'abc123' }),
+        runSetupRefresh: async () => ({ ok: true, stderr: '' }),
+        getInstalledVersionAfterUpdate: async () => '0.21.3-dev',
+        getInstalledRevisionAfterUpdate: async () => null,
+        hydrateRuntime: async () => '/cache/omx-runtime',
+        recoverDevRuntime: async () => {
+          recoverCalls++;
+        },
+      }, { channel: 'dev' });
+
+      assert.equal(recoverCalls, 1, 'recoverDevRuntime should be called once');
+      assert.match(logs.join('\n'), /Updated dev channel/);
+    } finally {
+      console.log = originalLog;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('calls recovery handler when runtime is missing on dev update', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-dev-runtime-missing-'));
+    const originalLog = console.log;
+    const logs: string[] = [];
+    let recoverCalls = 0;
+
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(' '));
+    };
+
+    try {
+      await runImmediateUpdate(cwd, {
+        getCurrentVersion: async () => '0.21.3-dev',
+        fetchLatestVersion: async () => '0.21.2',
+        runGlobalUpdate: () => ({ ok: true, stderr: '', revision: 'abc123' }),
+        runSetupRefresh: async () => ({ ok: true, stderr: '' }),
+        getInstalledVersionAfterUpdate: async () => '0.21.3-dev',
+        getInstalledRevisionAfterUpdate: async () => null,
+        hydrateRuntime: async () => undefined,
+        recoverDevRuntime: async () => {
+          recoverCalls++;
+          console.log('[omx] [WARNING] omx-runtime could not be recovered.');
+        },
+      }, { channel: 'dev' });
+
+      assert.equal(recoverCalls, 1, 'recoverDevRuntime should be called when runtime is missing');
+      assert.match(logs.join('\n'), /\[WARNING\] omx-runtime could not be recovered/);
+    } finally {
+      console.log = originalLog;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not call recovery handler on stable update', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-stable-update-'));
+    const originalLog = console.log;
+    const logs: string[] = [];
+    let recoverCalls = 0;
+
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(' '));
+    };
+
+    try {
+      await runImmediateUpdate(cwd, {
+        getCurrentVersion: async () => '0.21.2',
+        fetchLatestVersion: async () => '0.21.3',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        runSetupRefresh: async () => ({ ok: true, stderr: '' }),
+        getInstalledVersionAfterUpdate: async () => '0.21.3',
+        getInstalledRevisionAfterUpdate: async () => null,
+        hydrateRuntime: async () => undefined,
+        recoverDevRuntime: async () => {
+          recoverCalls++;
+        },
+      }, { channel: 'stable' });
+
+      assert.equal(recoverCalls, 0, 'recoverDevRuntime should not be called on stable update');
+      assert.match(logs.join('\n'), /Updated stable channel to v0\.21\.3/);
+    } finally {
+      console.log = originalLog;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('package-manager ownership', () => {
   const executable = '/configured/node_modules/oh-my-codex/dist/cli/omx.js';
   const packageRoot = '/configured/node_modules/oh-my-codex';
