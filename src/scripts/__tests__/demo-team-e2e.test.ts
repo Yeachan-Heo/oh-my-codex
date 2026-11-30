@@ -56,7 +56,7 @@ function runDemo({ statusExit = 0, cleanupExit = 0 } = {}) {
       cwd: fixture,
       encoding: 'utf8',
       env: {
-        ...process.env,
+        // Keep caller shell startup settings out of the demo and stub.
         PATH: `${fixture}${delimiter}${process.env.PATH ?? ''}`,
         WORKER_COUNT: '6',
         TEAM_TASK: 'team cleanup test',
