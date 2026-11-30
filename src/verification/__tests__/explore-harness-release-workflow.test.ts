@@ -37,7 +37,7 @@ describe('native release workflow', () => {
     const workflowPath = join(process.cwd(), '.github', 'workflows', 'release.yml');
     assert.equal(existsSync(workflowPath), true, `missing workflow: ${workflowPath}`);
 
-    const workflow = readFileSync(workflowPath, 'utf-8');
+    const workflow = readFileSync(workflowPath, 'utf-8').replace(/\r\n/g, '\n');
     assert.match(workflow, /name:\s*Release/);
     assert.match(workflow, /push:\s*\n\s*tags:/);
     assert.match(workflow, /permissions:\s*\n\s*contents:\s*write/);
