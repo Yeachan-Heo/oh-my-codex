@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.32] - 2026-11-30
+
+Patch release includes simplified batch code-review skill workflow and narrowed Silver Rule for subagent re-review supervision.
+
+### Fixed
+
+- **SIMPLIFY BATCH CODE-REVIEW WORKFLOW PER #3491 (#4246):** Local scoped review remains the single approval authority; `@codex review` is now an optional trigger. Removed pinning, ledger and trigger machinery; simplified handoff safety by referencing templates/AGENTS.md directly.
+
+- **NARROW THE SILVER RULE TO CLEAN-START REVIEWERS WITH SAME-REVIEWER RE-REVIEW (#4251):** The Silver Rule supervision for automatic re-review on same-reviewer approval now triggers only when the previous reviewer is re-reviewing a clean-start candidate. Removed label-based silver-rule-lane-reuse supervision check and consolidated code-review skill continuation table for cleaner subagent tracking (refs #4250).
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.31...v0.22.32
+
 ## [0.22.31] - 2026-11-30
 
 Patch release fixes native runtime fallback for `omx update --dev` to prevent upgrade failures when the dev runtime is not cached.
