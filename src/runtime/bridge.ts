@@ -22,7 +22,7 @@ const __bridge_dirname = dirname(fileURLToPath(import.meta.url));
 const SHA256_SIDECAR_SUFFIX = '.sha256';
 const SHA256_LINE = /^[0-9a-f]{64}\n$/;
 
-function isVerifiedCachedRuntimeBinarySync(candidatePath: string): boolean {
+export function isVerifiedCachedRuntimeBinarySync(candidatePath: string): boolean {
   try {
     const sidecarPath = `${candidatePath}${SHA256_SIDECAR_SUFFIX}`;
     if (!existsSync(candidatePath) || !existsSync(sidecarPath)) return false;
