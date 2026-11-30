@@ -6967,7 +6967,7 @@ export function onHookEvent(event) {
           assert.equal(context.includes(priority), scenario !== "startup");
           assert.equal(context.includes("UNIQUE_BUILD_MARKER"), scenario !== "startup");
           assert.equal(context.includes("UNIQUE_CONVENTIONS_MARKER"), scenario !== "startup");
-          assert.equal(context.includes("UNIQUE_DIRECTIVE_MARKER"), scenario !== "startup");
+          assert.equal(context.includes("UNIQUE_DIRECTIVE_MARKER"), scenario !== "startup"); // startup overlay already carries it
           assert.match(context, /HOOK_ONLY_MEMORY_NOTE/);
         }
       } finally {

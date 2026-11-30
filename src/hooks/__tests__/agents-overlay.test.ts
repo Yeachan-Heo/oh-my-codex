@@ -301,7 +301,7 @@ describe("generateOverlay", () => {
       JSON.stringify({
         techStack: "T".repeat(9000),
         conventions: "C".repeat(9000),
-        directives: [{ directive: "D".repeat(3000), priority: "high" }],
+        directives: [{ directive: "D".repeat(300), priority: "high" }],
       }),
     );
 
