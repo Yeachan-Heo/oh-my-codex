@@ -64,20 +64,29 @@ const pluginHookLauncherPath = join(pluginRoot, 'hooks', 'codex-native-hook.mjs'
 const marketplacePath = join(root, '.agents', 'plugins', 'marketplace.json');
 const omxBin = join(root, 'dist', 'cli', 'omx.js');
 
-function visibleInlineText(markdown: string): string {
-  const codeSpans: string[] = [];
+function normalizeReferenceLabel(label: string): string {
+  return label.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function visibleInlineText(markdown: string, referenceLabels: ReadonlySet<string>): string {
+  const inlineSlot = /\0(\d+)\0/g;
+  const inlineTokens: Array<{ source: string; text: string }> = [];
   let prose = markdown
     .replace(/\0/g, '\uFFFD')
     .replace(/(?<![\\`])(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)|<!--[\s\S]*?-->/g,
-      (_token, _backticks, code: string | undefined) => {
-        if (code === undefined) return '';
-        // Keep code span contents literal while removing prose formatting.
+      (token, _backticks, code = '') => {
         const hasPadding = code.startsWith(' ') && code.endsWith(' ') && code.trim().length > 0;
-        const index = codeSpans.length;
-        codeSpans.push(hasPadding ? code.slice(1, -1) : code);
+        const index = inlineTokens.length;
+        inlineTokens.push({ source: token, text: hasPadding ? code.slice(1, -1) : code });
         return `\0${index}\0`;
       })
-    .replace(/\[([^\[\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, '$1');
+    // Resolve references from their source labels before removing other link syntax.
+    .replace(/(?<!\\)\[([^\[\]]+)\](?:\((?:[^()]|\([^()]*\))*\)|\[([^\[\]]*)\])/g,
+      (link, label: string, reference: string | undefined) => {
+        if (reference === undefined) return label;
+        const rawLabel = (reference || label).replace(inlineSlot, (_slot, index: string) => inlineTokens[Number(index)].source);
+        return referenceLabels.has(normalizeReferenceLabel(rawLabel)) ? label : link;
+      });
 
   let previous: string;
   // Inner spans can share a closing delimiter run with an outer span.
@@ -88,42 +97,69 @@ function visibleInlineText(markdown: string): string {
       .replace(/(?<![\w\\])(_{1,3})(?![\s_])([^_]+?)(?<![\s\\])\1(?![A-Za-z0-9])/g, '$2');
   } while (prose !== previous);
 
-  return prose.replace(/\0(\d+)\0/g, (_token, index: string) => codeSpans[Number(index)])
+  return prose.replace(inlineSlot, (_token, index: string) => inlineTokens[Number(index)].text)
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+function isReferenceTarget(text: string): boolean {
+  const target = /^ {0,3}(?:<(?:\\.|[^<>\\])*>|([^ \x00-\x1f\x7f]+))(?: +(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))? *$/.exec(text);
+  if (!target) return false;
+  const bareDestination = target[1];
+  if (!bareDestination) return true;
+  if (bareDestination.startsWith('<')) return false;
+
+  let depth = 0;
+  for (const [token] of bareDestination.matchAll(/\\[()\\]|[()]/g)) {
+    if (token === '(') depth += 1;
+    if (token === ')') {
+      depth -= 1;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+
 function visibleListItemOpenings(markdown: string): string[] {
   const listItemMarker = /^ {0,3}(?:[-*+]|\d{1,9}[.)])( +)/;
-  const preBlockOpen = /^ {0,3}<pre(?:[ \t>]|$)/i;
-  const preBlockEnd = /<\/pre[ \t]*>/i;
+  const thematicBreak = /^ {0,3}(?:(?:- *){3,}|(?:\* *){3,}|(?:_ *){3,})$/;
+  const rawTextOpen = /^ {0,3}<(?:pre|script|style|textarea)(?=[ >]|$)/i;
+  // A raw-text Markdown block can end with any of these closing tags.
+  const rawTextClose = /<\/(?:pre|script|style|textarea) *>/i;
+  const htmlBlockTag = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[ >]|\/>|$)/i;
+  const blankLine = /^ *$/;
+  const referenceDefinition = /^ {0,3}\[([^\[\]]+)\]: *(.*)$/;
   const items: string[][] = [];
+  const referenceLabels = new Set<string>();
+  let atBlockStart = true;
   let item: string[] | undefined;
   let itemIndent = 0;
   let fenceIndent = 0;
-  let preIndent: number | undefined;
+  let htmlBlock: { indent: number; endsOn: RegExp } | undefined;
   let visibility = INITIAL_MARKDOWN_VISIBILITY_STATE;
 
-  for (const sourceLine of markdown.split(/\r?\n/)) {
-    // Measure Markdown indentation in columns, including tab stops.
-    const line = sourceLine.split('\t').reduce((expanded, segment) => {
-      const padding = 4 - (expanded.length % 4);
-      return expanded + ' '.repeat(padding) + segment;
-    });
+  // Measure Markdown indentation in columns, including tab stops.
+  const lines = markdown.split(/\r?\n/).map((line) => line.split('\t').reduce((expanded, segment) => {
+    const padding = 4 - (expanded.length % 4);
+    return expanded + ' '.repeat(padding) + segment;
+  }));
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
     const leadingSpace = line.search(/[^ ]|$/);
     const hasContent = line.trim().length > 0;
-    if (preIndent !== undefined) {
-      if (leadingSpace >= preIndent || !hasContent) {
-        if (preBlockEnd.test(line)) preIndent = undefined;
+    if (htmlBlock) {
+      if (leadingSpace >= htmlBlock.indent || !hasContent) {
+        if (htmlBlock.endsOn.test(line)) htmlBlock = undefined;
         continue;
       }
-      preIndent = undefined;
+      htmlBlock = undefined;
     }
     // A nonblank dedent ends a fence contained by a list item.
     if (visibility.fence && leadingSpace < fenceIndent && hasContent) {
       visibility = INITIAL_MARKDOWN_VISIBILITY_STATE;
     }
-    const marker = visibility.fence ? null : listItemMarker.exec(line);
+    const marker = visibility.fence || thematicBreak.test(line) ? null : listItemMarker.exec(line);
     const padding = marker?.[1].length ?? 0;
     // Five or more spaces after a marker leave indented code after one padding space.
     const markerIndent = marker ? marker[0].length - (padding > 4 ? padding - 1 : 0) : undefined;
@@ -133,14 +169,44 @@ function visibleListItemOpenings(markdown: string): string[] {
     if (!visibility.fence && inspection.nextState.fence) fenceIndent = indent;
     visibility = inspection.nextState;
 
-    const opensPreBlock = inspection.scanState === 'normal' && preBlockOpen.test(inspection.visibleText);
-    if (opensPreBlock && !preBlockEnd.test(inspection.visibleText)) preIndent = indent;
-    if (opensPreBlock || inspection.scanState !== 'normal' || /^\s*(?:$|[#>])/.test(inspection.visibleText)) {
+    const visible = inspection.visibleText;
+    let htmlEnd: RegExp | undefined;
+    if (inspection.scanState === 'normal') {
+      if (rawTextOpen.test(visible)) htmlEnd = rawTextClose;
+      else if (htmlBlockTag.test(visible)) htmlEnd = blankLine;
+    }
+    if (htmlEnd && !htmlEnd.test(visible)) htmlBlock = { indent, endsOn: htmlEnd };
+    if (htmlEnd || inspection.scanState !== 'normal' || blankLine.test(visible)
+      || /^ {0,3}(?:#{1,6}(?: |$)|>)/.test(visible) || thematicBreak.test(visible)) {
       item = undefined;
+      // An indented continuation cannot interrupt a paragraph.
+      if (!hasContent || inspection.scanState !== 'indented-code' || markerIndent !== undefined) atBlockStart = true;
       // A blank line can separate blocks within the same list item.
       if (hasContent && leadingSpace < itemIndent) itemIndent = 0;
       continue;
     }
+    // Reference definitions cannot interrupt a prose paragraph.
+    const definition = atBlockStart || markerIndent !== undefined ? referenceDefinition.exec(visible) : null;
+    if (definition) {
+      const [, label, target] = definition;
+      const referenceLabel = normalizeReferenceLabel(label);
+      const nextLine = lines[index + 1] ?? '';
+      const nextTarget = nextLine.slice(indent);
+      const continuesDefinition = target === ''
+        && nextLine.startsWith(' '.repeat(indent))
+        && inspectMarkdownLine(visibility, nextTarget).scanState === 'normal'
+        && !thematicBreak.test(nextTarget)
+        && isReferenceTarget(nextTarget);
+      if (referenceLabel && (continuesDefinition || isReferenceTarget(target))) {
+        referenceLabels.add(referenceLabel);
+        if (continuesDefinition) index += 1;
+        item = undefined;
+        itemIndent = markerIndent ?? continuationIndent;
+        atBlockStart = true;
+        continue;
+      }
+    }
+    atBlockStart = false;
     if (markerIndent !== undefined) {
       item = [];
       itemIndent = markerIndent;
@@ -148,11 +214,11 @@ function visibleListItemOpenings(markdown: string): string[] {
     } else if (!item && leadingSpace < itemIndent) {
       itemIndent = 0;
     }
-    item?.push(inspection.visibleText);
+    item?.push(visible);
   }
 
   return items.map((lines) => {
-    const prose = visibleInlineText(lines.join(' '));
+    const prose = visibleInlineText(lines.join(' '), referenceLabels);
     return prose.split(/\. /, 1)[0].replace(/\.$/, '');
   });
 }
@@ -1933,6 +1999,53 @@ process.stdin.on('end', () => {
       'OM_X CLI and scoped setup',
       'OMX CLI and scoped setup<!-- prerequisite -->',
     ]);
+  });
+
+  it('uses visible labels for defined full and collapsed Markdown reference links', () => {
+    const markdown = [
+      '- [scoped setup][Setup   Guide].',
+      '- [scoped setup][].',
+      '- [`scoped setup`][].',
+      '- [scoped setup][missing].',
+      '- [scoped setup][hidden].',
+      '- [scoped setup][invalid].',
+      '',
+      '[setup guide]: ./getting-started.html "Setup"',
+      '[scoped setup]: ./getting-started.html',
+      '[`scoped setup`]: ./getting-started.html',
+      '[invalid]:',
+      '',
+      '```markdown',
+      '[hidden]: ./getting-started.html',
+      '```',
+    ].join('\n');
+
+    assert.deepEqual(visibleListItemOpenings(markdown), [
+      'scoped setup',
+      'scoped setup',
+      'scoped setup',
+      '[scoped setup][missing]',
+      '[scoped setup][hidden]',
+      '[scoped setup][invalid]',
+    ]);
+  });
+
+  it('resolves Markdown references using their source labels and valid definitions', () => {
+    for (const [link, definition, expected] of [
+      ['[scoped setup][gu<!-- note -->ide]', '[guide]: ./setup.md', '[scoped setup][guide]'],
+      ['[scoped setup][[guide](./other.md)]', '[guide]: ./setup.md', '[scoped setup][guide]'],
+      ['[scoped setup][guide]', '[guide]: ./setup(notes draft).md', '[scoped setup][guide]'],
+      ['[scoped setup][guide]', '[guide]: ./setup(a(b)).md', 'scoped setup'],
+      ['[scoped setup][guide]', '[guide]:\n  ./setup.md', 'scoped setup'],
+      ['[scoped setup][guide]', '---\n[guide]: ./setup.md', 'scoped setup'],
+      ['[scoped setup][guide]', 'Example paragraph\n    continues here\n[guide]: ./setup.md', '[scoped setup][guide]'],
+      ['[scoped setup][guide]', 'Example paragraph\n    \n[guide]: ./setup.md', 'scoped setup'],
+      ['[scoped setup][guide]', 'Example paragraph\n\t\n[guide]: ./setup.md', 'scoped setup'],
+      ['[scoped setup][guide]', '[guide]:\n```\n- Hidden example.\n```', '[scoped setup][guide]'],
+      ['[scoped setup][guide]', '<div hidden>\n# Example\n[guide]: ./setup.md\n</div>', '[scoped setup][guide]'],
+    ]) {
+      assert.deepEqual(visibleListItemOpenings(`- ${link}.\n\n${definition}`), [expected], definition);
+    }
   });
 
   it('excludes Markdown indented code and HTML preformatted blocks', () => {
