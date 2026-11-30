@@ -4836,47 +4836,6 @@ interface BeadsCommandClassification {
   isReadOnly?: boolean;
 }
 
-function shellTokenizeLiteralCommand(command: string): string[] | null {
-  const tokens: string[] = [];
-  let current = "";
-  let quote: "'" | '"' | null = null;
-  let escaping = false;
-
-  for (const char of command.trim()) {
-    if (escaping) {
-      current += char;
-      escaping = false;
-      continue;
-    }
-    if (quote === '"' && char === "\\") {
-      escaping = true;
-      continue;
-    }
-    if (quote) {
-      if (char === quote) quote = null;
-      else current += char;
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      quote = char;
-      continue;
-    }
-    if (/\s/.test(char)) {
-      if (current) {
-        tokens.push(current);
-        current = "";
-      }
-      continue;
-    }
-    if (/[;&|<>`$(){}\n\r]/.test(char)) return null;
-    current += char;
-  }
-
-  if (escaping || quote) return null;
-  if (current) tokens.push(current);
-  return tokens;
-}
-
 function findLiteralBdExecutableIndex(tokens: string[]): number {
   if (tokens[0] === "bd") return 0;
   if (tokens[0] === "command" || tokens[0] === "builtin" || tokens[0] === "exec" || tokens[0] === "nohup") {
@@ -4894,84 +4853,101 @@ function findLiteralBdExecutableIndex(tokens: string[]): number {
   return -1;
 }
 
-function isAllowedBeadsDbPath(cwd: string, rawPath: string): boolean {
-  const trimmed = rawPath.trim();
-  if (!trimmed || trimmed.includes("\0")) return false;
-  let relativePath: string;
-  try {
-    const absolute = resolve(cwd, trimmed);
-    relativePath = relative(cwd, absolute).replace(/\\/g, "/");
-  } catch {
-    return false;
-  }
-  return relativePath.startsWith(".beads/") && relativePath.length > ".beads/".length;
+function shellSegmentInvokesBd(segment: string): boolean {
+  return findLiteralBdExecutableIndex(tokenizeShellWords(segment)) >= 0;
 }
 
-function beadsOperationIsReadOnly(operation: string): boolean {
-  // Read-only Beads operations that are allowed in all phases
-  return ["list", "ready", "show", "dep", "status"].includes(operation);
+function splitBeadsShellSegments(command: string): string[] {
+  // `&` in fd redirections (`2>&1`, `>&2`, `&>file`) is not a command separator.
+  return splitShellCommandSegments(command.replace(/>&/g, ">\0").replace(/&>/g, "\0>"));
 }
 
-function classifyBeadsMetadataCommand(cwd: string, command: string): BeadsCommandClassification {
-  const trimmedCommand = command.trim();
-  const startsWithBd = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"$`]*"|'[^']*'|[^\s"'$`;&|<>]+)\s+)*bd(?:\s|$)/.test(trimmedCommand);
-  const hasCompoundBd = /[;&|()]\s*bd(?:\s|$)/.test(command);
-  const tokens = shellTokenizeLiteralCommand(command);
-  const bdExecutableIndex = tokens ? findLiteralBdExecutableIndex(tokens) : -1;
-  if (!startsWithBd && !hasCompoundBd && bdExecutableIndex === -1) return { present: false, allowed: false };
+// Detects shell command substitution patterns ($(...), `...`, ${...}, <(...), >(...))
+// that appear OUTSIDE single quotes. Single quotes prevent all expansion, so
+// bd create 'literal $(not expanded)' is safe, but bd show "$(rm -rf dist)" is not.
+function bdSegmentContainsShellSubstitution(segment: string): boolean {
+  let quoteState: null | "'" | '"' | "$'" = null;
+  for (let i = 0; i < segment.length; i += 1) {
+    const char = segment[i] ?? "";
+    const next = segment[i + 1] ?? "";
 
-  if (!tokens || bdExecutableIndex !== 0) {
-    return { present: true, allowed: false, reason: "Beads tracker command must be a single literal bd invocation" };
-  }
+    // Handle quote transitions
+    if (quoteState === null) {
+      // A backslash makes the next character literal (\' does not open a quote).
+      if (char === "\\") {
+        i += 1;
+        continue;
+      }
+      // Entering a quote
+      if (char === "'") {
+        quoteState = "'";
+        continue;
+      }
+      if (char === '"') {
+        quoteState = '"';
+        continue;
+      }
+      if (char === "$" && next === "'") {
+        quoteState = "$'";
+        i += 1;
+        continue;
+      }
 
-  let dbPath = "";
-  let dbValueIndex = -1;
-  for (let index = 1; index < tokens.length; index += 1) {
-    const token = tokens[index] ?? "";
-    if (token === "--db") {
-      dbPath = tokens[index + 1] ?? "";
-      dbValueIndex = index + 1;
-      break;
+      // Check for substitution patterns outside quotes
+      if (char === "$" && next === "(") return true; // $(...)
+      if (char === "`") return true; // `...`
+      if (char === "$" && next === "{") return true; // ${...}
+      if (char === "<" && next === "(") return true; // <(...)
+      if (char === ">" && next === "(") return true; // >(...)
+    } else if (quoteState === "'") {
+      // Single quotes: no expansion, check for end
+      if (char === "'") {
+        quoteState = null;
+      }
+    } else if (quoteState === '"') {
+      // Double quotes: check for end (accounting for escaped quotes)
+      if (char === "\\" && (next === '"' || next === "\\" || next === "$" || next === "`")) {
+        i += 1; // Skip the escaped character
+      } else if (char === '"') {
+        quoteState = null;
+      } else if (char === "`" || (char === "$" && (next === "(" || next === "{"))) {
+        return true; // Double quotes still expand $(...), `...` and ${...}
+      }
+    } else if (quoteState === "$'") {
+      // ANSI-C quotes: check for end (accounting for escaped quotes)
+      if (char === "\\" && next !== "") {
+        i += 1; // Skip the escaped character
+      } else if (char === "'") {
+        quoteState = null;
+      }
     }
-    if (token.startsWith("--db=")) {
-      dbPath = token.slice("--db=".length);
-      dbValueIndex = index;
-      break;
+  }
+
+  return false;
+}
+
+function classifyBeadsMetadataCommand(_cwd: string, command: string): BeadsCommandClassification {
+  // Beads is trusted metadata: every bd invocation is allowed in every phase.
+  // Do not parse bd subcommands or flags. Split only on shell command
+  // separators (`;`, `&`, `&&`, `||`, newline); a compound that also contains
+  // a non-bd command is not a pure Beads invocation and stays blocked.
+  const segments = splitBeadsShellSegments(command);
+  const bdSegments = segments.filter(shellSegmentInvokesBd).length;
+  if (bdSegments === 0) return { present: false, allowed: false };
+  if (bdSegments !== segments.length) {
+    return { present: true, allowed: false, reason: "Beads commands must not be chained with non-bd shell commands" };
+  }
+
+  // Check for shell substitution patterns in bd segments. These bypass the
+  // destructive-command guard by allowing arbitrary command execution via
+  // $(...), `...`, ${...}, <(...), or >(...).
+  for (const segment of segments) {
+    if (bdSegmentContainsShellSubstitution(segment)) {
+      return { present: true, allowed: false, reason: "Beads commands may not contain shell substitution ($(...), `...`, ${...}, <(...), or >(...)). Use plain bd arguments only." };
     }
   }
 
-  if (!dbPath) {
-    return { present: true, allowed: false, reason: "Beads tracker command is missing a literal --db .beads/<db> target" };
-  }
-  if (!isAllowedBeadsDbPath(cwd, dbPath)) {
-    return { present: true, allowed: false, reason: `Beads tracker db target ${dbPath} is outside repo-local .beads metadata` };
-  }
-
-  const operationTokens = tokens
-    .slice(dbValueIndex + 1)
-    .filter((token) => token && !token.startsWith("-"));
-  const operation = operationTokens[0] ?? "";
-  const suboperation = operationTokens[1] ?? "";
-  
-  // Check for read-only operations that are allowed in all phases
-  if (beadsOperationIsReadOnly(operation)) {
-    return { present: true, allowed: true, isReadOnly: true };
-  }
-  
-  // Check for write operations
-  if (["create", "update", "edit", "close", "reopen"].includes(operation)) {
-    return { present: true, allowed: true };
-  }
-  if (operation === "comments" && suboperation === "add") {
-    return { present: true, allowed: true };
-  }
-  return {
-    present: true,
-    allowed: false,
-    reason: operation
-      ? `Beads tracker operation ${operation}${suboperation ? ` ${suboperation}` : ""} is not allowed`
-      : "Beads tracker command is missing an allowed metadata operation",
-  };
+  return { present: true, allowed: true, isReadOnly: true };
 }
 
 function readPreToolUseCommand(payload: CodexHookPayload): string {
@@ -22984,7 +22960,7 @@ export async function dispatchCodexNativeHook(
           
           // Emit advisory warning (not a hard block, since PreToolUse is advisory-only)
           // Only emit systemMessage, not reason, to avoid being intercepted as cancel-deny
-          const beadsMessage = `Beads tracker command is blocked: ${beadsClassification.reason ?? "not an allowed metadata operation"}`;
+          const beadsMessage = `Beads advisory: ${beadsClassification.reason ?? "not an allowed metadata operation"}`;
           
           if (existingAdvisory) {
             // Merge advisories: preserve existing safety guidance (e.g., destructive-command advisory)

@@ -4,6 +4,42 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.30] - 2026-11-29
+
+Patch release includes OMX state isolation per worktree, enhanced supervision tooling, Beads command stabilization, and skill/setup hardening.
+
+### Added
+
+- **OMX SUPERVISION — LIVE-SESSION HEALTH CHECKS AND TRIAGE (REFS #4217) (#4218):** New `omx supervision` command for live-session health checks and triage of active sessions.
+
+- **CODEX-REVIEW-LOOP TO TRIGGER CODEX REVIEWS ON UNREVIEWED PR HEADS (#4235):** New supervision feature to automatically trigger Codex reviews on unreviewed PR heads.
+
+- **ADD --LOW AND --MEDIUM LAUNCHER REASONING FLAGS (#4226):** New launcher flags `--low` and `--medium` for configurable reasoning levels.
+
+### Fixed
+
+- **ISOLATE OMX STATE ROOT PER WORKTREE (#4245):** `omx --worktree=<name>` now resolves `OMX_ROOT` to the worktree path instead of the source checkout, so any number of worktree lanes can run from one repo without colliding on a single session pointer (`session_pointer_owner_conflict`). The worktree's git `info/exclude` gets `.omx/` so OMX state never dirties it. Explicit `OMX_ROOT` / `OMX_STATE_ROOT` still wins. Fixes #4245.
+
+- **HONOR OMX_ROOT/OMX_STATE_ROOT FOR USER-SCOPE SETUP BACKUPS (FIXES #4236) (#4237):** User-scope setup backups now properly honor `OMX_ROOT` and `OMX_STATE_ROOT` environment variables for consistent state management.
+
+- **KEEP BEADS TRACKING SEPARATE FROM PROJECT-FILE PROTECTION (#4253):** Beads tracking is now kept separate from project-file protection to prevent false positives and improve reliability.
+
+- **ALLOW ANY BD INVOCATION IN EVERY PHASE; DROP THE BD PARSER (FIXES #4239) (#4247):** Beads commands are now allowed in all workflow phases with improved tokenization to avoid false positives from punctuation in quoted arguments.
+
+- **WARN WHEN BD OUTPUT IS PIPED INTO A NON-FILTER COMMAND (#4239 FOLLOW-UP) (#4248):** Added warning when Beads output is piped into a non-filter command for better user guidance.
+
+- **DO NOT AUTO-APPROVE BD COMMANDS CONTAINING SHELL SUBSTITUTION (#4249):** Fixed auto-approval logic to reject Beads commands containing shell substitution for safety.
+
+- **BACK OFF AUTHORITY CHILD SPAWNS WHILE CONTROL PLANE IS IDLE (#4219):** HUD authority child spawns now back off during idle periods, reducing resource usage.
+
+- **CHECK ALL ACTIVE SESSIONS WITH CORRECT STATE AUTHORITY (#4223):** Supervision now checks all active sessions with correct state authority to prevent stale session detection.
+
+- **PIN STABLE HOMEBREW NODE IN PLUGIN HOOK LAUNCHER (#4230):** Plugin hook launcher now uses stable Homebrew node version for consistency.
+
+- **REQUIRE FULL LANE REPORTS FOR CUSTOM QUALITY GATES (#4243):** Custom quality gates now require full lane reports for more accurate validation.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.29...v0.22.30
+
 ## [0.22.29] - 2026-11-26
 
 Minor release extends Beads command support to every workflow phase and fixes command detection regressions introduced during the stabilization.
@@ -20,37 +56,6 @@ Minor release extends Beads command support to every workflow phase and fixes co
 
 **Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.28...v0.22.29
 
-## [0.22.28] - 2026-11-26
-
-Patch release stops the per-second authority churn in attached HUDs.
-
-### Fixed
-
-- **STOP PER-SECOND AUTHORITY CHURN IN ATTACHED HUDS (#4203):** Refs #4201. The HUD authority tick no longer writes any state file while rate-limited, and the watch loop runs the authority tick at most once per 5s instead of every second, reducing file writes and authority calls with several attached HUDs (5 HUDs on one repo: 1.08% -> 0.72% CPU per HUD in a single noisy run; 1 HUD within noise). Tested: new no-write cooldown and 12-ticks-to-3-calls watch regressions; tsc, no-unused, lint and build clean.
-
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.27...v0.22.28
-
-## [0.22.27] - 2026-11-25
-
-Patch release includes fixes for HUD pane independence, native subagent support, and external launcher setup management.
-
-### Fixed
-
-- **KEEP TMUX HUDS INDEPENDENT AND SHOW STACKED NATIVE SUBAGENTS (#4194):** Fixes #4191. Keeps tmux HUD ownership pane-local, shows native subagents as a vertical roster, and lets external launchers opt out of deferred setup without skipping the package update. Tested: isolated npm upgrade and real tmux probes; compiled update, HUD, hook and Team regressions.
-
-- **INFER AUTOPILOT MODE FOR EXACT-SESSION STATE (#4197):** Fixes #4196. Resolves the Codex P2 that shipped unresolved in v0.22.26 by properly inferring autopilot mode for exact-session state.
-
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.26...v0.22.27
-
-## [0.22.26] - 2026-11-25
-
-Patch release includes fixes for native agent TOML handling, autopilot setup, and model refresh ownership.
-
-### Fixed
-
-- **REFRESH MODEL FIELDS FOR PRISTINE AGENT TOMLs (#4193):** Fixes #4152. When setting up pristine agent TOMLs, model instructions are now properly refreshed to prevent stale configuration. The refresh hook ensures that environment-scoped model instructions are correctly applied during setup.
-
-- **PRESERVE ASSIGNED TEAM EXECUTOR LANE (#4192):** Fixes autopilot mode behavior where assigned Team executor lanes were not being preserved during task execution.
 
 - **NATIVE AGENT TOML SAFETY (#4189):** Addresses review findings from #4186. TOML parsing is now more robust, and doctor setup scope is properly limited to prevent unintended side effects.
 

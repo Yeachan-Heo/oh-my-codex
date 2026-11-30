@@ -801,27 +801,39 @@ describe("resolveOmxRootForLaunch", () => {
 });
 
 describe("disposable worktree state root resolution", () => {
-  it("uses the source repo root for launch worktrees when no explicit root is set", () => {
+  it("isolates a launch worktree from the source checkout by using the worktree path", () => {
     assert.equal(
       resolveDisposableWorktreeOmxRootForLaunch(
-        { enabled: true, repoRoot: "/repo" },
+        { enabled: true, worktreePath: "/repo.omx-worktrees/launch-review-pr-1" },
         {},
       ),
-      "/repo",
+      "/repo.omx-worktrees/launch-review-pr-1",
     );
+  });
+
+  it("gives parallel worktree lanes distinct state roots", () => {
+    const first = resolveDisposableWorktreeOmxRootForLaunch(
+      { enabled: true, worktreePath: "/repo.omx-worktrees/launch-lane-a" },
+      {},
+    );
+    const second = resolveDisposableWorktreeOmxRootForLaunch(
+      { enabled: true, worktreePath: "/repo.omx-worktrees/launch-lane-b" },
+      {},
+    );
+    assert.notEqual(first, second);
   });
 
   it("preserves explicit OMX_ROOT and OMX_STATE_ROOT precedence", () => {
     assert.equal(
       resolveDisposableWorktreeOmxRootForLaunch(
-        { enabled: true, repoRoot: "/repo" },
+        { enabled: true, worktreePath: "/repo.omx-worktrees/launch-lane-a" },
         { OMX_ROOT: "/explicit" },
       ),
       undefined,
     );
     assert.equal(
       resolveDisposableWorktreeOmxRootForLaunch(
-        { enabled: true, repoRoot: "/repo" },
+        { enabled: true, worktreePath: "/repo.omx-worktrees/launch-lane-a" },
         { OMX_STATE_ROOT: "/state-root" },
       ),
       undefined,
@@ -885,6 +897,20 @@ describe("normalizeCodexLaunchArgs", () => {
     ]);
   });
 
+  it("maps --low to reasoning override", () => {
+    assert.deepEqual(normalizeCodexLaunchArgs(["--low"]), [
+      "-c",
+      'model_reasoning_effort="low"',
+    ]);
+  });
+
+  it("maps --medium to reasoning override", () => {
+    assert.deepEqual(normalizeCodexLaunchArgs(["--medium"]), [
+      "-c",
+      'model_reasoning_effort="medium"',
+    ]);
+  });
+
   it("maps --high to reasoning override", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--high"]), [
       "-c",
@@ -934,6 +960,21 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--high", "--xhigh"]), [
       "-c",
       'model_reasoning_effort="xhigh"',
+    ]);
+  });
+
+  it("uses the last reasoning shorthand when low/medium/high/xhigh are mixed", () => {
+    assert.deepEqual(normalizeCodexLaunchArgs(["--low", "--high"]), [
+      "-c",
+      'model_reasoning_effort="high"',
+    ]);
+    assert.deepEqual(normalizeCodexLaunchArgs(["--medium", "--xhigh", "--low"]), [
+      "-c",
+      'model_reasoning_effort="low"',
+    ]);
+    assert.deepEqual(normalizeCodexLaunchArgs(["--xhigh", "--medium"]), [
+      "-c",
+      'model_reasoning_effort="medium"',
     ]);
   });
 
