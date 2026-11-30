@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { buildLeaderMonitoringHints, parseTeamStartArgs, teamCommand } from '../team.js';
+import { buildLaunchPreflightLines, buildLeaderMonitoringHints, parseTeamStartArgs, teamCommand } from '../team.js';
 import { readModeState } from '../../modes/base.js';
 import { readApprovedExecutionLaunchHint } from '../../planning/artifacts.js';
 import { buildRepoAwareTeamExecutionPlan } from '../../team/repo-aware-decomposition.js';
@@ -3805,4 +3805,53 @@ process.on('SIGTERM', () => process.exit(0));
     );
   });
 
+});
+
+describe('buildLaunchPreflightLines', () => {
+  const legacy: { decomposition_source: string; fallback_reason?: string } = { decomposition_source: 'legacy_text', fallback_reason: 'dag_handoff_not_approved_for_invocation' };
+  const task = 'Work on TASK-1, TASK-2';
+  const warns = (cwd: string, t: string, meta = legacy) =>
+    (buildLaunchPreflightLines(cwd, t, meta).at(-1) ?? '').startsWith('warning: ');
+
+  it('prints cwd, decomposition source and fallback reason', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'omx-preflight-'));
+    try {
+      assert.deepEqual(buildLaunchPreflightLines(dir, 'refactor things', legacy), [
+        `cwd: ${dir}`,
+        'decomposition_source: legacy_text',
+        'fallback_reason: dag_handoff_not_approved_for_invocation',
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('warns outside a git repo for TASK-N and #NNN ids, and words the message hedges on (UTF-8)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'omx-preflight-'));
+    try {
+      assert.equal(warns(dir, task), true);
+      assert.equal(warns(dir, 'Fix #4225'), true);
+      assert.equal(warns(dir, '#123 first'), true);
+      assert.equal(warns(dir, 'refactor things'), false);
+      assert.equal(warns(dir, 'Fix #123abc'), false);
+      assert.equal(warns(dir, task, { decomposition_source: 'dag_sidecar' }), false);
+      assert.match(buildLaunchPreflightLines(dir, 'support UTF-8', legacy).at(-1) ?? '', /looks like it names/);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not warn inside a git repo and treats a bare repo as outside', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'omx-preflight-'));
+    try {
+      const work = join(dir, 'work');
+      const bare = join(dir, 'bare.git');
+      execFileSync('git', ['init', '-q', work]);
+      execFileSync('git', ['init', '-q', '--bare', bare]);
+      assert.equal(warns(work, task), false);
+      assert.equal(warns(bare, task), true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -391,6 +391,18 @@ function tier(value: number, warnAt: number, failAt: number): CheckStatus {
 
 const hudProcs = (snapshot: SupervisionSnapshot) => snapshot.processes.filter((proc) => proc.kind === 'hud-watch');
 
+/**
+ * Host-wide checks read only snapshot.processes and snapshot.panes (shared host data)
+ * and no per-session state. These checks produce identical findings across sessions
+ * when run against the same snapshot and should be consolidated.
+ */
+const HOST_WIDE_CHECKS = new Set<string>([
+  'hud-cpu-load',
+  'hud-duplicate-panes',
+  'process-rss',
+  'hud-deleted-cwd',
+]);
+
 const CHECK_RUNNERS: Record<string, CheckDefinition['run']> = {
   'ralplan-lane-reuse': (snapshot) => {
       const ralplan = activeModes(snapshot).find((record) => record.mode === 'ralplan');
@@ -800,6 +812,26 @@ export function consolidateFindingsByFingerprint(findings: Finding[]): { consoli
   }
 
   return { consolidated, wasConsolidated };
+}
+
+/**
+ * Consolidate HOST_WIDE_CHECKS findings across sessions when fingerprint AND evidence are identical, in place:
+ * session-scoped findings stay one per session, and triage's score order is kept.
+ */
+export function consolidateHostWideFindingsByFingerprint(findings: Finding[]): Finding[] {
+  const keyOf = (f: Finding) => JSON.stringify([f.fingerprint, f.evidence]);
+  const groups = new Map<string, Finding[]>();
+  for (const f of findings) {
+    if (HOST_WIDE_CHECKS.has(f.id)) groups.set(keyOf(f), [...(groups.get(keyOf(f)) ?? []), f]);
+  }
+  const merged = new Map([...groups].map(([key, group]) =>
+    [key, { ...consolidateFindingsByFingerprint(group).consolidated[0], ...(group.length > 1 ? { sessionId: undefined } : {}) }]));
+  return findings.flatMap((f) => {
+    if (!HOST_WIDE_CHECKS.has(f.id)) return [f];
+    const host = merged.get(keyOf(f));
+    merged.delete(keyOf(f));
+    return host ? [host] : [];
+  });
 }
 
 export function buildIssueDraft(finding: Finding, context: { prompt: string; version: string; selection: SessionSelection; platform: string }): { title: string; body: string } {
@@ -1455,6 +1487,9 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
   const checks = allChecks;
   
   let findings = triage(allChecks);
+  // Consolidate host-wide findings that appear in multiple sessions with the same fingerprint
+  // Session-scoped findings remain separate with their own drafts
+  findings = consolidateHostWideFindingsByFingerprint(findings);
   const lanes: LaneResult[] = [];
 
   if (options.analyze && findings.length > 0) {
