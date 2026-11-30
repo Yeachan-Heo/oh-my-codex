@@ -2,7 +2,12 @@
 
 ## Setup
 
-Follow [Getting Started](./docs/getting-started.html) to install OMX and choose user or project setup and [plugin or legacy delivery](./docs/getting-started.html#setup-delivery-mode). Use an authenticated Codex profile in the shell that will run the demos. For the Team examples, launch OMX CLI in a tmux session. Demos 8 and 9 use files from the OMX source checkout. Clone the [OMX repository](https://github.com/Yeachan-Heo/oh-my-codex) and enter its root for those examples.
+Follow [Getting Started](./docs/getting-started.html) to install OMX and choose a setup scope and [delivery mode](./docs/getting-started.html#setup-delivery-mode). Use an authenticated Codex profile in the shell that will run the demos. For the Team examples, launch OMX CLI in a tmux session.
+
+Demos 8 and 9 use files from the [OMX source repository](https://github.com/Yeachan-Heo/oh-my-codex). Clone it and enter its root.
+
+- **Demo 8** uses a clean clone with user-scope setup. If project setup added files in your clone, use a separate clean clone with user-scope setup for this demo.
+- **Demo 9** can reuse user-scope setup. If you use project scope, run setup from the OMX clone before launching Codex there.
 
 ## Verify Installation
 
@@ -235,19 +240,13 @@ Success criteria:
 
 ## Demo 8: One-Shot E2E Script (Copy/Paste)
 
-Run the bundled helper from the OMX source checkout in an attached tmux session. The default mixed-worker example needs `jq` and authenticated Codex and Claude CLIs.
+Use the clean clone and user-scope setup from [Setup](#setup). Run `git status --short` from the clone root and proceed when it prints no changes. Run the helper from an attached tmux session with `jq` and authenticated Codex and Claude CLIs. Pass the worker map and interactive launch mode in the helper's environment.
 
 ```bash
-./src/scripts/demo-team-e2e.sh
-```
-
-Optional overrides:
-
-```bash
-TEAM_TASK="e2e team demo" \
-TEAM_NAME="e2e-team-demo" \
 WORKER_COUNT=6 \
-OMX_TEAM_WORKER_LAUNCH_MODE=prompt \
+OMX_MULTIPLEXER=tmux \
+OMX_TEAM_WORKER_LAUNCH_MODE=interactive \
+OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude \
 ./src/scripts/demo-team-e2e.sh
 ```
 
@@ -258,6 +257,8 @@ set -euo pipefail
 
 export TEAM_TASK="e2e team demo"
 export TEAM_NAME="e2e-team-demo"
+export OMX_MULTIPLEXER=tmux
+export OMX_TEAM_WORKER_LAUNCH_MODE=interactive
 export OMX_TEAM_WORKER_CLI=auto
 export OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude
 export OMX_TEAM_WORKER_LAUNCH_ARGS='-c model_reasoning_effort="low"'
@@ -337,7 +338,7 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 
 | Feature | Description |
 |---------|-------------|
-| **Mixed CLI Workers** | Automatically distributes workers across Codex and Claude CLIs |
+| **Mixed CLI Workers** | Uses the worker map supplied in the environment |
 | **Claim-Safe Lifecycle** | Demonstrates proper task claim → transition → completion flow |
 | **Mailbox Communication** | Tests message sending and mailbox operations |
 | **Envelope Validation** | Validates JSON response schemas from all API calls |
@@ -350,9 +351,10 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 | `WORKER_COUNT` | `6` | Number of workers to spawn (minimum: 5) |
 | `TEAM_TASK` | `e2e team demo <timestamp>` | Task description for the team |
 | `TEAM_NAME` | (slugified from TEAM_TASK) | Unique team identifier |
-| `OMX_TEAM_WORKER_CLI` | `auto` | Worker CLI selection mode |
-| `OMX_TEAM_WORKER_CLI_MAP` | (auto-generated) | Comma-separated CLI assignments per worker |
-| `OMX_TEAM_WORKER_LAUNCH_ARGS` | `-c model_reasoning_effort="low"` | Arguments passed to worker CLIs (worker model falls back to `OMX_DEFAULT_SPARK_MODEL`) |
+| `OMX_TEAM_WORKER_CLI` | OMX runtime default | Worker CLI selection when set in the environment |
+| `OMX_TEAM_WORKER_CLI_MAP` | OMX runtime default | Set one comma-separated CLI entry per worker for the mixed demo |
+| `OMX_TEAM_WORKER_LAUNCH_MODE` | OMX runtime default | Set `interactive` for mixed Codex and Claude workers |
+| `OMX_TEAM_WORKER_LAUNCH_ARGS` | OMX runtime default | Optional worker arguments supplied in the environment |
 
 #### Demo Flow
 
@@ -381,6 +383,8 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 # Run with 8 workers and custom task
 WORKER_COUNT=8 \
 TEAM_TASK="load test $(date +%s)" \
+OMX_MULTIPLEXER=tmux \
+OMX_TEAM_WORKER_LAUNCH_MODE=interactive \
 OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,codex,claude,claude,claude,claude \
 ./src/scripts/demo-team-e2e.sh
 ```
