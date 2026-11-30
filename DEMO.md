@@ -363,7 +363,7 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 | **Mixed CLI Workers** | Uses the worker map supplied in the environment |
 | **Claim-Safe Lifecycle** | Demonstrates proper task claim → transition → completion flow |
 | **Mailbox Communication** | Tests message sending and mailbox operations |
-| **Envelope Validation** | Validates JSON response schemas from all API calls |
+| **Envelope Validation** | Validates the `get-summary` response envelope |
 | **Auto-Cleanup** | Forces cleanup of the demo team and retries on exit if the team started and cleanup is still pending |
 
 #### Environment Variables
