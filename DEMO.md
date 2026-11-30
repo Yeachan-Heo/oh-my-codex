@@ -323,7 +323,7 @@ Expected:
 
 ## Demo 9: Autoresearch Showcase Hub
 
-Use the [showcase mission index](./playground/README.md#index) for research briefs and historical results. For example, the [noisy Bayesian optimization mission](./missions/noisy-bayesopt-highdim/mission.md) provides a research question and evaluation constraints.
+Use a checked-in showcase brief as a starting point. For example, the [noisy Bayesian optimization mission](./missions/noisy-bayesopt-highdim/mission.md) provides a research question and evaluation constraints.
 
 From the OMX source checkout, use `$deep-interview --autoresearch` in Codex to adapt a showcase brief into a mission and choose its validation mode. Then run `$autoresearch` with that mission. Follow the [current Autoresearch skill](./skills/autoresearch/SKILL.md#recommended-flow) for the required artifacts. The showcase shell launcher uses the retired `omx autoresearch` command.
 
