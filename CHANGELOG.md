@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.31] - 2026-11-30
+
+Patch release fixes native runtime fallback for `omx update --dev` to prevent upgrade failures when the dev runtime is not cached.
+
+### Fixed
+
+- **BUILD OR FALL BACK TO STABLE NATIVE RUNTIME ON OMX UPDATE --DEV (FIXES #4255) (#4258):** When running `omx update --dev`, the update now builds the native TypeScript and Rust runtime if not cached, or falls back to the stable upstream runtime. Previously, `omx update --dev` on a fresh clone could fail silently without establishing a runtime. The fix runs `buildDevRuntime` after the clone and publishes the binary to the verified native cache, with one log line when cached and no new config, state, or retry machinery.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.30...v0.22.31
+
 ## [0.22.30] - 2026-11-29
 
 Patch release includes OMX state isolation per worktree, enhanced supervision tooling, Beads command stabilization, and skill/setup hardening.
