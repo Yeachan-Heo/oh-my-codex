@@ -65,11 +65,14 @@ const marketplacePath = join(root, '.agents', 'plugins', 'marketplace.json');
 const omxBin = join(root, 'dist', 'cli', 'omx.js');
 
 function visibleListItemOpenings(markdown: string): string[] {
-  const listItemMarker = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/;
+  const listItemMarker = /^ {0,3}(?:[-*+]|\d{1,9}[.)])( +)/;
+  const preBlockOpen = /^ {0,3}<pre(?:[ \t>]|$)/i;
+  const preBlockEnd = /<\/pre[ \t]*>/i;
   const items: string[][] = [];
   let item: string[] | undefined;
   let itemIndent = 0;
   let fenceIndent = 0;
+  let preIndent: number | undefined;
   let visibility = INITIAL_MARKDOWN_VISIBILITY_STATE;
 
   for (const sourceLine of markdown.split(/\r?\n/)) {
@@ -79,26 +82,39 @@ function visibleListItemOpenings(markdown: string): string[] {
       return expanded + ' '.repeat(padding) + segment;
     });
     const leadingSpace = line.match(/^ */)?.[0].length ?? 0;
+    const hasContent = line.trim().length > 0;
+    if (preIndent !== undefined) {
+      if (leadingSpace >= preIndent || !hasContent) {
+        if (preBlockEnd.test(line)) preIndent = undefined;
+        continue;
+      }
+      preIndent = undefined;
+    }
     // A nonblank dedent ends a fence contained by a list item.
-    if (visibility.fence && leadingSpace < fenceIndent && line.trim()) {
+    if (visibility.fence && leadingSpace < fenceIndent && hasContent) {
       visibility = INITIAL_MARKDOWN_VISIBILITY_STATE;
     }
-    const marker = visibility.fence ? undefined : line.match(listItemMarker)?.[0];
+    const marker = visibility.fence ? null : listItemMarker.exec(line);
+    const padding = marker?.[1].length ?? 0;
+    // Five or more spaces after a marker leave indented code after one padding space.
+    const markerIndent = marker ? marker[0].length - (padding > 4 ? padding - 1 : 0) : undefined;
     const continuationIndent = leadingSpace >= itemIndent ? itemIndent : 0;
-    const indent = visibility.fence ? Math.min(leadingSpace, fenceIndent) : marker?.length ?? continuationIndent;
+    const indent = visibility.fence ? Math.min(leadingSpace, fenceIndent) : markerIndent ?? continuationIndent;
     const inspection = inspectMarkdownLine(visibility, line.slice(indent));
     if (!visibility.fence && inspection.nextState.fence) fenceIndent = indent;
     visibility = inspection.nextState;
 
-    if (inspection.scanState !== 'normal' || /^\s*(?:$|[#>])/.test(inspection.visibleText)) {
+    const opensPreBlock = inspection.scanState === 'normal' && preBlockOpen.test(inspection.visibleText);
+    if (opensPreBlock && !preBlockEnd.test(inspection.visibleText)) preIndent = indent;
+    if (opensPreBlock || inspection.scanState !== 'normal' || /^\s*(?:$|[#>])/.test(inspection.visibleText)) {
       item = undefined;
       // A blank line can separate blocks within the same list item.
-      if (line.trim() && leadingSpace < itemIndent) itemIndent = 0;
+      if (hasContent && leadingSpace < itemIndent) itemIndent = 0;
       continue;
     }
-    if (marker) {
+    if (markerIndent !== undefined) {
       item = [];
-      itemIndent = marker.length;
+      itemIndent = markerIndent;
       items.push(item);
     } else if (!item && leadingSpace < itemIndent) {
       itemIndent = 0;
@@ -107,7 +123,11 @@ function visibleListItemOpenings(markdown: string): string[] {
   }
 
   return items.map((lines) => {
-    const prose = lines.join(' ').replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim();
+    const prose = lines.join(' ')
+      .replace(/\[([^\[\]]+)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
+      .replace(/[`*_]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     return prose.split(/\. /, 1)[0].replace(/\.$/, '');
   });
 }
@@ -1856,7 +1876,7 @@ process.stdin.on('end', () => {
       '  - List-contained fenced example.',
       '  ~~~',
       '* Plugin mode requires the installed **OMX CLI** and',
-      '    scoped setup. Follow the setup guide.',
+      '    [scoped setup](./setup(notes).md). Follow the setup guide.',
       '+ Legacy setup installs standalone prompts and skills as well as `native agent TOMLs`.',
     ].join('\n');
 
@@ -1864,6 +1884,20 @@ process.stdin.on('end', () => {
       'Plugin mode requires the installed OMX CLI and scoped setup',
       'Legacy setup installs standalone prompts and skills as well as native agent TOMLs',
     ]);
+  });
+
+  it('excludes Markdown indented code and HTML preformatted blocks', () => {
+    const markdown = [
+      '-     Indented example.',
+      '',
+      '<pre class="example">',
+      '- HTML example.',
+      '```',
+      '</pre>',
+      '- Visible guidance.',
+    ].join('\n');
+
+    assert.deepEqual(visibleListItemOpenings(markdown), ['Visible guidance']);
   });
 
   it('keeps top-level Markdown fence indentation independent of a preceding list item', () => {
