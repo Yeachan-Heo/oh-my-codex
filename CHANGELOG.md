@@ -4,6 +4,26 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.33] - 2026-11-30
+
+Patch release includes project-memory directive management, team launch context enhancements, Codex review workflow improvements, and supervision refinements.
+
+### Added
+
+- **PROJECT-MEMORY DIRECTIVE IDS, LIST/REMOVE, EXPIRY, ONE SHARED INJECTOR (FIXES #4231) (#4233):** Project memory now supports directive IDs, list and remove operations, expiry tracking, and a single shared injector for consistent directive management across the project.
+
+- **SHOW CWD/DECOMPOSITION IN LAUNCH SUMMARY AND WARN ON TICKET IDS OUTSIDE A REPO (FIXES #4225) (#4228):** Launch summaries now display the current working directory and decomposition level, with new warnings for ticket IDs found outside the repository boundary.
+
+### Fixed
+
+- **ALLOW BEADS BD COMMANDS MIXED WITH NON-BD SHELL SEGMENTS (#4262):** Beads commands (`bd`) can now be freely mixed with regular shell commands without parser interference or false positives.
+
+- **REPORT HOST-WIDE FINDINGS ONCE ACROSS SESSIONS (FIXES #4263) (#4265):** Supervision findings that apply to the entire host are now reported once globally instead of per-session, reducing noise and improving clarity.
+
+- **INVOKE CODEX AFTER STANDALONE APPROVAL (#4269):** Code review workflow now triggers Codex review invocation after standalone approval for better integration with the review process.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.32...v0.22.33
+
 ## [0.22.32] - 2026-11-30
 
 Patch release includes simplified batch code-review skill workflow and narrowed Silver Rule for subagent re-review supervision.
