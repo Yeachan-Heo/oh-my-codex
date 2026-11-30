@@ -1465,7 +1465,7 @@
       ]
     },
     "skills": {
-      "digest": "7e25198ef158a35eef035877b989930db59e6ef4fbd83f7d4b93aa889267cf1a",
+      "digest": "f47459ecd30cb6b77a6c8b807ca7d82d5104d9d638ca1f82d47e1a631a5d19d9",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
@@ -1500,7 +1500,7 @@
           "path": "skills/cancel/SKILL.md"
         },
         {
-          "digest": "51376e5236173829addbc60212b87056ee3a293c64fbe2ca2ed934f395f6c40f",
+          "digest": "a870435a9ab4ca96a85051d74fcacd7779f1f44dd2275cd91372adae05b9e0e3",
           "path": "skills/code-review/SKILL.md"
         },
         {
