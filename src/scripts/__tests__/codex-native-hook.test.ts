@@ -13623,6 +13623,101 @@ exit 0
     }
   });
 
+  it("blocks bd invocations with shell substitution inside pipelines (#4261, #4249)", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-beads-pipeline-substitution-"));
+    try {
+      const stateDir = join(cwd, ".omx", "state");
+      const sessionDir = join(stateDir, "sessions", "sess-beads-pipeline");
+      await mkdir(sessionDir, { recursive: true });
+      await writeJson(join(stateDir, "session.json"), { session_id: "sess-beads-pipeline", cwd });
+      await writeJson(join(sessionDir, "skill-active-state.json"), {
+        version: 1,
+        active: true,
+        skill: "ralplan",
+        phase: "planning",
+        session_id: "sess-beads-pipeline",
+        thread_id: "thread-beads-pipeline",
+        active_skills: [{
+          skill: "ralplan",
+          phase: "planning",
+          active: true,
+          session_id: "sess-beads-pipeline",
+          thread_id: "thread-beads-pipeline",
+        }],
+      });
+      await writeJson(join(sessionDir, "ralplan-state.json"), {
+        active: true,
+        mode: "ralplan",
+        current_phase: "planning",
+        session_id: "sess-beads-pipeline",
+        thread_id: "thread-beads-pipeline",
+      });
+      await writeCanonicalLeaderFixture(stateDir, "sess-beads-pipeline", "thread-beads-pipeline", cwd);
+
+      // Commands that should be BLOCKED: bd invocations with shell substitution inside pipelines
+      const blockedPipelineCommands = [
+        'echo a | bd show "$(rm -rf dist)"',
+        'bd status; printf x | bd show "$(touch /tmp/pwned)"',
+        'bd list | bd show `rm -rf dist`',
+      ];
+
+      for (const [index, command] of blockedPipelineCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-pipeline",
+            thread_id: "thread-beads-pipeline",
+            agent_id: "thread-beads-pipeline",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-pipeline-blocked-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        assert.ok(
+          result.outputJson,
+          `expected pipeline command with substitution in bd segment to be blocked: ${command}`,
+        );
+        const advisory = String(result.outputJson.systemMessage ?? result.outputJson.reason ?? "");
+        assert.ok(
+          advisory.includes("shell substitution"),
+          `expected shell substitution advisory for: ${command} (got: ${advisory})`,
+        );
+      }
+
+      // Commands that should still be ALLOWED: substitution is not in bd segments
+      const allowedPipelineCommands = [
+        'bd status; echo "$(date)"',
+        'echo "$(date)" | bd create --title x',
+        'bd create --help | head -100; printf x',
+      ];
+
+      for (const [index, command] of allowedPipelineCommands.entries()) {
+        const result = await dispatchCodexNativeHook(
+          {
+            hook_event_name: "PreToolUse",
+            cwd,
+            session_id: "sess-beads-pipeline",
+            thread_id: "thread-beads-pipeline",
+            agent_id: "thread-beads-pipeline",
+            tool_name: "Bash",
+            tool_use_id: `tool-beads-pipeline-allowed-${index}`,
+            tool_input: { command },
+          },
+          { cwd },
+        );
+        assert.equal(
+          result.outputJson,
+          null,
+          `expected pipeline command with substitution outside bd to be allowed: ${command}`,
+        );
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("blocks unsafe Beads tracker targets and mixed implementation writes during Autopilot ralplan planning (#3497: hard PreToolUse gate removed — advisory only)", async () => {
     // Former hard-gate expectation retired by epic #3491 / issue #3497.
     // PreToolUse may only deny authority-decreasing cancel; ordinary path is advisory.
