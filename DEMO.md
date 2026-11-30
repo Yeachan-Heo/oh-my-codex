@@ -2,7 +2,7 @@
 
 ## Setup
 
-Follow [Getting Started](./docs/getting-started.html) to install OMX and choose user or project setup. Use an authenticated Codex profile in the shell that will run the demos. For the Team examples, launch OMX CLI in a tmux session.
+Follow [Getting Started](./docs/getting-started.html) to install OMX and choose user or project setup and [plugin or legacy delivery](./docs/getting-started.html#setup-delivery-mode). Use an authenticated Codex profile in the shell that will run the demos. For the Team examples, launch OMX CLI in a tmux session. Demos 8 and 9 use files from the OMX source checkout. Clone the [OMX repository](https://github.com/Yeachan-Heo/oh-my-codex) and enter its root for those examples.
 
 ## Verify Installation
 
@@ -235,11 +235,10 @@ Success criteria:
 
 ## Demo 8: One-Shot E2E Script (Copy/Paste)
 
-Use the bundled helper script:
+Run the bundled helper from the OMX source checkout in an attached tmux session. The default mixed-worker example needs `jq` and authenticated Codex and Claude CLIs.
 
 ```bash
-chmod +x scripts/demo-team-e2e.sh
-./scripts/demo-team-e2e.sh
+./src/scripts/demo-team-e2e.sh
 ```
 
 Optional overrides:
@@ -249,7 +248,7 @@ TEAM_TASK="e2e team demo" \
 TEAM_NAME="e2e-team-demo" \
 WORKER_COUNT=6 \
 OMX_TEAM_WORKER_LAUNCH_MODE=prompt \
-./scripts/demo-team-e2e.sh
+./src/scripts/demo-team-e2e.sh
 ```
 
 Equivalent manual one-shot command block:
@@ -316,7 +315,7 @@ Expected:
 ## Troubleshooting
 
 - **Codex CLI missing:** Follow the [installation guide](./docs/getting-started.html) for the supported install paths.
-- **Agent roles or skills missing:** Check the active scope and mode with `omx doctor`. For plugin mode, check Codex plugin discovery for skills and the setup-managed TOMLs for agents.
+- **Agent roles or skills missing:** Check the active scope and native agent TOMLs with `omx doctor`. For skill discovery, use the [checks for your delivery mode](./docs/troubleshooting.md#install-success-vs-real-execution-success).
 - **MCP servers missing:** Use CLI commands with the default setup. If you enabled MCP compatibility, check the active scope's configuration.
 - **Doctor passes but execution fails:** Check the [active Codex profile](./docs/troubleshooting.md#install-success-vs-real-execution-success) with the smoke test above.
 
@@ -324,26 +323,13 @@ Expected:
 
 ## Demo 9: Autoresearch Showcase Hub
 
-OMX now includes a lightweight research-showcase hub for reproducible autoresearch demos under `playground/README.md`.
+Use the [showcase mission index](./playground/README.md#index) for research briefs and historical results. For example, the [noisy Bayesian optimization mission](./missions/noisy-bayesopt-highdim/mission.md) provides a research question and evaluation constraints.
 
-Quick start:
-
-```bash
-# list bundled showcase missions
-./scripts/run-autoresearch-showcase.sh --list
-
-# run one showcase
-./scripts/run-autoresearch-showcase.sh bayesopt
-
-# run several showcases back-to-back
-./scripts/run-autoresearch-showcase.sh omx-self ml-tabular bayesopt
-```
-
-See `playground/README.md` for the mission index, completed-result summaries, and repository-hygiene guidance.
+From the OMX source checkout, use `$deep-interview --autoresearch` in Codex to adapt a showcase brief into a mission and choose its validation mode. Then run `$autoresearch` with that mission. Follow the [current Autoresearch skill](./skills/autoresearch/SKILL.md#recommended-flow) for the required artifacts. The showcase shell launcher uses the retired `omx autoresearch` command.
 
 ## Demo Script Reference
 
-### `scripts/demo-team-e2e.sh`
+### `src/scripts/demo-team-e2e.sh`
 
 The bundled E2E demo script provides a complete, automated test of the tmux claude workers demo with comprehensive coverage of all major features.
 
@@ -396,5 +382,5 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 WORKER_COUNT=8 \
 TEAM_TASK="load test $(date +%s)" \
 OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,codex,claude,claude,claude,claude \
-./scripts/demo-team-e2e.sh
+./src/scripts/demo-team-e2e.sh
 ```

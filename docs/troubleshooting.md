@@ -20,7 +20,7 @@ omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
 Treat the boundary this way:
 
 - Plugin mode requires the installed OMX CLI and scoped setup. Codex discovers bundled skills from the plugin. For marketplace installs, check the plugin cache at `${CODEX_HOME:-~/.codex}/plugins/cache/<marketplace>/oh-my-codex/<version>/`. Setup installs native agent TOMLs for role routing. On supported Codex versions, the plugin registers the native lifecycle hooks. See the [native hook install surface](./codex-native-hooks.md#install-surface) for the legacy fallback.
-- Legacy setup installs standalone prompts and skills as well as native agent TOMLs. Use `omx doctor` to check the active scope and delivery mode.
+- Legacy setup installs standalone prompts and skills as well as native agent TOMLs. Use `omx doctor` to check the resolved setup scope. The install-mode line can be absent on a legacy project setup. Use Doctor’s `Prompts` and `Skills` checks to inspect the standalone files in that case.
 - Fresh setup defaults to `--mcp none`. Choose `--mcp compat` if the active scope needs the [first-party MCP compatibility servers](./architecture/cli-first-mcp-taxonomy.md#compatibility-and-recovery-matrix).
 - `omx doctor` green: install and local runtime wiring look sane.
 - `codex login status` green: the active Codex profile can see login state.
