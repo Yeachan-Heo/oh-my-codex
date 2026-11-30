@@ -240,7 +240,9 @@ Success criteria:
 
 ## Demo 8: One-Shot E2E Script (Copy/Paste)
 
-Use the clean clone and user-scope setup from [Setup](#setup). Open a new window in your attached tmux session (`Ctrl-b c` with the default prefix), then enter the clone root. Interactive Team needs a dedicated window without unrelated panes. See the [Team runtime guidance](./README.md#team-runtime). Run `git status --short` and proceed when it prints no changes. The helper requires `jq` and authenticated Codex and Claude CLIs.
+Use the clean clone and user-scope setup from [Setup](#setup). Open a new window in your attached tmux session (`Ctrl-b c` with the default prefix), then enter the clone root. Interactive Team needs a dedicated window without unrelated panes. See the [Team runtime guidance](./README.md#team-runtime). Run `git status --short` and proceed when it prints no changes. The helper requires `jq` and authenticated Codex and Claude Code CLIs.
+
+Run this demo only in a trusted, disposable environment. Under the default worker launch policy, OMX passes `--dangerously-bypass-approvals-and-sandbox` to the demo's Codex executors and `--dangerously-skip-permissions` to its Claude Code executors. Workers can access files outside the clean clone.
 
 ```bash
 WORKER_COUNT=6 \
@@ -250,13 +252,13 @@ OMX_TEAM_WORKER_CLI_MAP=codex,codex,codex,claude,claude,claude \
 ./src/scripts/demo-team-e2e.sh
 ```
 
-The helper runs the task and mailbox checks and includes cleanup for its demo team.
+The helper runs the task and mailbox checks, then force-cleans its demo team. The forced cleanup skips worker acknowledgments and can interrupt active demo tasks.
 
 Expected:
 - Team starts with 6 mixed workers.
 - Claim-safe lifecycle succeeds end-to-end.
 - Summary envelope check returns exit code 0.
-- Team shuts down cleanly and state cleanup completes.
+- Forced shutdown and state cleanup complete for the demo team.
 
 ## File Inventory
 
@@ -279,11 +281,38 @@ Expected:
 
 ## Demo 9: Autoresearch Showcase Hub
 
-Use the [noisy Bayesian optimization brief](./missions/noisy-bayesopt-highdim/mission.md) as background for a research report comparing two search strategies under the same evaluation budget. This example validates the report through architect review.
+Use the [noisy Bayesian optimization brief](./missions/noisy-bayesopt-highdim/mission.md) to compare the shipped `bayesian_gp` configuration with naive `random_search`. Score both with the same seeds (17, 29, and 43), the same search budget (48 evaluations per seed), and 24 final resamples per seed.
 
-1. From the OMX source checkout, start `$deep-interview --autoresearch` in Codex. Choose an unused mission slug for each new run, such as `bayesopt-report` for the first run, and select `prompt-architect-artifact` validation. Use `PYTHONDONTWRITEBYTECODE=1 python3 src/scripts/eval/eval-noisy-bayesopt-highdim.py` as the benchmark scoring command from the clone root. Scoring requires NumPy and scikit-learn. Use its `pass` and `score` fields as evidence in the report.
-2. Agree on a validator prompt that asks the architect to check that both strategies use the same budget and that the evidence supports the recommendation. For `bayesopt-report`, set the report path to `.omx/specs/autoresearch-bayesopt-report/report.md` and the completion artifact path to `.omx/specs/autoresearch-bayesopt-report/completion.json`. Substitute your chosen slug in both paths. The interview's `result.json` carries the launch handoff.
+1. From the OMX source checkout, start `$deep-interview --autoresearch` in Codex. Choose an unused mission slug for each new run, such as `bayesopt-report` for the first run, and select `prompt-architect-artifact` validation. Use the two labeled results from the scoring example below as evidence in the report.
+2. Agree on a validator prompt that asks the architect to check both scores, the shared evaluation settings, and whether the comparison accounts for the GP configuration's supplied active dimensions. For `bayesopt-report`, set the report path to `.omx/specs/autoresearch-bayesopt-report/report.md` and the completion artifact path to `.omx/specs/autoresearch-bayesopt-report/completion.json`. Substitute your chosen slug in both paths. The interview's `result.json` carries the launch handoff.
 3. After approving the mission prepared by the interview, use `$autoresearch` with that mission. The workflow completes when the report exists and `completion.json` records architect approval. See the [Autoresearch completion artifact contract](./skills/autoresearch/SKILL.md#prompt-architect-artifact).
+
+Run this scoring example from the checkout root with NumPy and scikit-learn installed. It changes the algorithm in a temporary copy of the benchmark configuration and writes one labeled JSON score per strategy to standard output. The evaluator writes per-seed diagnostics to standard error.
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+root = Path.cwd()
+benchmark = Path("playground/bayesopt_highdim_demo")
+evaluator = root / "src/scripts/eval/eval-noisy-bayesopt-highdim.py"
+
+with TemporaryDirectory() as scratch:
+    scratch_root = Path(scratch)
+    shutil.copytree(root / benchmark, scratch_root / benchmark)
+    config_path = scratch_root / benchmark / "config.json"
+    config = json.loads(config_path.read_text())
+    for algorithm in ("random_search", "bayesian_gp"):
+        config_path.write_text(json.dumps({**config, "algorithm": algorithm}))
+        result = subprocess.check_output([sys.executable, str(evaluator)], cwd=scratch_root, text=True)
+        print(json.dumps({"algorithm": algorithm, **json.loads(result)}))
+PY
+```
 
 ## Demo Script Reference
 
@@ -299,7 +328,7 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 | **Claim-Safe Lifecycle** | Demonstrates proper task claim → transition → completion flow |
 | **Mailbox Communication** | Tests message sending and mailbox operations |
 | **Envelope Validation** | Validates JSON response schemas from all API calls |
-| **Auto-Cleanup** | Trap-based cleanup ensures resources are freed on exit |
+| **Auto-Cleanup** | Forces cleanup of the demo team and retries on exit if the team started and cleanup is still pending |
 
 #### Environment Variables
 
@@ -323,7 +352,7 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 [5/8] Complete task → Transitions task to completed status
 [6/8] Mailbox flow → Sends message and validates delivery
 [7/8] Summary check → Validates JSON envelope schema
-[8/8] Cleanup → Graceful shutdown and state cleanup
+[8/8] Cleanup → Forced demo team shutdown and state cleanup
 ```
 
 #### Exit Codes
@@ -336,7 +365,7 @@ The bundled E2E demo script provides a complete, automated test of the tmux clau
 
 #### Example: Custom Configuration
 
-Use the same dedicated tmux window and clean-checkout prerequisites as Demo 8.
+Follow the same [setup and worker permission guidance as Demo 8](#demo-8-one-shot-e2e-script-copypaste).
 
 ```bash
 # Run with 8 workers and custom task
