@@ -215,6 +215,8 @@ jobs:
           name: release-asset-bundle
           path: release-assets/*
           if-no-files-found: error
+          # A rerun re-uploads the bundle under the same name in the same run.
+          overwrite: true
       - name: Generate release body
         shell: bash
         env:
