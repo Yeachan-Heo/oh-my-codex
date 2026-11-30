@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.33] - 2026-11-30
+
+Patch release fixes native hook handling to allow Beads bd commands mixed with non-bd shell segments.
+
+### Fixed
+
+- **ALLOW BEADS BD COMMANDS MIXED WITH NON-BD SHELL SEGMENTS (FIXES #4261) (#4262):** Native Codex hooks now properly handle sequences of Beads bd commands and non-bd shell segments in a single pre-tool-use or post-tool-use hook event. Previously, switching between bd and non-bd commands within the same hook would cause parsing failures. The fix improves the hook tokenization logic to track bd command state across segments.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.32...v0.22.33
+
 ## [0.22.32] - 2026-11-30
 
 Patch release includes simplified batch code-review skill workflow and narrowed Silver Rule for subagent re-review supervision.

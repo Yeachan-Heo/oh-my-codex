@@ -1,26 +1,22 @@
-# oh-my-codex v0.22.32
+# oh-my-codex v0.22.33
 
 ## Summary
 
-Patch release includes simplified batch code-review skill workflow and narrowed Silver Rule for subagent re-review supervision.
+Patch release fixes native hook handling to allow Beads bd commands mixed with non-bd shell segments.
 
 ## Key Improvements
 
-### Code Review Workflow Simplification
-- **SIMPLIFY BATCH CODE-REVIEW WORKFLOW PER #3491 (#4246):** Local scoped review remains the single approval authority; `@codex review` is now an optional trigger. Removed pinning, ledger and trigger machinery; simplified handoff safety by referencing templates/AGENTS.md directly.
-
-### Subagent Supervision and Silver Rule
-- **NARROW THE SILVER RULE TO CLEAN-START REVIEWERS WITH SAME-REVIEWER RE-REVIEW (#4251):** The Silver Rule supervision for automatic re-review on same-reviewer approval now triggers only when the previous reviewer is re-reviewing a clean-start candidate. Removed label-based silver-rule-lane-reuse supervision check and consolidated code-review skill continuation table for cleaner subagent tracking (refs #4250).
+### Native Hook Handling Enhancement
+- **ALLOW BEADS BD COMMANDS MIXED WITH NON-BD SHELL SEGMENTS (FIXES #4261) (#4262):** Native Codex hooks now properly handle sequences of Beads bd commands and non-bd shell segments in a single pre-tool-use or post-tool-use hook event. Previously, switching between bd and non-bd commands within the same hook would cause parsing failures. The fix improves the hook tokenization logic to track bd command state across segments.
 
 ## Runtime Behavior
 
-- **Code Review:** Local scoped review authority is preserved; `@codex review` comment remains optional.
-- **Supervision:** Silver Rule re-review triggers apply only to clean-start candidates with same-reviewer approval, reducing noise in supervision tracking.
-- **Handoff Safety:** Handoff safety now references the canonical templates/AGENTS.md instead of maintaining separate supervision machinery.
+- **Hook Processing:** Native hooks now correctly parse mixed bd and non-bd commands without failures.
+- **Beads Integration:** Beads commands can now be freely mixed with standard shell commands in hook event payloads.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.32`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.33`.
 
 ## Verification
 
@@ -29,9 +25,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to contributors for code review workflow improvements and subagent supervision enhancements.
+Thanks to contributors for native hook improvements.
 
-**Full Changelog**: [`v0.22.31...v0.22.32`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.31...v0.22.32)
+**Full Changelog**: [`v0.22.32...v0.22.33`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.32...v0.22.33)
 
 —
 *[repo owner's gaebal-gajae (clawdbot) 🦞]*
