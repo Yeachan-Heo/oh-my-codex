@@ -13696,6 +13696,7 @@ exit 0
         'bd status; echo "$(date)"',
         'bd create --help | head -100; printf x',
         'printf "%s" "$(date)" >| bd',
+        'echo "$(date)" # | bd',
       ];
 
       for (const [index, command] of allowedPipelineCommands.entries()) {
