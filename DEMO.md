@@ -1,84 +1,22 @@
 # oh-my-codex Demo Guide
 
-## Prerequisites
+## Setup
 
-- Node.js >= 20
-- [Codex CLI](https://github.com/openai/codex) installed (`npm install -g @openai/codex`)
-- OpenAI API key configured
-
-## Setup (< 2 minutes)
-
-```bash
-# Clone and install
-git clone https://github.com/Yeachan-Heo/oh-my-codex.git
-cd oh-my-codex
-npm install
-npm run build
-npm link
-
-# Run setup (installs prompts, skills, configures Codex CLI)
-omx setup
-```
-
-**Expected output:**
-```
-oh-my-codex setup
-=================
-
-[1/7] Creating directories...
-  Done.
-
-[2/7] Installing agent prompts...
-  Installed 30 agent prompts.
-
-[3/7] Installing skills...
-  Installed 40 skills.
-
-[4/7] Updating config.toml...
-  Done.
-
-[4.5/7] Verifying Team MCP comm tools...
-  omx_state exports: team_send_message, team_broadcast, team_mailbox_list, team_mailbox_mark_delivered
-
-[5/7] Generating AGENTS.md...
-  Generated AGENTS.md in project root.
-  # (or: AGENTS.md already exists, use --force to overwrite)
-
-[6/7] Configuring notification hook...
-  Done.
-
-[7/7] Configuring HUD...
-  HUD config created (preset: focused).
-  StatusLine configured in config.toml via [tui] section.
-
-Setup complete! Run "omx doctor" to verify installation.
-```
+Follow [Getting Started](./docs/getting-started.html) to install OMX and choose user or project setup. Use an authenticated Codex profile in the shell that will run the demos. For the Team examples, launch OMX CLI in a tmux session.
 
 ## Verify Installation
 
+After scoped setup, check the installation and active Codex profile from the demo project.
+
 ```bash
 omx doctor
+codex login status
+omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
 ```
 
-**Expected output:**
-```
-oh-my-codex doctor
-==================
+Doctor checks the local setup. The smoke test should return `OMX-EXEC-OK` from the active Codex profile. Use the [execution readiness guide](./docs/troubleshooting.md#install-success-vs-real-execution-success) to diagnose a failure.
 
-  [OK] Codex CLI: installed
-  [OK] Node.js: v20+
-  [OK] Codex home: ~/.codex
-  [OK] Config: config.toml has OMX entries
-  [OK] Prompts: 30 agent prompts installed
-  [OK] Skills: 40 skills installed
-  [OK] AGENTS.md: found in project root
-  [OK] State dir: .omx/state
-  [OK] MCP Servers: 4 servers configured (OMX present)
-
-Results: 9 passed, 0 warnings, 0 failed
-```
-
-## Demo 1: Agent/Skill Keywords
+## Demo 1: Native Agent Roles
 
 Start Codex CLI in any project directory:
 
@@ -86,34 +24,22 @@ Start Codex CLI in any project directory:
 omx
 ```
 
-Then use role and workflow keywords:
+Ask Codex to use a native role where agent routing is available.
 
-```
-> $architect "analyze the authentication module"
-```
-
-**Expected:** The architect agent analyzes code with file:line references, root cause diagnosis, and trade-off analysis.
-
-```
-> $security-reviewer "review the API endpoints"
+```text
+> Use the architect agent to review authentication boundaries and explain the tradeoffs.
+> Use the code-reviewer agent to review the API changes for security issues.
+> Use the explore agent to locate the database query patterns.
 ```
 
-**Expected:** OWASP Top 10 analysis with severity-prioritized findings and remediation code examples.
-
-```
-> $explore "find all database query patterns"
-```
-
-**Expected:** Structural codebase search with file listings and pattern summaries.
+Use `omx list --json` to see the packaged agent and skill catalog.
 
 ## Demo 2: AGENTS.md Orchestration Brain
 
-The generated `AGENTS.md` in your project root acts as the orchestration brain. It provides:
+The `AGENTS.md` from your chosen setup scope gives Codex project or user guidance.
 
 - Delegation rules (when to use which agent)
 - Model routing guidance in AGENTS.md (complexity/role-based routing)
-- 30-agent catalog with descriptions
-- 40 skill descriptions with trigger patterns
 - Team compositions for common workflows
 - Verification protocols
 
@@ -152,25 +78,27 @@ Skills are automatically discovered by Codex CLI. In a Codex session:
 > $autopilot "build a REST API for task management"
 ```
 
-**Expected:** Full autonomous pipeline: requirements analysis -> technical design -> parallel implementation -> QA cycling -> multi-perspective validation.
+**Expected:** Autopilot supervises Deep Interview, Ralplan, then Ultragoal. Ultragoal executes and verifies the approved work using durable checkpoints.
 
-```
+From an attached tmux OMX CLI session, request Team when coordinated workers are needed.
+
+```text
 > $team 3:executor "fix all TypeScript errors"
 ```
 
-**Expected:** Spawns 3 coordinated executor agents working on a shared task list with staged pipeline (plan -> prd -> exec -> verify -> fix loop).
+**Expected:** OMX starts executor workers and coordinates them through a shared task list.
 
-## Demo 5: MCP State Management
+## Demo 5: Inspect State and Project Memory
 
-The MCP servers are configured in `config.toml` and provide state/memory tools to the agent:
+Use the CLI to inspect the active project's state and memory.
 
+```bash
+omx state list-active --json
+omx project-memory read --json
+omx notepad read --json
 ```
-> Use state_read to check if any modes are active
-> Use project_memory_read to see project context
-> Use notepad_write_working to save a note about current progress
-```
 
-**Expected:** Agent accesses `.omx/state/` and `.omx/project-memory.json` through MCP tool calls.
+The CLI works with the default setup. First-party MCP is optional and can be enabled with `--mcp compat` as part of scoped setup. See the [CLI and MCP reference](./docs/architecture/cli-first-mcp-taxonomy.md#compatibility-and-recovery-matrix) for supported operations.
 
 ## Demo 6: E2E Team CLI (5+ Parallel Workers, Mixed Codex/Claude)
 
@@ -377,23 +305,20 @@ Expected:
 
 ## File Inventory
 
-| Component | Count | Location |
-|-----------|-------|----------|
-| Agent prompts | 30 | `~/.codex/prompts/*.md` |
-| Skills | 40 | `~/.codex/skills/*/SKILL.md` |
-| MCP servers | 4 | Configured in `~/.codex/config.toml` |
-| CLI commands | 11+ | `omx (launch), setup, doctor, team, version, tmux-hook, hud, status, cancel, reasoning, help` |
-| AGENTS.md | 1 | Project root (generated) |
+| Component | Where to look |
+|-----------|---------------|
+| Native agents | Setup-managed TOMLs in the active scope. Legacy mode also installs standalone prompt files. |
+| Skills | OMX plugin discovery in plugin mode, or standalone skill files in legacy mode. |
+| MCP servers | Active configuration when setup enables compatibility mode. |
+| CLI commands and catalog | `omx --help` and `omx list --json`. |
+| AGENTS.md | Codex home for user setup or repository root for project setup. |
 
 ## Troubleshooting
 
-**Codex CLI not found:** Install with `npm install -g @openai/codex`
-
-**Slash commands not appearing:** Run `omx setup --force` to reinstall prompts
-
-**MCP servers not connecting:** Check `~/.codex/config.toml` for `[mcp_servers.omx_state]`, `[mcp_servers.omx_memory]`, `[mcp_servers.omx_code_intel]`, and `[mcp_servers.omx_trace]` entries
-
-**Doctor shows warnings:** Run `omx setup` to install missing components
+- **Codex CLI missing:** Follow the [installation guide](./docs/getting-started.html) for the supported install paths.
+- **Agent roles or skills missing:** Check the active scope and mode with `omx doctor`. For plugin mode, check Codex plugin discovery for skills and the setup-managed TOMLs for agents.
+- **MCP servers missing:** Use CLI commands with the default setup. If you enabled MCP compatibility, check the active scope's configuration.
+- **Doctor passes but execution fails:** Check the [active Codex profile](./docs/troubleshooting.md#install-success-vs-real-execution-success) with the smoke test above.
 
 ---
 

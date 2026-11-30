@@ -73,8 +73,6 @@ Choose one install path. If Codex CLI is already installed (Homebrew, npm, or an
 ```bash
 codex --version
 npm install -g oh-my-codex
-# from the git project you want Codex to edit; choose a task-specific name
-omx --worktree=feat/task --madmax --xhigh
 ```
 
 If you do not have Codex CLI yet and want npm to manage it:
@@ -107,7 +105,7 @@ Choose the setup scope deliberately:
 
 **Codex plugin install note:** this repo also ships an official Codex plugin layout at `plugins/oh-my-codex` with marketplace metadata in `.agents/plugins/marketplace.json`. That plugin bundles the mirrored skill surface plus plugin-scoped companion metadata for official Codex lifecycle hooks, optional MCP compatibility servers, and apps. It is still **not** a replacement for the global `oh-my-codex` CLI plus scoped setup: plugin-scoped hooks launch the installed `omx` CLI, and both setup modes normally install setup-owned native agent TOMLs for `agent_type` routing. In either mode, `omx setup --disable-hooks` disables OMX-owned hook registrations and related enablement, then returns before normal asset installation, configuration, `AGENTS.md`, HUD, and state setup. Legacy mode also installs prompt and skill copies. Plugin mode uses plugin discovery for bundled skills, archives/removes legacy OMX-managed prompt copies, and removes stale generated/non-installable native-agent files. Plugin setup without `--force` preserves user-authored or ambiguous role files, except that disabling Team (`--disable-team` or persisted `teamMode: "disabled"`) backs up and removes `team-executor.toml` regardless of ownership. See [Plugin bundle SSOT](docs/plugin-bundle-ssot.md) for these ownership rules. Plugin mode still needs a persistent scope `AGENTS.md` (`~/.codex/AGENTS.md` for user setup or `./AGENTS.md` for project setup) as the durable orchestration guidance layer; session-scoped AGENTS files only compose that durable guidance with runtime overlays and are not a replacement.
 
-Then work normally inside Codex:
+After setup, follow [A good first session](#a-good-first-session) to verify the installation and launch OMX. Then work normally inside Codex:
 
 ```text
 # Durable objective/checkpoints for a long task:
@@ -118,8 +116,6 @@ $ralplan "approve the auth plan and review tradeoffs"
 $ultragoal "turn the approved plan into durable Codex goals"
 ```
 
-That is the main path.
-Before you treat the runtime as ready, run the quick-start smoke test below: `omx doctor` verifies the install shape, while `omx exec` proves the active Codex runtime can actually authenticate and complete a model call from the current environment.
 Start OMX strongly, clarify first when needed, approve the plan, then use `$ultragoal` as the default durable completion wrapper. Use `$team` inside that execution path only when a specific Ultragoal story needs coordinated parallel work.
 
 ## What OMX is for
@@ -146,7 +142,7 @@ If you want plain Codex with no extra workflow layer, you probably do not need O
 
 ### A good first session
 
-After install, check both boundaries:
+After installation and [scoped setup](#recommended-default-flow), run these checks from the shell and project directory where you will launch OMX.
 
 ```bash
 omx doctor

@@ -19,8 +19,9 @@ omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
 
 Treat the boundary this way:
 
-- Codex plugin install/discovery may cache `oh-my-codex` under `${CODEX_HOME:-~/.codex}/plugins/cache/$MARKETPLACE_NAME/oh-my-codex/$VERSION/` (with `local` possible as a version identifier for local installs). That confirms a marketplace/plugin artifact; the packaged plugin includes plugin-scoped companion metadata for MCP servers and apps, while native/runtime hooks remain setup-owned, so it is still not the full OMX runtime setup.
-- Plugin install/discovery is not a replacement for `npm install -g oh-my-codex` plus `omx setup`; legacy setup mode installs native agents and prompts, while plugin setup mode relies on plugin discovery for bundled skills, archives/removes legacy OMX-managed prompts/skills, and refreshes setup-owned native agent TOMLs so `agent_type` roles remain available without stale generated role files.
+- Plugin mode requires the installed OMX CLI and scoped setup. Codex discovers bundled skills from the plugin. For marketplace installs, check the plugin cache at `${CODEX_HOME:-~/.codex}/plugins/cache/<marketplace>/oh-my-codex/<version>/`. Setup installs native agent TOMLs for role routing. On supported Codex versions, the plugin registers the native lifecycle hooks. See the [native hook install surface](./codex-native-hooks.md#install-surface) for the legacy fallback.
+- Legacy setup installs standalone prompts and skills as well as native agent TOMLs. Use `omx doctor` to check the active scope and delivery mode.
+- Fresh setup defaults to `--mcp none`. Choose `--mcp compat` if the active scope needs the [first-party MCP compatibility servers](./architecture/cli-first-mcp-taxonomy.md#compatibility-and-recovery-matrix).
 - `omx doctor` green: install and local runtime wiring look sane.
 - `codex login status` green: the active Codex profile can see login state.
 - `omx exec ...` returns `OMX-EXEC-OK`: real execution, auth, provider routing, and current working-directory assumptions are working together.
