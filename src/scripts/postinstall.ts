@@ -38,6 +38,7 @@ export async function hydrateOmxRuntime(options: {
   platform?: NodeJS.Platform;
   arch?: string;
   timeoutMs?: number;
+  stable?: boolean;
 } = {}): Promise<string | undefined> {
   const timeoutMs = options.timeoutMs ?? RUNTIME_HYDRATION_TIMEOUT_MS;
   const controller = new AbortController();
@@ -55,6 +56,7 @@ export async function hydrateOmxRuntime(options: {
       arch: options.arch,
       signal: controller.signal,
       strictManifestErrors: true,
+      stable: options.stable,
     });
   } catch (error) {
     if (!timedOut) throw error;

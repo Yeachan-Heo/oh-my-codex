@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,7 @@ import {
   resolveInstalledCliEntry,
   formatDeferredSetupCommand,
   resolveSetupRefreshArgs,
+  installDevRuntime,
   runDeferredGlobalUpdate,
   runGlobalUpdate,
   runImmediateUpdate,
@@ -23,6 +24,7 @@ import {
   spawnInstalledSetupRefresh,
   writeUserInstallStamp,
 } from '../update.js';
+import { resolveCachedNativeBinaryPath } from '../native-assets.js';
 import {
   isWorkingTreeInstall,
   resolveBunGlobalBin,
@@ -749,6 +751,128 @@ describe('frozen package-manager update ownership', () => {
     }
   });
 
+});
+
+describe('dev update native runtime (#4255)', () => {
+  const DEV_VERSION = '9.9.9-dev';
+  type Spawn = typeof import('node:child_process').spawnSync;
+  const ok = { status: 0, signal: null, error: undefined, stdout: '', stderr: '', output: [null, '', ''], pid: 0 };
+
+  async function runDev(opts: { cargo: 'ok' | 'missing'; build?: 'ok' | 'fail'; cached?: boolean }) {
+    const root = await mkdtemp(join(tmpdir(), 'omx-dev-runtime-'));
+    const cacheDir = join(root, 'cache');
+    // Real ownership environments strip native-cache settings; the cache must come from process.env.
+    const env = { ...process.env, OMX_NATIVE_CACHE_DIR: cacheDir };
+    const originalCacheDir = process.env.OMX_NATIVE_CACHE_DIR;
+    process.env.OMX_NATIVE_CACHE_DIR = cacheDir;
+    if (opts.cached) {
+      const cached = resolveCachedNativeBinaryPath('omx-runtime', DEV_VERSION, process.platform, process.arch, env);
+      mkdirSync(dirname(cached), { recursive: true });
+      writeFileSync(cached, 'bin');
+      writeFileSync(`${cached}.sha256`, `${createHash('sha256').update('bin').digest('hex')}\n`);
+    }
+    const commands: string[] = [];
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => { logs.push(args.join(' ')); };
+    const spawn = ((command: string, args: readonly string[]) => {
+      const joined = [command, ...args].join(' ');
+      commands.push(joined);
+      if (command === 'git' && args[0] === 'clone') {
+        const checkout = String(args[args.length - 1]);
+        mkdirSync(checkout, { recursive: true });
+        writeFileSync(join(checkout, 'package.json'), JSON.stringify({ version: DEV_VERSION }));
+      }
+      if (args.includes('pack')) {
+        const checkout = String(commands.find((c) => c.startsWith('git clone'))?.split(' ').pop());
+        writeFileSync(join(checkout, 'omx.tgz'), 'tarball');
+        return { ...ok, stdout: JSON.stringify([{ filename: 'omx.tgz' }]) };
+      }
+      if (command === 'cargo') return opts.cargo === 'ok' ? ok : { ...ok, status: null, error: new Error('ENOENT') };
+      if (joined.includes('build:runtime')) {
+        if (opts.build === 'fail') return { ...ok, status: 101, stderr: 'error: linker not found' };
+        const checkout = String(commands.find((c) => c.startsWith('git clone'))?.split(' ').pop());
+        mkdirSync(join(checkout, 'target', 'debug'), { recursive: true });
+        writeFileSync(join(checkout, 'target', 'debug', process.platform === 'win32' ? 'omx-runtime.exe' : 'omx-runtime'), 'built');
+      }
+      return ok;
+    }) as unknown as Spawn;
+    try {
+      const result = runGlobalUpdate('github:Yeachan-Heo/oh-my-codex#dev', spawn, 'linux', frozenNpmOwnership);
+      return { result, commands, logs };
+    } finally {
+      console.log = originalLog;
+      if (originalCacheDir === undefined) delete process.env.OMX_NATIVE_CACHE_DIR;
+      else process.env.OMX_NATIVE_CACHE_DIR = originalCacheDir;
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it('runtime present: skips the Rust build', async () => {
+    const { commands, logs } = await runDev({ cargo: 'ok', cached: true });
+    assert.equal(commands.some((c) => c === 'cargo --version' || c.includes('build:runtime')), false);
+    assert.match(logs.join('\n'), /Reusing verified omx-runtime/);
+  });
+
+  it('build needed: announces the build before cargo runs, then builds', async () => {
+    const { result, commands, logs } = await runDev({ cargo: 'ok', build: 'ok' });
+    assert.ok(logs.indexOf('[omx] building TypeScript and Rust runtime') >= 0);
+    assert.ok(commands.some((c) => c.includes('build:runtime')));
+    assert.ok(result.runtime?.binary, 'built binary staged for cache publication');
+    rmSync(dirname(result.runtime!.binary!), { recursive: true, force: true });
+  });
+
+  it('build failed or cargo missing: warns with the reason then uses the stable runtime', async () => {
+    for (const [run, reason] of [[{ cargo: 'missing' as const }, /cargo was not found/], [{ cargo: 'ok' as const, build: 'fail' as const }, /cargo build failed: .*linker not found/]] as const) {
+      const { result } = await runDev(run);
+      assert.match(result.runtime?.failure ?? '', reason);
+      const logs: string[] = [];
+      const envs: NodeJS.ProcessEnv[] = [];
+      const path = await installDevRuntime(result.runtime!, frozenNpmOwnership, {
+        publish: async () => { throw new Error('nothing to publish'); },
+        hydrate: async (options) => { envs.push(options?.env ?? {}); assert.equal(options?.stable, true); return '/cache/omx-runtime'; },
+      }, (message) => logs.push(message));
+      assert.equal(path, '/cache/omx-runtime');
+      assert.match(logs[0], reason);
+      assert.match(logs[0], /Falling back to the latest stable omx-runtime/);
+      assert.match(logs[1], /Using the latest stable omx-runtime with this dev package/);
+      assert.match(envs[0].OMX_NATIVE_RELEASE_BASE_URL ?? '', /releases\/latest\/download$/);
+    }
+  });
+
+  it('publishes the built runtime into the native cache the restarted CLI reads', async () => {
+    const originalCacheDir = process.env.OMX_NATIVE_CACHE_DIR;
+    process.env.OMX_NATIVE_CACHE_DIR = '/custom/native-cache';
+    const staged = await mkdtemp(join(tmpdir(), 'omx-runtime-'));
+    writeFileSync(join(staged, 'omx-runtime'), 'built');
+    const publishEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+    try {
+      const path = await installDevRuntime({ binary: join(staged, 'omx-runtime'), version: DEV_VERSION }, frozenNpmOwnership, {
+        publish: async (_name, _version, _binary, env) => { publishEnvs.push(env); return '/custom/native-cache/omx-runtime'; },
+        hydrate: async () => undefined,
+      }, () => {});
+      assert.equal(path, '/custom/native-cache/omx-runtime');
+      assert.equal(publishEnvs[0]?.OMX_NATIVE_CACHE_DIR, '/custom/native-cache');
+      assert.equal(existsSync(staged), false, 'staged runtime directory removed after publication');
+    } finally {
+      if (originalCacheDir === undefined) delete process.env.OMX_NATIVE_CACHE_DIR;
+      else process.env.OMX_NATIVE_CACHE_DIR = originalCacheDir;
+    }
+  });
+
+  it('fallback unavailable: prints an actionable warning and no ready claim', async () => {
+    const logs: string[] = [];
+    const path = await installDevRuntime({ failure: 'cargo was not found' }, frozenNpmOwnership, {
+      publish: async () => undefined,
+      hydrate: async () => { throw new Error('503 Service Unavailable'); },
+    }, (message) => logs.push(message));
+    assert.equal(path, undefined);
+    const output = logs.join('\n');
+    assert.match(output, /cargo was not found.*503 Service Unavailable/);
+    assert.match(output, /Native runtime features remain disabled/);
+    assert.match(output, /Install Rust.*omx update --dev/);
+    assert.doesNotMatch(output, /ready|Using the latest stable|Built omx-runtime/);
+  });
 });
 
 describe('runImmediateUpdate', () => {

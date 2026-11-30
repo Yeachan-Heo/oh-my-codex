@@ -44,6 +44,8 @@ export interface HydrateNativeBinaryOptions {
   signal?: AbortSignal;
   /** Propagate unavailable-manifest HTTP errors instead of treating them as absent assets. */
   strictManifestErrors?: boolean;
+  /** Use the manifest's own (stable release) version for asset lookup while caching under the package version. */
+  stable?: boolean;
 }
 
 export interface NativeBinaryCandidateOptions {
@@ -725,6 +727,17 @@ async function publishManagedNativeBinary(source: string, destination: string, p
   }
 }
 
+/** Publishes a locally built binary into the verified native cache for `version`. */
+export async function publishLocalNativeBinary(
+  product: NativeProduct,
+  version: string,
+  source: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+  const destination = resolveCachedNativeBinaryPath(product, version, process.platform, process.arch, env);
+  return publishManagedNativeBinary(source, destination, process.platform, env);
+}
+
 export async function hydrateNativeBinary(
   product: NativeProduct,
   options: HydrateNativeBinaryOptions = {},
@@ -736,6 +749,7 @@ export async function hydrateNativeBinary(
     arch = process.arch,
     signal,
     strictManifestErrors = false,
+    stable = false,
   } = options;
 
   if (env[NATIVE_AUTO_FETCH_ENV]?.trim() === '0') return undefined;
@@ -748,16 +762,16 @@ export async function hydrateNativeBinary(
     if (inspected.state === 'verified') return inspected.path!;
   }
 
-  if (version.endsWith('-dev') && !env[NATIVE_MANIFEST_URL_ENV]?.trim() && !env[NATIVE_RELEASE_BASE_URL_ENV]?.trim()) return undefined;
+  if (!stable && version.endsWith('-dev') && !env[NATIVE_MANIFEST_URL_ENV]?.trim() && !env[NATIVE_RELEASE_BASE_URL_ENV]?.trim()) return undefined;
 
   let manifest: NativeReleaseManifest;
   try {
-    manifest = await loadNativeReleaseManifest(packageRoot, version, env, signal);
+    manifest = await loadNativeReleaseManifest(packageRoot, stable ? undefined : version, env, signal);
   } catch (error) {
     if (!strictManifestErrors && isUnavailableManifestError(error)) return undefined;
     throw error;
   }
-  const assets = resolveNativeReleaseAssetCandidates(manifest, product, version, platform, arch, {
+  const assets = resolveNativeReleaseAssetCandidates(manifest, product, stable ? manifest.version : version, platform, arch, {
     linuxLibcPreference: platform === 'linux' ? resolveLinuxNativeLibcPreference({ env }) : undefined,
   });
   if (assets.length === 0) return undefined;

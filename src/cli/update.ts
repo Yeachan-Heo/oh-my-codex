@@ -7,8 +7,8 @@
  */
 
 import { readFile, writeFile, mkdir, realpath } from 'fs/promises';
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
-import { dirname, join, relative, isAbsolute } from 'path';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { basename, dirname, join, relative, isAbsolute } from 'path';
 import { tmpdir } from 'os';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'child_process';
@@ -33,7 +33,9 @@ import {
   writeUserInstallStamp,
   type UserInstallStamp,
 } from '../scripts/postinstall-advisory.js';
-import { hydrateOmxRuntimeNonFatal } from '../scripts/postinstall.js';
+import { hydrateOmxRuntime, hydrateOmxRuntimeNonFatal } from '../scripts/postinstall.js';
+import { publishLocalNativeBinary, resolveCachedNativeBinaryCandidatePaths } from './native-assets.js';
+import { isVerifiedCachedRuntimeBinarySync } from '../runtime/bridge.js';
 export {
   isInstallVersionBump,
   readUserInstallStamp,
@@ -69,7 +71,9 @@ export interface UpdateChannelConfig {
   installSource: string;
 }
 
-type RunGlobalUpdateResult = { ok: boolean; stderr: string; revision?: string | null };
+/** Dev runtime outcome: `{}` already available, `binary` freshly built, `failure` could not build. */
+export type DevRuntimeBuild = { binary?: string; version?: string; failure?: string };
+type RunGlobalUpdateResult = { ok: boolean; stderr: string; revision?: string | null; runtime?: DevRuntimeBuild };
 type RunSetupRefreshResult = { ok: boolean; stderr: string };
 type RunDeferredUpdateResult = { ok: boolean; stderr: string; logPath?: string };
 type SpawnSyncLike = typeof spawnSync;
@@ -83,6 +87,7 @@ const STABLE_INSTALL_SOURCE = `${PACKAGE_NAME}@latest`;
 const DEV_INSTALL_SOURCE = 'github:Yeachan-Heo/oh-my-codex#dev';
 const DEV_REPOSITORY_URL = 'https://github.com/Yeachan-Heo/oh-my-codex.git';
 const DEV_REPOSITORY_BRANCH = 'dev';
+const STABLE_RELEASE_BASE_URL = 'https://github.com/Yeachan-Heo/oh-my-codex/releases/latest/download';
 const DEV_UPDATE_TIMEOUT_MS = 300000;
 
 export function resolveUpdateChannelConfig(channel: UpdateChannel = 'stable'): UpdateChannelConfig {
@@ -196,6 +201,86 @@ function commandFailure(stderr: unknown, status: number | null, label: string): 
     ok: false,
     stderr: details || `${label} exited ${typeof status === 'number' ? status : 'without a status'}`,
   };
+}
+
+function buildDevRuntime(
+  checkoutDir: string,
+  ownership: Extract<PackageManagerOwnership, { manager: 'npm' }>,
+  spawnProcess: SpawnSyncLike,
+): DevRuntimeBuild {
+  let version: string | undefined;
+  try {
+    version = (JSON.parse(readFileSync(join(checkoutDir, 'package.json'), 'utf-8')) as { version?: string }).version?.trim();
+  } catch { /* no version: skip the cache lookup */ }
+  if (version) {
+    // Native-cache settings (OMX_NATIVE_CACHE_DIR, XDG_CACHE_HOME) are stripped from
+    // ownership.environment; resolve the cache the way the restarted CLI will.
+    const cached = resolveCachedNativeBinaryCandidatePaths('omx-runtime', version, process.platform, process.arch, process.env)
+      .find(isVerifiedCachedRuntimeBinarySync);
+    if (cached) {
+      console.log(`[omx] Reusing verified omx-runtime (${cached}); skipping the Rust build.`);
+      return {};
+    }
+  }
+  console.log('[omx] building TypeScript and Rust runtime');
+  const options = { cwd: checkoutDir, encoding: 'utf-8' as const, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'], timeout: DEV_UPDATE_TIMEOUT_MS, windowsHide: true };
+  const cargo = spawnProcess('cargo', ['--version'], options);
+  if (cargo.error || cargo.status !== 0) return { failure: 'cargo was not found' };
+  const build = runNpmCommand(ownership.npmCommand, ['run', 'build:runtime'], { ...options, env: ownership.environment }, spawnProcess);
+  if (build.error || build.status !== 0) {
+    return { failure: `cargo build failed: ${build.error?.message ?? (String(build.stderr || '').trim().split('\n').pop() || `exit ${build.status}`)}` };
+  }
+  const binary = join(checkoutDir, 'target', 'debug', process.platform === 'win32' ? 'omx-runtime.exe' : 'omx-runtime');
+  if (!version || !existsSync(binary)) return { failure: 'cargo build produced no omx-runtime binary' };
+  // The checkout is deleted when the update finishes; stage the binary for cache publication.
+  const staged = join(mkdtempSync(join(tmpdir(), 'omx-runtime-')), basename(binary));
+  copyFileSync(binary, staged);
+  return { binary: staged, version };
+}
+
+export async function installDevRuntime(
+  runtime: DevRuntimeBuild,
+  ownership?: PackageManagerOwnership,
+  deps: {
+    publish: typeof publishLocalNativeBinary;
+    hydrate: typeof hydrateOmxRuntime;
+  } = { publish: publishLocalNativeBinary, hydrate: hydrateOmxRuntime },
+  log: (message: string) => void = (message) => console.log(message),
+): Promise<string | undefined> {
+  let failure = runtime.failure;
+  if (runtime.binary && runtime.version) {
+    try {
+      const path = await deps.publish('omx-runtime', runtime.version, runtime.binary, process.env);
+      if (path) {
+        log(`[omx] Built omx-runtime for this dev package: ${path}`);
+        return path;
+      }
+      failure = 'could not publish the built omx-runtime';
+    } catch (error) {
+      failure = `could not publish the built omx-runtime: ${error instanceof Error ? error.message : String(error)}`;
+    } finally {
+      rmSync(dirname(runtime.binary), { recursive: true, force: true });
+    }
+  } else if (!failure) {
+    return undefined;
+  }
+  log(`[omx] Warning: ${failure}. Falling back to the latest stable omx-runtime.`);
+  let fallbackFailure = 'no stable omx-runtime asset for this platform';
+  try {
+    const path = await deps.hydrate({
+      packageRoot: ownership?.packageRoot,
+      env: { ...process.env, OMX_NATIVE_RELEASE_BASE_URL: STABLE_RELEASE_BASE_URL },
+      stable: true,
+    });
+    if (path) {
+      log(`[omx] Using the latest stable omx-runtime with this dev package: ${path}`);
+      return path;
+    }
+  } catch (error) {
+    fallbackFailure = error instanceof Error ? error.message : String(error);
+  }
+  log(`[omx] Warning: omx-runtime is unavailable (${failure}; stable fallback failed: ${fallbackFailure}). Native runtime features remain disabled. Install Rust (https://rustup.rs), then re-run \`omx update --dev\`.`);
+  return undefined;
 }
 
 function runDevGlobalUpdate(
@@ -334,7 +419,8 @@ function runDevGlobalUpdate(
       return commandFailure(globalInstallResult.stderr, globalInstallResult.status, 'npm install -g dev tarball');
     }
 
-    return { ok: true, stderr: '', revision: installRevision };
+    // Build last so a failed prepack/pack/install never leaks a staged runtime binary.
+    return { ok: true, stderr: '', revision: installRevision, runtime: buildDevRuntime(checkoutDir, ownership, spawnProcess) };
   } finally {
     try {
       rmSync(tempRoot, { recursive: true, force: true });
@@ -575,6 +661,7 @@ interface UpdateDependencies {
   runDeferredGlobalUpdate: (cwd: string, ownership?: PackageManagerOwnership) => RunDeferredUpdateResult;
   runSetupRefresh: (cwd: string, ownership?: PackageManagerOwnership) => Promise<RunSetupRefreshResult>;
   hydrateRuntime: (ownership?: PackageManagerOwnership) => Promise<string | undefined>;
+  installDevRuntime: (runtime: DevRuntimeBuild, ownership?: PackageManagerOwnership) => Promise<string | undefined>;
   writeUpdateState: typeof writeUpdateState;
 }
 
@@ -601,6 +688,7 @@ const defaultUpdateDependencies: UpdateDependencies = {
     packageRoot: ownership?.packageRoot,
     env: ownership?.environment,
   }),
+  installDevRuntime: (runtime, ownership) => installDevRuntime(runtime, ownership),
   writeUpdateState,
 }
 
@@ -916,7 +1004,11 @@ async function executeUpdate(
   // Installation already replaced the package with --ignore-scripts. Repair
   // the version-keyed native cache before setup so a setup failure cannot
   // strand the successfully installed package without omx-runtime.
-  await dependencies.hydrateRuntime(ownership ?? undefined);
+  if (channelConfig.channel === 'dev' && result.runtime) {
+    await dependencies.installDevRuntime(result.runtime, ownership ?? undefined);
+  } else {
+    await dependencies.hydrateRuntime(ownership ?? undefined);
+  }
 
   const setupRefreshResult = await dependencies.runSetupRefresh(cwd, ownership ?? undefined);
   if (!setupRefreshResult.ok) {
