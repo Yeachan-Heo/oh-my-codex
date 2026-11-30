@@ -13664,6 +13664,7 @@ exit 0
         'bd show >| /dev/null "$(id)"',
         'bd show @(foo|bar) "$(id)"',
         'echo "$(date)" | bd create --title x',
+        'bd show foo\\ # "$(id)"',
       ];
 
       for (const [index, command] of blockedPipelineCommands.entries()) {
