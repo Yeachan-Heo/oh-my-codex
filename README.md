@@ -400,6 +400,19 @@ Unknown durations remain unknown, and a recorded result without an explicit erro
 does not prove success. See [session timeline](./docs/session-timeline.md) for
 supported records, status meanings, and examples.
 
+### Profile individual turns
+
+Run `omx session turns <session-id> --sort duration --limit 5` to find slow turns,
+or `--sort failures` to locate turns with failed tool calls. Each row includes
+recorded boundaries, tool outcomes, compactions, and a namespace-aware tool
+breakdown. Parallel call intervals are merged when measuring tool time, so
+overlapping waits are not counted twice.
+
+Use `--status aborted`, `--turn <id>`, or `--json --output turns.json` to narrow
+or save the report. Missing measurements and ambiguous ownership stay visible;
+other elapsed time is calculated only with complete tool-time coverage. See
+[session turns](./docs/session-turns.md) for attribution, timing, and pagination.
+
 ### Compare two sessions
 
 Use `omx session compare <baseline-id> <candidate-id>` to compare execution counts,
