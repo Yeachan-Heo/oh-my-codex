@@ -1,0 +1,64 @@
+❯ tokscale submit
+
+  Tokscale - Submit Usage Data
+
+  Scanning local session data (62 clients, full history)...
+tokscale: some usage is partial, unpriced, or has stale pricing; cost totals may be incomplete. Run `tokscale pricing explain --json --no-spinner` for local billing-channel details.
+Warning: 60 of 1829 inspected rollout files contain Codex activity but no supported usage records for the selected clients (for example, sessions interrupted before a usage event was recorded). Recorded token totals omit these files. This source-completeness diagnostic covers inspected files independently of the selected report dates.
+  Scanned in 8.5s.
+  Tip: narrow the scan with `--client <id>` for a faster submit.
+  Warning: submitting 1512 unpriced nous/poolside/laguna-s-2.1:free message(s) (80,551,931 tokens) at $0.00: no authoritative model-to-price mapping. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 744 unpriced nous/stepfun/step-3.7-flash:free message(s) (21,340,060 tokens) at $0.00: model price match does not establish the requested provider. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 410 unpriced nous/upstage/solar-mini4:free message(s) (17,077,631 tokens) at $0.00: model price match does not establish the requested provider. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 665 unpriced nous/upstage/solar-pro4:free message(s) (14,195,279 tokens) at $0.00: model price match does not exactly name the requested model. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 0 unpriced nous/openai/gpt-5.6-luna-pro message(s) (12,527,643 tokens) at $0.00: model price match does not establish the requested provider. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 196 unpriced nous/poolside/laguna-xs-2.1:free message(s) (7,117,357 tokens) at $0.00: no authoritative model-to-price mapping. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 142 unpriced openai/gpt-5.3-codex-spark message(s) (2,489,598 tokens) at $0.00: model price match does not establish the requested provider. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 15 unpriced openai/gpt-reserve message(s) (2,207,205 tokens) at $0.00: no authoritative model-to-price mapping. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 35 unpriced openai/codex-auto-review message(s) (1,340,278 tokens) at $0.00: model price lookup is ambiguous across non-equivalent candidates. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 103 unpriced auto/openai/gpt-5.6-luna-pro message(s) (246,747 tokens) at $0.00: model price match does not establish the requested provider. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 0 unpriced custom/gpt://b1g1f3lg0j2aaan5ggm5/deepseek-v4.1-flash message(s) (81,161 tokens) at $0.00: model price match does not establish the requested provider. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 31 unpriced ollama/qwen2.5:3b message(s) (80,198 tokens) at $0.00: no authoritative model-to-price mapping. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 16 unpriced custom/gpt://b1g1f3lg0j2aaan5ggm5/qwen3.6-35b-a3b message(s) (49,199 tokens) at $0.00: model price match does not establish the requested provider. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 4 unpriced yandex/yandexgpt-latest message(s) (43,149 tokens) at $0.00: model price lookup is ambiguous across non-equivalent candidates. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 28 unpriced auto/upstage/solar-pro4:free message(s) (35,178 tokens) at $0.00: model price match does not exactly name the requested model. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 2 unpriced custom/gpt://b1g1f3lg0j2aaan5ggm5/aliceai-llm message(s) (14,343 tokens) at $0.00: no authoritative model-to-price mapping. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 6 unpriced hermes/stepfun/step-3.7-flash:free message(s) (1,827 tokens) at $0.00: model price match does not establish the requested provider. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 1 unpriced yandex/gpt://b1g1f3lg0j2aaan5ggm5/yandexgpt/latest message(s) (1,463 tokens) at $0.00: model price lookup is ambiguous across non-equivalent candidates. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 76 unpriced hermes/poolside/laguna-s-2.1:free message(s) (1,050 tokens) at $0.00: no authoritative model-to-price mapping. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Warning: submitting 0 unpriced custom/gpt://aliceai-llm/latest message(s) (285 tokens) at $0.00: model price lookup is ambiguous across non-equivalent candidates. Affected days are marked cost-incomplete so they cannot lower previously recorded spend.
+  Unpriced total: 3986 message(s) (159,401,582 tokens) at $0.00 across 20 provider/model(s).
+  Hint: unpriced usage is included in token totals with zero cost. Add exact-match entries to
+          /Users/vp/.config/tokscale/custom-pricing.json
+          using global `models` or scoped `provider_overrides`; explicit 0 declares a free rate.
+          Run `tokscale pricing explain --json --no-spinner` to copy the log billing channel
+          and raw model, then query `pricing <model-id> --billing-provider <id> --source custom`.
+          Re-check with `tokscale submit --dry-run`, then resubmit
+          to replace the temporary cost floor with a complete total.
+  Data to submit:
+    Date range: 2026-05-13 to 2026-12-01
+    Active days: 87
+    Total tokens: 12,557,238,974
+    Total cost: $895.51
+    Clients: claude, codex, dsh, hermes, opencode, pi
+    Models: 34 models
+
+  Submitting to server...
+
+  Successfully submitted!
+
+  Profile totals:
+    Submission ID: 683a395b-97c8-4e33-81c3-09f370aff3a1
+    Total tokens: 12,557,238,974
+    Total cost: $895.51
+    Active days: 87
+
+  View your profile: https://tokscale.ai/u/iqdoctor
+
+  Warnings:
+    - Ignored Cursor changes because this parser generation or partial snapshot cannot safely advance the device high-water.
+    - Rewrote Droid daily layout from the full parser snapshot without changing the lifetime high-water.
+    - Ignored Devin CLI changes because this parser generation or partial snapshot cannot safely advance the device high-water.
+    - Ignored Amp changes because this parser generation or partial snapshot cannot safely advance the device high-water.
+    - Reconciled MiMo Code and Xiaomi MiMo AI together from the complete parser snapshot; previously credited desktop usage was transferred, not added again.
+    - Reconciled Antigravity desktop, CLI, and IDE extension usage together from one family snapshot; source changes were transferred, not added again.
