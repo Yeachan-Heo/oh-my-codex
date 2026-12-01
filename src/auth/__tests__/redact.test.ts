@@ -126,4 +126,34 @@ describe("auth secret redaction", () => {
     assert.match(redacted, /"access_token"\s*:\s*"\[REDACTED\]"/);
     assert.match(redacted, /"refresh_token"\s*:\s*"\[REDACTED\]"/);
   });
+
+  it("redacts GitHub tokens (ghp_, gho_, ghu_, ghs_, ghr_)", () => {
+    const body = "abc123def456ghi789jkl012mno345pqr678";
+    const redacted = redactAuthSecrets(
+      ['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_'].map((p) => `${p}${body}`).join(' '),
+    );
+
+    assert.doesNotMatch(redacted, /abc123def456/);
+    for (const p of ['ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_']) {
+      assert.match(redacted, new RegExp(`${p}\\[REDACTED\\]`));
+    }
+  });
+
+  it("redacts GitHub fine-grained PAT tokens (github_pat_)", () => {
+    const redacted = redactAuthSecrets(
+      'secret: github_pat_11_abcdefghijklmnopqrst123456789abcdefgh',
+    );
+
+    assert.doesNotMatch(redacted, /abcdefghijklmnopqrst123456789abcdefgh/);
+    assert.match(redacted, /github_pat_\[REDACTED\]/);
+  });
+
+  it("redacts AWS Access Key IDs (AKIA...)", () => {
+    const redacted = redactAuthSecrets(
+      'AWS key: AKIA1234567890ABCDEF and another AKIAJ7XQ7LQXH5TESTKS',
+    );
+
+    assert.doesNotMatch(redacted, /1234567890ABCDEF|J7XQ7LQXH5TESTKS/);
+    assert.match(redacted, /AKIA\[REDACTED\]/g);
+  });
 });

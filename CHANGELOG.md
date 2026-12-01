@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+## [0.22.35] - 2026-12-02
+
+Patch release includes supervision privacy refinements for redacting sensitive credentials in public issue drafts.
+
+### Fixed
+
+- **BOUND ROLLOUT HEADER READ AND REDACT CREDENTIALS IN ISSUE DRAFTS (FIXES #4234) (#4240):** Supervision issue drafts now redact GitHub tokens (ghp_, gho_, ghu_, ghs_, ghr_ prefixes and github_pat_ prefix) and AWS AKIA keys to prevent leaking credentials in public environments. Rollout header reads are also bounded to prevent unbounded memory consumption during payload parsing.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.34...v0.22.35
+
 ## [0.22.34] - 2026-12-01
 
 Patch release includes supervision privacy refinements, documentation enhancements, release workflow improvements, and Team demo error handling.
