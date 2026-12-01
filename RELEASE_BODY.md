@@ -1,39 +1,21 @@
-# oh-my-codex v0.22.34
+# oh-my-codex v0.22.35
 
 ## Summary
 
-Patch release includes supervision privacy refinements, documentation enhancements, release workflow improvements, and Team demo error handling.
+Patch release includes supervision privacy refinements for redacting sensitive credentials in public issue drafts.
 
 ## Key Improvements
 
 ### Supervision Privacy
-- **REPLACE THE HOME DIRECTORY WITH ~ IN PUBLIC ISSUE DRAFTS (FIXES #4284) (#4286):** Supervision issue drafts now replace the user's home directory path with `~` to prevent leaking full filesystem paths in public environments.
-
-### Documentation and Guides
-- **EXPLAIN PERSISTENT STATE-LOCK NAMESPACE RETIREMENT (FIXES #3983) (#4285):** Documentation updated to explain the retirement of persistent state-lock namespaces and migration paths for affected users.
-
-- **REFRESH OMX OPERATOR GUIDES (#4271):** Operator guides refreshed with updated best practices and current tooling recommendations.
-
-- **FIX DEMO 6 MIXED-WORKER QUICK START (#4275):** Demo 6 quick start documentation corrected for mixed-worker deployments.
-
-### Release and Team Improvements
-- **RESTRICT PUBLISH ARTIFACT DOWNLOAD AND LET RERUNS RE-UPLOAD THE BUNDLE (FIXES #4278) (#4280):** Release workflow now restricts artifact downloads during publish and supports reruns to re-upload the bundle, preventing stale assets in release artifacts.
-
-- **SURFACE TEAM DEMO CLEANUP ERRORS (#4276):** Team demo cleanup now surfaces errors instead of silently failing, improving visibility into demo lifecycle issues.
-
-### Testing and Quality
-- **REFRESH PLUGIN SETUP DOCUMENTATION ASSERTIONS (#4277):** Plugin setup documentation updated to reflect current assertion coverage and testing patterns.
+- **BOUND ROLLOUT HEADER READ AND REDACT CREDENTIALS IN ISSUE DRAFTS (FIXES #4234) (#4240):** Supervision issue drafts now redact GitHub tokens (ghp_, gho_, ghu_, ghs_, ghr_ prefixes and github_pat_ prefix) and AWS AKIA keys to prevent leaking sensitive credentials in public environments. Rollout header reads are also bounded to prevent unbounded memory consumption during payload parsing.
 
 ## Runtime Behavior
 
-- **Supervision:** Issue drafts now safely redact home directory paths to prevent private filesystem information leakage in public contexts.
-- **Release Workflow:** Publish step now prevents stale artifacts and supports efficient reruns without manual intervention.
-- **Team Demos:** Cleanup errors are now visible for debugging and troubleshooting.
-- **Documentation:** Guides and demos updated to reflect current best practices for mixed-worker deployments and state management.
+- **Supervision:** Issue drafts now safely redact GitHub tokens and AWS keys to prevent credential leakage in public contexts. Rollout header reads are bounded for safe payload handling.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.34`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.35`.
 
 ## Verification
 
@@ -42,9 +24,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to contributors for project memory enhancements, improved team launch context, and refined supervision tooling.
+Thanks to contributors for improved supervision privacy protections.
 
-**Full Changelog**: [`v0.22.33...v0.22.34`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.33...v0.22.34)
+**Full Changelog**: [`v0.22.34...v0.22.35`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.34...v0.22.35)
 
 —
 *[Release brought to you by ev78394 and the OMX team]*
