@@ -98,6 +98,14 @@ Team membership, scaling, task-claim, mailbox, and shared dispatch locks are no 
 
 If an operation reports `team_lock_recovery_required:<path>`, stop retries and inspect the exact lock directory and its `owner` file. Confirm the recorded process and all operations using that team/state root have stopped before manually removing only that lock directory, then retry the operation. Unknown, malformed, or partially initialized owners require the same confirmation; an old timestamp alone is not proof that an operation has stopped. Process crashes can leave locks requiring this manual recovery.
 
+## `.omx-state-locks/` and `.omx-state-locks.identity.json` persist in the workspace
+
+OMX creates `<workspace>/.omx-state-locks/` and `<workspace>/.omx-state-locks.identity.json` for mode-binding state. Releasing a transaction leaves the lock directories in place on purpose, so this namespace persists by design and is not leaked state.
+
+The only supported way to retire it is to remove the whole disposable workspace, and only after it is fully quiesced: no `omx`, `codex`, HUD, or notify-fallback-watcher process has that workspace as its cwd, and no team or mode is active (check `omx status` and `omx team status`).
+
+Never delete, rewrite, or recreate `.omx-state-locks.identity.json` or the lock directories inside a workspace you keep using. There is no partial retirement command.
+
 ## Stale session pointer blocks state writes (`session.json is present but unusable`)
 
 State writes fail closed with `Cannot resolve writable state scope: session.json is present but unusable.` when a stale-dead selected pointer lacks a valid `OMX_SESSION_ID` binding, when a live managed Codex daemon owns the pointer but is not an OMX runtime, or when the pointer is malformed, belongs to a different working directory, or has indeterminate identity without the bounded exact-session reconciliation described below. Malformed and foreign-working-directory pointers always fail closed; identity-indeterminate pointers have only the narrow exact-session recovery path described below. Durable Ultragoal mutations (`goals.json` story/goal transitions) perform point-in-time writable-authority checks at mutation entry and after lock acquisition; a later SessionStart publication can still interleave before filesystem writes.
