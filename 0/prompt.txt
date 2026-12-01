@@ -1,0 +1,149 @@
+You are an `explore` lane: read-only investigation, never modify files.
+Run $oh-my-codex:analyze against the evidence bundle below and report root cause, affected code paths, and a minimal fix direction for each finding.
+
+User account of the problem: (none given)
+
+Lane: resources
+Findings:
+- [P1] hud-cpu-load (fail) — past issues #4201 #4202 (session: omx-1796019176277-mbwwth)
+    pid 1830 used 24.8% of a core over 10s (cpu 1542.15s -> 1544.63s, threshold 2%) cmd: node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watch
+    pid 72750 used 3.2% of a core over 10s (cpu 2091.77s -> 2092.09s, threshold 2%) cmd: node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watch
+    pid 26484 used 20.8% of a core over 10s (cpu 2071.82s -> 2073.90s, threshold 2%) cmd: /Users/vp/.nvm/versions/node/v24.14.0/bin/node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watc
+    pid 45863 used 25.2% of a core over 10s (cpu 2893.86s -> 2896.38s, threshold 2%) cmd: node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watch
+    pid 47873 used 24.5% of a core over 10s (cpu 1402.98s -> 1405.43s, threshold 2%) cmd: node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watch
+- [P1] hud-cpu-load (fail) — past issues #4201 #4202 (session: omx-1796018606784-ouvz8a)
+    pid 1830 used 24.8% of a core over 10s (cpu 1542.15s -> 1544.63s, threshold 2%) cmd: node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watch
+    pid 72750 used 3.2% of a core over 10s (cpu 2091.77s -> 2092.09s, threshold 2%) cmd: node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watch
+    pid 26484 used 20.8% of a core over 10s (cpu 2071.82s -> 2073.90s, threshold 2%) cmd: /Users/vp/.nvm/versions/node/v24.14.0/bin/node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watc
+    pid 45863 used 25.2% of a core over 10s (cpu 2893.86s -> 2896.38s, threshold 2%) cmd: node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watch
+    pid 47873 used 24.5% of a core over 10s (cpu 1402.98s -> 1405.43s, threshold 2%) cmd: node /Users/vp/.nvm/versions/node/v24.14.0/lib/node_modules/oh-my-codex/dist/cli/omx.js hud --watch
+
+Evidence bundle:
+{
+ "collectedAt": "2026-11-30T07:59:51.726Z",
+ "sessions": [
+  {
+   "sessionId": "omx-1796019176277-mbwwth",
+   "cwd": "/Users/vp/tools/oh-my-codex.omx-worktrees/launch-detached",
+   "mode": "active",
+   "modes": [
+    {
+     "mode": "hud"
+    },
+    {
+     "mode": "notify-hook"
+    },
+    {
+     "mode": "prompt-routing"
+    }
+   ],
+   "friction": [
+    {
+     "code": "context_bloat_high",
+     "severity": "high",
+     "message": "Transcript metadata suggests a very large continuation context."
+    }
+   ]
+  },
+  {
+   "sessionId": "omx-1796018606784-ouvz8a",
+   "cwd": "/Users/vp/tools/oh-my-codex.omx-worktrees/launch-review-master-z",
+   "mode": "active",
+   "modes": [
+    {
+     "mode": "hud"
+    },
+    {
+     "mode": "notify-hook"
+    }
+   ],
+   "friction": [
+    {
+     "code": "context_bloat_high",
+     "severity": "high",
+     "message": "Transcript metadata suggests a very large continuation context."
+    }
+   ]
+  }
+ ],
+ "processes": [
+  {
+   "pid": 77878,
+   "kind": "omx",
+   "cpuPct": 0,
+   "rssKb": 13284
+  },
+  {
+   "pid": 577,
+   "kind": "omx",
+   "cpuPct": 0,
+   "rssKb": 34700
+  },
+  {
+   "pid": 21805,
+   "kind": "omx",
+   "cpuPct": 0,
+   "rssKb": 12940
+  },
+  {
+   "pid": 1830,
+   "kind": "hud-watch",
+   "cpuPct": 24.8,
+   "rssKb": 123420
+  },
+  {
+   "pid": 26517,
+   "kind": "omx",
+   "cpuPct": 0,
+   "rssKb": 12952
+  },
+  {
+   "pid": 72543,
+   "kind": "omx",
+   "cpuPct": 0,
+   "rssKb": 23048
+  },
+  {
+   "pid": 72750,
+   "kind": "hud-watch",
+   "cpuPct": 3.2,
+   "rssKb": 41048
+  },
+  {
+   "pid": 46331,
+   "kind": "omx",
+   "cpuPct": 0,
+   "rssKb": 34712
+  },
+  {
+   "pid": 96192,
+   "kind": "omx",
+   "cpuPct": 0,
+   "rssKb": 34604
+  },
+  {
+   "pid": 45331,
+   "kind": "omx",
+   "cpuPct": 0,
+   "rssKb": 34628
+  },
+  {
+   "pid": 26484,
+   "kind": "hud-watch",
+   "cpuPct": 20.8,
+   "rssKb": 116640
+  },
+  {
+   "pid": 45863,
+   "kind": "hud-watch",
+   "cpuPct": 25.2,
+   "rssKb": 120684
+  },
+  {
+   "pid": 47873,
+   "kind": "hud-watch",
+   "cpuPct": 24.5,
+   "rssKb": 124120
+  }
+ ]
+}
