@@ -1,0 +1,5 @@
+❯ tokscale login --token tt_53...
+Error: error sending request for url (https://tokscale.ai/api/auth/token)
+
+Caused by:
+    operation timed out
