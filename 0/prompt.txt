@@ -1,0 +1,5 @@
+<environment_context>
+  <current_date>2026-12-01</current_date>
+  <timezone>Europe/Moscow</timezone>
+  <filesystem><workspace_roots><root>/Users/vp/tools/oh-my-codex</root></workspace_roots><permission_profile type="disabled"><file_system type="unrestricted" /></permission_profile></filesystem>
+</environment_context>
