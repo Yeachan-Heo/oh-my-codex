@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -544,6 +544,14 @@ describe('fingerprint dedupe', () => {
     assert.match(draft.body, /9 identical Stop-hook passes/);
     assert.match(draft.body, /#2618/);
     assert.match(draft.body, /hud is slow/);
+  });
+  it('replaces the home directory with ~ in evidence, reporter note and analysis', () => {
+    const path = `${homedir()}/proj/x`;
+    const f = { ...finding(), evidence: [`log at ${path}`, `cwd: ${homedir()}`, `other: ${homedir()}2/y`], analysis: `see ${path}` };
+    const draft = buildIssueDraft(f, { prompt: `broken in ${path}`, version: '0.0.0', platform: 'linux', selection: snapshot().selection });
+    assert.equal(draft.body.split('~/proj/x').length - 1, 3);
+    assert.match(draft.body, /cwd: ~$/m);
+    assert.ok(draft.body.includes(`other: ${homedir()}2/y`), 'a sibling path sharing the home prefix stays intact');
   });
 });
 
