@@ -1,0 +1,18 @@
+$oh-my-codex:analyze 
+
+bd show SCHOOL-45s --json; omx state read --input '{}' --json
+
+• Exited (status 1) bd show SCHOOL-45s --json; omx state read --input '{}' --json
+  └   }
+    ]
+    {"error":"mode must be a string"}
+bd show SCHOOL-45s --json returned the Epic; it is blocked, with two blocked child tasks. The notes identify an Ultragoal handoff conflict.
+
+omx state read --input '{}' --json failed with mode must be a string. The correct read, omx state read --mode autopilot --json, shows Autopilot active in deep-interview.
+
+I haven’t changed the issue or workflow state.
+• Blocked by hook
+  └ OMX autopilot is still active (phase: deep-interview).
+  └ OMX autopilot is still active (phase: deep-interview); continue the task and gather fresh verification evidence before stopping.
+
+i want allow beads command on all phases of autopilot or any oh-my-codex workflow - pls cheak relevant issues abaout beads on upstream and suggest solution
