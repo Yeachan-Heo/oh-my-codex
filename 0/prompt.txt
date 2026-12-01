@@ -1,0 +1,13 @@
+❯ omx -w review/4233
+[omx] Reusing node_modules from /Users/vp/tools/oh-my-codex/node_modules
+[omx] Hydrated omx-runtime for this platform: /Users/vp/.cache/oh-my-codex/native/0.22.31-dev/darwin-x64/omx-runtime/omx-runtime
+[omx] establishment cleanup evidence: {"capability":[{"role":"acquisition","phase":"before-authorization","status":"closed"}]}
+[omx] session pointer launch aborted: session_pointer_owner_conflict
+Error: Session pointer omx-1796004213360-iztjjf conflicts with requested session omx-1796006290092-upswj9.
+~/tools/oh-my-codex dev *5 ❯   
+
+$oh-my-codex:analyze ~/tools/oh-my-codex
+
+why i can not start separate omx in separate worktree 
+
+возмодно мешает OMX_ROOT прибытый гвозяями так про то есть PR среди открых или недавних - разыскивай через субагегта researcher
