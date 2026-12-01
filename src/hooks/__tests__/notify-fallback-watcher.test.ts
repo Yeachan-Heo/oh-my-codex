@@ -3467,6 +3467,68 @@ exit 0
     }
   });
 
+  it('exits quickly within one poll after parent pid is dead', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-parent-quick-exit-'));
+    const tempHome = await mkdtemp(join(tmpdir(), 'omx-fallback-parent-quick-home-'));
+    const watcherScript = new URL('../../../dist/scripts/notify-fallback-watcher.js', import.meta.url).pathname;
+    const notifyHook = new URL('../../../dist/scripts/notify-hook.js', import.meta.url).pathname;
+    let child: ReturnType<typeof spawn> | undefined;
+    const startTime = Date.now();
+
+    try {
+      // Create a short-lived parent that exits immediately
+      const shortLivedParent = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 5)'], {
+        stdio: 'ignore',
+      });
+      assert.ok(shortLivedParent.pid, 'expected short-lived parent pid');
+      const parentPid = shortLivedParent.pid as number;
+      await once(shortLivedParent, 'exit');
+
+      // Spawn watcher with dead parent and tracked files to force polling
+      const rolloutsDir = join(wd, '.omx', 'runtime', 'rollouts');
+      await mkdir(rolloutsDir, { recursive: true });
+      const sessionFile = join(rolloutsDir, 'sess-123', 'session-start.jsonl');
+      await mkdir(join(rolloutsDir, 'sess-123'), { recursive: true });
+      await writeFile(sessionFile, JSON.stringify({ type: 'session-start', session_id: 'sess-123' }) + '\n');
+
+      child = spawn(
+        process.execPath,
+        [
+          watcherScript,
+          '--cwd',
+          wd,
+          '--notify-script',
+          notifyHook,
+          '--poll-ms',
+          '50',
+          '--parent-pid',
+          String(parentPid),
+          '--max-lifetime-ms',
+          '10000',
+        ],
+        {
+          cwd: wd,
+          stdio: 'ignore',
+          env: buildCleanNotifyEnv({ HOME: tempHome }),
+        }
+      );
+
+      // The watcher should exit within 2-3 poll cycles (100-150ms) when parent is gone
+      // This requires checking parent liveness at the start of each cycle, not just between cycles
+      await waitForExit(child, 200);
+      const elapsedMs = Date.now() - startTime;
+      assert.equal(child.exitCode, 0, `watcher should exit with code 0, got ${child.exitCode}`);
+      assert.ok(elapsedMs < 1000, `watcher should exit within a few polls (${elapsedMs}ms)`);
+    } finally {
+      if (child && isPidAlive(child.pid)) {
+        child.kill('SIGTERM');
+        await waitForExit(child, 4000).catch(() => {});
+      }
+      await rm(wd, { recursive: true, force: true });
+      await rm(tempHome, { recursive: true, force: true });
+    }
+  });
+
   it('prints notify script missing errors to stderr for authority-only ticks', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-authority-missing-script-'));
     const tempHome = await mkdtemp(join(tmpdir(), 'omx-fallback-authority-missing-home-'));

@@ -2164,6 +2164,18 @@ async function runWatcherCycle(): Promise<number> {
   await compactNotifyFallbackDeliveries(stateDir).catch(async (error) => {
     await eventLog({ type: 'fallback_notify_claim', reason: 'compaction_io_skip', error: error instanceof Error ? error.message : String(error) });
   });
+  // Check owner liveness at the start of each cycle (before polling)
+  // but respect deferral for active work (ralph/team) like enforceLifecycleGuards does
+  if (parentIsGone()) {
+    const activeRalph = await resolveActiveRalphState();
+    if (!activeRalph.active) {
+      const activeTeam = await resolveActiveTeamState();
+      if (!activeTeam.active) {
+        await requestShutdown('parent_gone');
+        return 0;
+      }
+    }
+  }
   let processedRolloutCount = 0;
   if (authorityOnly) {
     const authorityBackoff = await resolveAuthorityPrimaryWatcherHealth();
