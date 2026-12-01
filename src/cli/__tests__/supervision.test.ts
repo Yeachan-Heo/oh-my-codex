@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   SUPERVISION_CHECKS,
+  rolloutCwd,
   applyDedupe,
   buildIssueDraft,
   buildLanePrompt,
@@ -1399,5 +1400,28 @@ describe('omx supervision CLI', () => {
     const hasFailures = report.checks.some((c: CheckResult) => c.status === 'fail');
     // Don't assert on failures count since it depends on system state
     assert.ok(typeof hasFailures === 'boolean', 'checks have status field');
+  });
+});
+
+describe('#4234 review fixes', () => {
+  it('reads only the rollout header, even from a multi-gigabyte file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'rollout-'));
+    try {
+      const path = join(dir, 'rollout-x.jsonl');
+      await writeFile(path, `${JSON.stringify({ payload: { cwd: '/work/a' } })}\n`);
+      await truncate(path, 3 * 1024 * 1024 * 1024);
+      assert.equal(rolloutCwd(path), '/work/a');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('redacts credentials in public issue drafts', () => {
+    const finding = { ...(triage(evaluateChecks(snapshot({ state: { ...snapshot().state, nativeStop: { sessions: { s: { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date(NOW).toISOString() } } } } } })))[0] as Finding), analysis: 'Authorization: Bearer abc.def-ghi' };
+    const { body } = buildIssueDraft(
+      { ...finding, evidence: ['{"access_token":"sekret-1"}', 'ghp_abc123def456ghi789jkl012mno345pqr678', 'gho_xyz789abc012def345ghi678jkl901mno234pqr', 'github_pat_11_abcdefghijklmnopqrst123456789abcdefgh', 'AKIA1234567890ABCDEF'] },
+      { prompt: 'refresh_token=sekret-2', version: '1', selection: { selected: null, mode: 'none', reason: 't', candidates: [] }, platform: 'linux' }
+    );
+    assert.doesNotMatch(body, /sekret|abc\.def|abc123def456ghi789jkl012mno345pqr678|xyz789abc012def345ghi678jkl901mno234pqr|abcdefghijklmnopqrst123456789abcdefgh|1234567890ABCDEF/);
   });
 });

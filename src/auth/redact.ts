@@ -8,6 +8,12 @@ const SECRET_PATTERNS: RegExp[] = [
   /\bbearer\s+[A-Za-z0-9._~+/=-]+/gi,
   /\bsk-[A-Za-z0-9_-]{8,}\b/g,
   /\b(?:session|auth|api)[_-]?token\b\s*[:=]\s*["']?[^"'\s,}]+/gi,
+  // GitHub tokens: ghp_ (classic PAT), gho_ (OAuth), ghu_ (user-to-server), ghs_ (server-to-server), ghr_ (refresh)
+  /\bgh[pousr]_[A-Za-z0-9_]{36,}\b/g,
+  // GitHub fine-grained PAT
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  // AWS Access Key ID (AKIA followed by 16-32 alphanumeric chars)
+  /\bAKIA[0-9A-Z]{16,}\b/g,
 ];
 
 export function redactAuthSecrets(value: unknown): string {
@@ -20,6 +26,10 @@ export function redactAuthSecrets(value: unknown): string {
       const separator = match.match(/[:=]/)?.[0];
       if (separator) return `${match.slice(0, match.indexOf(separator) + 1)} [REDACTED]`;
       if (/^bearer\s/i.test(match)) return "Bearer [REDACTED]";
+      // Preserve token type prefixes for GitHub and AWS tokens
+      if (/^gh[pousr]_/.test(match)) return `${match.slice(0, 4)}[REDACTED]`;
+      if (/^github_pat_/.test(match)) return "github_pat_[REDACTED]";
+      if (/^AKIA/.test(match)) return "AKIA[REDACTED]";
       return "[REDACTED]";
     });
   }
