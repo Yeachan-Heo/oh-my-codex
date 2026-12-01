@@ -87,10 +87,14 @@ OMX_TEAM_WORKER_CLI_MAP="${OMX_TEAM_WORKER_CLI_MAP:-$(build_default_cli_map "$WO
 OMX_TEAM_WORKER_LAUNCH_ARGS="${OMX_TEAM_WORKER_LAUNCH_ARGS:--c model_reasoning_effort=\"low\"}"
 
 TEAM_STARTED=0
+force_cleanup_team() {
+  omx team api cleanup --input "{\"team_name\":\"$TEAM_NAME\",\"force\":true,\"confirm_issues\":true}" >/dev/null
+}
+
 cleanup() {
   if ((TEAM_STARTED == 1)); then
     echo "[cleanup] force-cleaning demo team: $TEAM_NAME"
-    omx team api cleanup --input "{\"team_name\":\"$TEAM_NAME\",\"force\":true,\"confirm_issues\":true}" --json >/dev/null 2>&1 || true
+    force_cleanup_team || true
   fi
 }
 trap cleanup EXIT
@@ -178,7 +182,7 @@ SUMMARY_JSON="$(omx team api get-summary --input "$SUMMARY_INPUT" --json)"
 echo "$SUMMARY_JSON" | jq -e '.schema_version == "1.0" and .operation == "get-summary" and .ok == true' >/dev/null
 
 echo "[8/8] shutdown + cleanup"
-omx team api cleanup --input "{\"team_name\":\"$TEAM_NAME\",\"force\":true,\"confirm_issues\":true}" --json >/dev/null
+force_cleanup_team
 TEAM_STARTED=0
 
 echo "E2E demo complete."

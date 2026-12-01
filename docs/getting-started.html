@@ -33,40 +33,44 @@
       <p><strong>Official install target:</strong> use the <a href="https://www.npmjs.com/package/oh-my-codex"><code>oh-my-codex</code></a> npm package from the official <a href="https://github.com/Yeachan-Heo/oh-my-codex"><code>Yeachan-Heo/oh-my-codex</code></a> repository. Third-party “OMX v2” projects are not official release lines for this project unless this repository documents that relationship.</p>
       <p>Choose one install path. If Codex CLI is already installed (Homebrew, npm, or another supported method):</p>
       <pre><code>codex --version
-npm install -g oh-my-codex
-omx doctor</code></pre>
+npm install -g oh-my-codex</code></pre>
       <p>If you do not have Codex CLI yet and want npm to manage it:</p>
       <pre><code>npm install -g @openai/codex
-npm install -g oh-my-codex
-omx doctor</code></pre>
+npm install -g oh-my-codex</code></pre>
       <p>Do not run a combined <code>npm install -g @openai/codex oh-my-codex</code> over an existing Homebrew-owned <code>codex</code> binary such as <code>/opt/homebrew/bin/codex</code>; npm may fail with <code>EEXIST</code> when <code>@openai/codex</code> tries to create the same binary. OMX only needs a working, authenticated <code>codex</code> command on <code>PATH</code>; it does not require Codex to be installed through npm.</p>
       <p>When <code>oh-my-codex</code> actually bumps to a newer version, the global npm install now prints an explicit reminder instead of launching setup automatically. When you're ready, rerun the scoped setup command below or use <code>omx update</code> to check npm and then run the same setup refresh path. OMX also checks for npm updates at launch on a throttled cadence and prompts before scheduling the update after the current session exits. Set <code>OMX_AUTO_UPDATE=0</code> to disable the launch-time check, or <code>OMX_AUTO_UPDATE=defer</code> to schedule the deferred update without prompting. Fresh setup leaves <code>model_context_window</code> and <code>model_auto_compact_token_limit</code> unset so Codex uses the active model defaults. Rerunning setup removes only unchanged legacy values proven to have been seeded by OMX and preserves explicit, unmarked, and edited values.</p>
       <h2>Setup Scope</h2>
       <p>Choose the setup scope deliberately. Use <code>omx setup --scope project --merge-agents</code> from the git project you want OMX to operate on when that repository should own durable <code>AGENTS.md</code> guidance. Use <code>omx setup --scope user</code> for user-level Codex setup when you are not preparing the current directory as an OMX project.</p>
       <p>A broad home directory or operating hub is usually not the right target for project-scoped setup unless that directory is intentionally the project under review. Home-level <code>AGENTS.md</code> files often contain global safety and routing rules; keep project-specific OMX runtime guidance in the real repository instead.</p>
+      <h3 id="setup-delivery-mode">Plugin or Legacy Delivery</h3>
+      <p>Add <code>--plugin</code> to the scoped setup command to use Codex plugin discovery. For example, run <code>omx setup --scope project --merge-agents --plugin</code> from the target project. Setup registers the packaged local marketplace and prepares its plugin cache. Add <code>--legacy</code> instead to install standalone prompt and skill files. Both modes install native agent TOMLs.</p>
+      <p>For a fresh project setup without an explicit mode, OMX uses plugin delivery if it detects the OMX plugin cache and legacy delivery otherwise. Interactive user setup can prompt for a mode. Pass the mode explicitly when you want a particular delivery method.</p>
       <h3>AGENTS merge policy</h3>
       <p>Use only the bare selectors <code>--merge-agents</code>, <code>--no-merge-agents</code>, or <code>--clear-merge-agents-policy</code>. An explicit set overrides saved policy; conflicting set/clear choices fail before setup mutations. A successful explicit set stores the choice per working root in <code>./.omx/setup-scope.json</code>, including for <code>--scope user</code>; it is not a global user preference. Valid matching policies are replayed by both immediate and deferred <code>omx update</code> refreshes.</p>
       <p><code>--merge-agents</code> takes the existing merge branch. <code>--no-merge-agents</code> only suppresses that branch; it does not guarantee preservation or replacement, so existing prompt, skip, managed-refresh, plugin-default, and force behavior remains. Review preserves a matching policy while unrelated settings change. Reset or a scope change removes the inherited policy unless the same run explicitly sets it; clear always removes the policy and cannot be combined with a set selector. Malformed, unknown, nonboolean, or wrong-scope stored data is ignored safely.</p>
       <p><code>--force</code> is independent and is never persisted or replayed. Setup atomically commits explicit set or clear intent only after all setup work succeeds; successful guarded setup still records it as future intent when an active-session or plugin-symlink safeguard skips the current write. This does not make merge the default or adopt the rejected #2892 merge-by-default behavior. Older OMX versions can ignore this field safely, but can erase it when rewriting setup preferences.</p>
-      <p><code>omx doctor</code> verifies the install shape. Before treating the runtime as ready, also prove that the active Codex profile can perform a real request:</p>
-      <pre><code>codex login status
+      <h2 id="verify-setup">Verify Setup</h2>
+      <p>After scoped setup, run these checks from the shell and project directory where you will launch OMX. Doctor checks the installation, and the smoke test checks whether the active Codex profile can complete a request.</p>
+      <p>For project-scope setup, clear any explicit <code>CODEX_HOME</code> in the launch shell first. Doctor checks the project's <code>.codex</code>, while <code>omx exec</code> and <code>omx</code> honor a nonempty override. If you use a custom home intentionally, <a href="./troubleshooting.md#install-success-vs-real-execution-success">check the assets in that launch profile</a>.</p>
+      <pre><code>omx doctor
+codex login status
 omx exec --skip-git-repo-check -C . &quot;Reply with exactly OMX-EXEC-OK&quot;</code></pre>
 
       <h2>Recommended Launch</h2>
-      <pre><code>omx --worktree=feat/task --madmax --xhigh # trusted git repo, named launch worktree
-omx --worktree=fix/flaky-tests --madmax --xhigh   # concurrent trusted session, separate worktree
-omx                                              # standard launch</code></pre>
-      <p><code>--madmax</code> maps to Codex <code>--dangerously-bypass-approvals-and-sandbox</code>, so use it only in trusted repositories and environments. Prefer a named <code>--worktree=&lt;name&gt;</code> with <code>--madmax</code> when launching from a git repository; if you are outside git, omit <code>--worktree</code>. For multiple concurrent <code>--madmax</code> sessions, give each session a distinct named worktree instead of sharing one checkout.</p>
+      <p>Run <code>omx</code> from the directory where you ran the setup checks. For project-scope setup in a separate worktree, create or enter the target worktree first, run project setup and repeat the checks there, then launch with <code>omx</code> from that worktree. A new worktree starts from committed Git files, so local project guidance and generated hook files may be absent.</p>
+      <p>For user-scope setup in a trusted git repository, a named launch worktree is available for each session:</p>
+      <pre><code>omx --worktree=feat/task --madmax --xhigh</code></pre>
+      <p><code>--madmax</code> maps to Codex <code>--dangerously-bypass-approvals-and-sandbox</code>, so use it only in trusted repositories and environments. Outside git, omit <code>--worktree</code>. For concurrent <code>--madmax</code> sessions, give each session a distinct worktree.</p>
       <p><code>--worktree</code> or <code>-w</code> with no name creates or reuses a detached launch worktree. Treat that unnamed form as a one-off convenience: after the source checkout advances, a later unnamed launch can fail with <code>worktree_target_mismatch</code> until the old detached worktree is removed. <code>--worktree=&lt;name&gt;</code>, <code>--worktree &lt;name&gt;</code>, or <code>-w &lt;name&gt;</code> creates or reuses a named launch worktree and branch. OMX consumes the worktree flag before starting Codex.</p>
 
       <h2>First Run Walkthrough</h2>
       <ol>
         <li>Create or enter a project directory.</li>
         <li>Install or update OMX globally.</li>
-        <li>After install or real OMX version bumps, rerun the scoped setup command when you're ready, use <code>omx update</code> when you also want npm to update OMX first, or set <code>OMX_AUTO_UPDATE=defer</code> for no-prompt deferred launch-time updates.</li>
-        <li>Run <code>omx doctor</code>, then the <code>codex login status</code> plus <code>omx exec</code> smoke test above.</li>
-        <li>Start Codex CLI with <code>omx --madmax --xhigh</code> for a normal strong trusted session, or add <code>--worktree=&lt;task&gt;</code> when launching from a git repository.</li>
-        <li>Use <code>$autopilot "ship the auth change"</code> for the canonical supervised <code>$deep-interview -&gt; $ralplan -&gt; $ultragoal</code> workflow.</li>
+        <li>Run the scoped setup command above with the <a href="#setup-delivery-mode">delivery mode</a> you want. To update an existing installation and refresh its setup in one step, use <code>omx update</code>.</li>
+        <li>Follow the <a href="#verify-setup">setup verification steps</a>, including the <code>CODEX_HOME</code> check for project scope.</li>
+        <li>Run <code>omx</code> from the verified directory. With project-scope setup, prepare and verify any separate worktree before launching there.</li>
+        <li>Give Codex a focused task for direct execution. Use <code>$autopilot "ship the auth change"</code> when you want supervised delivery through <code>$deep-interview -&gt; $ralplan -&gt; $ultragoal</code>.</li>
         <li>Use <code>$deep-interview</code>, <code>$ralplan</code>, <code>$ultragoal</code>, or <code>$team</code> directly only when you intentionally want an individual stage or execution surface.</li>
       </ol>
 
@@ -94,8 +98,8 @@ OMX_MODEL_INSTRUCTIONS_FILE=/path/to/instructions.md omx</code></pre>
         <thead><tr><th>Issue</th><th>What to check</th></tr></thead>
         <tbody>
           <tr><td><code>omx</code> command not found</td><td>Re-run global install and ensure npm global bin is in PATH.</td></tr>
-          <tr><td>Prompts not available</td><td>Confirm files exist in <code>~/.codex/prompts/</code> and re-run the matching scoped setup command.</td></tr>
-          <tr><td>Skills not loading</td><td>Verify <code>~/.codex/skills/*/SKILL.md</code> files were installed.</td></tr>
+          <tr><td>Agents not available</td><td>Check the native agent TOMLs in the Codex home used at launch. Compare it with the <code>Codex home</code> reported by <code>omx doctor</code>. See <a href="./troubleshooting.md#install-success-vs-real-execution-success">the setup and launch checks</a>.</td></tr>
+          <tr><td>Skills not loading</td><td>In plugin mode, check that the launch profile discovers the OMX plugin and its skills. In legacy mode, check the standalone skill files for the intended scope. See <a href="./troubleshooting.md#install-success-vs-real-execution-success">the setup and launch checks</a>.</td></tr>
           <tr><td>Doctor reports config issues</td><td>Run <code>omx doctor</code> and apply the suggested fixes.</td></tr>
           <tr><td>Doctor is green but execution fails</td><td>Run <code>codex login status</code> and <code>omx exec --skip-git-repo-check -C . &quot;Reply with exactly OMX-EXEC-OK&quot;</code> from the same shell/profile. A green doctor is install evidence, not proof of authenticated model execution.</td></tr>
           <tr><td>Custom or profile HOME cannot authenticate</td><td>Check the active <code>~/.codex</code> or <code>CODEX_HOME</code>. Containers, profile shells, and service users may not see the same auth/config as your normal user home.</td></tr>

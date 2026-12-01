@@ -19,8 +19,10 @@ omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
 
 Treat the boundary this way:
 
-- Codex plugin install/discovery may cache `oh-my-codex` under `${CODEX_HOME:-~/.codex}/plugins/cache/$MARKETPLACE_NAME/oh-my-codex/$VERSION/` (with `local` possible as a version identifier for local installs). That confirms a marketplace/plugin artifact; the packaged plugin includes plugin-scoped companion metadata for MCP servers and apps, while native/runtime hooks remain setup-owned, so it is still not the full OMX runtime setup.
-- Plugin install/discovery is not a replacement for `npm install -g oh-my-codex` plus `omx setup`; legacy setup mode installs native agents and prompts, while plugin setup mode relies on plugin discovery for bundled skills, archives/removes legacy OMX-managed prompts/skills, and refreshes setup-owned native agent TOMLs so `agent_type` roles remain available without stale generated role files.
+- Plugin mode requires the installed OMX CLI and scoped setup. Use `omx doctor` from the project root to check the resolved setup scope and the `Skills` check. User setup puts the plugin cache under `${CODEX_HOME:-~/.codex}/plugins/cache/`. Project setup puts it under `<project>/.codex/plugins/cache/`. Look for `<marketplace>/oh-my-codex/<version>/` under the cache for your scope. Setup installs native agent TOMLs for role routing. On supported Codex versions, the plugin registers the native lifecycle hooks. See the [native hook install surface](./codex-native-hooks.md#install-surface) for the legacy fallback.
+- Legacy setup installs standalone prompts and skills as well as native agent TOMLs. Use `omx doctor` to check the resolved setup scope. The install-mode line can be absent on a legacy project setup. Use Doctor’s `Prompts` and `Skills` checks to inspect the standalone files in that case.
+- If agents or skills are missing, compare Doctor's `Codex home` path with the home used at launch. With project setup, Doctor checks `<project>/.codex`. A nonempty `CODEX_HOME` overrides that path for `omx` and `omx exec`. To use project setup, unset the override in your launch shell and repeat the smoke test. If you intend to keep the override, check its `agents/` directory for the native TOMLs and verify that Codex discovers the OMX skills in that profile. A successful smoke test can still come from a profile without those assets.
+- Fresh setup defaults to `--mcp none`. Choose `--mcp compat` if the active scope needs the [first-party MCP compatibility servers](./architecture/cli-first-mcp-taxonomy.md#compatibility-and-recovery-matrix).
 - `omx doctor` green: install and local runtime wiring look sane.
 - `codex login status` green: the active Codex profile can see login state.
 - `omx exec ...` returns `OMX-EXEC-OK`: real execution, auth, provider routing, and current working-directory assumptions are working together.
@@ -95,6 +97,14 @@ Do not force-shutdown a team that may still have useful live panes or worker sta
 Team membership, scaling, task-claim, mailbox, and shared dispatch locks are no longer deleted automatically based on age. Concurrent recovery could otherwise delete a replacement lock and silently overwrite task data. A live owner is preserved even when its lease timestamp is old.
 
 If an operation reports `team_lock_recovery_required:<path>`, stop retries and inspect the exact lock directory and its `owner` file. Confirm the recorded process and all operations using that team/state root have stopped before manually removing only that lock directory, then retry the operation. Unknown, malformed, or partially initialized owners require the same confirmation; an old timestamp alone is not proof that an operation has stopped. Process crashes can leave locks requiring this manual recovery.
+
+## `.omx-state-locks/` and `.omx-state-locks.identity.json` persist in the workspace
+
+OMX creates `<workspace>/.omx-state-locks/` and `<workspace>/.omx-state-locks.identity.json` for mode-binding state. Releasing a transaction leaves the lock directories in place on purpose, so this namespace persists by design and is not leaked state.
+
+The only supported way to retire it is to remove the whole disposable workspace, and only after it is fully quiesced: no `omx`, `codex`, HUD, or notify-fallback-watcher process has that workspace as its cwd, and no team or mode is active (check `omx status` and `omx team status`).
+
+Never delete, rewrite, or recreate `.omx-state-locks.identity.json` or the lock directories inside a workspace you keep using. There is no partial retirement command.
 
 ## Stale session pointer blocks state writes (`session.json is present but unusable`)
 

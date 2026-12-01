@@ -23,12 +23,11 @@
       <p class="muted">All skills with category grouping and <code>$name</code> usage syntax.</p>
 
       <h2>Canonical Workflow</h2>
-      <p><code>$autopilot</code> is the first-class canonical orchestrator. Its defining default chain is <code>$deep-interview -&gt; $ralplan -&gt; $ultragoal</code>. Each stage is also independently invocable when its input contract is already satisfied.</p>
+      <p>Run clear, focused tasks directly in Codex. For supervised delivery, use <code>$autopilot</code> to run <code>$deep-interview -&gt; $ralplan -&gt; $ultragoal</code>. You can invoke each stage independently when its prerequisites are met.</p>
       <ol>
         <li><code>$deep-interview</code> - clarify intent, boundaries, and non-goals when the task is still fuzzy.</li>
         <li><code>$ralplan</code> - approve the plan and tradeoffs before execution; completion/skipping requires recorded Architect review evidence followed by Critic review evidence, not just PRD/test-spec files.</li>
-        <li><code>$ultragoal</code> - execute and verify through durable goal/ledger checkpoints; launch <code>$team</code> only when parallel lanes are warranted.</li>
-        <li><code>$code-review</code> then <code>$ultraqa</code> - finish with merge-readiness and adversarial QA gates.</li>
+        <li><code>$ultragoal</code> - execute and verify through durable goal and ledger checkpoints. For <a href="./ultragoal.md#commands">CLI completion</a>, ordinary mode requires targeted verification. For strict mode, follow the guide's final checkpoint instructions and add <code>--strict</code> and <code>--quality-gate-json &lt;file&gt;</code> to <code>omx ultragoal checkpoint</code>. Pass <code>--status complete</code>, <code>--goal-id</code>, <code>--evidence</code>, and a fresh completed Codex goal snapshot with <code>--codex-goal-json</code>. Strict mode validates the supplied evidence for cleanup, post-cleanup verification, independent review, and architecture invariants. Follow any review gates required by the workflow you invoke. Use <code>$team</code> for work that warrants parallel execution and <code>$ultraqa</code> when the verification plan calls for adversarial QA.</li>
       </ol>
 
       <h2>Execution Modes</h2>

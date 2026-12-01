@@ -37,7 +37,7 @@ describe('native release workflow', () => {
     const workflowPath = join(process.cwd(), '.github', 'workflows', 'release.yml');
     assert.equal(existsSync(workflowPath), true, `missing workflow: ${workflowPath}`);
 
-    const workflow = readFileSync(workflowPath, 'utf-8');
+    const workflow = readFileSync(workflowPath, 'utf-8').replace(/\r\n/g, '\n');
     assert.match(workflow, /name:\s*Release/);
     assert.match(workflow, /push:\s*\n\s*tags:/);
     assert.match(workflow, /permissions:\s*\n\s*contents:\s*write/);
@@ -112,6 +112,11 @@ describe('native release workflow', () => {
       assert.equal(releaseUploadRunsAfterVerifier(workflow, uploadName, 'success'), true, `${uploadName} must run after successful verification`);
       assert.equal(releaseUploadRunsAfterVerifier(workflow, uploadName, 'failure'), false, `${uploadName} must not run when verification fails`);
     }
+
+    // Verify artifact naming prevents rerun collisions
+    assert.match(workflow, /publish-native-assets:[\s\S]*actions\/download-artifact@v8[\s\S]*pattern:\s*native-\*[\s\S]*merge-multiple:\s*false/, 'publish-native-assets must restrict downloads to native-* pattern with merge-multiple=false');
+    assert.match(workflow, /name:\s*release-asset-bundle\n\s*path: release-assets\/\*\n\s*if-no-files-found: error\n(?:\s*#.*\n)?\s*overwrite: true/, 'a rerun must be able to re-upload release-asset-bundle in the same run');
+    assert.match(workflow, /smoke-verify-native:[\s\S]*actions\/download-artifact@v8[\s\S]*name:\s*release-asset-bundle/, 'smoke-verify-native must download the release-asset-bundle artifact');
   });
 
   it('fails closed before manifest generation when downloaded artifacts share a basename', () => {
