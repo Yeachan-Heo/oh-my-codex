@@ -1,0 +1,15 @@
+Error: Server returned 403 Forbidden
+❯ tokscale login
+
+  Tokscale - Login
+
+  Requesting authorization code...
+Error: Server returned 403 Forbidden
+❯ curl 2ip.io
+79.137.206.185
+❯ tokscale login
+
+  Tokscale - Login
+
+  Requesting authorization code...
+Error: Server returned 403 Forbidden
