@@ -1,37 +1,39 @@
-# oh-my-codex v0.22.33
+# oh-my-codex v0.22.34
 
 ## Summary
 
-Patch release includes project-memory directive management, team launch context enhancements, Codex review workflow improvements, and supervision refinements.
+Patch release includes supervision privacy refinements, documentation enhancements, release workflow improvements, and Team demo error handling.
 
 ## Key Improvements
 
-### Project Memory Enhancement
-- **PROJECT-MEMORY DIRECTIVE IDS, LIST/REMOVE, EXPIRY, ONE SHARED INJECTOR (FIXES #4231) (#4233):** Project memory now supports directive IDs, list and remove operations, expiry tracking, and a single shared injector for consistent directive management across the project.
+### Supervision Privacy
+- **REPLACE THE HOME DIRECTORY WITH ~ IN PUBLIC ISSUE DRAFTS (FIXES #4284) (#4286):** Supervision issue drafts now replace the user's home directory path with `~` to prevent leaking full filesystem paths in public environments.
 
-### Team Launch Context
-- **SHOW CWD/DECOMPOSITION IN LAUNCH SUMMARY AND WARN ON TICKET IDS OUTSIDE A REPO (FIXES #4225) (#4228):** Launch summaries now display the current working directory and decomposition level, with new warnings for ticket IDs found outside the repository boundary.
+### Documentation and Guides
+- **EXPLAIN PERSISTENT STATE-LOCK NAMESPACE RETIREMENT (FIXES #3983) (#4285):** Documentation updated to explain the retirement of persistent state-lock namespaces and migration paths for affected users.
 
-### Beads and Hooks Improvements
-- **ALLOW BEADS BD COMMANDS MIXED WITH NON-BD SHELL SEGMENTS (#4262):** Beads commands (`bd`) can now be freely mixed with regular shell commands without parser interference or false positives.
+- **REFRESH OMX OPERATOR GUIDES (#4271):** Operator guides refreshed with updated best practices and current tooling recommendations.
 
-### Supervision Refinements
-- **REPORT HOST-WIDE FINDINGS ONCE ACROSS SESSIONS (FIXES #4263) (#4265):** Supervision findings that apply to the entire host are now reported once globally instead of per-session, reducing noise and improving clarity.
+- **FIX DEMO 6 MIXED-WORKER QUICK START (#4275):** Demo 6 quick start documentation corrected for mixed-worker deployments.
 
-### Code Review Workflow
-- **INVOKE CODEX AFTER STANDALONE APPROVAL (#4269):** Code review workflow now triggers Codex review invocation after standalone approval for better integration with the review process.
+### Release and Team Improvements
+- **RESTRICT PUBLISH ARTIFACT DOWNLOAD AND LET RERUNS RE-UPLOAD THE BUNDLE (FIXES #4278) (#4280):** Release workflow now restricts artifact downloads during publish and supports reruns to re-upload the bundle, preventing stale assets in release artifacts.
+
+- **SURFACE TEAM DEMO CLEANUP ERRORS (#4276):** Team demo cleanup now surfaces errors instead of silently failing, improving visibility into demo lifecycle issues.
+
+### Testing and Quality
+- **REFRESH PLUGIN SETUP DOCUMENTATION ASSERTIONS (#4277):** Plugin setup documentation updated to reflect current assertion coverage and testing patterns.
 
 ## Runtime Behavior
 
-- **Project Memory:** Directives can now be listed, removed, and tracked with IDs and expiry times through a unified injector.
-- **Launch Context:** Team commands now show decomposition context and warn when ticket IDs reference outside the repository.
-- **Beads Commands:** `bd` commands integrate naturally with shell segments without false positive detection.
-- **Supervision:** Host-wide findings are now consolidated to reduce duplicate reporting across sessions.
-- **Code Review:** Codex review is automatically invoked after standalone approval for streamlined workflows.
+- **Supervision:** Issue drafts now safely redact home directory paths to prevent private filesystem information leakage in public contexts.
+- **Release Workflow:** Publish step now prevents stale artifacts and supports efficient reruns without manual intervention.
+- **Team Demos:** Cleanup errors are now visible for debugging and troubleshooting.
+- **Documentation:** Guides and demos updated to reflect current best practices for mixed-worker deployments and state management.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.33`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.34`.
 
 ## Verification
 
@@ -42,7 +44,7 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 Thanks to contributors for project memory enhancements, improved team launch context, and refined supervision tooling.
 
-**Full Changelog**: [`v0.22.32...v0.22.33`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.32...v0.22.33)
+**Full Changelog**: [`v0.22.33...v0.22.34`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.33...v0.22.34)
 
 —
-*[repo owner's gaebal-gajae (clawdbot) 🦞]*
+*[Release brought to you by ev78394 and the OMX team]*
