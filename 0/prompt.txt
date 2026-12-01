@@ -1,0 +1,1 @@
+Error: codexbar: This cask does not run on macOS versions older than Sonoma.
