@@ -49,18 +49,22 @@ Usage:
   omx supervision [options] [<user-prompt>]
   ${CODEX_REVIEW_LOOP_USAGE}
 
-Inspects running OMX sessions (or the most recent one when none is running),
-runs deterministic health checks, and ranks findings P0-P3. Writes a report
-and issue drafts to .omx/supervision/<timestamp>/.
+Inspects all discovered active OMX sessions, including sessions in other projects.
+When none are active, it inspects the most recent session if available. It runs
+health checks, ranks findings P0-P3, and writes a report and issue drafts to
+.omx/supervision/<timestamp>/.
 
 When there are findings, supervision sends your problem description, finding
-evidence, and a diagnostic summary to Codex for analysis by default. The summary
-includes session working directories and sampled OMX and HUD process IDs, types,
-CPU use, and memory use. Use --no-analyze to skip this step.
+evidence, and a diagnostic summary to Codex for analysis by default. Finding
+evidence can include command lines and hook-log excerpts. Every analysis lane
+receives a summary of all inspected sessions, including session IDs, working
+directories, workflow status, and friction details. The summary also includes
+sampled OMX and HUD process IDs, types, CPU use, and memory use.
 
 Options:
   --window <seconds>   CPU sampling window for omx / hud --watch processes (default ${DEFAULT_WINDOW_SECONDS})
-  --no-analyze         Skip model analysis. Findings still trigger a GitHub duplicate lookup.
+  --no-analyze         Skip model analysis. GitHub still receives finding fingerprints
+                       for duplicate lookup.
   --file               Publish P0/P1 findings without a duplicate to the public ${SUPERVISION_REPO} repo
                        without prompting for draft review
   --json               Print the machine-readable report on stdout
@@ -71,8 +75,10 @@ Use -- to end options when the prompt itself starts with a dash.
 Exit code is 1 when any check fails.
 
 Keep terminal output, report.md, report.json, and the evidence bundle local.
-For manual filing, review the relevant file in drafts/ and remove sensitive details
-before sharing. Run without --file to prepare drafts for review.
+With --file, supervision builds a fresh issue body from the problem description,
+finding evidence, session metadata, and any analysis output. It ignores edits to
+saved drafts. To review and redact an issue before sharing, run without --file,
+edit the relevant file in drafts/, and submit it manually.
 `;
 
 // ---------------------------------------------------------------------------

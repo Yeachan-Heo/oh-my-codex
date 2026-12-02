@@ -353,15 +353,22 @@ These are useful, but they are not the main onboarding path.
 
 ### Session supervision
 
-When there are findings, supervision sends the problem description, finding
-evidence, and a diagnostic summary to Codex for analysis by default. The summary
-includes session working directories and sampled OMX and HUD process IDs, types,
-CPU use, and memory use. Use `omx supervision --no-analyze "<problem>"` to skip
-model analysis. Findings still trigger a GitHub duplicate lookup. Keep terminal
-output and the files under `.omx/supervision/` local. Review the relevant file in
-`drafts/` and remove sensitive details before sharing. Use `omx supervision --help`
-for options, including `--file`, which can publish eligible issues without prompting
-for draft review.
+Supervision inspects all discovered active OMX sessions, including sessions in
+other projects. When there are findings, Codex analysis receives the problem
+description, finding evidence, and a diagnostic summary by default. Evidence can
+include command lines and hook-log excerpts. Each analysis lane receives session
+IDs, working directories, workflow status, and friction details from all
+inspected sessions, along with sampled OMX and HUD process IDs, types, CPU use,
+and memory use. Use `omx supervision --no-analyze "<problem>"` to skip model
+analysis. GitHub still receives finding fingerprints for duplicate lookup.
+
+Keep terminal output and the files under `.omx/supervision/` local. With
+`--file`, supervision can publish eligible P0/P1 issues to the public OMX
+repository without prompting for draft review. It generates a fresh issue body
+from the problem description, finding evidence, session metadata, and any
+analysis output. Automatic filing ignores edits to saved drafts. To review and
+redact an issue before sharing, run without `--file`, edit the relevant file in
+`drafts/`, and submit it manually. See `omx supervision --help` for options.
 
 ### Mission queue runner
 

@@ -1366,16 +1366,24 @@ describe('omx supervision CLI', () => {
     assert.equal(out.status, 0, out.stderr);
     assert.match(out.stdout, /omx supervision/);
     const help = out.stdout.replace(/\s+/g, ' ');
+    assert.match(help, /all discovered active OMX sessions, including sessions in other projects/);
     assert.ok(help.includes(
       'When there are findings, supervision sends your problem description, finding evidence, ' +
       'and a diagnostic summary to Codex for analysis by default.',
     ));
+    assert.match(help, /Finding evidence can include command lines and hook-log excerpts/);
     assert.ok(help.includes(
-      'The summary includes session working directories and sampled OMX and HUD process IDs, ' +
-      'types, CPU use, and memory use. Use --no-analyze to skip this step.',
+      'Every analysis lane receives a summary of all inspected sessions, including session IDs, ' +
+      'working directories, workflow status, and friction details.',
     ));
-    assert.match(out.stdout, /--no-analyze[^\n]+GitHub duplicate lookup/);
+    assert.match(help, /sampled OMX and HUD process IDs, types, CPU use, and memory use/);
+    assert.match(help, /--no-analyze Skip model analysis\. GitHub still receives finding fingerprints for duplicate lookup/);
     assert.match(out.stdout, /without prompting for draft review/);
+    assert.ok(help.includes(
+      'With --file, supervision builds a fresh issue body from the problem description, finding evidence, ' +
+      'session metadata, and any analysis output. It ignores edits to saved drafts.',
+    ));
+    assert.match(help, /run without --file, edit the relevant file in drafts\/, and submit it manually/);
     assert.match(out.stdout, /Keep terminal output, report\.md, report\.json, and the evidence bundle local/);
     assert.equal(out.stdout.includes('Checks'), false);
   });
