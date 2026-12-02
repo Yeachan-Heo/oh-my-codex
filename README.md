@@ -351,6 +351,18 @@ Inside an Ultragoal story, use `$team` only when that story benefits from coordi
 
 These are useful, but they are not the main onboarding path.
 
+### Session supervision
+
+When there are findings, supervision sends the problem description, finding
+evidence, and a diagnostic summary to Codex for analysis by default. The summary
+includes session working directories and sampled OMX and HUD process IDs, types,
+CPU use, and memory use. Use `omx supervision --no-analyze "<problem>"` to skip
+model analysis. Findings still trigger a GitHub duplicate lookup. Keep terminal
+output and the files under `.omx/supervision/` local. Review the relevant file in
+`drafts/` and remove sensitive details before sharing. Use `omx supervision --help`
+for options, including `--file`, which can publish eligible issues without prompting
+for draft review.
+
 ### Mission queue runner
 
 Use `omx mission` when you have a short checklist of OmX/Codex prompts that should run one after another instead of opening a separate shell command for each prompt. Start with `omx mission plan ./mission.md` or `omx mission ./mission.md --dry-run` to validate parsing and inspect the durable summary, then run `omx mission run ./mission.md -- --model gpt-5` when the prompts are ready. Interrupted runs can be inspected with `omx mission status ./mission.md`, continued with `omx mission resume ./mission.md`, operator-blocked with `omx mission mark ./mission.md --task task-002 --status blocked`, and repaired task-by-task with `omx mission rerun ./mission.md --task task-002`. See [`docs/mission.md`](./docs/mission.md) for input format, status output, and artifact details.

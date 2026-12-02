@@ -279,8 +279,8 @@ publishing. A review is a GitHub review submission; an inline review comment is 
 **Batch-child publication rule:** A task explicitly launched in `batch-child` mode by
 the coordinator above is review-only. It returns its source-bound receipt, lane and gate
 verdicts, and findings to the coordinator without calling the GitHub reviews endpoint or
-posting any issue/review comments. The coordinator alone publishes the batch result using
-the clean-result trigger or the normal scoped-review path above. This rule applies only
+posting any issue/review comments. The coordinator alone publishes the scoped review
+under the batch publication rule above. This rule applies only
 when the task prompt explicitly supplies `Mode: batch-child`; a PR URL by itself never
 selects this mode.
 
@@ -310,8 +310,8 @@ selects this mode.
   structured review or supersede it instead of duplicating content.
 - After a standalone `APPROVE` is verified, re-fetch the PR head; if it still matches
   the approved `commit_id`, post a separate top-level issue comment `@codex review`.
-  If the head changed, skip the trigger and re-review. Do not use this for
-  `batch-child`; retain the coordinator's clean-result trigger.
+  If the head changed, skip the trigger and re-review. This follow-up applies only to
+  standalone publication.
 
 ## Quality Gates
 

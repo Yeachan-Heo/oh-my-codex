@@ -711,7 +711,10 @@ describe('analysis lanes and orchestration', () => {
     };
     const report = await runSupervision(options({ analyze: false }), cwd, deps({}, fallback).deps);
     assert.equal(report.session.fallback, true);
-    assert.match(await readFile(join(report.outputDir as string, 'report.md'), 'utf-8'), /No active session/);
+    const markdown = await readFile(join(report.outputDir as string, 'report.md'), 'utf-8');
+    assert.match(markdown, /No active session/);
+    assert.match(markdown, /Keep this diagnostic report local/);
+    assert.ok(markdown.includes('review its issue draft in `drafts/` and remove sensitive details'));
   });
 
   it('collects findings from multiple active sessions with sessionId tagging (fake collect)', async () => {
@@ -1362,7 +1365,18 @@ describe('omx supervision CLI', () => {
     const out = run(['--help']);
     assert.equal(out.status, 0, out.stderr);
     assert.match(out.stdout, /omx supervision/);
-    assert.match(out.stdout, /--no-analyze/);
+    const help = out.stdout.replace(/\s+/g, ' ');
+    assert.ok(help.includes(
+      'When there are findings, supervision sends your problem description, finding evidence, ' +
+      'and a diagnostic summary to Codex for analysis by default.',
+    ));
+    assert.ok(help.includes(
+      'The summary includes session working directories and sampled OMX and HUD process IDs, ' +
+      'types, CPU use, and memory use. Use --no-analyze to skip this step.',
+    ));
+    assert.match(out.stdout, /--no-analyze[^\n]+GitHub duplicate lookup/);
+    assert.match(out.stdout, /without prompting for draft review/);
+    assert.match(out.stdout, /Keep terminal output, report\.md, report\.json, and the evidence bundle local/);
     assert.equal(out.stdout.includes('Checks'), false);
   });
 
