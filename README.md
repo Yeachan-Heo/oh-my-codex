@@ -351,6 +351,25 @@ Inside an Ultragoal story, use `$team` only when that story benefits from coordi
 
 These are useful, but they are not the main onboarding path.
 
+### Session supervision
+
+Supervision inspects all discovered active OMX sessions, including sessions in
+other projects. When there are findings, Codex analysis receives the problem
+description, finding evidence, and a diagnostic summary by default. Evidence can
+include command lines and hook-log excerpts. Each analysis lane receives session
+IDs, working directories, workflow status, and friction details from all
+inspected sessions, along with sampled OMX and HUD process IDs, types, CPU use,
+and memory use. Use `omx supervision --no-analyze "<problem>"` to skip model
+analysis. GitHub still receives finding fingerprints for duplicate lookup.
+
+Keep terminal output and the files under `.omx/supervision/` local. With
+`--file`, supervision can publish eligible P0/P1 issues to the public OMX
+repository without prompting for draft review. It generates a fresh issue body
+from the problem description, finding evidence, session metadata, and any
+analysis output. Automatic filing ignores edits to saved drafts. To review and
+redact an issue before sharing, run without `--file`, edit the relevant file in
+`drafts/`, and submit it manually. See `omx supervision --help` for options.
+
 ### Mission queue runner
 
 Use `omx mission` when you have a short checklist of OmX/Codex prompts that should run one after another instead of opening a separate shell command for each prompt. Start with `omx mission plan ./mission.md` or `omx mission ./mission.md --dry-run` to validate parsing and inspect the durable summary, then run `omx mission run ./mission.md -- --model gpt-5` when the prompts are ready. Interrupted runs can be inspected with `omx mission status ./mission.md`, continued with `omx mission resume ./mission.md`, operator-blocked with `omx mission mark ./mission.md --task task-002 --status blocked`, and repaired task-by-task with `omx mission rerun ./mission.md --task task-002`. See [`docs/mission.md`](./docs/mission.md) for input format, status output, and artifact details.
