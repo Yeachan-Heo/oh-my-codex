@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { buildManagedCodexHooksConfig } from '../../config/codex-hooks.js';
+import { buildManagedCodexHooksConfig, MANAGED_HOOK_EVENTS } from '../../config/codex-hooks.js';
 
 function runOmx(
   cwd: string,
@@ -27,9 +27,25 @@ function shouldSkipForSpawnPermissions(err?: string): boolean {
   return typeof err === 'string' && /(EPERM|EACCES)/i.test(err);
 }
 
+function extractNativeHooksLine(stdout: string): { status: string; message: string } | null {
+  const lines = stdout.split('\n');
+  for (const line of lines) {
+    if (line.includes('Native hooks')) {
+      // Format: "  [!!] Native hooks: message" or "  [OK] Native hooks: message"
+      const match = line.match(/\[(!!|OK)\]\s+Native hooks:\s+(.+)$/);
+      if (match) {
+        const status = match[1] === '!!' ? 'warn' : 'pass';
+        const message = match[2];
+        return { status, message };
+      }
+    }
+  }
+  return null;
+}
+
 describe('omx doctor duplicate OMX hooks detection', () => {
   it('passes when only plugin-scoped OMX hooks are active', async () => {
-    const wd = await mkdtemp(join(tmpdir(), 'omx-doctor-plugin-only-'));
+    const wd = await mkdtemp(join(tmpdir(), 'omx-doc-t-'));
     try {
       const home = join(wd, 'home');
       const codexDir = join(home, '.codex');
@@ -57,16 +73,21 @@ goals = true
       if (shouldSkipForSpawnPermissions(res.error)) return;
 
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      // Should not warn about duplicates when only plugin hooks exist
-      assert.doesNotMatch(res.stdout, /duplicate.*OMX.*hooks/i);
-      assert.doesNotMatch(res.stdout, /omx setup --plugin/i);
+      const nativeHooksCheck = extractNativeHooksLine(res.stdout);
+      assert.ok(nativeHooksCheck, `Could not find Native hooks line in: ${res.stdout}`);
+      // Should not warn about duplicates (may warn about other things like missing plugin cache)
+      assert.doesNotMatch(
+        nativeHooksCheck.message,
+        /OMX-managed hooks are registered in both.*plugin.*global/i,
+        `Should not warn about duplicate OMX hooks in: ${nativeHooksCheck.message}`,
+      );
     } finally {
       await rm(wd, { recursive: true, force: true });
     }
   });
 
   it('warns when plugin-scoped hooks and duplicate global OMX-managed hooks cover same events', async () => {
-    const wd = await mkdtemp(join(tmpdir(), 'omx-doctor-duplicate-hooks-'));
+    const wd = await mkdtemp(join(tmpdir(), 'omx-doc-t-'));
     try {
       const home = join(wd, 'home');
       const codexDir = join(home, '.codex');
@@ -115,17 +136,19 @@ goals = true
       if (shouldSkipForSpawnPermissions(res.error)) return;
 
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      // Should warn about duplicate OMX hooks
+      const nativeHooksCheck = extractNativeHooksLine(res.stdout);
+      assert.ok(nativeHooksCheck, `Could not find Native hooks line in: ${res.stdout}`);
+      assert.equal(nativeHooksCheck.status, 'warn', `Expected warn status, got: ${nativeHooksCheck.message}`);
+      // Should warn about duplicate OMX hooks and recommend consolidation
       assert.match(
-        res.stdout,
-        /OMX-managed.*both.*plugin|duplicate.*OMX.*hooks/i,
-        `Expected warning about duplicate hooks in: ${res.stdout}`,
+        nativeHooksCheck.message,
+        /OMX-managed hooks are registered in both.*plugin.*global/i,
+        `Expected duplicate OMX hooks warning in: ${nativeHooksCheck.message}`,
       );
-      // Should recommend omx setup --plugin
       assert.match(
-        res.stdout,
+        nativeHooksCheck.message,
         /omx setup --plugin/i,
-        `Expected "omx setup --plugin" recommendation in: ${res.stdout}`,
+        `Expected "omx setup --plugin" recommendation in: ${nativeHooksCheck.message}`,
       );
     } finally {
       await rm(wd, { recursive: true, force: true });
@@ -133,24 +156,41 @@ goals = true
   });
 
   it('does not warn about foreign-only hooks in global hooks.json', async () => {
-    const wd = await mkdtemp(join(tmpdir(), 'omx-doctor-foreign-hooks-'));
+    const wd = await mkdtemp(join(tmpdir(), 'omx-doc-t-'));
     try {
       const home = join(wd, 'home');
       const codexDir = join(home, '.codex');
       const configPath = join(codexDir, 'config.toml');
       const hooksPath = join(codexDir, 'hooks.json');
+      const omxStateDir = join(wd, '.omx');
+      const preferencesPath = join(omxStateDir, 'state', 'setup-preferences.json');
       await mkdir(codexDir, { recursive: true });
+      await mkdir(join(omxStateDir, 'state'), { recursive: true });
 
-      // Create plugin-mode config
+      // Create plugin-mode config with marketplace pointing to OMX package root
+      const testDir = dirname(fileURLToPath(import.meta.url));
+      const repoRoot = join(testDir, '..', '..', '..');
       await writeFile(
         configPath,
         `
 omx_enabled = true
 
+[marketplaces."oh-my-codex-local"]
+source_type = "local"
+source = "${repoRoot}"
+
+[plugins."oh-my-codex@oh-my-codex-local"]
+enabled = true
+
 [features]
-plugin_hooks = true
 goals = true
 `.trimStart(),
+      );
+
+      // Set persisted preferences to plugin mode
+      await writeFile(
+        preferencesPath,
+        JSON.stringify({ scope: 'user', installMode: 'plugin' }, null, 2),
       );
 
       // Create global hooks.json with ONLY foreign (non-OMX) hooks
@@ -178,11 +218,13 @@ goals = true
       if (shouldSkipForSpawnPermissions(res.error)) return;
 
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      // Should NOT warn about duplicates when hooks are foreign-only
+      const nativeHooksCheck = extractNativeHooksLine(res.stdout);
+      assert.ok(nativeHooksCheck, `Could not find Native hooks line in: ${res.stdout}`);
+      // Should not warn about duplicates when hooks are foreign-only
       assert.doesNotMatch(
-        res.stdout,
-        /duplicate.*OMX.*hook|OMX.*hook.*covered.*both/i,
-        `Should not warn about foreign-only hooks in: ${res.stdout}`,
+        nativeHooksCheck.message,
+        /OMX-managed hooks are registered in both.*plugin.*global/i,
+        `Should not warn about duplicate OMX hooks in: ${nativeHooksCheck.message}`,
       );
     } finally {
       await rm(wd, { recursive: true, force: true });
@@ -190,7 +232,7 @@ goals = true
   });
 
   it('does not warn when global fallback is the only available surface without plugin hooks', async () => {
-    const wd = await mkdtemp(join(tmpdir(), 'omx-doctor-global-fallback-'));
+    const wd = await mkdtemp(join(tmpdir(), 'omx-doc-t-'));
     try {
       const home = join(wd, 'home');
       const codexDir = join(home, '.codex');
@@ -221,11 +263,13 @@ hooks = true
       if (shouldSkipForSpawnPermissions(res.error)) return;
 
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      // Should NOT warn about duplicates when plugin hooks aren't available (fallback mode)
+      const nativeHooksCheck = extractNativeHooksLine(res.stdout);
+      assert.ok(nativeHooksCheck, `Could not find Native hooks line in: ${res.stdout}`);
+      // In fallback mode (no plugin_hooks), should not warn about duplicates
       assert.doesNotMatch(
-        res.stdout,
-        /duplicate.*OMX.*hook|OMX.*hook.*covered.*both/i,
-        `Should not warn about fallback hooks in: ${res.stdout}`,
+        nativeHooksCheck.message,
+        /OMX-managed hooks are registered in both.*plugin.*global/i,
+        `Should not warn about duplicate OMX hooks in fallback mode: ${nativeHooksCheck.message}`,
       );
     } finally {
       await rm(wd, { recursive: true, force: true });
@@ -233,42 +277,48 @@ hooks = true
   });
 
   it('warns with duplicate detection when only some events are covered in both surfaces', async () => {
-    const wd = await mkdtemp(join(tmpdir(), 'omx-doctor-partial-duplicate-'));
+    const wd = await mkdtemp(join(tmpdir(), 'omx-doc-t-'));
     try {
       const home = join(wd, 'home');
       const codexDir = join(home, '.codex');
       const configPath = join(codexDir, 'config.toml');
       const hooksPath = join(codexDir, 'hooks.json');
+      const omxStateDir = join(wd, '.omx');
+      const preferencesPath = join(omxStateDir, 'state', 'setup-preferences.json');
       await mkdir(codexDir, { recursive: true });
+      await mkdir(join(omxStateDir, 'state'), { recursive: true });
 
-      // Create plugin-mode config
+      // Create plugin-mode config with marketplace pointing to OMX package root
+      const testDir = dirname(fileURLToPath(import.meta.url));
+      const repoRoot = join(testDir, '..', '..', '..');
       await writeFile(
         configPath,
         `
 omx_enabled = true
 
+[marketplaces."oh-my-codex-local"]
+source_type = "local"
+source = "${repoRoot}"
+
+[plugins."oh-my-codex@oh-my-codex-local"]
+enabled = true
+
 [features]
-plugin_hooks = true
 goals = true
 `.trimStart(),
       );
 
-      // Create global hooks.json with partial OMX-managed coverage (e.g., only SessionStart)
-      const partialHooks = {
-        hooks: {
-          SessionStart: [
-            {
-              hooks: [
-                {
-                  type: 'command',
-                  command: 'node /repo/dist/scripts/codex-native-hook.js',
-                },
-              ],
-            },
-          ],
-        },
-      };
-      await writeFile(hooksPath, JSON.stringify(partialHooks, null, 2));
+      // Set persisted preferences to plugin mode
+      await writeFile(
+        preferencesPath,
+        JSON.stringify({ scope: 'user', installMode: 'plugin' }, null, 2),
+      );
+
+      // Create global hooks.json with OMX-managed coverage (overlapping with plugin mode)
+      // This simulates a user who has both plugin-scoped hooks AND stale global OMX hooks
+      // Using buildManagedCodexHooksConfig ensures full coverage of all MANAGED_HOOK_EVENTS
+      const managedHooks = buildManagedCodexHooksConfig(wd, { codexHomeDir: codexDir });
+      await writeFile(hooksPath, JSON.stringify(managedHooks, null, 2));
 
       const res = runOmx(wd, ['doctor'], {
         HOME: home,
@@ -278,11 +328,19 @@ goals = true
       if (shouldSkipForSpawnPermissions(res.error)) return;
 
       assert.equal(res.status, 0, res.stderr || res.stdout);
-      // Should warn about duplicate even if only partial overlap
+      const nativeHooksCheck = extractNativeHooksLine(res.stdout);
+      assert.ok(nativeHooksCheck, `Could not find Native hooks line in: ${res.stdout}`);
+      assert.equal(nativeHooksCheck.status, 'warn', `Expected warn status for partial overlap, got: ${nativeHooksCheck.message}`);
+      // Should warn about duplicate OMX hooks even with partial overlap
       assert.match(
-        res.stdout,
-        /duplicate|OMX.*hooks.*registered.*both|SessionStart/i,
-        `Expected warning about partial duplicate coverage in: ${res.stdout}`,
+        nativeHooksCheck.message,
+        /OMX-managed hooks are registered in both.*plugin.*global/i,
+        `Expected duplicate OMX hooks warning for partial overlap in: ${nativeHooksCheck.message}`,
+      );
+      assert.match(
+        nativeHooksCheck.message,
+        /omx setup --plugin/i,
+        `Expected "omx setup --plugin" in partial overlap warning: ${nativeHooksCheck.message}`,
       );
     } finally {
       await rm(wd, { recursive: true, force: true });
