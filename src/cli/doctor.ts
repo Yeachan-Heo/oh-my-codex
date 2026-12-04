@@ -2562,29 +2562,45 @@ function getMissingManagedHookEventsFromPlan(
 	});
 }
 
-function pluginHooksJsonHasNativeCoverage(content: string): boolean | null {
+function getOmxManagedEventsCoverage(content: string, options: { matchPlugin?: boolean } = {}): Set<string> | null {
 	try {
 		const parsed = JSON.parse(content) as { hooks?: Record<string, unknown> };
 		if (!parsed || typeof parsed !== "object" || typeof parsed.hooks !== "object" || parsed.hooks === null) {
-			return false;
+			return new Set();
 		}
-		return MANAGED_HOOK_EVENTS.every((eventName) => {
+		const covered = new Set<string>();
+		for (const eventName of MANAGED_HOOK_EVENTS) {
 			const entries = parsed.hooks?.[eventName];
-			if (!Array.isArray(entries)) return false;
-			return entries.some((entry) => {
+			if (!Array.isArray(entries)) continue;
+			const hasOmxCoverage = entries.some((entry) => {
 				if (!entry || typeof entry !== "object") return false;
 				const hooks = (entry as { hooks?: unknown }).hooks;
 				if (!Array.isArray(hooks)) return false;
 				return hooks.some((hook) => {
 					if (!hook || typeof hook !== "object") return false;
 					const command = (hook as { command?: unknown }).command;
-					return typeof command === "string" && command.includes("codex-native-hook.mjs");
+					if (typeof command !== "string") return false;
+					if (options.matchPlugin) {
+						return command.includes("codex-native-hook.mjs");
+					} else {
+						return isManagedCodexHookCommand(command);
+					}
 				});
 			});
-		});
+			if (hasOmxCoverage) {
+				covered.add(eventName);
+			}
+		}
+		return covered;
 	} catch {
 		return null;
 	}
+}
+
+function pluginHooksJsonHasNativeCoverage(content: string): boolean | null {
+	const covered = getOmxManagedEventsCoverage(content, { matchPlugin: true });
+	if (covered === null) return null;
+	return covered.size === MANAGED_HOOK_EVENTS.length;
 }
 
 async function getUntrustedOmxPluginCacheEntryKind(cacheDir: string): Promise<"a symlink" | "a non-directory entry" | null> {
@@ -2794,17 +2810,46 @@ function decodeStrictUtf8(bytes: Buffer): string | null {
 	}
 }
 
-function combinePluginAndGlobalNativeHookChecks(plugin: Check, global: Check | null): Check {
+async function combinePluginAndGlobalNativeHookChecks(
+	plugin: Check,
+	global: Check | null,
+	hooksPath?: string,
+): Promise<Check> {
 	if (!global) return plugin;
+
+	// Check for duplicate OMX-managed coverage when both plugin and global hooks exist
+	let duplicateWarning: string | null = null;
+	if (hooksPath && existsSync(hooksPath)) {
+		try {
+			const globalContent = decodeStrictUtf8(await readFile(hooksPath));
+			if (globalContent !== null) {
+				const globalCovered = getOmxManagedEventsCoverage(globalContent, { matchPlugin: false });
+				if (globalCovered !== null && globalCovered.size > 0) {
+					// Global hooks have OMX-managed coverage; warn about duplicate surfaces
+					const coveredList = Array.from(globalCovered).join(", ");
+					duplicateWarning = `OMX-managed hooks are registered in both plugin-scoped cache and global ${hooksPath} for events: ${coveredList}; run \`omx setup --plugin\` to consolidate all hooks into plugin-scoped registry`;
+				}
+			}
+		} catch {
+			// If we can't read the file, just skip the duplicate check
+		}
+	}
+
 	const status = plugin.status === "fail" || global.status === "fail"
 		? "fail"
-		: plugin.status === "warn" || global.status === "warn"
+		: plugin.status === "warn" || global.status === "warn" || duplicateWarning
 			? "warn"
 			: "pass";
+
+	let message = `${plugin.message}; existing global hooks.json: ${global.message}`;
+	if (duplicateWarning) {
+		message += `; ${duplicateWarning}`;
+	}
+
 	return {
 		name: "Native hooks",
 		status,
-		message: `${plugin.message}; existing global hooks.json: ${global.message}`,
+		message,
 	};
 }
 
@@ -2982,9 +3027,10 @@ export async function checkNativeHooks(
 				const globalCheck = existsSync(hooksPath)
 					? await checkExistingNativeHooks(hooksPath, context, configPath)
 					: null;
-				return combinePluginAndGlobalNativeHookChecks(
+				return await combinePluginAndGlobalNativeHookChecks(
 					await checkPluginScopedNativeHooks(context.codexHomeDir, hooksPath),
 					globalCheck,
+					hooksPath,
 				);
 			}
 		} catch {
