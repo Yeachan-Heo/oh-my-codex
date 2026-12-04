@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -32,9 +32,9 @@ function extractNativeHooksLine(stdout: string): { status: string; message: stri
   for (const line of lines) {
     if (line.includes('Native hooks')) {
       // Format: "  [!!] Native hooks: message" or "  [OK] Native hooks: message"
-      const match = line.match(/\[(!!|OK)\]\s+Native hooks:\s+(.+)$/);
+      const match = line.match(/\[(!!|OK|XX)\]\s+Native hooks:\s+(.+)$/);
       if (match) {
-        const status = match[1] === '!!' ? 'warn' : 'pass';
+        const status = match[1] === '!!' ? 'warn' : match[1] === 'XX' ? 'fail' : 'pass';
         const message = match[2];
         return { status, message };
       }
@@ -149,6 +149,71 @@ goals = true
         nativeHooksCheck.message,
         /omx setup --plugin/i,
         `Expected "omx setup --plugin" recommendation in: ${nativeHooksCheck.message}`,
+      );
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not read a symlinked global hooks.json for duplicate detection', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-doc-t-'));
+    try {
+      const home = join(wd, 'home');
+      const codexDir = join(home, '.codex');
+      const configPath = join(codexDir, 'config.toml');
+      const hooksPath = join(codexDir, 'hooks.json');
+      const omxStateDir = join(wd, '.omx');
+      const preferencesPath = join(omxStateDir, 'state', 'setup-preferences.json');
+      await mkdir(codexDir, { recursive: true });
+      await mkdir(join(omxStateDir, 'state'), { recursive: true });
+
+      // Create plugin-mode config with marketplace pointing to OMX package root
+      const testDir = dirname(fileURLToPath(import.meta.url));
+      const repoRoot = join(testDir, '..', '..', '..');
+      await writeFile(
+        configPath,
+        `
+omx_enabled = true
+
+[marketplaces."oh-my-codex-local"]
+source_type = "local"
+source = "${repoRoot}"
+
+[plugins."oh-my-codex@oh-my-codex-local"]
+enabled = true
+
+[features]
+goals = true
+`.trimStart(),
+      );
+
+      // Set persisted preferences to plugin mode
+      await writeFile(
+        preferencesPath,
+        JSON.stringify({ scope: 'user', installMode: 'plugin' }, null, 2),
+      );
+
+      // Create global hooks.json with OMX-managed coverage (stale from earlier setup)
+      const managedHooks = buildManagedCodexHooksConfig(wd, { codexHomeDir: codexDir });
+      const linkTarget = join(wd, 'real-hooks.json');
+      await writeFile(linkTarget, JSON.stringify(managedHooks, null, 2));
+      await symlink(linkTarget, hooksPath);
+
+      const res = runOmx(wd, ['doctor'], {
+        HOME: home,
+        CODEX_HOME: codexDir,
+      });
+
+      if (shouldSkipForSpawnPermissions(res.error)) return;
+
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const nativeHooksCheck = extractNativeHooksLine(res.stdout);
+      assert.ok(nativeHooksCheck, `Could not find Native hooks line in: ${res.stdout}`);
+      assert.match(nativeHooksCheck.message, /symlink|regular file/i, `Expected non-regular-file rejection in: ${nativeHooksCheck.message}`);
+      assert.doesNotMatch(
+        nativeHooksCheck.message,
+        /OMX-managed hooks are registered in both/i,
+        `Symlinked hooks.json must not be followed for duplicate detection: ${nativeHooksCheck.message}`,
       );
     } finally {
       await rm(wd, { recursive: true, force: true });

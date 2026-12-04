@@ -2821,6 +2821,8 @@ async function combinePluginAndGlobalNativeHookChecks(
 	let duplicateWarning: string | null = null;
 	if (hooksPath && existsSync(hooksPath)) {
 		try {
+			const hooksStat = await lstat(hooksPath);
+			if (hooksStat.isSymbolicLink() || !hooksStat.isFile()) throw new Error("not a regular file");
 			const globalContent = decodeStrictUtf8(await readFile(hooksPath));
 			if (globalContent !== null) {
 				const globalCovered = getOmxManagedEventsCoverage(globalContent, { matchPlugin: false });
