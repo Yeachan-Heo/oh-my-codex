@@ -385,9 +385,7 @@ export async function runHudAuthorityTick(
   const notifyScript = resolveHudWatcherScript(packageRoot, 'notify-hook.js', cwd, mergedEnv);
   const authorityStateDir = join(cwd, '.omx', 'state');
   // Resolve the watcher state dir the same way the watcher does, respecting OMX_ROOT/OMX_STATE_ROOT
-  const watcherRuntimeRoot = resolve(
-    typeof mergedEnv.OMX_ROOT === 'string' ? mergedEnv.OMX_ROOT : (typeof mergedEnv.OMX_STATE_ROOT === 'string' ? mergedEnv.OMX_STATE_ROOT : cwd),
-  );
+  const watcherRuntimeRoot = resolve(mergedEnv.OMX_ROOT || mergedEnv.OMX_STATE_ROOT || cwd);
   const watcherStateDir = join(watcherRuntimeRoot, '.omx', 'state');
   const authorityOwnerPath = join(authorityStateDir, 'notify-fallback-authority-owner.json');
   const authorityStatePath = join(authorityStateDir, 'notify-fallback-authority-state.json');
