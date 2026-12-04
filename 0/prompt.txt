@@ -1,0 +1,49 @@
+❯ tokscale autosubmit enable
+Error: launchd bootout failed: command `launchctl bootout --wait gui/501/ai.tokscale.autosubmit` exited with status exit status: 64; stdout: ; stderr: Unrecognized target specifier.
+Usage: launchctl bootout <domain-target> [service-path1, service-path2, ...] | <service-target>
+<service-target> takes a form of <domain-target>/<service-id>.
+Please refer to `man launchctl` for explanation of the <domain-target> specifiers.
+
+---
+
+fix it
+
+---
+
+if you found bug; pls fix it; make PR focuced to upstram - PR + issue
+
+---
+
+в issue дай дополнительную диагностику как выглядела ошибка до исправления $oh-my-codex:analyze
+
+---
+
+да как выглядела ошибка в консоли
+
+---
+
+да прямо в первом сообщении прямо в этой сессии есть есть
+
+---
+
+и на какую мою команду это было ответом!!!
+
+---
+
+в issue этой инфы до сих пор нет, какая именно команда вызывалась
+
+---
+
+во теперь норм
+
+---
+
+и посмотри нет ли свзяанныех тикетов среди открытых если что слинкуй
+
+---
+
+и отдельным комментом напиши что после применения фикса все ок - как выглядит input как output и что было собрано и проверено локально
+
+---
+
+$close-session
