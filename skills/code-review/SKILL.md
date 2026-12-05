@@ -53,8 +53,9 @@ single-PR review and follows the normal flow below.
    SHA in the receipt. Follow `templates/AGENTS.md` for tmux handoff safety.
 
    Keep `$oh-my-codex:code-review` literal: double-quoted shell arguments expand `$oh`.
-   Use a single-quoted here-document, then load and verify a named buffer
-   (`tmux load-buffer -b <name> <file>`; `tmux show-buffer -b <name>`) before pasting.
+   Use a single-quoted here-document to write the prompt, load it with
+   `tmux load-buffer -b <name> <file>`, compare `tmux show-buffer -b <name>` with the
+   prompt, then paste.
 
    Remove the worktree (`git worktree remove`) after publication. Do not start the next PR until
    the current one has completed its lanes, gates, and publication.
