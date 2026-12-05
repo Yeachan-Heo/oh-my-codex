@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { getPackageRoot } from '../utils/package.js';
 import { resolveOmxCliEntryPath } from '../utils/paths.js';
 
@@ -384,6 +384,10 @@ export async function runHudAuthorityTick(
   const watcherScript = resolveHudWatcherScript(packageRoot, 'notify-fallback-watcher.js', cwd, mergedEnv);
   const notifyScript = resolveHudWatcherScript(packageRoot, 'notify-hook.js', cwd, mergedEnv);
   const authorityStateDir = join(cwd, '.omx', 'state');
+  // Resolve the watcher state dir the same way the watcher does, respecting OMX_ROOT/OMX_STATE_ROOT
+  // The watcher child runs with `cwd: cwd`, so resolve a relative root against it.
+  const watcherRuntimeRoot = resolve(cwd, mergedEnv.OMX_ROOT || mergedEnv.OMX_STATE_ROOT || '.');
+  const watcherStateDir = join(watcherRuntimeRoot, '.omx', 'state');
   const authorityOwnerPath = join(authorityStateDir, 'notify-fallback-authority-owner.json');
   const authorityStatePath = join(authorityStateDir, 'notify-fallback-authority-state.json');
   const authorityLockPath = join(authorityStateDir, 'notify-fallback-authority.lock');
@@ -400,7 +404,11 @@ export async function runHudAuthorityTick(
     }
     return;
   }
-  const fingerprint = await readHudStateFingerprint(authorityStateDir);
+  // Mode state and team dispatch live under the watcher root when OMX_ROOT/OMX_STATE_ROOT is set,
+  // so changes there must lift idle backoff too.
+  const fingerprint = watcherStateDir === authorityStateDir
+    ? await readHudStateFingerprint(authorityStateDir)
+    : `${await readHudStateFingerprint(authorityStateDir)}#${await readHudStateFingerprint(watcherStateDir)}`;
   const previousNextAllowedMs = resolveNextAllowedMs(previousState, fingerprint);
   if (previousState && previousNextAllowedMs !== null && nowMs < previousNextAllowedMs) {
     return;
@@ -479,7 +487,7 @@ export async function runHudAuthorityTick(
         timeoutMs,
       },
     );
-    const idle = await isWatcherCycleIdle(authorityStateDir);
+    const idle = await isWatcherCycleIdle(watcherStateDir);
     const idleStreak = idle ? (spawnedState.idle_streak ?? 0) + 1 : 0;
     const backoffMs = idle
       ? Math.min(Math.max(minIntervalMs, AUTHORITY_IDLE_MAX_INTERVAL_MS), minIntervalMs * 2 ** Math.min(idleStreak, 16))

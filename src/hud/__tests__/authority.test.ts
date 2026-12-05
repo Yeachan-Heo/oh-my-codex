@@ -322,6 +322,97 @@ describe('runHudAuthorityTick', () => {
         await rm(cwd, { recursive: true, force: true });
       }
     });
+
+    for (const [label, rootEnv] of [
+      ['OMX_ROOT', (root: string) => ({ OMX_ROOT: root })],
+      ['OMX_STATE_ROOT when OMX_ROOT is empty', (root: string) => ({ OMX_ROOT: '', OMX_STATE_ROOT: root })],
+      // The watcher child runs with `cwd`, so a relative root resolves against it.
+      ['OMX_ROOT relative to the watcher cwd', () => ({ OMX_ROOT: 'run-root' })],
+    ] as const) it(`detects watcher idle state from ${label}`, async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-authority-omx-root-cwd-'));
+      const omxRoot = await mkdtemp(join(tmpdir(), 'omx-hud-authority-omx-root-'));
+      const env = rootEnv(omxRoot);
+      const watcherRoot = env.OMX_ROOT === 'run-root' ? join(cwd, 'run-root') : omxRoot;
+      const watcherStateDir = join(watcherRoot, '.omx', 'state');
+      const authorityStateDir = join(cwd, '.omx', 'state');
+      let spawns = 0;
+      let idle = true;
+      const tick = (nowMs: number) => runHudAuthorityTick(
+        {
+          cwd,
+          nodePath: '/node',
+          packageRoot: '/pkg',
+          minIntervalMs: 5_000,
+          jitterMs: 0,
+          env,
+        },
+        {
+          nowMs: () => nowMs,
+          random: () => 0,
+          runProcess: async () => {
+            spawns += 1;
+            // Write to the OMX_ROOT location, as the watcher does
+            await mkdir(watcherStateDir, { recursive: true });
+            await writeFile(join(watcherStateDir, 'notify-fallback-state.json'), JSON.stringify({ adaptive_poll: { idle_streak: idle ? 1 : 0 } }));
+          },
+        },
+      );
+      const nextAllowedMs = async () => Date.parse(JSON.parse(
+        await readFile(join(authorityStateDir, 'notify-fallback-authority-state.json'), 'utf-8'),
+      ).next_allowed_at);
+      try {
+        const intervals: number[] = [];
+        let now = 1_000;
+
+        // Three idle ticks: backoff should double each time
+        for (let i = 0; i < 3; i += 1) {
+          await tick(now);
+          intervals.push((await nextAllowedMs()) - now);
+          now = await nextAllowedMs();
+        }
+        assert.deepEqual(intervals, [10_000, 20_000, 40_000], 'idle backoff should double with each idle tick');
+
+        // Activity tick: should reset to minimum interval
+        idle = false;
+        await tick(now);
+        const finalInterval = (await nextAllowedMs()) - now;
+        assert.equal(finalInterval, 5_000, 'activity should reset backoff to minimum interval');
+        assert.equal(spawns, 4, 'should have spawned 4 times');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+        await rm(omxRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('resets backoff when mode state appears under the OMX_ROOT state dir', async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-authority-root-fp-cwd-'));
+      const omxRoot = await mkdtemp(join(tmpdir(), 'omx-hud-authority-root-fp-'));
+      const watcherStateDir = join(omxRoot, '.omx', 'state');
+      let spawns = 0;
+      const tick = (nowMs: number) => runHudAuthorityTick(
+        { cwd, nodePath: '/node', packageRoot: '/pkg', minIntervalMs: 5_000, jitterMs: 0, env: { OMX_ROOT: omxRoot } },
+        {
+          nowMs: () => nowMs,
+          random: () => 0,
+          runProcess: async () => {
+            spawns += 1;
+            await mkdir(watcherStateDir, { recursive: true });
+            await writeFile(join(watcherStateDir, 'notify-fallback-state.json'), JSON.stringify({ adaptive_poll: { idle_streak: 1 } }));
+          },
+        },
+      );
+      try {
+        await tick(1_000);
+        await tick(11_000);
+        assert.equal(spawns, 2);
+        await writeFile(join(watcherStateDir, 'ralph-state.json'), JSON.stringify({ active: true }));
+        await tick(16_000);
+        assert.equal(spawns, 3, 'new mode state under OMX_ROOT lifts the idle backoff after the minimum interval');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+        await rm(omxRoot, { recursive: true, force: true });
+      }
+    });
   });
 
   it('writes no files when called inside the cooldown', async () => {
