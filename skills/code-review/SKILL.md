@@ -52,11 +52,9 @@ single-PR review and follows the normal flow below.
    Verify the worktree's HEAD equals the PR head SHA before reviewing, and record that
    SHA in the receipt. Follow `templates/AGENTS.md` for tmux handoff safety.
 
-   If a handoff contains literal `$` skill syntax (such as `$oh-my-codex:code-review`),
-   do not put it inside a shell double-quoted argument: the shell expands `$oh` before
-   tmux receives it. Write the prompt with a single-quoted here-document, load it with
-   `tmux load-buffer -b <name> <file>`, verify it with `tmux show-buffer -b <name>`,
-   then paste.
+   Keep `$oh-my-codex:code-review` literal: double-quoted shell arguments expand `$oh`.
+   Use a single-quoted here-document, then load and verify a named buffer
+   (`tmux load-buffer -b <name> <file>`; `tmux show-buffer -b <name>`) before pasting.
 
    Remove the worktree (`git worktree remove`) after publication. Do not start the next PR until
    the current one has completed its lanes, gates, and publication.
