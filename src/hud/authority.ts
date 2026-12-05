@@ -404,7 +404,11 @@ export async function runHudAuthorityTick(
     }
     return;
   }
-  const fingerprint = await readHudStateFingerprint(authorityStateDir);
+  // Mode state and team dispatch live under the watcher root when OMX_ROOT/OMX_STATE_ROOT is set,
+  // so changes there must lift idle backoff too.
+  const fingerprint = watcherStateDir === authorityStateDir
+    ? await readHudStateFingerprint(authorityStateDir)
+    : `${await readHudStateFingerprint(authorityStateDir)}#${await readHudStateFingerprint(watcherStateDir)}`;
   const previousNextAllowedMs = resolveNextAllowedMs(previousState, fingerprint);
   if (previousState && previousNextAllowedMs !== null && nowMs < previousNextAllowedMs) {
     return;
