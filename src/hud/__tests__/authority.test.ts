@@ -326,10 +326,14 @@ describe('runHudAuthorityTick', () => {
     for (const [label, rootEnv] of [
       ['OMX_ROOT', (root: string) => ({ OMX_ROOT: root })],
       ['OMX_STATE_ROOT when OMX_ROOT is empty', (root: string) => ({ OMX_ROOT: '', OMX_STATE_ROOT: root })],
+      // The watcher child runs with `cwd`, so a relative root resolves against it.
+      ['OMX_ROOT relative to the watcher cwd', () => ({ OMX_ROOT: 'run-root' })],
     ] as const) it(`detects watcher idle state from ${label}`, async () => {
       const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-authority-omx-root-cwd-'));
       const omxRoot = await mkdtemp(join(tmpdir(), 'omx-hud-authority-omx-root-'));
-      const watcherStateDir = join(omxRoot, '.omx', 'state');
+      const env = rootEnv(omxRoot);
+      const watcherRoot = env.OMX_ROOT === 'run-root' ? join(cwd, 'run-root') : omxRoot;
+      const watcherStateDir = join(watcherRoot, '.omx', 'state');
       const authorityStateDir = join(cwd, '.omx', 'state');
       let spawns = 0;
       let idle = true;
@@ -340,7 +344,7 @@ describe('runHudAuthorityTick', () => {
           packageRoot: '/pkg',
           minIntervalMs: 5_000,
           jitterMs: 0,
-          env: rootEnv(omxRoot),
+          env,
         },
         {
           nowMs: () => nowMs,
