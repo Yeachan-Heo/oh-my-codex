@@ -50,8 +50,15 @@ single-PR review and follows the normal flow below.
    ```
 
    Verify the worktree's HEAD equals the PR head SHA before reviewing, and record that
-   SHA in the receipt. Follow `templates/AGENTS.md` for tmux handoff safety. Remove the
-   worktree (`git worktree remove`) after publication. Do not start the next PR until
+   SHA in the receipt. Follow `templates/AGENTS.md` for tmux handoff safety.
+
+   If a handoff contains literal `$` skill syntax (such as `$oh-my-codex:code-review`),
+   do not put it inside a shell double-quoted argument: the shell expands `$oh` before
+   tmux receives it. Write the prompt with a single-quoted here-document, load it with
+   `tmux load-buffer -b <name> <file>`, verify it with `tmux show-buffer -b <name>`,
+   then paste.
+
+   Remove the worktree (`git worktree remove`) after publication. Do not start the next PR until
    the current one has completed its lanes, gates, and publication.
 2. Start each reviewer in explicit `batch-child` mode. Include the PR URL and verified
    head SHA in the task prompt, along with this instruction: "This is a batch-child
