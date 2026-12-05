@@ -11,6 +11,7 @@ Patch release includes OMX doctor hook conflict detection and HUD authority stat
 
 ### HUD Authority Improvements
 - **HUD AUTHORITY READS WATCHER IDLE STATE FROM OMX_ROOT STATE DIR (REFS #4215) (#4304):** The HUD authority now reads watcher idle state from the watcher's own state root (OMX_ROOT / OMX_STATE_ROOT, resolved against the session cwd). With a per-run OMX_ROOT, the idle backoff now engages, which cuts HUD CPU from repeated authority spawns.
+- **HUD IDLE BACKOFF ALSO WATCHES THE OMX_ROOT STATE DIR (REFS #4215) (#4307):** When OMX_ROOT / OMX_STATE_ROOT points outside the session cwd, new mode state or team dispatch under that root now lifts the idle backoff immediately instead of waiting up to 60 seconds.
 
 ### Documentation
 - **SUPERVISION PRIVACY AND CODE-REVIEW GUIDANCE (#4296):** Documentation updates for supervision privacy and code-review guidance.
