@@ -4,6 +4,22 @@ All notable changes to this project are documented in this file.
 
 ## [Unreleased]
 
+
+## [0.22.36] - 2026-12-05
+
+Patch release includes OMX doctor hook conflict detection and HUD authority state improvements.
+
+### Fixed
+
+- **OMX DOCTOR WARNS WHEN OMX-MANAGED HOOKS ARE REGISTERED IN MULTIPLE LOCATIONS (FIXES #4301) (#4302):** `omx doctor` now warns when OMX-managed hooks are registered in both plugin-scoped hooks and the global hooks.json for the same events, recommending `omx setup --plugin`. Foreign hooks and global-only fallback are not flagged.
+
+- **HUD AUTHORITY READS WATCHER IDLE STATE FROM OMX_ROOT STATE DIR (REFS #4215) (#4304):** The HUD authority now reads watcher idle state from the watcher's own state root (OMX_ROOT / OMX_STATE_ROOT, resolved against the session cwd). With a per-run OMX_ROOT, the idle backoff now engages, which cuts HUD CPU from repeated authority spawns.
+
+### Changed
+
+- **SUPERVISION PRIVACY AND CODE-REVIEW GUIDANCE (#4296):** Documentation updates for supervision privacy and code-review guidance.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.35...v0.22.36
 ## [0.22.35] - 2026-12-02
 
 Patch release includes supervision privacy refinements for redacting sensitive credentials in public issue drafts.
