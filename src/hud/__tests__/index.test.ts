@@ -1343,6 +1343,7 @@ exit 0
     const writes: string[] = [];
     let sigintHandler: (() => void) | undefined;
     let tick: (() => void) | undefined;
+    let listCurrentWindowPanesCalls = 0;
 
     // Simulate owned HUD with empty leader pane ID and exactly one non-HUD pane
     const promise = runWatchMode('/repo', WATCH_FLAGS, {
@@ -1357,6 +1358,7 @@ exit 0
       isOwnerAliveFn: async () => true,
       isSessionAttachedFn: () => true,
       listCurrentWindowPanesFn: (paneId?: string) => {
+        listCurrentWindowPanesCalls++;
         // Return the HUD pane and exactly one leader pane
         return [
           {
@@ -1409,7 +1411,9 @@ exit 0
     sigintHandler?.();
     await promise;
 
-    // Verify that at least one frame was rendered (indicating the HUD operated in owned mode)
+    // Verify that listCurrentWindowPanesFn was called (proving resolution logic ran)
+    assert.ok(listCurrentWindowPanesCalls > 0, 'listCurrentWindowPanesFn should have been called to resolve empty leader pane ID');
+    // Verify that at least one frame was rendered (HUD operated successfully)
     assert.ok(writes.length > 0, 'HUD should have rendered frames');
   });
 
@@ -1417,6 +1421,7 @@ exit 0
     const writes: string[] = [];
     let sigintHandler: (() => void) | undefined;
     let tick: (() => void) | undefined;
+    let listCurrentWindowPanesCalls = 0;
 
     // Simulate owned HUD with empty leader pane ID and multiple non-HUD panes (resolution fails)
     const promise = runWatchMode('/repo', WATCH_FLAGS, {
@@ -1431,6 +1436,7 @@ exit 0
       isOwnerAliveFn: async () => true,
       isSessionAttachedFn: () => true,
       listCurrentWindowPanesFn: (paneId?: string) => {
+        listCurrentWindowPanesCalls++;
         // Return the HUD pane and multiple leader panes (can't resolve)
         return [
           {
@@ -1498,7 +1504,9 @@ exit 0
     sigintHandler?.();
     await promise;
 
-    // Verify that frames were rendered (HUD should still work in non-owned mode)
+    // Verify that listCurrentWindowPanesFn was called (proving attempted resolution)
+    assert.ok(listCurrentWindowPanesCalls > 0, 'listCurrentWindowPanesFn should have been called to attempt resolution');
+    // Verify that frames were rendered (HUD should still work in fallback mode)
     assert.ok(writes.length > 0, 'HUD should have rendered frames in fallback mode');
   });
 
