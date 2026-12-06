@@ -1,21 +1,21 @@
-# oh-my-codex v0.22.37
+# oh-my-codex v0.22.38
 
 ## Summary
 
-Patch release includes HUD performance optimization for watch mode.
+Patch release includes runtime binary lookup performance improvement.
 
 ## Key Improvements
 
-### HUD Performance
-- **SKIP REDUNDANT PER-TICK TMUX PROBES IN HUD WATCH MODE (REFS #4215) (#4311):** HUD now caches the hook-health probe for 5 seconds while the pane layout is healthy and unchanged, reducing unnecessary tmux queries in watch mode.
+### Runtime Performance
+- **STOP RE-HASHING OMX-RUNTIME ON EVERY RUNTIME BINARY LOOKUP (REFS #4215) (#4315):** OMX runtime now memoizes the verified-binary SHA256 per binary stat identity and expected digest, eliminating redundant full-binary hashes on macOS HUD performance-sensitive paths. The sidecar is still re-read on every call; only the cryptographic hash is cached.
 
 ## Runtime Behavior
 
-- **HUD Efficiency:** HUD reduces tmux probe frequency in watch mode, lowering CPU usage for long-running sessions.
+- **Binary Hash Memoization:** Runtime eliminates repeated cryptographic hashes on binary lookups, improving performance on systems with slow I/O for large binaries.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.37`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.38`.
 
 ## Verification
 
@@ -24,9 +24,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to contributors for HUD performance improvements.
+Thanks to contributors for runtime performance improvements.
 
-**Full Changelog**: [`v0.22.36...v0.22.37`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.36...v0.22.37)
+**Full Changelog**: [`v0.22.37...v0.22.38`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.37...v0.22.38)
 
 —
 *[Release brought to you by ev78394 and the OMX team]*
