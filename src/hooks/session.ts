@@ -615,11 +615,6 @@ export function __createDefaultPidProbeForTests(
   };
 }
 
-/** Memoization cache for process observations per pid during read-only HUD paths. */
-type ProcessObservationCacheEntry = { observation: Extract<ProcessObservation, { kind: 'identity' }>; cachedAt: number };
-const processObservationCache = new Map<number, ProcessObservationCacheEntry>();
-const PROCESS_OBSERVATION_CACHE_TTL_MS = 60_000; // 60s TTL to cover HUD watch steady state
-
 function defaultProbePid(pid: number): PidProbeResult {
   return __createDefaultPidProbeForTests((targetPid) => {
     process.kill(targetPid, 0);
@@ -633,18 +628,6 @@ function defaultObserveProcess(pid: number, platform: NodeJS.Platform): ProcessO
   if (platform !== 'darwin' && platform !== 'win32') {
     return { kind: 'unsupported' };
   }
-  
-  // Check cache: skip observation if we have a recent cached identity and process is still alive
-  const cached = processObservationCache.get(pid);
-  if (cached && Date.now() - cached.cachedAt < PROCESS_OBSERVATION_CACHE_TTL_MS) {
-    // Process must still be alive to use cached observation
-    if (process.kill(pid, 0) === undefined) {
-      return { kind: 'identity', identity: cached.observation.identity, cmdline: cached.observation.cmdline };
-    }
-    // Process is gone, invalidate cache
-    processObservationCache.delete(pid);
-  }
-  
   try {
     const stdout = nodeExecFileSync(resolveRuntimeBinaryPath(), ['process-identity', String(pid)], {
       encoding: 'utf8',
@@ -653,13 +636,7 @@ function defaultObserveProcess(pid: number, platform: NodeJS.Platform): ProcessO
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const result = parseProcessIdentityOutput(stdout);
-    
-    // Cache the identity observation for future HUD reads
-    if (result.kind === 'identity' && isValidProcessIdentity(result.identity)) {
-      processObservationCache.set(pid, { observation: result, cachedAt: Date.now() });
-    }
-    return result;
+    return parseProcessIdentityOutput(stdout);
   } catch {
     return { kind: 'unsupported' };
   }
