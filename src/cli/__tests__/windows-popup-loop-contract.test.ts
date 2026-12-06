@@ -49,7 +49,7 @@ describe('detached tmux authority contract', () => {
     assert.match(cliIndex, /function runDetachedHudMutation[\s\S]*?if-shell -F -t \$\{quoteShellArg\(hudAuthority\.paneId\)\}[\s\S]*?detachedLeaderAuthorityCondition\(leaderAuthority\)/);
     assert.match(cliIndex, /function guardDetachedHudDeferredMutation[\s\S]*?buildDeferredDetachedHudGuard\(leaderAuthority, hudAuthority/);
     assert.match(cliIndex, /let detachedHudAuthority: DetachedHudAuthority \| null = null;/);
-    assert.match(cliIndex, /detachedHudAuthority = runDetachedLeaderSplit\(authority, step\.args\)/);
+    assert.match(cliIndex, /detachedHudAuthority = runDetachedLeaderSplit\(authority, updatedSplitArgs\)/);
     assert.match(cliIndex, /if \(targetsHudPane\) runDetachedHudMutation\(authority, detachedHudAuthority, guardDetachedHudDeferredMutation\(authority, detachedHudAuthority, finalizeStep\.args\)\)/);
     assert.match(cliIndex, /publishDetachedReleaseMarker\(releaseMarkerPath, detachedLaunchNonce, sessionId, sessionName, detachedLeaderPid, detachedHudAuthority \?\? undefined\)/);
     assert.match(cliIndex, /runDetachedLeaderMutation\(leaderAuthority, step\.args\)/);

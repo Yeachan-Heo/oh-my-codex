@@ -6685,6 +6685,23 @@ describe("buildDetachedHudWatchCommand", () => {
       "should include the HUD watch command components"
     );
   });
+
+  it("preserves existing OMX_TMUX_HUD_LEADER_PANE when leaderPaneId is undefined (attached case)", () => {
+    const hudEnv = {
+      OMX_SESSION_ID: "sess-test",
+      OMX_TMUX_HUD_LEADER_PANE: "%55",
+      OMX_TMUX_HUD_OWNER: "1",
+    };
+    const result = buildDetachedHudWatchCommand(hudEnv, "/tmp/omx.js");
+    assert.ok(
+      result.includes("OMX_TMUX_HUD_LEADER_PANE=%55"),
+      "should preserve existing OMX_TMUX_HUD_LEADER_PANE value when leaderPaneId is undefined"
+    );
+    assert.ok(
+      result.includes("OMX_TMUX_HUD_OWNER=1"),
+      "should preserve OMX_TMUX_HUD_OWNER=1"
+    );
+  });
 });
 
 describe("buildWindowsPromptCommand", () => {

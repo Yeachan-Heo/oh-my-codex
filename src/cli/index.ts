@@ -7280,10 +7280,8 @@ export function buildDetachedLaunchControlPlane(options: {
   const env = options.env ?? process.env;
   const values = emptyDetachedLaunchControlPlaneValues();
   values.OMX_SESSION_ID = options.sessionId;
-  // Always mark HUD as owned for detached launches. The leader pane ID is captured
-  // from new-session output and passed here when rebuilding the control plane.
   values.OMX_TMUX_HUD_OWNER = "1";
-  values.OMX_TMUX_HUD_LEADER_PANE = options.leaderPaneId?.trim() ?? "";
+  values.OMX_TMUX_HUD_LEADER_PANE = options.leaderPaneId ?? "";
 
   const runtimeContext = options.runtimeContext;
   const verifiedMadmaxContext = options.verifiedMadmaxContext;
@@ -8388,9 +8386,10 @@ async function runCodex(
         }).env,
         ...runtimeEnvOverlay,
       };
+  const hudEnvArgs = Object.entries(hudRuntimeEnv).map(([key, value]) => `${key}=${value}`);
   const hudCmd = nativeWindows
     ? buildWindowsPromptCommand("node", [omxBin, "hud", "--watch"])
-    : buildDetachedHudWatchCommand(hudRuntimeEnv, omxBin, "");
+    : buildTmuxPaneCommand("env", [...hudEnvArgs, "node", omxBin, "hud", "--watch"]);
   const inheritLeaderFlags = process.env[TEAM_INHERIT_LEADER_FLAGS_ENV] !== "0";
   const inheritedWorkerLaunchArgs = inheritLeaderFlags
     ? collectInheritableTeamWorkerArgsShared(launchArgs)
@@ -9029,10 +9028,15 @@ export function shouldSourceTmuxPaneShellRc(
 export function buildDetachedHudWatchCommand(
   hudEnv: Record<string, string | undefined>,
   omxBin: string,
-  leaderPaneId: string,
+  leaderPaneId?: string,
 ): string {
   const hudEnvArgs = Object.entries(hudEnv)
-    .map(([key, value]) => key === OMX_TMUX_HUD_LEADER_PANE_ENV ? `${key}=${leaderPaneId}` : `${key}=${value}`);
+    .map(([key, value]) => {
+      if (leaderPaneId !== undefined && key === OMX_TMUX_HUD_LEADER_PANE_ENV) {
+        return `${key}=${leaderPaneId}`;
+      }
+      return `${key}=${value}`;
+    });
   return buildTmuxPaneCommand("env", [...hudEnvArgs, "node", omxBin, "hud", "--watch"]);
 }
 
