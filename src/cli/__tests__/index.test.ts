@@ -13,6 +13,7 @@ import {
   normalizeCodexLaunchArgs,
   buildTmuxShellCommand,
   buildTmuxPaneCommand,
+  buildDetachedHudWatchCommand,
   shouldSourceTmuxPaneShellRc,
   buildWindowsPromptCommand,
   buildWindowsDetachedChildCommand,
@@ -6656,6 +6657,33 @@ describe("buildTmuxPaneCommand", () => {
       "should fall back to /bin/sh",
     );
     assert.ok(!result.includes(" -lc "), "should not use a login shell");
+  });
+});
+
+describe("buildDetachedHudWatchCommand", () => {
+  it("replaces OMX_TMUX_HUD_LEADER_PANE with the actual leader pane ID and preserves other env", () => {
+    const hudEnv = {
+      OMX_SESSION_ID: "sess-test",
+      OMX_TMUX_HUD_LEADER_PANE: "",
+      OMX_TMUX_HUD_OWNER: "1",
+    };
+    const result = buildDetachedHudWatchCommand(hudEnv, "/tmp/omx.js", "%42");
+    assert.ok(
+      result.includes("OMX_TMUX_HUD_LEADER_PANE=%42"),
+      "should contain OMX_TMUX_HUD_LEADER_PANE with the actual pane ID"
+    );
+    assert.ok(
+      result.includes("OMX_TMUX_HUD_OWNER=1"),
+      "should preserve OMX_TMUX_HUD_OWNER=1"
+    );
+    assert.ok(
+      result.includes("OMX_SESSION_ID=sess-test"),
+      "should preserve OMX_SESSION_ID"
+    );
+    assert.ok(
+      result.includes("/tmp/omx.js") && result.includes("hud") && result.includes("--watch"),
+      "should include the HUD watch command components"
+    );
   });
 });
 
