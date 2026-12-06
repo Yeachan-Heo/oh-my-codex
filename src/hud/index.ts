@@ -187,25 +187,6 @@ export function resolveHudWatchCwd(
   return launchPath;
 }
 
-/**
- * Resolve the leader pane ID from the HUD's own window when the initial
- * leader pane ID is empty. This handles the case where an owned HUD is launched
- * in a detached session without an explicit leader pane ID.
- *
- * Returns the leader pane ID if exactly one non-HUD pane exists in the window,
- * otherwise returns undefined.
- */
-function resolveLeaderPaneIdFromWindow(
-  hudPaneId: string,
-  listCurrentWindowPanesFn: (paneId?: string) => ReturnType<typeof listCurrentWindowPanes>,
-): string | undefined {
-  if (!hudPaneId?.startsWith('%')) return undefined;
-  const panes = listCurrentWindowPanesFn(hudPaneId);
-  const nonHudPanes = panes.filter(pane => !pane.startCommand?.includes('hud --watch'));
-  // Only resolve if exactly one non-HUD pane exists in the window
-  return nonHudPanes.length === 1 ? nonHudPanes[0]?.paneId : undefined;
-}
-
 function reconcileRunningHudPaneHeight(
   desiredHeight: number,
   leaderPanePid: string | undefined,
@@ -336,7 +317,6 @@ export async function runWatchMode(
   let lastHealthyProbeTime = 0;
   let cachedLeaderOwner: 'current' | 'mismatch' | 'unknown' | undefined;
   let cachedHookHealth: HudHookHealth | undefined;
-  let resolvedEmptyLeaderPaneId: string | null | undefined; // Track if we've attempted to resolve empty leader pane ID
   const authorityIntervalMs = 5000;
   const retryDelaysMs = [1000, 2000, 4000, 8000, 16000, 30000];
   const stop = () => {
@@ -389,24 +369,11 @@ export async function runWatchMode(
         attached = true;
       }
       const hudPaneId = dependencies.env.TMUX_PANE?.trim();
-      let leaderPaneId = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
+      const leaderPaneId = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
       const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
-      const isBaseOwnedHud = dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1';
-      // If HUD is marked as owned but leaderPaneId is empty, try to resolve it
-      // from the HUD's own window (single non-HUD pane case). If resolution fails,
-      // treat it as non-owned. Only attempt resolution once on first render.
-      if (isBaseOwnedHud && !leaderPaneId && hudPaneId?.startsWith('%') && firstRender && resolvedEmptyLeaderPaneId === undefined) {
-        const resolvedLeaderPaneId = resolveLeaderPaneIdFromWindow(hudPaneId, dependencies.listCurrentWindowPanesFn);
-        if (resolvedLeaderPaneId) {
-          leaderPaneId = resolvedLeaderPaneId;
-          resolvedEmptyLeaderPaneId = resolvedLeaderPaneId;
-        } else {
-          resolvedEmptyLeaderPaneId = null;
-        }
-      }
-      // HUD is owned only if it has a valid leader pane ID (either from env or resolved)
       const ownedHudPane = Boolean(
-        isBaseOwnedHud && hudPaneId?.startsWith('%') && leaderPaneId,
+        dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
+        && hudPaneId?.startsWith('%'),
       );
       let desiredHeight: number;
       let ctx: HudRenderContext | undefined;
