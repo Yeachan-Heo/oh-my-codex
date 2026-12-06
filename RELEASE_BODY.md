@@ -8,6 +8,7 @@ Patch release includes HUD performance optimization for macOS and Windows ARM64 
 
 ### HUD Performance
 - **SKIP SPAWNING OMX-RUNTIME PROCESS-IDENTITY PROBE ON EVERY HUD TICK ON MACOS (REFS #4215) (#4316):** HUD now caches the per-pid+recorded-identity observation for 30 seconds in the `omx hud --watch` process. All other callers continue to observe fresh identity states, eliminating redundant runtime spawns during active watch mode while keeping the runtime boundary fully visible outside HUD watch.
+- **DROP THE CACHED PROCESS OBSERVATION WHEN THE PID PROBE REPORTS DEAD (REFS #4215) (#4322):** A pid seen dead or unknown is re-observed on its next HUD read, so a reused pid within the 30-second cache window is never classified as the original owner.
 
 ### Platform Support
 - **ADD WINDOWS ARM64 (AARCH64-PC-WINDOWS-MSVC) BUILD AND PUBLISH OF NATIVE BINARIES (#4297):** Release assets now include Windows ARM64 binaries, expanding platform coverage from 57 to 65 release assets. Contributor: @MugundanMCW.
