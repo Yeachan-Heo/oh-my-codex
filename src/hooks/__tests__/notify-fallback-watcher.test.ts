@@ -4457,6 +4457,102 @@ exit 0
     }
   });
 
+  it('defaults to 5000 ms idle poll cap and returns to base cadence on activity', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-idle-cap-default-'));
+    const tempHome = await mkdtemp(join(tmpdir(), 'omx-fallback-idle-cap-default-home-'));
+    const sid = randomUUID();
+    const sessionDir = todaySessionDir(tempHome);
+    const rolloutPath = join(sessionDir, `rollout-test-idle-cap-${sid}.jsonl`);
+    const watcherScript = new URL('../../../dist/scripts/notify-fallback-watcher.js', import.meta.url).pathname;
+    const notifyHook = new URL('../../../dist/scripts/notify-hook.js', import.meta.url).pathname;
+    const watcherStatePath = join(wd, '.omx', 'state', 'notify-fallback-state.json');
+    const turnLogPath = join(wd, '.omx', 'logs', `turns-${new Date().toISOString().split('T')[0]}.jsonl`);
+    let child: ReturnType<typeof spawn> | undefined;
+
+    try {
+      await mkdir(join(wd, '.omx', 'logs'), { recursive: true });
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(rolloutPath, `${JSON.stringify({
+        timestamp: new Date().toISOString(),
+        type: 'session_meta',
+        payload: { id: `thread-${sid}`, cwd: wd },
+      })}
+`);
+
+      // Spawn without specifying --idle-max-poll-ms to use the default
+      child = spawn(
+        process.execPath,
+        [
+          watcherScript,
+          '--cwd',
+          wd,
+          '--notify-script',
+          notifyHook,
+          '--poll-ms',
+          '50',
+          '--parent-pid',
+          String(process.pid),
+          '--max-lifetime-ms',
+          '15000',
+        ],
+        {
+          cwd: wd,
+          stdio: 'ignore',
+          env: buildCleanNotifyEnv({ HOME: tempHome }),
+        }
+      );
+
+      // Wait for idle poll to reach default cap of 5000 ms (needs ~7 cycles)
+      await waitFor(async () => {
+        try {
+          const watcherState = JSON.parse(await readFile(watcherStatePath, 'utf-8'));
+          return watcherState.adaptive_poll?.current_ms === 5000 && watcherState.adaptive_poll?.idle_streak >= 2;
+        } catch {
+          return false;
+        }
+      }, 10000, 50);
+
+      // Verify max_ms is set to 5000
+      const idleState = JSON.parse(await readFile(watcherStatePath, 'utf-8'));
+      assert.equal(idleState.adaptive_poll?.max_ms, 5000, 'default idle max poll should be 5000 ms');
+      assert.equal(idleState.adaptive_poll?.current_ms, 5000, 'current idle poll should reach 5000 ms');
+
+      // Trigger activity and verify interval returns to base cadence
+      const freshTurnId = `turn-fresh-${sid}`;
+      await appendLine(rolloutPath, {
+        timestamp: new Date().toISOString(),
+        type: 'event_msg',
+        payload: {
+          type: 'task_complete',
+          turn_id: freshTurnId,
+          last_agent_message: 'fresh message after idle backoff to default cap',
+        },
+      });
+
+      await waitFor(async () => {
+        try {
+          const turnLines = await readLines(turnLogPath);
+          if (!turnLines.some((line) => line.includes(freshTurnId))) return false;
+          const watcherState = JSON.parse(await readFile(watcherStatePath, 'utf-8'));
+          return watcherState.adaptive_poll?.current_ms === 50
+            && watcherState.adaptive_poll?.idle_streak === 0
+            && watcherState.adaptive_poll?.last_activity_reason === 'rollout_event';
+        } catch {
+          return false;
+        }
+      }, 6000, 50);
+    } finally {
+      if (child && isPidAlive(child.pid)) {
+        child.kill('SIGTERM');
+        await waitForExit(child, 4000).catch(() => {});
+      }
+      await rm(wd, { recursive: true, force: true });
+      await rm(tempHome, { recursive: true, force: true });
+      await rm(rolloutPath, { force: true });
+    }
+  });
+
   it('uses filesystem events to poll changed rollout files and discover new ones', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-discovery-throttle-'));
     const tempHome = await mkdtemp(join(tmpdir(), 'omx-fallback-discovery-throttle-home-'));

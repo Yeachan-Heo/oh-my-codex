@@ -130,7 +130,7 @@ const authorityOnly = process.argv.includes('--authority-only');
 const pollMs = Math.max(50, asNumber(argValue('--poll-ms', '250'), 250));
 const idleMaxPollMs = Math.max(
   pollMs,
-  asNumber(argValue('--idle-max-poll-ms', process.env.OMX_NOTIFY_FALLBACK_IDLE_MAX_POLL_MS || '1000'), 1000),
+  asNumber(argValue('--idle-max-poll-ms', process.env.OMX_NOTIFY_FALLBACK_IDLE_MAX_POLL_MS || '5000'), 5000),
 );
 // Directory events are primary; this repairs missed events and date-directory changes.
 const rolloutDiscoveryIntervalMs = Math.max(
