@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 
+## [0.22.39] - 2026-12-06
+
+Patch release includes HUD performance optimization for macOS and Windows ARM64 build support.
+
+### Added
+
+- **ADD WINDOWS ARM64 (AARCH64-PC-WINDOWS-MSVC) BUILD AND PUBLISH OF NATIVE BINARIES (#4297):** Release assets now include Windows ARM64 binaries, expanding platform coverage from 57 to 65 release assets. Contributor: @MugundanMCW.
+
+### Changed
+
+- **SKIP SPAWNING OMX-RUNTIME PROCESS-IDENTITY PROBE ON EVERY HUD TICK ON MACOS (REFS #4215) (#4316):** HUD now caches the per-pid+recorded-identity observation for 30 seconds in the `omx hud --watch` process. All other callers continue to observe fresh identity states, eliminating redundant runtime spawns during active watch mode while keeping the runtime boundary fully visible outside HUD watch.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.38...v0.22.39
+
 ## [0.22.38] - 2026-12-06
 
 Patch release includes runtime binary lookup performance improvement.
