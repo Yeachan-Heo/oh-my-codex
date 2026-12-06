@@ -7280,8 +7280,13 @@ export function buildDetachedLaunchControlPlane(options: {
   const env = options.env ?? process.env;
   const values = emptyDetachedLaunchControlPlaneValues();
   values.OMX_SESSION_ID = options.sessionId;
-  values.OMX_TMUX_HUD_OWNER = "1";
-  values.OMX_TMUX_HUD_LEADER_PANE = options.leaderPaneId ?? "";
+  // Only mark HUD as owned if we have a valid leader pane ID. This ensures the
+  // watcher can properly manage the HUD pane height. If leaderPaneId is not set,
+  // the watcher will fall back to non-owned behavior.
+  if (options.leaderPaneId?.trim()) {
+    values.OMX_TMUX_HUD_OWNER = "1";
+    values.OMX_TMUX_HUD_LEADER_PANE = options.leaderPaneId.trim();
+  }
 
   const runtimeContext = options.runtimeContext;
   const verifiedMadmaxContext = options.verifiedMadmaxContext;
