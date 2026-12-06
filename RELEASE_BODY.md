@@ -1,36 +1,36 @@
-# oh-my-codex v0.22.39
+# oh-my-codex v0.22.40
 
 ## Summary
 
-Patch release includes HUD performance optimization for macOS and Windows ARM64 build support.
+Patch release includes question answer submission timing improvements and documentation updates.
 
 ## Key Improvements
 
-### HUD Performance
-- **SKIP SPAWNING OMX-RUNTIME PROCESS-IDENTITY PROBE ON EVERY HUD TICK ON MACOS (REFS #4215) (#4316):** HUD now caches the per-pid+recorded-identity observation for 30 seconds in the `omx hud --watch` process. All other callers continue to observe fresh identity states, eliminating redundant runtime spawns during active watch mode while keeping the runtime boundary fully visible outside HUD watch.
-- **DROP THE CACHED PROCESS OBSERVATION WHEN THE PID PROBE REPORTS DEAD (REFS #4215) (#4322):** A pid seen dead or unknown is re-observed on its next HUD read, so a reused pid within the 30-second cache window is never classified as the original owner.
+### Question Answer Submission
+- **WAIT BEFORE SUBMITTING RETURNED ANSWERS (#4328):** Question answers are now inserted, then submitted with one named Enter after a 200 ms settle delay so they no longer stay as unsent drafts. Contributor: @iqdoctor.
 
-### Platform Support
-- **ADD WINDOWS ARM64 (AARCH64-PC-WINDOWS-MSVC) BUILD AND PUBLISH OF NATIVE BINARIES (#4297):** Release assets now include Windows ARM64 binaries, expanding platform coverage from 57 to 65 release assets. Contributor: @MugundanMCW.
+### Documentation
+- **KEEP $OH-MY-CODEX LITERAL IN TMUX PROMPTS (#4305):** Documentation updated to keep `$oh-my-codex` literal in tmux prompt examples. Contributor: @iqdoctor.
+- **LIST CARGO AS A PREREQUISITE FOR NPM TEST (#4325):** Documentation updated to list Cargo as a prerequisite for npm test. Contributor: @wufei-png (first contribution).
 
 ## Runtime Behavior
 
-- **Process Identity Caching:** HUD watch mode caches process identity observations to reduce redundant spawns while maintaining full visibility outside watch mode.
+- **Answer Submission Timing:** Question answers submitted via tmux now include a 200 ms settle delay before the Enter key to work around Codex's input suppression window.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.39`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.40`.
 
 ## Verification
 
 - Dev CI gate on candidate commit verified.
-- Release branch merged to main with two-parent merge commit.
+- Release branch to be merged to main with two-parent merge commit.
 
 ## Contributors
 
-Thanks to @MugundanMCW for Windows ARM64 build support and the OMX team for performance optimizations.
+Thanks to @iqdoctor for question answer timing improvements and documentation refinements, and @wufei-png for first contribution to the documentation.
 
-**Full Changelog**: [`v0.22.38...v0.22.39`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.38...v0.22.39)
+**Full Changelog**: [`v0.22.39...v0.22.40`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.39...v0.22.40)
 
 —
 *[Release brought to you by the OMX team]*
