@@ -51,6 +51,7 @@ describe('native release workflow', () => {
     assert.match(workflow, /macos-15-intel/);
     assert.match(workflow, /runner: macos-15$/m);
     assert.match(workflow, /windows-latest/);
+    assert.match(workflow, /runner: windows-11-arm\n\s+target: aarch64-pc-windows-msvc/);
     assert.match(workflow, /musl-tools/);
     assert.match(workflow, /CC_x86_64_unknown_linux_musl=musl-gcc/);
     assert.match(workflow, /CC_aarch64_unknown_linux_musl=musl-gcc/);
@@ -159,6 +160,8 @@ describe('native release workflow', () => {
     assert.match(config, /aarch64-unknown-linux-musl/);
     assert.match(config, /x86_64-unknown-linux-gnu/);
     assert.match(config, /x86_64-unknown-linux-musl/);
+    assert.match(config, /x86_64-pc-windows-msvc/);
+    assert.match(config, /aarch64-pc-windows-msvc/);
   });
 
   it('retires the old explore-only release workflow', () => {
