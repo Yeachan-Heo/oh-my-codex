@@ -397,7 +397,9 @@ const AUTO_NUDGE_STALL_MS = Math.max(
   pollMs,
   asNumber(process.env.OMX_NOTIFY_FALLBACK_AUTO_NUDGE_STALL_MS || '5000', 5000),
 );
-let evaluatedAutoNudgeTurn: { key: string; reason: string } | null = null;
+// A declined turn is re-checked after this long: pane readiness and nudge TTL are transient.
+const AUTO_NUDGE_TURN_RECHECK_MS = 60_000;
+let evaluatedAutoNudgeTurn: { key: string; reason: string; at: number } | null = null;
 let lastFallbackAutoNudge: FallbackAutoNudgeState = {
   enabled: true,
   stall_ms: AUTO_NUDGE_STALL_MS,
@@ -1438,9 +1440,13 @@ async function runFallbackAutoNudgeTick(): Promise<void> {
     return;
   }
 
-  // maybeAutoNudge probes tmux/git via ~10 child processes; evaluate each hud turn once.
+  // maybeAutoNudge probes tmux/git via ~10 child processes; re-check an unchanged hud turn at most once a minute.
   const turnKey = `${turnCount}|${lastTurnAt}`;
-  if (evaluatedAutoNudgeTurn?.key === turnKey) {
+  if (
+    evaluatedAutoNudgeTurn?.key === turnKey
+    && (evaluatedAutoNudgeTurn.reason === 'already_nudged_for_signature'
+      || Date.now() - evaluatedAutoNudgeTurn.at < AUTO_NUDGE_TURN_RECHECK_MS)
+  ) {
     lastFallbackAutoNudge.last_reason = evaluatedAutoNudgeTurn.reason;
     return;
   }
@@ -1476,7 +1482,7 @@ async function runFallbackAutoNudgeTick(): Promise<void> {
   }
 
   const beforeCount = await readAutoNudgeCount();
-  evaluatedAutoNudgeTurn = { key: turnKey, reason: 'eligible_but_not_sent' };
+  evaluatedAutoNudgeTurn = { key: turnKey, reason: 'eligible_but_not_sent', at: Date.now() };
   await maybeAutoNudge({
     cwd,
     stateDir,
@@ -1494,7 +1500,7 @@ async function runFallbackAutoNudgeTick(): Promise<void> {
   const afterCount = await readAutoNudgeCount();
 
   if (afterCount > beforeCount) {
-    evaluatedAutoNudgeTurn = { key: turnKey, reason: 'already_nudged_for_signature' };
+    evaluatedAutoNudgeTurn = { key: turnKey, reason: 'already_nudged_for_signature', at: Date.now() };
     lastFallbackAutoNudge.last_nudged_signature = signature;
     lastFallbackAutoNudge.last_nudged_at = nowIso;
     lastFallbackAutoNudge.last_reason = 'sent';
