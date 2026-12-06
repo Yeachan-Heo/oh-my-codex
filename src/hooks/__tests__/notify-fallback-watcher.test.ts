@@ -1922,6 +1922,84 @@ exit 0
     }
   });
 
+  it('evaluates an idle stalled hud turn once instead of probing tmux every tick', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-auto-nudge-once-'));
+    const fakeBinDir = join(wd, 'fake-bin');
+    const tmuxLogPath = join(wd, 'tmux.log');
+    const codexHome = join(wd, 'codex-home');
+    let child: ReturnType<typeof spawn> | undefined;
+    try {
+      await mkdir(join(wd, '.omx', 'logs'), { recursive: true });
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await mkdir(fakeBinDir, { recursive: true });
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(join(fakeBinDir, 'tmux'), buildFakeTmux(tmuxLogPath));
+      await chmod(join(fakeBinDir, 'tmux'), 0o755);
+      await writeFile(join(codexHome, '.omx-config.json'), JSON.stringify({
+        autoNudge: { enabled: true, delaySec: 0, ttlMs: 30_000 },
+      }, null, 2));
+      await writeSessionStart(wd, 'sess-idle-once');
+      await mkdir(join(wd, '.omx', 'state', 'sessions', 'sess-idle-once'), { recursive: true });
+      await writeFile(join(wd, '.omx', 'state', 'sessions', 'sess-idle-once', 'hud-state.json'), JSON.stringify({
+        last_turn_at: new Date(Date.now() - 6_000).toISOString(),
+        turn_count: 7,
+        last_agent_output: 'Finished. Nothing else is pending.',
+      }, null, 2));
+
+      const watcherScript = new URL('../../../dist/scripts/notify-fallback-watcher.js', import.meta.url).pathname;
+      const notifyHook = new URL('../../../dist/scripts/notify-hook.js', import.meta.url).pathname;
+      const watcherStatePath = join(wd, '.omx', 'state', 'notify-fallback-state.json');
+      child = spawn(
+        process.execPath,
+        [
+          watcherScript,
+          '--cwd', wd,
+          '--notify-script', notifyHook,
+          '--poll-ms', '50',
+          '--idle-max-poll-ms', '50',
+          '--parent-pid', String(process.pid),
+          '--max-lifetime-ms', '5000',
+        ],
+        {
+          cwd: wd,
+          stdio: 'ignore',
+          env: buildCleanNotifyEnv({
+            PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+            CODEX_HOME: codexHome,
+            OMX_SESSION_ID: 'sess-idle-once',
+            TMUX: '1',
+            TMUX_PANE: '%42',
+            OMX_NOTIFY_FALLBACK_AUTO_NUDGE_STALL_MS: '5000',
+            OMX_NOTIFY_FALLBACK_IDLE_MAX_POLL_MS: '50',
+          }),
+        },
+      );
+
+      await waitFor(async () => {
+        try {
+          const watcherState = JSON.parse(await readFile(watcherStatePath, 'utf-8'));
+          return watcherState.fallback_auto_nudge?.last_reason === 'eligible_but_not_sent'
+            && watcherState.dispatch_drain?.run_count >= 40;
+        } catch {
+          return false;
+        }
+      }, 8000, 50);
+
+      const tmuxCalls = (await readFile(tmuxLogPath, 'utf8').catch(() => '')).split('\n').filter(Boolean);
+      const watcherState = JSON.parse(await readFile(watcherStatePath, 'utf-8'));
+      assert.ok(
+        tmuxCalls.length <= 30,
+        `expected one tmux probe pass for ${watcherState.dispatch_drain.run_count} ticks, saw ${tmuxCalls.length} calls`,
+      );
+    } finally {
+      if (child && isPidAlive(child.pid)) {
+        child.kill('SIGTERM');
+        await waitForExit(child, 4000).catch(() => {});
+      }
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('does not auto-nudge stalled-like output when the latest turn is still fresh', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-auto-nudge-fresh-'));
     const fakeBinDir = join(wd, 'fake-bin');

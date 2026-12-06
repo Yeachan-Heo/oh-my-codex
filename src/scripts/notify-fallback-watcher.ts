@@ -397,6 +397,7 @@ const AUTO_NUDGE_STALL_MS = Math.max(
   pollMs,
   asNumber(process.env.OMX_NOTIFY_FALLBACK_AUTO_NUDGE_STALL_MS || '5000', 5000),
 );
+let evaluatedAutoNudgeTurn: { key: string; reason: string } | null = null;
 let lastFallbackAutoNudge: FallbackAutoNudgeState = {
   enabled: true,
   stall_ms: AUTO_NUDGE_STALL_MS,
@@ -1437,6 +1438,13 @@ async function runFallbackAutoNudgeTick(): Promise<void> {
     return;
   }
 
+  // maybeAutoNudge probes tmux/git via ~10 child processes; evaluate each hud turn once.
+  const turnKey = `${turnCount}|${lastTurnAt}`;
+  if (evaluatedAutoNudgeTurn?.key === turnKey) {
+    lastFallbackAutoNudge.last_reason = evaluatedAutoNudgeTurn.reason;
+    return;
+  }
+
   const signature = await resolveAutoNudgeSignature(stateDir, {
     type: 'agent-turn-complete',
     cwd,
@@ -1468,6 +1476,7 @@ async function runFallbackAutoNudgeTick(): Promise<void> {
   }
 
   const beforeCount = await readAutoNudgeCount();
+  evaluatedAutoNudgeTurn = { key: turnKey, reason: 'eligible_but_not_sent' };
   await maybeAutoNudge({
     cwd,
     stateDir,
@@ -1485,6 +1494,7 @@ async function runFallbackAutoNudgeTick(): Promise<void> {
   const afterCount = await readAutoNudgeCount();
 
   if (afterCount > beforeCount) {
+    evaluatedAutoNudgeTurn = { key: turnKey, reason: 'already_nudged_for_signature' };
     lastFallbackAutoNudge.last_nudged_signature = signature;
     lastFallbackAutoNudge.last_nudged_at = nowIso;
     lastFallbackAutoNudge.last_reason = 'sent';
