@@ -309,6 +309,10 @@ export async function runWatchMode(
   let retryAt = 0;
   let retryIndex = 0;
   let nextAuthorityAt = 0;
+  let lastHealthyPaneFingerprint = '';
+  let lastHealthyProbeTime = 0;
+  let cachedLeaderOwner: 'current' | 'mismatch' | 'unknown' | undefined;
+  let cachedHookHealth: HudHookHealth | undefined;
   const authorityIntervalMs = 5000;
   const retryDelaysMs = [1000, 2000, 4000, 8000, 16000, 30000];
   const stop = () => {
@@ -392,10 +396,24 @@ export async function runWatchMode(
         : null;
       const leaderPane = panes.find(pane => pane.paneId === leaderPaneId);
       const currentHudPane = panes.find(pane => pane.paneId === hudPaneId);
+
+      // Optimize per-tick spawns: skip redundant tmux probes when layout and hook health are stable.
+      // Compute pane fingerprint to detect layout changes without expensive tmux execs.
+      const currentPaneFingerprint = panes.length > 0
+        ? JSON.stringify(panes.map(pane => [pane.paneId, pane.panePid, pane.paneLeft, pane.paneTop, pane.paneWidth, pane.paneHeight]))
+        : '';
+      const now = Date.now();
+      const canSkipHealthProbes = ownedHudPane
+        && currentPaneFingerprint === lastHealthyPaneFingerprint
+        && now - lastHealthyProbeTime < authorityIntervalMs
+        && cachedLeaderOwner !== undefined
+        && cachedHookHealth !== undefined;
+
       const hookHealth = assessment && (assessment.status === 'healthy' || assessment.reason === 'height_mismatch')
         && leaderPane?.panePid && currentHudPane?.panePid
         && leaderPane.sessionId && leaderPane.windowId
-        ? dependencies.readHudHookHealthFn({
+        ? canSkipHealthProbes ? cachedHookHealth
+        : dependencies.readHudHookHealthFn({
           leaderPaneId: leaderPane.paneId,
           leaderPanePid: leaderPane.panePid,
           hudPaneId: currentHudPane.paneId,
@@ -446,6 +464,16 @@ export async function runWatchMode(
         lastRepairFingerprint = '';
         retryAt = 0;
         retryIndex = 0;
+        // Cache pane state and probe results for redundant-probe skipping on next tick.
+        lastHealthyPaneFingerprint = currentPaneFingerprint;
+        lastHealthyProbeTime = now;
+        cachedLeaderOwner = exactOwner;
+        cachedHookHealth = hookHealth;
+      } else if (assessment?.status !== 'healthy' || (hookHealth !== null && hookHealth !== 'healthy')) {
+        // Clear cache when layout or hook health is not healthy.
+        lastHealthyPaneFingerprint = '';
+        cachedLeaderOwner = undefined;
+        cachedHookHealth = undefined;
       }
       if (exactOwner === 'current' && !ctx && assessment?.reason === 'height_mismatch' && hookHealth === 'healthy'
         && !reconcileRunningHudPaneHeight(maxLines, leaderPane?.panePid, currentHudPane?.panePid,
