@@ -28,6 +28,10 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 - Dev CI gate on candidate commit verified.
 - Release branch to be merged to main with two-parent merge commit.
 
+## Contributors
+
+Thanks to the contributors who made this release possible.
+
 **Full Changelog**: [`v0.22.40...v0.22.41`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.40...v0.22.41)
 
 —
