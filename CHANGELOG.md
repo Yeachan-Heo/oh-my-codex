@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 
+## [0.22.37] - 2026-12-06
+
+Patch release includes HUD performance optimization for watch mode.
+
+### Changed
+
+- **SKIP REDUNDANT PER-TICK TMUX PROBES IN HUD WATCH MODE (REFS #4215) (#4311):** HUD now caches the hook-health probe for 5 seconds while the pane layout is healthy and unchanged, reducing unnecessary tmux queries in watch mode.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.36...v0.22.37
+
 ## [0.22.36] - 2026-12-05
 
 Patch release includes OMX doctor hook conflict detection and HUD authority state improvements.
