@@ -22,42 +22,26 @@ const __bridge_dirname = dirname(fileURLToPath(import.meta.url));
 const SHA256_SIDECAR_SUFFIX = '.sha256';
 const SHA256_LINE = /^[0-9a-f]{64}\n$/;
 
-/** Memoization cache for binary verification, keyed on (path, size, mtimeMs, ino). */
-type BinaryVerificationCacheKey = string; // stringified { size, mtimeMs, ino }
-const binaryVerificationCache = new Map<string, { key: BinaryVerificationCacheKey; verified: boolean }>();
-
-function makeBinaryCacheKey(size: number, mtimeMs: number, ino: number): BinaryVerificationCacheKey {
-  return `${size}:${mtimeMs}:${ino}`;
-}
+/**
+ * Binary paths whose sha256 already matched, keyed by the binary's stat
+ * identity plus the expected digest. The sidecar is re-read on every call, so
+ * a changed or malformed sidecar is never masked; only the hash is skipped.
+ */
+const verifiedBinaryKeys = new Map<string, string>();
 
 export function isVerifiedCachedRuntimeBinarySync(candidatePath: string): boolean {
   try {
     const sidecarPath = `${candidatePath}${SHA256_SIDECAR_SUFFIX}`;
     if (!existsSync(candidatePath) || !existsSync(sidecarPath)) return false;
-    
-    // Check memoization cache using file identity
-    const stat = statSync(candidatePath);
-    const cacheKey = makeBinaryCacheKey(stat.size, stat.mtimeMs, stat.ino);
-    const cached = binaryVerificationCache.get(candidatePath);
-    if (cached && cached.key === cacheKey) {
-      // Cache hit: file identity hasn't changed, return cached result
-      return cached.verified;
-    }
-    
     const expected = readFileSync(sidecarPath, 'utf-8');
-    if (!SHA256_LINE.test(expected)) {
-      // Fail-closed: invalid sidecar, don't cache the negative result
-      return false;
-    }
-    
+    if (!SHA256_LINE.test(expected)) return false;
+    const stat = statSync(candidatePath);
+    const key = `${stat.size}:${stat.mtimeMs}:${stat.ino}:${expected.slice(0, 64)}`;
+    if (verifiedBinaryKeys.get(candidatePath) === key) return true;
     const digest = createHash('sha256').update(readFileSync(candidatePath)).digest('hex');
-    const verified = digest === expected.slice(0, 64);
-    
-    // Only cache positive results to keep fail-closed semantics
-    if (verified) {
-      binaryVerificationCache.set(candidatePath, { key: cacheKey, verified: true });
-    }
-    return verified;
+    if (digest !== expected.slice(0, 64)) return false;
+    verifiedBinaryKeys.set(candidatePath, key);
+    return true;
   } catch {
     return false;
   }
