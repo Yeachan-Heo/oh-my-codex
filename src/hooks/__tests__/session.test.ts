@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -8,9 +8,11 @@ import { link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, r
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  __clearProcessObservationCacheForTests,
   __createDefaultPidProbeForTests,
   __releasePointerLockForTests,
   appendPromptSessionProvenanceRejection,
+  classifyRecordedIdentity,
   closeLaunchSessionBindingOnce,
   establishLaunchSessionBinding,
   finalizeBoundOnce,
@@ -36,6 +38,8 @@ import {
   updateDetachedSessionMetadata,
   writeSessionStart,
   type LaunchSessionBinding,
+  type PidProbeResult,
+  type ProcessIdentity,
   type SessionState,
   type ProcessObservation,
 } from '../session.js';
@@ -948,6 +952,328 @@ describe('isSessionStale', () => {
       }),
       false,
     );
+  });
+});
+
+describe('process observation cache (HUD read path)', () => {
+  afterEach(() => {
+    __clearProcessObservationCacheForTests();
+    __resetSessionPointerTransactionDependenciesForTests();
+  });
+
+  it('does not cache when cache is disabled (default behavior)', () => {
+    // Cache is disabled by default; each call observes fresh.
+    let callCount = 0;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: () => { callCount += 1; return observation; },
+    };
+
+    // First call observes
+    const first = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(first.status, 'match');
+    assert.equal(callCount, 1);
+
+    // Second call observes again (cache disabled)
+    const second = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(second.status, 'match');
+    assert.equal(callCount, 2); // Another call, cache disabled
+  });
+
+  it('caches darwin process observations when enabled, keyed by pid + identity', async () => {
+    // Enable cache for this test
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+
+    let callCount = 0;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: () => { callCount += 1; return observation; },
+    };
+
+    // First call observes
+    const first = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(first.status, 'match');
+    assert.equal(callCount, 1);
+
+    // Second call uses cache
+    const second = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(second.status, 'match');
+    assert.equal(callCount, 1); // No additional call, cached
+
+    __disableProcessObservationCacheForTests();
+  });
+
+  it('invalidates cache when process dies (cache enabled)', async () => {
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+
+    let callCount = 0;
+    let alive = true;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => (alive ? 'alive' : 'dead'),
+      observeProcess: () => { callCount += 1; return observation; },
+    };
+
+    // First call observes
+    const first = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(first.status, 'match');
+    assert.equal(callCount, 1);
+
+    // Simulate process death
+    alive = false;
+
+    // Next call should report dead (cache invalidated by probePid)
+    const second = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(second.status, 'gone');
+    assert.equal(callCount, 1); // No additional observe call, dead probe catches it
+
+    __disableProcessObservationCacheForTests();
+  });
+
+  it('expires cache after 30 seconds (cache enabled)', async () => {
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+
+    let callCount = 0;
+    let nowMs = 0;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: () => { callCount += 1; return observation; },
+    };
+
+    await withPointerDependencies({
+      runtimePlatform: 'darwin',
+      probePid: () => 'alive',
+      observeProcess: () => { callCount += 1; return observation; },
+      nowMs: () => nowMs,
+    }, async () => {
+      // First call at time 0
+      let result = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+      assert.equal(result.status, 'match');
+      assert.equal(callCount, 1);
+
+      // Advance time to 29 seconds - should still use cache
+      nowMs = 29_000;
+      result = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+      assert.equal(result.status, 'match');
+      assert.equal(callCount, 1); // Still cached
+
+      // Advance time to 31 seconds - cache should expire
+      nowMs = 31_000;
+      result = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+      assert.equal(result.status, 'match');
+      assert.equal(callCount, 2); // Re-observed
+    });
+
+    __disableProcessObservationCacheForTests();
+  });
+
+  it('caches win32 observations when enabled', async () => {
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+
+    let callCount = 0;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'win32', birth: '100' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'win32', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: () => { callCount += 1; return observation; },
+    };
+
+    const first = classifyRecordedIdentity(recorded, 'win32', provider, pid);
+    assert.equal(first.status, 'match');
+    assert.equal(callCount, 1);
+
+    const second = classifyRecordedIdentity(recorded, 'win32', provider, pid);
+    assert.equal(second.status, 'match');
+    assert.equal(callCount, 1); // Cached
+
+    __disableProcessObservationCacheForTests();
+  });
+
+  it('never serves dead process probe from cache', () => {
+    let probeCount = 0;
+    let observeCount = 0;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => { probeCount += 1; return 'dead'; },
+      observeProcess: () => { observeCount += 1; return observation; },
+    };
+
+    const result = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(result.status, 'gone');
+    assert.equal(probeCount, 1);
+    assert.equal(observeCount, 0); // Dead process never observes
+  });
+
+  it('reduces observeProcess calls on simulated HUD watch ticks when cache enabled', async () => {
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+
+    // Simulate HUD watch-tick pattern: multiple calls to classifySessionStateLiveness
+    // for the same owner process over consecutive ticks.
+    // With cache enabled: should observe once and reuse for ~30s
+    // Without cache (default): would observe on every tick
+    let callCount = 0;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: () => { callCount += 1; return observation; },
+    };
+
+    // Simulate 10 consecutive HUD watch ticks (represents ~1-2 seconds of real time)
+    // With cache, we should see 1 observe call
+    // Without cache would see 10 calls
+    for (let i = 0; i < 10; i += 1) {
+      const result = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+      assert.equal(result.status, 'match');
+    }
+
+    // With cache enabled, we should have only 1 observeProcess call
+    assert.equal(callCount, 1, `Expected 1 observeProcess call with cache enabled, got ${callCount}`);
+
+    __disableProcessObservationCacheForTests();
+  });
+
+  it('calls observeProcess once per tick when cache disabled (default)', () => {
+    // With cache disabled (default), each call observes fresh.
+    // This test verifies the default behavior is unchanged.
+    let callCount = 0;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: () => { callCount += 1; return observation; },
+    };
+
+    // Simulate 10 consecutive HUD watch ticks with cache disabled
+    for (let i = 0; i < 10; i += 1) {
+      const result = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+      assert.equal(result.status, 'match');
+    }
+
+    // Without cache (default), we should see 10 observe calls
+    assert.equal(callCount, 10, `Expected 10 observeProcess calls with cache disabled, got ${callCount}`);
+  });
+
+  it('only caches observations with match status, not mismatches', async () => {
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+
+    let callCount = 0;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const mismatchObservation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '200' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: () => { callCount += 1; return mismatchObservation; },
+    };
+
+    // First call with mismatch - observe but don't cache
+    const first = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(first.status, 'birth-mismatch');
+    assert.equal(callCount, 2); // First observation + retry
+
+    // Second call with mismatch should also observe (not cached)
+    const second = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(second.status, 'birth-mismatch');
+    assert.equal(callCount, 4); // 2 more observations (first + retry)
+
+    __disableProcessObservationCacheForTests();
+  });
+
+  it('birth-mismatch retry always observes fresh (never from cache)', async () => {
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+
+    // This tests P2 fix: birth-mismatch retry should call fresh, not cached.
+    let firstObserveCount = 0;
+    let secondObserveCount = 0;
+    let shouldRetry = true;
+    const pid = 12345;
+    const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: (p, platform) => {
+        if (p === pid) {
+          if (shouldRetry) {
+            shouldRetry = false;
+            firstObserveCount += 1;
+            // First observation returns mismatch
+            return { kind: 'identity', identity: { platform, birth: '200' } };
+          } else {
+            secondObserveCount += 1;
+            // Retry observation returns match
+            return { kind: 'identity', identity: { platform, birth: '100' } };
+          }
+        }
+        return { kind: 'error' };
+      },
+    };
+
+    // Single call that triggers retry
+    const result = classifyRecordedIdentity(recorded, 'darwin', provider, pid);
+    assert.equal(result.status, 'match');
+    assert.equal(firstObserveCount, 1);
+    assert.equal(secondObserveCount, 1);
+
+    __disableProcessObservationCacheForTests();
+  });
+
+  it('cache is keyed by pid + recorded identity, not just pid', async () => {
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+
+    let callCount = 0;
+    const pid = 12345;
+    const identity1: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+    const identity2: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '200' };
+    const observation: ProcessObservation = { kind: 'identity', identity: { platform: 'darwin', birth: '100' } };
+    const provider: { probePid: (pid: number) => PidProbeResult; observeProcess: (pid: number, platform: NodeJS.Platform) => ProcessObservation } = {
+      probePid: () => 'alive',
+      observeProcess: (p) => {
+        callCount += 1;
+        return observation;
+      },
+    };
+
+    // First call with identity1
+    const first = classifyRecordedIdentity(identity1, 'darwin', provider, pid);
+    assert.equal(first.status, 'match');
+    assert.equal(callCount, 1);
+
+    // Second call with identity1 should use cache
+    const cached = classifyRecordedIdentity(identity1, 'darwin', provider, pid);
+    assert.equal(cached.status, 'match');
+    assert.equal(callCount, 1); // Still 1 (cached)
+
+    // Third call with different identity2 should NOT use cache (different key)
+    // Even though the same observation exists, the cache key includes recorded identity,
+    // so identity2 (birth '200') will not find identity1 (birth '100') in cache.
+    const second = classifyRecordedIdentity(identity2, 'darwin', provider, pid);
+    assert.equal(second.status, 'birth-mismatch'); // Observation has birth '100', recorded needs '200'
+    assert.equal(callCount, 3); // 2 more observations (first + retry), not cached
+
+    __disableProcessObservationCacheForTests();
   });
 });
 

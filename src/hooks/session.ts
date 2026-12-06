@@ -642,6 +642,108 @@ function defaultObserveProcess(pid: number, platform: NodeJS.Platform): ProcessO
   }
 }
 
+/** Cached process observation with timestamp for revalidation. */
+interface CachedProcessObservation {
+  observation: ProcessObservation;
+  timestampMs: number;
+}
+
+/** Cache key: pid + recorded identity (platform:birth:cmdline_hash). */
+function cacheKey(pid: number, identity: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'>): string {
+  const hash = identity.cmdline_hash ?? 'none';
+  return `${pid}:${identity.platform}:${identity.birth}:${hash}`;
+}
+
+/** Cache for process observations, keyed by pid + recorded identity. Opt-in only. */
+const processObservationCache = new Map<string, CachedProcessObservation>();
+
+/** Whether to use the process observation cache (opt-in for HUD read path). */
+let processObservationCacheEnabled = false;
+
+/** TTL for cached observations (30 seconds). */
+const PROCESS_OBSERVATION_CACHE_TTL_MS = 30_000;
+
+/**
+ * Enable the read-only process observation cache (opt-in).
+ * Called once at startup by the HUD watch process (runWatchMode).
+ * This cache reduces expensive process observation calls on long-running watch ticks.
+ */
+export function enableReadOnlyProcessObservationCache(): void {
+  processObservationCacheEnabled = true;
+}
+
+/**
+ * Get a cached process observation if still valid and cache is enabled:
+ * - Cache must be enabled
+ * - Process must still be alive (probePid returns 'alive')
+ * - Cache entry must be less than 30 seconds old
+ * Returns undefined if cache disabled, miss, or entry is stale.
+ */
+function getCachedProcessObservation(
+  pid: number,
+  identity: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'>,
+  probePid: (pid: number) => PidProbeResult,
+  nowMs: () => number,
+): CachedProcessObservation | undefined {
+  if (!processObservationCacheEnabled) return undefined;
+
+  const key = cacheKey(pid, identity);
+  const cached = processObservationCache.get(key);
+  if (!cached) return undefined;
+
+  // Verify process is still alive
+  try {
+    if (probePid(pid) !== 'alive') {
+      processObservationCache.delete(key);
+      return undefined;
+    }
+  } catch {
+    processObservationCache.delete(key);
+    return undefined;
+  }
+
+  // Verify cache entry is still fresh
+  if (nowMs() - cached.timestampMs > PROCESS_OBSERVATION_CACHE_TTL_MS) {
+    processObservationCache.delete(key);
+    return undefined;
+  }
+
+  return cached;
+}
+
+/**
+ * Cache a process observation for reuse within 30 seconds while process is alive.
+ * Only caches when comparison result is 'match' and cache is enabled.
+ */
+function setCachedProcessObservation(
+  pid: number,
+  observation: ProcessObservation,
+  recordedIdentity: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'>,
+  timestampMs: number,
+  comparisonResult: ObservationComparison,
+): void {
+  if (!processObservationCacheEnabled || comparisonResult !== 'match') return;
+  if (observation.kind !== 'identity') return;
+
+  const key = cacheKey(pid, recordedIdentity);
+  processObservationCache.set(key, { observation, timestampMs });
+}
+
+/** @internal Clear process observation cache for test isolation. */
+export function __clearProcessObservationCacheForTests(): void {
+  processObservationCache.clear();
+}
+
+/** @internal Enable cache for test isolation. */
+export function __enableProcessObservationCacheForTests(): void {
+  processObservationCacheEnabled = true;
+}
+
+/** @internal Disable cache for test isolation. */
+export function __disableProcessObservationCacheForTests(): void {
+  processObservationCacheEnabled = false;
+}
+
 const defaultTransactionDependencies: SessionPointerTransactionDependencies = {
   fs: defaultFsDependencies,
   nowMs: () => Date.now(),
@@ -679,6 +781,7 @@ export function __setSessionPointerTransactionDependenciesForTests(
 /** @internal Source-module test harness. */
 export function __resetSessionPointerTransactionDependenciesForTests(): void {
   transactionDependencies = defaultTransactionDependencies;
+  __clearProcessObservationCacheForTests();
 }
 
 function parseLinuxProcStartTicks(statContent: string): number | null {
@@ -906,6 +1009,29 @@ function safeObserve(
   }
 }
 
+/**
+ * Get a process observation and conditionally cache it after comparing.
+ * Returns both observation and comparison result to avoid re-comparing.
+ * Cache is only used when enabled and only for 'match' results.
+ */
+function safeObserveAndCompare(
+  provider: ProcessInspectionProvider,
+  pid: number,
+  runtimePlatform: NodeJS.Platform,
+  recordedIdentity: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'>,
+  nowMs: () => number,
+): { observation: ProcessObservation; comparison: ObservationComparison } {
+  const cached = getCachedProcessObservation(pid, recordedIdentity, provider.probePid, nowMs);
+  const observation = cached?.observation ?? safeObserve(provider, pid, runtimePlatform);
+  const comparison = compareObservation(recordedIdentity, observation, runtimePlatform);
+  
+  if (!cached) {
+    setCachedProcessObservation(pid, observation, recordedIdentity, nowMs(), comparison);
+  }
+  
+  return { observation, comparison };
+}
+
 function compareObservation(
   recorded: ProcessIdentity,
   observation: ProcessObservation | unknown,
@@ -945,9 +1071,11 @@ export function classifyRecordedIdentity(
   if (probe === 'dead') return { status: 'gone' };
   if (probe !== 'alive') return { status: 'identity-unavailable' };
 
-  const first = compareObservation(recorded, safeObserve(provider, pid, runtimePlatform), runtimePlatform);
+  const { comparison: first } = safeObserveAndCompare(provider, pid, runtimePlatform, recorded, transactionDependencies.nowMs);
   if (first === 'birth-mismatch-retryable') {
-    const second = compareObservation(recorded, safeObserve(provider, pid, runtimePlatform), runtimePlatform);
+    // Birth-mismatch retry always calls fresh (never cached) to handle transient timing mismatches.
+    const secondObservation = safeObserve(provider, pid, runtimePlatform);
+    const second = compareObservation(recorded, secondObservation, runtimePlatform);
     if (second === 'match') return { status: 'match' };
     if (second === 'birth-mismatch-retryable' || second === 'birth-mismatch') return { status: 'birth-mismatch' };
     return { status: 'identity-unavailable' };
