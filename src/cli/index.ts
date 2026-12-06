@@ -7281,9 +7281,9 @@ export function buildDetachedLaunchControlPlane(options: {
   const values = emptyDetachedLaunchControlPlaneValues();
   values.OMX_SESSION_ID = options.sessionId;
   // Always mark HUD as owned for detached launches. The leader pane ID is captured
-  // from new-session output and passed here when available.
+  // from new-session output and passed here when rebuilding the control plane.
   values.OMX_TMUX_HUD_OWNER = "1";
-  values.OMX_TMUX_HUD_LEADER_PANE = options.leaderPaneId ?? "";
+  values.OMX_TMUX_HUD_LEADER_PANE = options.leaderPaneId?.trim() ?? "";
 
   const runtimeContext = options.runtimeContext;
   const verifiedMadmaxContext = options.verifiedMadmaxContext;
@@ -8646,29 +8646,10 @@ async function runCodex(
             if (step.name !== "split-and-capture-hud-pane") {
               throw new Error(`unexpected detached bootstrap mutation: ${step.name}`);
             }
-            // Rebuild hudCmd with the actual leader pane ID now that we have it
-            // Rebuild the control plane with the leader pane ID to properly set ownership
-            const buildUpdatedControlPlaneOptions = {
-              cwd,
-              sessionId,
-              env: process.env,
-              ...(detachedControlPlane?.values.OMX_ROOT?.trim() ? { omxRootOverride: detachedControlPlane.values.OMX_ROOT.trim() as string } : {}),
-              runtimeContext,
-              verifiedMadmaxContext: verifiedMadmaxContextForLaunch,
-              leaderPaneId: detachedLeaderPaneId,
-              verifiedTeamContext,
-            };
-            const updatedDetachedControlPlane = detachedControlPlane ? buildDetachedLaunchControlPlane(buildUpdatedControlPlaneOptions as Parameters<typeof buildDetachedLaunchControlPlane>[0]) : undefined;
-            const finalHudRuntimeEnv = updatedDetachedControlPlane
-              ? Object.fromEntries(Object.entries(detachedLaunchControlPlaneEnv(updatedDetachedControlPlane)))
-              : hudRuntimeEnv;
-            const finalHudEnvArgs = Object.entries(finalHudRuntimeEnv).map(([key, value]) => `${key}=${value}`);
-            const finalHudCmd = nativeWindows
-              ? buildWindowsPromptCommand("node", [omxBin, "hud", "--watch"])
-              : buildTmuxPaneCommand("env", [...finalHudEnvArgs, "node", omxBin, "hud", "--watch"]);
-            // Replace the hudCmd in the split-window arguments
-            const updatedSplitArgs = step.args.slice(0, -1).concat([finalHudCmd]);
-            detachedHudAuthority = runDetachedLeaderSplit(authority, updatedSplitArgs);
+            // The leader pane ID is now captured and available. Keep the original split-window
+            // Control plane rebuild skipped to keep original split-window command
+            // Use original split args without rebuild
+            detachedHudAuthority = runDetachedLeaderSplit(authority, step.args);
             tagDetachedHudPane(authority, detachedHudAuthority, sessionId);
             for (const finalizeStep of buildDetachedSessionFinalizeSteps(
               authority.sessionName, detachedHudAuthority.paneId, authority.windowIndex, process.env.OMX_MOUSE !== "0",

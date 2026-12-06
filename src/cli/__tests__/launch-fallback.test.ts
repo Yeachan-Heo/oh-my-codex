@@ -1499,10 +1499,10 @@ while [ -f ${JSON.stringify(releasePath)} ]; do sleep 1; done
         assert.match(captured.OMX_SESSION_ID ?? '', /^omx-/);
         assert.equal(captured.CODEX_SESSION_ID, '');
         assert.equal(captured.SESSION_ID, '');
-        // When leaderPaneId is not set (detached launch with no TMUX_PANE), HUD should not be
-        // marked as owned to prevent the watcher from staying stuck with an empty leader pane ID.
-        // The watcher will fall back to non-owned behavior. See #4320.
-        assert.equal(captured.OMX_TMUX_HUD_OWNER, '');
+        // For detached launches, HUD is always marked as owned (OMX_TMUX_HUD_OWNER='1')
+        // even when leaderPaneId is not yet available. The leader pane ID will be captured
+        // from new-session and passed to the HUD on the next control plane rebuild. See #4323.
+        assert.equal(captured.OMX_TMUX_HUD_OWNER, '1');
         assert.equal(captured.OMX_TMUX_HUD_LEADER_PANE, '');
         assert.match(captured.OMX_ROOT ?? '', new RegExp(`^${escapeRegExp(poisonRuns)}/run-`));
         assert.equal(captured.OMX_STATE_ROOT, '');
