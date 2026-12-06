@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 
+## [0.22.38] - 2026-12-06
+
+Patch release includes runtime binary lookup performance improvement.
+
+### Changed
+
+- **STOP RE-HASHING OMX-RUNTIME ON EVERY RUNTIME BINARY LOOKUP (REFS #4215) (#4315):** OMX runtime now memoizes the verified-binary SHA256 per binary stat identity and expected digest, eliminating redundant full-binary hashes on macOS HUD performance-sensitive paths. The sidecar is still re-read on every call; only the cryptographic hash is cached.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.37...v0.22.38
+
 ## [0.22.37] - 2026-12-06
 
 Patch release includes HUD performance optimization for watch mode.

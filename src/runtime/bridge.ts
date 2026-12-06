@@ -8,7 +8,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, existsSync, mkdtempSync, openSync, closeSync, rmSync } from 'node:fs';
+import { readFileSync, existsSync, mkdtempSync, openSync, closeSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -22,14 +22,26 @@ const __bridge_dirname = dirname(fileURLToPath(import.meta.url));
 const SHA256_SIDECAR_SUFFIX = '.sha256';
 const SHA256_LINE = /^[0-9a-f]{64}\n$/;
 
+/**
+ * Binary paths whose sha256 already matched, keyed by the binary's stat
+ * identity plus the expected digest. The sidecar is re-read on every call, so
+ * a changed or malformed sidecar is never masked; only the hash is skipped.
+ */
+const verifiedBinaryKeys = new Map<string, string>();
+
 export function isVerifiedCachedRuntimeBinarySync(candidatePath: string): boolean {
   try {
     const sidecarPath = `${candidatePath}${SHA256_SIDECAR_SUFFIX}`;
     if (!existsSync(candidatePath) || !existsSync(sidecarPath)) return false;
     const expected = readFileSync(sidecarPath, 'utf-8');
     if (!SHA256_LINE.test(expected)) return false;
+    const stat = statSync(candidatePath);
+    const key = `${stat.size}:${stat.mtimeMs}:${stat.ino}:${expected.slice(0, 64)}`;
+    if (verifiedBinaryKeys.get(candidatePath) === key) return true;
     const digest = createHash('sha256').update(readFileSync(candidatePath)).digest('hex');
-    return digest === expected.slice(0, 64);
+    if (digest !== expected.slice(0, 64)) return false;
+    verifiedBinaryKeys.set(candidatePath, key);
+    return true;
   } catch {
     return false;
   }
