@@ -1379,7 +1379,7 @@ describe('question answer injection', () => {
     );
   });
 
-  it('injects the answered text back into the requester pane and submits with isolated double C-m', () => {
+  it('injects the answered text back into the requester pane and submits once with Enter', () => {
     const calls: string[][] = [];
     const sleeps: number[] = [];
     const ok = injectQuestionAnswerToPane(
@@ -1400,9 +1400,12 @@ describe('question answer injection', () => {
     );
 
     assert.equal(ok, true);
-    assert.deepEqual(calls, buildSendPaneArgvs('%11', '[omx question answered] proceed', true));
-    assert.deepEqual(sleeps, [120, 100]);
-    assert.equal(calls.some((argv) => argv.includes('Enter')), false);
+    assert.deepEqual(calls, [
+      ...buildSendPaneArgvs('%11', '[omx question answered] proceed', false),
+      ['send-keys', '-t', '%11', 'Enter'],
+    ]);
+    assert.deepEqual(sleeps, [200]);
+    assert.equal(calls.some((argv) => argv.includes('C-m')), false);
   });
 
   it('injects all batch answers back into the requester pane', () => {
@@ -1440,8 +1443,11 @@ describe('question answer injection', () => {
     );
 
     assert.equal(ok, true);
-    assert.deepEqual(calls, buildSendPaneArgvs('%11', '[omx question answered] first: a; second: d', true));
-    assert.deepEqual(sleeps, [120, 100]);
+    assert.deepEqual(calls, [
+      ...buildSendPaneArgvs('%11', '[omx question answered] first: a; second: d', false),
+      ['send-keys', '-t', '%11', 'Enter'],
+    ]);
+    assert.deepEqual(sleeps, [200]);
   });
 });
 

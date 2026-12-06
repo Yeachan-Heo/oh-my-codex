@@ -48,7 +48,7 @@ export class QuestionRendererLaunchError extends Error {
 }
 
 const QUESTION_TEXT_SETTLE_MS = 120;
-const QUESTION_SUBMIT_REPEAT_DELAY_MS = 100;
+const QUESTION_ANSWER_SETTLE_MS = 200; // Clears Codex's current 120 ms paste-burst Enter-suppression window.
 const QUESTION_RENDERER_PANE_SETTLE_MS = 120;
 const QUESTION_RENDERER_SESSION_SETTLE_MS = 120;
 
@@ -735,6 +735,24 @@ export function formatQuestionAnswersForInjection(answers: Array<{ question_id: 
   return sanitizeReplyInput(`${prefix} ${body}`);
 }
 
+function sendQuestionAnswerToPane(
+  paneId: string,
+  text: string,
+  execTmux: ExecTmuxSync,
+  sleepImpl: SleepSync,
+): boolean {
+  const argvs = [
+    ...buildSendPaneArgvs(paneId, text, false),
+    // Send only one Enter after the paste-burst window so it cannot become a draft newline.
+    ['send-keys', '-t', paneId, 'Enter'],
+  ];
+  for (const [index, argv] of argvs.entries()) {
+    execTmux(argv);
+    if (index < argvs.length - 1) sleepImpl(QUESTION_ANSWER_SETTLE_MS);
+  }
+  return true;
+}
+
 export function injectQuestionAnswerToPane(
   paneId: string,
   answer: QuestionAnswer,
@@ -744,15 +762,7 @@ export function injectQuestionAnswerToPane(
   if (!isPaneId(paneId)) return false;
   const text = formatQuestionAnswerForInjection(answer);
   if (!text) return false;
-
-  const argvs = buildSendPaneArgvs(paneId, text, true);
-  for (const [index, argv] of argvs.entries()) {
-    execTmux(argv);
-    const hasNextArgv = index < argvs.length - 1;
-    if (!hasNextArgv) continue;
-    sleepImpl(index === 0 ? QUESTION_TEXT_SETTLE_MS : QUESTION_SUBMIT_REPEAT_DELAY_MS);
-  }
-  return true;
+  return sendQuestionAnswerToPane(paneId, text, execTmux, sleepImpl);
 }
 
 export function injectQuestionAnswersToPane(
@@ -765,15 +775,7 @@ export function injectQuestionAnswersToPane(
   if (answers.length === 1) return injectQuestionAnswerToPane(paneId, answers[0]!.answer, execTmux, sleepImpl);
   const text = formatQuestionAnswersForInjection(answers);
   if (!text) return false;
-
-  const argvs = buildSendPaneArgvs(paneId, text, true);
-  for (const [index, argv] of argvs.entries()) {
-    execTmux(argv);
-    const hasNextArgv = index < argvs.length - 1;
-    if (!hasNextArgv) continue;
-    sleepImpl(index === 0 ? QUESTION_TEXT_SETTLE_MS : QUESTION_SUBMIT_REPEAT_DELAY_MS);
-  }
-  return true;
+  return sendQuestionAnswerToPane(paneId, text, execTmux, sleepImpl);
 }
 
 
