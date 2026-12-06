@@ -291,7 +291,7 @@ describe('CI Rust gates', () => {
     assert.match(nativeCacheJob, /^    timeout-minutes:\s*30$/m);
     assert.match(nativeCacheJob, /^    needs:\s*\[changes, build-dist\]$/m);
     assert.match(nativeCacheJob, /^    if: \$\{\{ needs\.changes\.outputs\.full_suite == 'true' \|\| needs\.changes\.outputs\.ts_changed == 'true' \|\| needs\.changes\.outputs\.native_changed == 'true' \|\| needs\.changes\.outputs\.shared_config_changed == 'true' \}\}$/m);
-    assert.match(nativeCacheJob, /strategy:\s*\n\s+fail-fast:\s*false\s*\n\s+matrix:\s*\n\s+os:\s*\[ubuntu-latest, macos-latest, windows-latest\]/);
+    assert.match(nativeCacheJob, /strategy:\s*\n\s+fail-fast:\s*false\s*\n\s+matrix:\s*\n\s+os:\s*\[ubuntu-latest, macos-latest, windows-latest, windows-11-arm\]/);
     assert.match(nativeCacheJob, /uses:\s*actions\/checkout@v7/);
     assert.match(nativeCacheJob, /uses:\s*actions\/setup-node@v7\s*\n\s+with:\s*\n\s+node-version:\s*20\s*\n\s+cache:\s*npm/);
     assert.match(nativeCacheJob, /run:\s*npm ci/);
@@ -341,7 +341,8 @@ describe('CI Rust gates', () => {
     }
 
     const windowsHistoryJob = jobBlock(workflow, 'test-windows-js');
-    assert.match(windowsHistoryJob, /runs-on:\s*windows-latest/);
+    assert.match(windowsHistoryJob, /runs-on:\s*\$\{\{ matrix\.os \}\}/);
+    assert.match(windowsHistoryJob, /os:\s*windows-latest[\s\S]*os:\s*windows-11-arm/);
     assert.match(windowsHistoryJob, /timeout-minutes:\s*30/);
     assert.match(windowsHistoryJob, /run:\s*npm ci --ignore-scripts/);
     assert.match(windowsHistoryJob, /node --test/);

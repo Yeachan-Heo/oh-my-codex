@@ -333,9 +333,17 @@ jobs:
         run: cargo test -p omx-runtime
 
   native-rust-windows:
-    name: Native Rust (Windows)
-    runs-on: windows-latest
+    name: Native Rust (Windows${{ matrix.arch == 'arm64' && ' ARM64' || '' }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
     needs: [changes]
     if: ${{ needs.changes.outputs.full_suite == 'true' || needs.changes.outputs.rust_changed == 'true' || needs.changes.outputs.native_changed == 'true' }}
     steps:
@@ -553,9 +561,17 @@ jobs:
             dist/compat/__tests__/*.test.js
 
   test-windows-js:
-    name: Test (Windows / history materialization)
-    runs-on: windows-latest
+    name: Test (Windows${{ matrix.arch == 'arm64' && ' ARM64' || '' }} / history materialization)
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+          - os: windows-11-arm
+            arch: arm64
     needs: [changes]
     if: ${{ needs.changes.outputs.full_suite == 'true' || needs.changes.outputs.ts_changed == 'true' || needs.changes.outputs.shared_config_changed == 'true' }}
     steps:
@@ -674,7 +690,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
