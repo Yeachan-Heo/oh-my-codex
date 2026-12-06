@@ -466,7 +466,7 @@ export async function runWatchMode(
         retryIndex = 0;
         // Cache pane state and probe results for redundant-probe skipping on next tick.
         lastHealthyPaneFingerprint = currentPaneFingerprint;
-        lastHealthyProbeTime = now;
+        if (!canSkipHealthProbes) lastHealthyProbeTime = now;
         cachedLeaderOwner = exactOwner;
         cachedHookHealth = hookHealth;
       } else if (assessment?.status !== 'healthy' || (hookHealth !== null && hookHealth !== 'healthy')) {

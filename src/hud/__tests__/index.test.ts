@@ -1122,6 +1122,55 @@ await done;
     await promise;
   });
 
+  it('re-probes hook health once the cache window expires even while layout is stable', async () => {
+    let tick: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    let leaderOwnerCalls = 0;
+    let hookHealthCalls = 0;
+    let frames = 0;
+    const panes = [
+      { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', panePid: '101', sessionId: '$1', windowId: '@1',
+        paneLeft: 0, paneTop: 0, paneWidth: 80, paneHeight: 20, paneBottom: 19, windowWidth: 80, windowHeight: 23 },
+      { paneId: '%2', currentCommand: 'node', panePid: '102', sessionId: '$1', windowId: '@1',
+        startCommand: "OMX_TMUX_HUD_OWNER='1' OMX_SESSION_ID='stable-tick-test' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch",
+        paneLeft: 0, paneTop: 21, paneWidth: 80, paneHeight: 2, paneBottom: 22, windowWidth: 80, windowHeight: 23 },
+    ];
+    let clock = 1_000_000;
+    const nowMock = mock.method(Date, 'now', () => clock);
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: { TMUX: 'tmux', TMUX_PANE: '%2', OMX_SESSION_ID: 'stable-tick-test',
+        [OMX_TMUX_HUD_OWNER_ENV]: '1', [OMX_TMUX_HUD_LEADER_PANE_ENV]: '%1' },
+      isOwnerAliveFn: async () => true,
+      isSessionAttachedFn: () => true,
+      listCurrentWindowPanesFn: () => panes,
+      readHudLeaderOwnerFn: () => { leaderOwnerCalls += 1; return 'current'; },
+      readHudHookHealthFn: () => { hookHealthCalls += 1; return 'healthy'; },
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      readAllStateFn: async () => emptyCtx(),
+      renderHudFn: () => { frames += 1; return 'frame'; },
+      reconcileTmuxHudFn: async () => {},
+      registerHudResizeHookFn: () => true,
+      runAuthorityTickFn: async () => {},
+      writeStdout: () => {}, writeStderr: () => {},
+      registerSigint: handler => { stop = handler; },
+      setIntervalFn: handler => { tick = handler; return {} as ReturnType<typeof setInterval>; },
+      clearIntervalFn: () => {},
+    });
+    await flush();
+    assert.equal(hookHealthCalls, 1, 'initial render probes hook health');
+    // Ten 1s ticks with a stable layout span two 5s cache windows; each expiry must re-probe.
+    for (let index = 0; index < 10; index += 1) {
+      clock += 1_000;
+      tick?.();
+      await flush();
+    }
+    assert.equal(hookHealthCalls, 3, 'hook health must be re-probed every 5s, not cached forever');
+    stop?.();
+    await promise;
+    nowMock.mock.restore();
+  });
+
   it('handles render failures gracefully and restores terminal state', async () => {
     const writes: string[] = [];
     const errors: string[] = [];
