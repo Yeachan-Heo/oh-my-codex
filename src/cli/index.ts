@@ -7280,12 +7280,10 @@ export function buildDetachedLaunchControlPlane(options: {
   const env = options.env ?? process.env;
   const values = emptyDetachedLaunchControlPlaneValues();
   values.OMX_SESSION_ID = options.sessionId;
-  // Only mark HUD as owned if we have a valid leader pane ID. The detached launch
-  // path captures the leader pane ID from new-session output and passes it here.
-  if (options.leaderPaneId?.trim()) {
-    values.OMX_TMUX_HUD_OWNER = "1";
-    values.OMX_TMUX_HUD_LEADER_PANE = options.leaderPaneId.trim();
-  }
+  // Always mark HUD as owned for detached launches. The leader pane ID is captured
+  // from new-session output and passed here when available.
+  values.OMX_TMUX_HUD_OWNER = "1";
+  values.OMX_TMUX_HUD_LEADER_PANE = options.leaderPaneId ?? "";
 
   const runtimeContext = options.runtimeContext;
   const verifiedMadmaxContext = options.verifiedMadmaxContext;

@@ -1403,11 +1403,8 @@ export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}): HudRuntimeEn
   const leaderPaneId = rawLeaderPaneId ? parseCanonicalTmuxPaneId(rawLeaderPaneId) : null;
   const env: Record<string, string> = {};
   if (sessionId) env.OMX_SESSION_ID = sessionId;
-  // Only mark HUD as owned if we have a valid leader pane ID
-  if (leaderPaneId) {
-    env[OMX_TMUX_HUD_OWNER_ENV] = '1';
-    env[OMX_TMUX_HUD_LEADER_PANE_ENV] = leaderPaneId;
-  }
+  env[OMX_TMUX_HUD_OWNER_ENV] = '1';
+  if (leaderPaneId) env[OMX_TMUX_HUD_LEADER_PANE_ENV] = leaderPaneId;
   if (input.rootSource === 'team-env' && input.omxTeamStateRoot?.trim()) {
     env.OMX_TEAM_STATE_ROOT = input.omxTeamStateRoot.trim();
   } else if (input.rootSource === 'omx-state-root-env' && input.omxStateRoot?.trim()) {

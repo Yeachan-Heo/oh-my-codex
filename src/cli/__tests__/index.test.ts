@@ -7296,6 +7296,23 @@ describe("detached control-plane binding", () => {
     );
   });
 
+  it("captures leader pane id from new-session and sets ownership", () => {
+    const withLeaderPane = buildDetachedLaunchControlPlane({
+      cwd: "/tmp/project",
+      sessionId: "sess-with-leader",
+      leaderPaneId: "%42",
+    });
+    assert.equal(withLeaderPane.values.OMX_TMUX_HUD_OWNER, "1");
+    assert.equal(withLeaderPane.values.OMX_TMUX_HUD_LEADER_PANE, "%42");
+
+    const withoutLeaderPane = buildDetachedLaunchControlPlane({
+      cwd: "/tmp/project",
+      sessionId: "sess-without-leader",
+    });
+    assert.equal(withoutLeaderPane.values.OMX_TMUX_HUD_OWNER, "1");
+    assert.equal(withoutLeaderPane.values.OMX_TMUX_HUD_LEADER_PANE, "");
+  });
+
   it("preserves selected explicit roots and valid Madmax runs identity", () => {
     const explicit = buildDetachedLaunchControlPlane({
       cwd: "/tmp/project", sessionId: "sess-explicit",
