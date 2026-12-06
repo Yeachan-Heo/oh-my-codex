@@ -1068,8 +1068,11 @@ export function classifyRecordedIdentity(
   } catch {
     return { status: 'identity-unavailable' };
   }
-  if (probe === 'dead') return { status: 'gone' };
-  if (probe !== 'alive') return { status: 'identity-unavailable' };
+  if (probe !== 'alive') {
+    // A pid seen dead or unknown may be reused; never serve its old observation again.
+    processObservationCache.delete(cacheKey(pid, recorded));
+    return { status: probe === 'dead' ? 'gone' : 'identity-unavailable' };
+  }
 
   const { comparison: first } = safeObserveAndCompare(provider, pid, runtimePlatform, recorded, transactionDependencies.nowMs);
   if (first === 'birth-mismatch-retryable') {
