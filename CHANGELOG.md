@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 
+## [0.22.41] - 2026-12-07
+
+Patch release includes performance optimization for stalled HUD turns and auto-nudge behavior.
+
+### Changed
+
+- **EVALUATE EACH STALLED HUD TURN ONCE (#4333):** The notify-fallback watcher no longer re-runs the auto-nudge tmux probes every tick for an idle stalled HUD turn; an unchanged declined turn is re-checked at most once every 60 s, and never again after a nudge was sent. Measured on Linux: ~760 tmux child spawns per minute down to 0 steady, watcher CPU 3.57% -> 0.83%.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.40...v0.22.41
+
 ## [0.22.40] - 2026-12-07
 
 Patch release includes question answer submission timing improvements and documentation updates.
