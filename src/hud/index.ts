@@ -12,6 +12,7 @@
 
 import { execFileSync } from 'child_process';
 import { readlinkSync, realpathSync } from 'node:fs';
+import { enableReadOnlyProcessObservationCache } from '../hooks/session.js';
 import { readAllState, readHudConfig, readHudLayoutProjection } from './state.js';
 import { getHudRenderMaxLines, renderHud } from './render.js';
 import type { HudFlags, HudPreset, HudRenderContext, ResolvedHudConfig } from './types.js';
@@ -225,6 +226,9 @@ export async function runWatchMode(
   deps: Partial<RunWatchModeDependencies> = {},
 ): Promise<void> {
   if (!flags.watch) return;
+
+  // Enable read-only process observation cache for HUD watch process.
+  enableReadOnlyProcessObservationCache();
 
   const dependencies: RunWatchModeDependencies = {
     isTTY: deps.isTTY ?? Boolean(process.stdout.isTTY),
