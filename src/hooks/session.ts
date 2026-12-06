@@ -642,6 +642,73 @@ function defaultObserveProcess(pid: number, platform: NodeJS.Platform): ProcessO
   }
 }
 
+/** Cached darwin/win32 process observation with timestamp for revalidation. */
+interface CachedProcessObservation {
+  observation: ProcessObservation;
+  recordedIdentity: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'>;
+  timestampMs: number;
+}
+
+/** Cache for process observations per pid, used only on HUD read path. */
+const processObservationCache = new Map<number, CachedProcessObservation>();
+
+/** TTL for cached observations (30 seconds). */
+const PROCESS_OBSERVATION_CACHE_TTL_MS = 30_000;
+
+/**
+ * Get a cached process observation if still valid:
+ * - Process is alive (probePid returns 'alive')
+ * - Cache entry is less than 30 seconds old
+ * Returns undefined if cache miss or entry is stale.
+ */
+function getCachedProcessObservation(
+  pid: number,
+  probePid: (pid: number) => PidProbeResult,
+  nowMs: () => number,
+): CachedProcessObservation | undefined {
+  const cached = processObservationCache.get(pid);
+  if (!cached) return undefined;
+
+  // Verify process is still alive
+  try {
+    if (probePid(pid) !== 'alive') {
+      processObservationCache.delete(pid);
+      return undefined;
+    }
+  } catch {
+    processObservationCache.delete(pid);
+    return undefined;
+  }
+
+  // Verify cache entry is still fresh
+  if (nowMs() - cached.timestampMs > PROCESS_OBSERVATION_CACHE_TTL_MS) {
+    processObservationCache.delete(pid);
+    return undefined;
+  }
+
+  return cached;
+}
+
+/**
+ * Cache a process observation for reuse within 30 seconds while process is alive.
+ * Only caches darwin/win32 observations; Linux observations are cheap.
+ */
+function setCachedProcessObservation(
+  pid: number,
+  observation: ProcessObservation,
+  recordedIdentity: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'>,
+  timestampMs: number,
+): void {
+  if (observation.kind === 'identity' && (observation.identity.platform === 'darwin' || observation.identity.platform === 'win32')) {
+    processObservationCache.set(pid, { observation, recordedIdentity, timestampMs });
+  }
+}
+
+/** @internal Clear process observation cache for test isolation. */
+export function __clearProcessObservationCacheForTests(): void {
+  processObservationCache.clear();
+}
+
 const defaultTransactionDependencies: SessionPointerTransactionDependencies = {
   fs: defaultFsDependencies,
   nowMs: () => Date.now(),
@@ -679,6 +746,7 @@ export function __setSessionPointerTransactionDependenciesForTests(
 /** @internal Source-module test harness. */
 export function __resetSessionPointerTransactionDependenciesForTests(): void {
   transactionDependencies = defaultTransactionDependencies;
+  __clearProcessObservationCacheForTests();
 }
 
 function parseLinuxProcStartTicks(statContent: string): number | null {
@@ -906,6 +974,26 @@ function safeObserve(
   }
 }
 
+/**
+ * Get a process observation, using cache on HUD read path for darwin/win32.
+ * Cache is valid while process is alive and entry age < 30s.
+ * Write paths that need fresh observations bypass this by calling safeObserve directly.
+ */
+function safeObserveWithCache(
+  provider: ProcessInspectionProvider,
+  pid: number,
+  runtimePlatform: NodeJS.Platform,
+  recordedIdentity: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'>,
+  nowMs: () => number,
+): ProcessObservation {
+  const cached = getCachedProcessObservation(pid, provider.probePid, nowMs);
+  if (cached) return cached.observation;
+
+  const observation = safeObserve(provider, pid, runtimePlatform);
+  setCachedProcessObservation(pid, observation, recordedIdentity, nowMs());
+  return observation;
+}
+
 function compareObservation(
   recorded: ProcessIdentity,
   observation: ProcessObservation | unknown,
@@ -945,9 +1033,9 @@ export function classifyRecordedIdentity(
   if (probe === 'dead') return { status: 'gone' };
   if (probe !== 'alive') return { status: 'identity-unavailable' };
 
-  const first = compareObservation(recorded, safeObserve(provider, pid, runtimePlatform), runtimePlatform);
+  const first = compareObservation(recorded, safeObserveWithCache(provider, pid, runtimePlatform, recorded, transactionDependencies.nowMs), runtimePlatform);
   if (first === 'birth-mismatch-retryable') {
-    const second = compareObservation(recorded, safeObserve(provider, pid, runtimePlatform), runtimePlatform);
+    const second = compareObservation(recorded, safeObserveWithCache(provider, pid, runtimePlatform, recorded, transactionDependencies.nowMs), runtimePlatform);
     if (second === 'match') return { status: 'match' };
     if (second === 'birth-mismatch-retryable' || second === 'birth-mismatch') return { status: 'birth-mismatch' };
     return { status: 'identity-unavailable' };
