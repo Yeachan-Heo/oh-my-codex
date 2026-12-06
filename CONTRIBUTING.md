@@ -6,6 +6,7 @@ Thanks for contributing.
 
 - Node.js >= 20
 - npm
+- A stable Rust toolchain with `cargo` on `PATH` for `npm test`
 
 ```bash
 npm install
@@ -13,6 +14,9 @@ npm run lint
 npm run build
 npm test
 ```
+
+`npm run build` compiles TypeScript. `npm test` also builds `omx-runtime` with
+Cargo before running the rest of the test suite.
 
 The Node test runner starts each test file with an empty temporary `HOME` and
 `USERPROFILE`, then removes that home when the file finishes. This prevents
