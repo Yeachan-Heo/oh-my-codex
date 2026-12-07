@@ -1,17 +1,17 @@
-# oh-my-codex v0.22.44
+# oh-my-codex v0.22.45
 
 ## Summary
 
-Patch release includes complete expired notepad entry pruning for Working Memory cleanup.
+Patch release includes discovery of active OMX supervision sessions.
 
 ## Key Improvements
 
-### Working Memory Notepad Pruning
-- **PRUNE COMPLETE EXPIRED NOTEPAD ENTRIES (#4346):** The `notepad_prune` function now removes the whole entry (from its timestamp line to the next timestamp), counts each entry once, and keeps free text before the first timestamp plus the Priority and Manual sections untouched. Contributor: @wufei-png.
+### OMX Supervision Session Discovery
+- **DISCOVER ACTIVE OMX SUPERVISION SESSIONS (#4349):** The `omx supervision` command now discovers live OMX sessions from the centralized project state roots (~/.omx/projects/**/.omx/state/session.json) with recorded-owner liveness, so it works on macOS without /proc and for sessions without a HUD; tmux, process and Session Scout data are only corroboration; conflicting live pointers are excluded instead of falling back to a stale session; host-wide findings are no longer attributed to a stale fallback session. Contributor: @iqdoctor.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.44`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.45`.
 
 ## Verification
 
