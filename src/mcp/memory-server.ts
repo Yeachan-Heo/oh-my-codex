@@ -422,17 +422,16 @@ function handleMemoryOperation(
       }
       const lines = workingSection.split('\n');
       let pruned = 0;
+      let pruneEntry = false;
       const kept: string[] = [];
       for (const line of lines) {
         const match = line.match(/^\[(\d{4}-\d{2}-\d{2}T[\d:.]+Z?)\]/);
         if (match) {
           const entryTime = new Date(match[1]).getTime();
-          if (entryTime < cutoff) {
-            pruned++;
-            continue;
-          }
+          pruneEntry = entryTime < cutoff;
+          if (pruneEntry) pruned++;
         }
-        kept.push(line);
+        if (!pruneEntry) kept.push(line);
       }
       if (pruned > 0) {
         const updated = replaceSection(content, 'WORKING MEMORY', kept.join('\n'));

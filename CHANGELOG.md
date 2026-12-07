@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 
+## [0.22.44] - 2026-12-07
+
+Patch release includes complete expired notepad entry pruning.
+
+### Fixed
+
+- **PRUNE COMPLETE EXPIRED NOTEPAD ENTRIES (#4346):** The `notepad_prune` function now removes the whole entry (from its timestamp line to the next timestamp), counts each entry once, and keeps free text before the first timestamp plus the Priority and Manual sections untouched. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.43...v0.22.44
+
 ## [0.22.43] - 2026-12-07
 
 Patch release includes ralplan Architect feedback loop refinement.
