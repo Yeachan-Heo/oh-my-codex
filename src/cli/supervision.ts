@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, readlinkSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { redactAuthSecrets } from '../auth/redact.js';
 import { getSparkDefaultModel } from '../config/models.js';
 import { LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, resolveNativeSubagentSupportStatus } from '../leader/contract.js';
@@ -1157,14 +1157,19 @@ export function rolloutCwd(path: string): string | null {
 }
 
 /** Resolve HUD pane state dir using precedence: OMX_TEAM_STATE_ROOT > OMX_ROOT > OMX_STATE_ROOT > cwd fallback (handled by caller). */
-function resolveHudPaneStateDir(pane: TmuxPaneSnapshot): string | undefined {
-  const teamStateRoot = readHudPaneEnvValue(pane, 'OMX_TEAM_STATE_ROOT');
+function resolveHudPaneStateDir(pane: TmuxPaneSnapshot, paneCwd: string): string | undefined {
+  // The HUD process resolves relative roots against its own cwd, not the supervisor's.
+  const read = (key: string): string | undefined => {
+    const value = readHudPaneEnvValue(pane, key);
+    return value ? resolve(paneCwd, value) : undefined;
+  };
+  const teamStateRoot = read('OMX_TEAM_STATE_ROOT');
   if (teamStateRoot) return teamStateRoot;
 
-  const omxRoot = readHudPaneEnvValue(pane, 'OMX_ROOT');
+  const omxRoot = read('OMX_ROOT');
   if (omxRoot) return stateDirForRoot(omxRoot);
 
-  const omxStateRoot = readHudPaneEnvValue(pane, 'OMX_STATE_ROOT');
+  const omxStateRoot = read('OMX_STATE_ROOT');
   if (omxStateRoot) return stateDirForRoot(omxStateRoot);
 
   return undefined;
@@ -1205,7 +1210,7 @@ export function discoverCandidates(cwd: string, processes: readonly ProcSample[]
   }
   for (const pane of panes) {
     if (pane.currentPath && isHudWatchPane(pane)) {
-      const hudStateDir = resolveHudPaneStateDir(pane);
+      const hudStateDir = resolveHudPaneStateDir(pane, pane.currentPath);
       add(readCandidate(pane.currentPath, undefined, null, `HUD pane ${pane.paneId}`, hudStateDir));
     }
   }

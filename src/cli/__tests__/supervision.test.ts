@@ -540,6 +540,25 @@ describe('session selection', () => {
     }
   });
 
+  it('resolves a relative HUD pane OMX_ROOT against the pane directory, not the supervisor cwd (issue #4336)', async () => {
+    const paneDir = await mkdtemp(join(tmpdir(), 'omx-pane-relative-'));
+    try {
+      const stateDir = join(paneDir, 'nested-root', '.omx', 'state');
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: 'live-relative-sess', pid: process.pid, cwd: paneDir }));
+      assert.notEqual(process.cwd(), paneDir);
+
+      const candidates = discoverCandidates(paneDir, [], [hudPane('%1', 'OMX_ROOT=nested-root', paneDir)]);
+
+      const live = candidates.find((c) => c.sessionId === 'live-relative-sess');
+      assert.ok(live, `relative OMX_ROOT should resolve under the pane directory; found: ${candidates.map((c) => c.sessionId).join(', ')}`);
+      assert.equal(live.stateDir, stateDir);
+      assert.equal(selectSession(candidates).mode, 'active');
+    } finally {
+      await rm(paneDir, { recursive: true, force: true });
+    }
+  });
+
   it('discovers live sessions from HUD panes with quoted OMX_ROOT containing spaces (issue #4336)', async () => {
     const centralizedRoot = await mkdtemp(join(tmpdir(), 'omx-centralized with space-'));
     const worktreeRoot = await mkdtemp(join(tmpdir(), 'omx-worktree-with space-'));
