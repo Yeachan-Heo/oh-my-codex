@@ -2041,6 +2041,27 @@ describe('package-manager ownership', () => {
     assert.deepEqual(ownership?.environment, { CODEX_HOME: '/configured/codex-home' });
   });
 
+  it('forwards either npm prefix spelling only when set', async () => {
+    for (const [key, value] of [
+      ['NPM_CONFIG_PREFIX', '/uppercase-prefix'],
+      ['npm_config_prefix', '/lowercase-prefix'],
+    ] as const) {
+      const ownership = await resolvePackageManagerOwnership({
+        ...ownershipDependencies('npm', { npm: '/configured/node_modules' }),
+        environment: { [key]: value },
+      });
+      assert.equal(ownership?.environment[key], value);
+      assert.deepEqual(Object.keys(ownership?.environment ?? {}), [key]);
+    }
+
+    const ownership = await resolvePackageManagerOwnership({
+      ...ownershipDependencies('npm', { npm: '/configured/node_modules' }),
+      environment: {},
+    });
+    assert.equal(ownership?.manager, 'npm');
+    assert.deepEqual(ownership?.environment, {});
+  });
+
   it('resolves a normal npm Node-shebang launch from its installed npm CLI without lifecycle provenance', async () => {
     let npmCommand: Extract<PackageManagerOwnership, { manager: 'npm' }>['npmCommand'] | undefined;
     const ownership = await resolvePackageManagerOwnership({
