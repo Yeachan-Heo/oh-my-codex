@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, truncate, utimes, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,12 +13,14 @@ import {
   buildLanePrompt,
   classifyProcess,
   collectSnapshot,
+  collectEvidence,
   collectSnapshotForSession,
   collectStateFiles,
   consolidateFindingsByFingerprint,
   consolidateHostWideFindingsByFingerprint,
   computeCpuPercent,
   defaultSupervisionDeps,
+  discoverCandidates,
   evaluateChecks,
   findDuplicateIssue,
   fingerprintFor,
@@ -109,6 +111,67 @@ function result(id: string, snap: SupervisionSnapshot): CheckResult {
   assert.ok(found, `check ${id} exists`);
   return found;
 }
+
+const isolatedEnvKeys = ['HOME', 'CODEX_HOME', 'OMX_TEAM_STATE_ROOT', 'OMX_ROOT', 'OMX_STATE_ROOT'] as const;
+
+async function withIsolatedSupervisionEnv<T>(fn: (roots: { root: string; home: string; codexHome: string; projects: string }) => Promise<T>): Promise<T> {
+  const root = await mkdtemp(join(tmpdir(), 'omx-supervision-discovery-'));
+  const home = join(root, 'home');
+  const codexHome = join(root, 'codex-home');
+  const projects = join(home, '.omx', 'projects');
+  await Promise.all([mkdir(projects, { recursive: true }), mkdir(join(codexHome, 'sessions'), { recursive: true })]);
+  const previous = new Map(isolatedEnvKeys.map((key) => [key, process.env[key]]));
+  process.env.HOME = home;
+  process.env.CODEX_HOME = codexHome;
+  for (const key of isolatedEnvKeys.slice(2)) process.env[key] = '';
+  try {
+    return await fn({ root, home, codexHome, projects });
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function writeSessionPointer(stateDir: string, value: { session_id: string; pid?: number; cwd?: string; codex_session_id?: string }): Promise<string> {
+  await mkdir(stateDir, { recursive: true });
+  const sessionPath = join(stateDir, 'session.json');
+  await writeFile(sessionPath, JSON.stringify(value));
+  return sessionPath;
+}
+
+function definitelyDeadPid(): number {
+  for (let pid = 2_000_000_000; pid > 1_000_000_000; pid -= 1) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') return pid;
+    }
+  }
+  throw new Error('could not find a nonexistent PID for stale-session fixture');
+}
+
+async function withEmptyProcessAndTmux<T>(root: string, fn: () => Promise<T>): Promise<T> {
+  const bin = join(root, 'bin');
+  await mkdir(bin, { recursive: true });
+  const ps = join(bin, 'ps');
+  const tmux = join(bin, 'tmux');
+  await writeFile(ps, '#!/bin/sh\nexit 0\n');
+  await writeFile(tmux, '#!/bin/sh\nexit 1\n');
+  await Promise.all([chmod(ps, 0o755), chmod(tmux, 0o755)]);
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${bin}:/usr/bin:/bin`;
+  try {
+    return await fn();
+  } finally {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  }
+}
+
+const noAnalyzeOptions: SupervisionOptions = { windowSeconds: 1, analyze: false, file: false, json: false, help: false, prompt: '' };
 
 /** pass fixture and fail fixture per check; every check must appear here. */
 const FIXTURES: Record<string, { pass: () => SupervisionSnapshot; fail: () => SupervisionSnapshot; failStatus: 'warn' | 'fail' }> = {
@@ -481,6 +544,338 @@ describe('session selection', () => {
   it('honours an explicit session id', () => {
     const selection = selectSession([candidate({ sessionId: 'a' }), candidate({ sessionId: 'b', stateMtimeMs: 1 })], 'b');
     assert.equal(selection.selected?.sessionId, 'b');
+  });
+});
+
+describe('issue #4336: authoritative session-pointer discovery', () => {
+  it('finds a direct/no-HUD live session with empty process samples and no tmux panes', async () => {
+    await withIsolatedSupervisionEnv(async ({ root, projects, codexHome }) => {
+      const cwd = join(root, 'direct-worktree');
+      const stateDir = join(projects, 'direct', '.omx', 'state');
+      await mkdir(cwd, { recursive: true });
+      await writeSessionPointer(stateDir, { session_id: 'direct-live', pid: process.pid, cwd });
+
+      const discovery = discoverCandidates(cwd, [], []);
+      assert.deepEqual(discovery.conflicts, []);
+      assert.equal(discovery.candidates.length, 1);
+      assert.equal(discovery.candidates[0]?.sessionId, 'direct-live');
+      assert.equal(discovery.candidates[0]?.stateDir, stateDir);
+      assert.equal(discovery.candidates[0]?.pidAlive, true);
+      assert.equal(discovery.candidates[0]?.sources.some((source) => /pane|process/.test(source)), false);
+      assert.equal(selectSession(discovery.candidates, undefined, discovery.conflicts).mode, 'active');
+
+      // Process/pane observations can corroborate an already-authoritative pointer
+      // without duplicating it or manufacturing an identity conflict.
+      const corroborated = discoverCandidates(cwd, [proc({ cwd })], [hudPane('%73', '', cwd)]);
+      assert.equal(corroborated.candidates.filter((entry) => entry.sessionId === 'direct-live').length, 1);
+      assert.deepEqual(corroborated.conflicts, []);
+
+      // A rollout with a running-looking metadata row but no matching OMX pointer
+      // cannot create a candidate or change the selection to active.
+      await rm(stateDir, { recursive: true, force: true });
+      const scoutCwd = join(root, 'scout-only');
+      await mkdir(scoutCwd, { recursive: true });
+      const rollout = join(codexHome, 'sessions', '2030', '01', '01', 'rollout-scout-only.jsonl');
+      await mkdir(dirname(rollout), { recursive: true });
+      await writeFile(rollout, `${JSON.stringify({ type: 'session_meta', payload: { cwd: scoutCwd } })}\n${JSON.stringify({ type: 'task', state: 'running' })}\n`);
+      const scoutOnly = discoverCandidates(scoutCwd, [], []);
+      assert.deepEqual(scoutOnly.candidates, []);
+      assert.equal(selectSession(scoutOnly.candidates, undefined, scoutOnly.conflicts).mode, 'none');
+    });
+  });
+
+  it('discovers centralized worktree sessions without local pointers and fans out despite a newer dead local duplicate', async () => {
+    await withIsolatedSupervisionEnv(async ({ root, projects }) => {
+      const worktreeOne = join(root, 'worktree-one');
+      const worktreeTwo = join(root, 'worktree-two');
+      const emptyCwd = join(root, 'invoker');
+      const centralOneRoot = join(projects, 'central-one');
+      const centralTwoRoot = join(projects, 'central-two');
+      const centralOneState = join(centralOneRoot, '.omx', 'state');
+      const centralTwoState = join(centralTwoRoot, '.omx', 'state');
+      const staleLocalState = join(worktreeOne, '.omx', 'state');
+      await Promise.all([mkdir(worktreeOne, { recursive: true }), mkdir(worktreeTwo, { recursive: true }), mkdir(emptyCwd, { recursive: true })]);
+      await writeSessionPointer(centralOneState, { session_id: 'shared-session', pid: process.pid, cwd: worktreeOne });
+      await writeSessionPointer(centralTwoState, { session_id: 'second-session', pid: process.pid, cwd: worktreeTwo });
+      const stalePointer = await writeSessionPointer(staleLocalState, { session_id: 'shared-session', pid: definitelyDeadPid(), cwd: worktreeOne });
+      await utimes(join(centralOneState, 'session.json'), new Date(1_600_000_000_000), new Date(1_600_000_000_000));
+      await utimes(stalePointer, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+      await assert.rejects(readFile(join(worktreeTwo, '.omx', 'state', 'session.json')));
+
+      // Empty proc/tmux inputs model the macOS `/proc`-unavailable, no-HUD case.
+      const discovery = discoverCandidates(worktreeOne, [], []);
+      const shared = discovery.candidates.find((entry) => entry.sessionId === 'shared-session');
+      assert.equal(shared?.stateDir, centralOneState, 'the unique live central pointer wins over its newer dead local duplicate');
+      assert.equal(shared?.pidAlive, true);
+      assert.ok(discovery.candidates.some((entry) => entry.sessionId === 'second-session' && entry.stateDir === centralTwoState && entry.pidAlive));
+      const selection = selectSession(discovery.candidates, undefined, discovery.conflicts);
+      assert.equal(selection.mode, 'active');
+      assert.notEqual(selection.mode, 'fallback-recent');
+
+      // Reverse observation order: process evidence sees the live central pointer
+      // before the dead local duplicate, but the resolution remains the same.
+      const centralFirst = discoverCandidates(emptyCwd, [
+        proc({ cwd: worktreeOne, omxRoot: centralOneRoot }),
+        proc({ cwd: worktreeOne }),
+        proc({ cwd: worktreeTwo, omxRoot: centralTwoRoot }),
+      ], []);
+      assert.equal(centralFirst.candidates.filter((entry) => entry.sessionId === 'shared-session').length, 1);
+      assert.equal(centralFirst.candidates.find((entry) => entry.sessionId === 'shared-session')?.stateDir, centralOneState);
+
+      // Exercise the real collector with deterministic empty ps/tmux results. It
+      // must create snapshots for both active centralized sessions, then report
+      // scoped checks for each (not just the primary selection).
+      const evidence = await withEmptyProcessAndTmux(root, () => collectEvidence(noAnalyzeOptions, worktreeOne));
+      assert.deepEqual([...evidence.snapshots?.keys() ?? []].sort(), ['second-session', 'shared-session']);
+      assert.equal(evidence.snapshots?.get('shared-session')?.selection.selected?.stateDir, centralOneState);
+      const report = await runSupervision(noAnalyzeOptions, worktreeOne, {
+        ...defaultSupervisionDeps,
+        collect: async () => evidence,
+        gh: () => '',
+        version: () => 'test',
+        now: () => new Date('2026-11-26T12:00:00Z'),
+      });
+      assert.ok(report.checks.some((check) => check.sessionId === 'shared-session'));
+      assert.ok(report.checks.some((check) => check.sessionId === 'second-session'));
+      assert.ok(report.checks.some((check) => check.sessionId === 'shared-session' && check.id === 'disk-growth'));
+      assert.ok(report.checks.some((check) => check.sessionId === 'second-session' && check.id === 'disk-growth'));
+    });
+  });
+
+  it('reduces all-dead duplicate IDs by newest activity, then canonical path, independent of discovery order', async () => {
+    await withIsolatedSupervisionEnv(async ({ projects }) => {
+      const worktreeA = join(projects, 'duplicates', 'a');
+      const worktreeB = join(projects, 'duplicates', 'b');
+      const stateA = join(worktreeA, '.omx', 'state');
+      const stateB = join(worktreeB, '.omx', 'state');
+      const dead = definitelyDeadPid();
+      const pointerA = await writeSessionPointer(stateA, { session_id: 'dead-duplicate', pid: dead, cwd: worktreeA });
+      const pointerB = await writeSessionPointer(stateB, { session_id: 'dead-duplicate', pid: dead, cwd: worktreeB });
+      await utimes(pointerA, new Date(1_600_000_000_000), new Date(1_600_000_000_000));
+      await utimes(pointerB, new Date(1_700_000_000_000), new Date(1_700_000_000_000));
+
+      for (const cwd of [worktreeA, worktreeB]) {
+        const discovery = discoverCandidates(cwd, [], []);
+        assert.equal(discovery.candidates.length, 1);
+        assert.equal(discovery.candidates[0]?.stateDir, stateB, 'newer pointer wins regardless of first-seen CWD');
+        assert.equal(discovery.candidates[0]?.pidAlive, false);
+        assert.equal(selectSession(discovery.candidates, undefined, discovery.conflicts).mode, 'fallback-recent');
+      }
+
+      const sameActivity = new Date(1_700_000_000_000);
+      await Promise.all([utimes(pointerA, sameActivity, sameActivity), utimes(pointerB, sameActivity, sameActivity)]);
+      const canonicalA = await realpath(stateA);
+      const canonicalB = await realpath(stateB);
+      const lexicalExpected = canonicalA.localeCompare(canonicalB) <= 0 ? stateA : stateB;
+      for (const cwd of [worktreeA, worktreeB]) {
+        const discovery = discoverCandidates(cwd, [], []);
+        assert.equal(discovery.candidates.length, 1);
+        assert.equal(discovery.candidates[0]?.stateDir, lexicalExpected, 'equal-activity paths use stable canonical ordering');
+      }
+    });
+  });
+
+  it('surfaces conflicting live roots, blocks stale fallback, and keeps conflict-only drafts neutral', async () => {
+    await withIsolatedSupervisionEnv(async ({ root, projects }) => {
+      const cwd = join(root, 'stale-worktree');
+      const stateDir = join(cwd, '.omx', 'state');
+      const conflictOne = join(projects, 'conflict-one', '.omx', 'state');
+      const conflictTwo = join(projects, 'conflict-two', '.omx', 'state');
+      await mkdir(cwd, { recursive: true });
+      await writeSessionPointer(conflictOne, { session_id: 'conflicted-session', pid: process.pid, cwd });
+      await writeSessionPointer(conflictTwo, { session_id: 'conflicted-session', pid: process.pid, cwd });
+      await writeSessionPointer(stateDir, { session_id: 'stale-session', pid: definitelyDeadPid(), cwd });
+      await utimes(join(stateDir, 'session.json'), new Date(1_800_000_000_000), new Date(1_800_000_000_000));
+
+      const discovery = discoverCandidates(cwd, [], []);
+      assert.ok(discovery.conflicts.some((conflict) => conflict.includes('conflicted-session')));
+      assert.equal(discovery.candidates.some((entry) => entry.sessionId === 'conflicted-session'), false);
+      assert.ok(discovery.candidates.some((entry) => entry.sessionId === 'stale-session'));
+      const selection = selectSession(discovery.candidates, undefined, discovery.conflicts);
+      assert.equal(selection.mode, 'none', 'an ambiguous live identity cannot become fallback permission');
+      assert.equal(selection.selected, null);
+      assert.match(selection.reason, /conflicted-session/);
+
+      const hostEvidence = snapshot({
+        selection,
+        processes: [proc({ rssKb: 3 * 1024 * 1024 })],
+        state: { ...snapshot().state, stateDir: null },
+      });
+      const report = await runSupervision(noAnalyzeOptions, cwd, {
+        ...defaultSupervisionDeps,
+        collect: async () => toEvidenceBundle(hostEvidence),
+        gh: () => '',
+        version: () => 'test',
+        now: () => new Date('2026-11-26T12:00:00Z'),
+      });
+      assert.equal(report.session.mode, 'none');
+      assert.equal(report.session.sessionId, null);
+      assert.equal(report.session.fallback, false);
+      assert.match(report.session.reason, /conflicted-session/);
+      assert.ok(report.checks.length > 0);
+      assert.ok(report.checks.every((check) => check.sessionId === undefined));
+      assert.ok(report.findings.length > 0);
+      assert.ok(report.findings.every((finding) => finding.sessionId === undefined));
+      const markdown = await readFile(join(report.outputDir as string, 'report.md'), 'utf-8');
+      assert.match(markdown, /Session: none \(none\)/);
+      assert.match(markdown, /conflicted-session/);
+      assert.doesNotMatch(markdown, /\(session: default\)|- session: (?:conflicted-session|stale-session)/);
+      const drafts = await readdir(join(report.outputDir as string, 'drafts'));
+      assert.ok(drafts.some((name) => name.includes('process-rss')));
+      assert.ok(drafts.every((name) => !/conflicted-session|stale-session|default/.test(name)));
+      const draftBody = await readFile(join(report.outputDir as string, 'drafts', drafts.find((name) => name.includes('process-rss')) as string), 'utf-8');
+      assert.match(draftBody, /- session: none \(none; no unambiguous session selected; evidence remains unassociated\)/);
+      assert.doesNotMatch(draftBody, /conflicted-session|stale-session|default/);
+
+      // An unrelated unambiguous live ID remains checkable beside the conflict.
+      const otherState = join(projects, 'unambiguous', '.omx', 'state');
+      await writeSessionPointer(otherState, { session_id: 'unambiguous-session', pid: process.pid, cwd });
+      const withOtherLive = discoverCandidates(cwd, [], []);
+      const activeSelection = selectSession(withOtherLive.candidates, undefined, withOtherLive.conflicts);
+      assert.equal(activeSelection.mode, 'active');
+      assert.equal(activeSelection.selected?.sessionId, 'unambiguous-session');
+      assert.ok(withOtherLive.conflicts.some((conflict) => conflict.includes('conflicted-session')));
+
+      const activeEvidence = await withEmptyProcessAndTmux(root, () => collectEvidence(noAnalyzeOptions, cwd));
+      const activeReport = await runSupervision(noAnalyzeOptions, cwd, {
+        ...defaultSupervisionDeps,
+        collect: async () => activeEvidence,
+        gh: () => '',
+        version: () => 'test',
+        now: () => new Date('2026-11-26T12:00:00Z'),
+      });
+      assert.equal(activeReport.session.mode, 'active');
+      assert.equal(activeReport.session.sessionId, 'unambiguous-session');
+      assert.match(activeReport.session.reason, /conflicted-session/);
+      assert.ok(activeReport.checks.some((check) => check.sessionId === 'unambiguous-session'));
+      assert.equal(activeReport.checks.some((check) => check.sessionId === 'conflicted-session'), false);
+      assert.equal(activeReport.findings.some((finding) => finding.sessionId === 'conflicted-session'), false);
+    });
+  });
+
+  it('uses fallback-recent only for a genuinely dead local pointer and does not attribute host-wide evidence to it', async () => {
+    await withIsolatedSupervisionEnv(async ({ root }) => {
+      const cwd = join(root, 'dead-worktree');
+      const stateDir = join(cwd, '.omx', 'state');
+      await mkdir(cwd, { recursive: true });
+      await writeSessionPointer(stateDir, { session_id: 'stale-session', pid: definitelyDeadPid(), cwd });
+      const rollout = join(root, 'codex-home', 'sessions', '2030', '04', '05', 'rollout-stale-running.jsonl');
+      await mkdir(dirname(rollout), { recursive: true });
+      await writeFile(rollout, `${JSON.stringify({ type: 'session_meta', payload: { cwd } })}\n${JSON.stringify({ type: 'task', state: 'running', session_id: 'stale-session' })}\n`);
+      const discovery = discoverCandidates(cwd, [], []);
+      assert.equal(discovery.candidates.length, 1);
+      assert.equal(discovery.candidates[0]?.pidAlive, false);
+      const selection = selectSession(discovery.candidates, undefined, discovery.conflicts);
+      assert.equal(selection.mode, 'fallback-recent');
+      assert.equal(selection.selected?.sessionId, 'stale-session');
+
+      const hostEvidence = snapshot({ selection, processes: [proc({ rssKb: 3 * 1024 * 1024 })] });
+      const report = await runSupervision(noAnalyzeOptions, cwd, {
+        ...defaultSupervisionDeps,
+        collect: async () => toEvidenceBundle(hostEvidence),
+        gh: () => '',
+        version: () => 'test',
+        now: () => new Date('2026-11-26T12:00:00Z'),
+      });
+      assert.equal(report.session.mode, 'fallback-recent');
+      assert.equal(report.session.sessionId, 'stale-session', 'the report keeps fallback context visible');
+      const rssCheck = report.checks.find((check) => check.id === 'process-rss');
+      const rssFinding = report.findings.find((finding) => finding.id === 'process-rss');
+      assert.equal(rssCheck?.sessionId, undefined);
+      assert.equal(rssFinding?.sessionId, undefined);
+      const draftName = (await readdir(join(report.outputDir as string, 'drafts'))).find((name) => name.includes('process-rss'));
+      assert.ok(draftName);
+      assert.doesNotMatch(draftName, /stale-session|default/);
+      const body = await readFile(join(report.outputDir as string, 'drafts', draftName as string), 'utf-8');
+      assert.match(body, /- session: none \(none; host-wide evidence is not attributed to the stale fallback session\)/);
+      assert.doesNotMatch(body, /stale-session|default/);
+    });
+  });
+
+  it('keeps empty selection at none when only rollout metadata exists and never fabricates a default identity', async () => {
+    await withIsolatedSupervisionEnv(async ({ root, codexHome }) => {
+      const cwd = join(root, 'no-pointer-worktree');
+      const scoutCwd = join(root, 'scout-only-worktree');
+      await Promise.all([mkdir(cwd, { recursive: true }), mkdir(scoutCwd, { recursive: true })]);
+      const rollout = join(codexHome, 'sessions', '2030', '02', '03', 'rollout-running-only.jsonl');
+      await mkdir(dirname(rollout), { recursive: true });
+      await writeFile(rollout, `${JSON.stringify({ type: 'session_meta', payload: { cwd: scoutCwd } })}\n${JSON.stringify({ type: 'task', state: 'running', session_id: 'scout-session' })}\n`);
+      const discovery = discoverCandidates(cwd, [], []);
+      assert.deepEqual(discovery.candidates, []);
+      const selection = selectSession(discovery.candidates, undefined, discovery.conflicts);
+      assert.equal(selection.mode, 'none');
+      assert.equal(selection.selected, null);
+
+      const hostEvidence = snapshot({
+        selection,
+        processes: [proc({ rssKb: 3 * 1024 * 1024 })],
+        state: { ...snapshot().state, stateDir: null },
+      });
+      const report = await runSupervision(noAnalyzeOptions, cwd, {
+        ...defaultSupervisionDeps,
+        collect: async () => toEvidenceBundle(hostEvidence),
+        gh: () => '',
+        version: () => 'test',
+        now: () => new Date('2026-11-26T12:00:00Z'),
+      });
+      assert.equal(report.session.mode, 'none');
+      assert.equal(report.session.sessionId, null);
+      assert.ok(report.checks.every((check) => check.sessionId === undefined));
+      assert.ok(report.findings.every((finding) => finding.sessionId === undefined));
+      const markdown = await readFile(join(report.outputDir as string, 'report.md'), 'utf-8');
+      assert.match(markdown, /Session: none \(none\)/);
+      assert.doesNotMatch(markdown, /\(session: default\)|- session: (?:default|scout-session)/);
+      const drafts = await readdir(join(report.outputDir as string, 'drafts'));
+      const draftName = drafts.find((name) => name.includes('process-rss'));
+      assert.ok(draftName);
+      assert.doesNotMatch(draftName, /default|scout-session/);
+      const body = await readFile(join(report.outputDir as string, 'drafts', draftName as string), 'utf-8');
+      assert.match(body, /- session: none \(none; no OMX session found/);
+      assert.doesNotMatch(body, /default|scout-session/);
+    });
+  });
+
+  it('uses the established direct and derived configured-state-root semantics', async () => {
+    await withIsolatedSupervisionEnv(async ({ root }) => {
+      const cwd = join(root, 'invoker');
+      await mkdir(cwd, { recursive: true });
+      const directState = join(root, 'team-state');
+      await writeSessionPointer(directState, { session_id: 'team-root-session', pid: process.pid, cwd });
+      process.env.OMX_TEAM_STATE_ROOT = directState;
+      const team = discoverCandidates(cwd, [], []);
+      assert.equal(team.candidates.find((entry) => entry.sessionId === 'team-root-session')?.stateDir, directState);
+
+      for (const key of ['OMX_ROOT', 'OMX_STATE_ROOT'] as const) {
+        process.env.OMX_TEAM_STATE_ROOT = '';
+        const rootValue = join(root, key.toLowerCase());
+        const expectedState = join(rootValue, '.omx', 'state');
+        const sessionId = key === 'OMX_ROOT' ? 'omx-root-session' : 'state-root-session';
+        await writeSessionPointer(expectedState, { session_id: sessionId, pid: process.pid, cwd });
+        process.env[key] = rootValue;
+        const discovered = discoverCandidates(cwd, [], []);
+        assert.equal(discovered.candidates.find((entry) => entry.sessionId === sessionId)?.stateDir, expectedState);
+        process.env[key] = '';
+      }
+    });
+  });
+
+  it('does not scan arbitrary home paths or follow directory symlinks out of ~/.omx/projects', async () => {
+    await withIsolatedSupervisionEnv(async ({ root, home, projects }) => {
+      const cwd = join(root, 'invoker');
+      const outside = join(home, 'elsewhere', 'not-a-project', '.omx', 'state');
+      const target = join(root, 'symlink-target', '.omx', 'state');
+      const symlinkedWorktree = join(projects, 'symlinked-worktree');
+      await mkdir(cwd, { recursive: true });
+      await writeSessionPointer(outside, { session_id: 'outside-home-pointer', pid: process.pid, cwd });
+      await writeSessionPointer(target, { session_id: 'symlink-target-pointer', pid: process.pid, cwd });
+      await mkdir(join(symlinkedWorktree, '.omx'), { recursive: true });
+      await symlink(target, join(symlinkedWorktree, '.omx', 'state'));
+      await symlink(join(root, 'symlink-target'), join(projects, 'external-project-link'));
+
+      const discovery = discoverCandidates(cwd, [], []);
+      assert.equal(discovery.candidates.some((entry) => entry.sessionId === 'outside-home-pointer'), false);
+      assert.equal(discovery.candidates.some((entry) => entry.sessionId === 'symlink-target-pointer'), false);
+    });
   });
 });
 
@@ -1353,12 +1748,23 @@ describe('finding #6: Preserve session attribution in the Markdown report', () =
 
 describe('omx supervision CLI', () => {
   let cwd: string;
-  beforeEach(async () => { cwd = await mkdtemp(join(tmpdir(), 'omx-supervision-cli-')); });
+  let fakeBin: string;
+  beforeEach(async () => {
+    cwd = await mkdtemp(join(tmpdir(), 'omx-supervision-cli-'));
+    await mkdir(join(cwd, 'home'), { recursive: true });
+    fakeBin = join(cwd, 'bin');
+    await mkdir(fakeBin, { recursive: true });
+    const ps = join(fakeBin, 'ps');
+    const tmux = join(fakeBin, 'tmux');
+    await writeFile(ps, '#!/bin/sh\nexit 0\n');
+    await writeFile(tmux, '#!/bin/sh\nexit 1\n');
+    await Promise.all([chmod(ps, 0o755), chmod(tmux, 0o755)]);
+  });
   afterEach(async () => { await rm(cwd, { recursive: true, force: true }); });
 
   const run = (args: string[]) => spawnSync(process.execPath, [join(repoRoot, 'dist/cli/omx.js'), 'supervision', ...args], {
     cwd, encoding: 'utf-8', maxBuffer: 8 * 1024 * 1024,
-    env: { ...process.env, CODEX_HOME: join(cwd, 'home'), OMX_ROOT: '', OMX_STATE_ROOT: '', PATH: '/usr/bin:/bin' },
+    env: { ...process.env, HOME: join(cwd, 'home'), CODEX_HOME: join(cwd, 'home', 'codex'), OMX_TEAM_STATE_ROOT: '', OMX_ROOT: '', OMX_STATE_ROOT: '', PATH: `${fakeBin}:/usr/bin:/bin` },
   });
 
   it('prints help without running checks', () => {
@@ -1395,7 +1801,7 @@ describe('omx supervision CLI', () => {
     assert.equal(report.prompt, 'something is off');
     assert.equal(report.session.mode, 'none');
     assert.equal(report.checks.length, SUPERVISION_CHECKS.length);
-    assert.ok(report.outputDir.startsWith(join(cwd, '.omx', 'supervision')));
+    assert.ok(report.outputDir.startsWith(join(await realpath(cwd), '.omx', 'supervision')));
     await mkdir(report.outputDir, { recursive: true });
     await writeFile(join(report.outputDir, '.touch'), '');
   });
@@ -1409,7 +1815,7 @@ describe('omx supervision CLI', () => {
   it('runs supervision CLI with no active sessions and handles fallback correctly (regression test for #4222)', async () => {
     // Run supervision CLI with no active sessions
     const out = run(['--no-analyze', '--json', '--window', '1', 'testing CLI multi-session collection']);
-    assert.equal(out.status, 0, `CLI failed: ${out.stderr}`);
+    assert.equal(out.status, 0, `CLI failed: ${out.stderr || out.error?.message || out.stdout.slice(0, 1000)}`);
     const report = JSON.parse(out.stdout);
     
     // Verify report has all expected fields and correct structure
