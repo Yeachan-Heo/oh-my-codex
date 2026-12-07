@@ -60,6 +60,20 @@ describe('execution-heavy skill guidance contract', () => {
     }
   });
 
+  it('ralplan Architect ITERATE/REJECT triggers re-review loop with Planner revision (#4342)', () => {
+    for (const path of ['skills/ralplan/SKILL.md', 'plugins/oh-my-codex/skills/ralplan/SKILL.md']) {
+      const content = loadSurface(path);
+      const loop = content.slice(content.indexOf('**Re-review loop**'));
+      // Verify that Architect ITERATE/REJECT triggers the loop
+      assert.match(loop, /Any non-`APPROVE` Architect verdict \(`ITERATE` or `REJECT`\)/);
+      // Verify that the loop includes Planner revision
+      assert.match(loop, /Revise the plan with Planner/);
+      // Verify the resume rule is explicit
+      assert.match(content, /Resume and continue rule:.*When Ralplan is resumed with `latest_architect_verdict` set to `iterate` or `reject` and planning is incomplete, the next action is Planner revision/);
+      assert.match(content, /incomplete plans with non-APPROVE Architect feedback automatically proceed to revision and re-review/);
+    }
+  });
+
   it('doctor recovery preserves owned boundaries rather than deleting mixed roots', () => {
     for (const path of ['skills/doctor/SKILL.md', 'plugins/oh-my-codex/skills/doctor/SKILL.md']) {
       const content = loadSurface(path);
