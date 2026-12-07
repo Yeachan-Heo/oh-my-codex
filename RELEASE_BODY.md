@@ -1,25 +1,27 @@
-# oh-my-codex v0.22.40
+# oh-my-codex v0.22.41
 
 ## Summary
 
-Patch release includes question answer submission timing improvements and documentation updates.
+Patch release includes performance optimization for stalled HUD turns and auto-nudge behavior.
 
 ## Key Improvements
 
-### Question Answer Submission
-- **WAIT BEFORE SUBMITTING RETURNED ANSWERS (#4328):** Question answers are now inserted, then submitted with one named Enter after a 200 ms settle delay so they no longer stay as unsent drafts. Contributor: @iqdoctor.
+### Notify-Fallback Watcher Performance
+- **EVALUATE EACH STALLED HUD TURN ONCE (#4333):** The notify-fallback watcher no longer re-runs the auto-nudge tmux probes every tick for an idle stalled HUD turn; an unchanged declined turn is re-checked at most once every 60 s, and never again after a nudge was sent.
 
-### Documentation
-- **KEEP $OH-MY-CODEX LITERAL IN TMUX PROMPTS (#4305):** Documentation updated to keep `$oh-my-codex` literal in tmux prompt examples. Contributor: @iqdoctor.
-- **LIST CARGO AS A PREREQUISITE FOR NPM TEST (#4325):** Documentation updated to list Cargo as a prerequisite for npm test. Contributor: @wufei-png (first contribution).
+## Performance Metrics
+
+Measured on Linux:
+- **Tmux child spawns:** ~760 per minute down to 0 steady
+- **Watcher CPU:** 3.57% → 0.83%
 
 ## Runtime Behavior
 
-- **Answer Submission Timing:** Question answers submitted via tmux now include a 200 ms settle delay before the Enter key to work around Codex's input suppression window.
+- **Stalled Turn Probing:** Idle stalled turns are no longer re-evaluated on every watcher tick, reducing system load while maintaining nudge responsiveness.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.40`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.41`.
 
 ## Verification
 
@@ -28,9 +30,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to @iqdoctor for question answer timing improvements and documentation refinements, and @wufei-png for first contribution to the documentation.
+Thanks to the contributors who made this release possible.
 
-**Full Changelog**: [`v0.22.39...v0.22.40`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.39...v0.22.40)
+**Full Changelog**: [`v0.22.40...v0.22.41`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.40...v0.22.41)
 
 —
 *[Release brought to you by the OMX team]*
