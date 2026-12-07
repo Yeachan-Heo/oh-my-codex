@@ -1,17 +1,17 @@
-# oh-my-codex v0.22.43
+# oh-my-codex v0.22.44
 
 ## Summary
 
-Patch release includes ralplan Architect feedback loop refinement for plan iterations.
+Patch release includes complete expired notepad entry pruning for Working Memory cleanup.
 
 ## Key Improvements
 
-### Ralplan Architect Feedback Loop
-- **LOOP BACK TO PLANNER ON ARCHITECT ITERATE/REJECT (FIXES #4342) (#4343):** The $ralplan skill now sends the plan back to the Planner when the Architect returns ITERATE or REJECT and then returns it for Architect review, within the same 5-iteration cap. A resumed Ralplan/Autopilot run in that state now revises the plan instead of stalling.
+### Working Memory Notepad Pruning
+- **PRUNE COMPLETE EXPIRED NOTEPAD ENTRIES (#4346):** The `notepad_prune` function now removes the whole entry (from its timestamp line to the next timestamp), counts each entry once, and keeps free text before the first timestamp plus the Priority and Manual sections untouched. Contributor: @wufei-png.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.43`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.44`.
 
 ## Verification
 
@@ -22,7 +22,7 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 Thanks to the contributors who made this release possible.
 
-**Full Changelog**: [`v0.22.42...v0.22.43`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.42...v0.22.43)
+**Full Changelog**: [`v0.22.43...v0.22.44`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.43...v0.22.44)
 
 —
 *[Release brought to you by the OMX team]*
