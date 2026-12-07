@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { redactAuthSecrets } from '../auth/redact.js';
 import { getSparkDefaultModel } from '../config/models.js';
 import { LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, resolveNativeSubagentSupportStatus } from '../leader/contract.js';
-import { isHudWatchPane, parseTmuxPaneSnapshot, readHudPaneOwner, TMUX_PANE_FIELD_SEPARATOR } from '../hud/tmux.js';
+import { isHudWatchPane, parseTmuxPaneSnapshot, readHudPaneOwner, readHudPaneEnvValue, TMUX_PANE_FIELD_SEPARATOR } from '../hud/tmux.js';
 import type { TmuxPaneSnapshot } from '../hud/tmux.js';
 import { projectHudModes, readAllState, readVersion } from '../hud/state.js';
 import { getBaseStateDir } from '../mcp/state-paths.js';
@@ -1156,34 +1156,30 @@ export function rolloutCwd(path: string): string | null {
   }
 }
 
-/** Extract OMX_ROOT or OMX_STATE_ROOT from a HUD pane's start command using simple regex parsing. */
-function extractOmxRootFromPane(pane: TmuxPaneSnapshot): string | undefined {
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
-  // Match patterns like: env OMX_ROOT=/path or OMX_ROOT=/path or $env:OMX_ROOT="/path" (PowerShell)
-  // POSIX: look for OMX_ROOT=/path or OMX_STATE_ROOT=/path with word boundaries
-  const posixMatch = /(?:^|\s)(?:OMX_ROOT|OMX_STATE_ROOT)=([^\s]+)(?:\s|$)/.exec(command);
-  if (posixMatch && posixMatch[1]) {
-    const value = posixMatch[1];
-    // Remove quotes if present
-    const unquoted = value.replace(/^['"]|['"]$/g, '');
-    return unquoted;
-  }
-  // PowerShell: $env:OMX_ROOT="/path"
-  const psMatch = /\$env:(?:OMX_ROOT|OMX_STATE_ROOT)\s*=\s*['"]?([^'"\s]+)['"]?/.exec(command);
-  if (psMatch && psMatch[1]) return psMatch[1];
+/** Resolve HUD pane state dir using precedence: OMX_TEAM_STATE_ROOT > OMX_ROOT > OMX_STATE_ROOT > cwd fallback (handled by caller). */
+function resolveHudPaneStateDir(pane: TmuxPaneSnapshot): string | undefined {
+  const teamStateRoot = readHudPaneEnvValue(pane, 'OMX_TEAM_STATE_ROOT');
+  if (teamStateRoot) return teamStateRoot;
+  
+  const omxRoot = readHudPaneEnvValue(pane, 'OMX_ROOT');
+  if (omxRoot) return stateDirForRoot(omxRoot);
+  
+  const omxStateRoot = readHudPaneEnvValue(pane, 'OMX_STATE_ROOT');
+  if (omxStateRoot) return stateDirForRoot(omxStateRoot);
+  
   return undefined;
 }
 
-function readCandidate(cwd: string, omxRoot: string | undefined, rolloutMtimeMs: number | null, source: string): SessionCandidate | null {
-  const stateDir = omxRoot ? stateDirForRoot(omxRoot) : getBaseStateDir(cwd, {});
-  const sessionPath = join(stateDir, 'session.json');
+function readCandidate(cwd: string, omxRoot: string | undefined, rolloutMtimeMs: number | null, source: string, stateDir?: string): SessionCandidate | null {
+  const resolvedStateDir = stateDir ?? (omxRoot ? stateDirForRoot(omxRoot) : getBaseStateDir(cwd, {}));
+  const sessionPath = join(resolvedStateDir, 'session.json');
   const raw = readJson(sessionPath);
   if (!raw || typeof raw.session_id !== 'string') return null;
   const pid = typeof raw.pid === 'number' ? raw.pid : undefined;
   return {
     sessionId: raw.session_id,
     cwd: typeof raw.cwd === 'string' ? raw.cwd : cwd,
-    stateDir,
+    stateDir: resolvedStateDir,
     ...(typeof raw.started_at === 'string' ? { startedAt: raw.started_at } : {}),
     ...(pid !== undefined ? { pid } : {}),
     pidAlive: pid !== undefined && isPidAlive(pid),
@@ -1208,7 +1204,10 @@ export function discoverCandidates(cwd: string, processes: readonly ProcSample[]
     if (proc.cwd) add(readCandidate(proc.cwd, proc.omxRoot, null, `${proc.kind} pid ${proc.pid}`));
   }
   for (const pane of panes) {
-    if (pane.currentPath && isHudWatchPane(pane)) add(readCandidate(pane.currentPath, extractOmxRootFromPane(pane), null, `HUD pane ${pane.paneId}`));
+    if (pane.currentPath && isHudWatchPane(pane)) {
+      const hudStateDir = resolveHudPaneStateDir(pane);
+      add(readCandidate(pane.currentPath, undefined, null, `HUD pane ${pane.paneId}`, hudStateDir));
+    }
   }
   const rollouts = newestRollouts(join(codexHome(), 'sessions'), 12);
   for (const rollout of rollouts) {

@@ -539,6 +539,101 @@ describe('session selection', () => {
       await rm(worktreeRoot, { recursive: true, force: true });
     }
   });
+
+  it('discovers live sessions from HUD panes with quoted OMX_ROOT containing spaces (issue #4336)', async () => {
+    const centralizedRoot = await mkdtemp(join(tmpdir(), 'omx-centralized with space-'));
+    const worktreeRoot = await mkdtemp(join(tmpdir(), 'omx-worktree-with space-'));
+    try {
+      const centralizedStateDir = join(centralizedRoot, '.omx', 'state');
+      const worktreeStateDir = join(worktreeRoot, '.omx', 'state');
+      await mkdir(centralizedStateDir, { recursive: true });
+      await mkdir(worktreeStateDir, { recursive: true });
+      
+      // Live session in centralized state dir with current process pid
+      const liveSessionId = 'live-centralized-sess';
+      await writeFile(
+        join(centralizedStateDir, 'session.json'),
+        JSON.stringify({ session_id: liveSessionId, pid: process.pid, cwd: worktreeRoot, started_at: new Date(NOW).toISOString() })
+      );
+      
+      // Stale session in worktree local state dir
+      const staleSessionId = 'stale-local-sess';
+      await writeFile(
+        join(worktreeStateDir, 'session.json'),
+        JSON.stringify({ session_id: staleSessionId, cwd: worktreeRoot, started_at: new Date(NOW - 100000).toISOString() })
+      );
+      
+      // HUD pane with quoted OMX_ROOT in start command (spaces in path)
+      // Using env OMX_ROOT=/path pattern that shell would parse
+      const hudPaneObj = hudPane('%1', `OMX_ROOT="${centralizedRoot}"`, worktreeRoot);
+      
+      // Simulate /proc unavailable: no processes
+      const processes: ProcSample[] = [];
+      const panes = [hudPaneObj];
+      
+      // Discovery should find the live centralized session via the HUD pane
+      const candidates = discoverCandidates(worktreeRoot, processes, panes);
+      
+      // Verify we found the live session
+      const liveCandidate = candidates.find((c) => c.sessionId === liveSessionId);
+      assert.ok(liveCandidate, `should discover live centralized session via HUD pane with quoted OMX_ROOT; found candidates: ${candidates.map((c) => c.sessionId).join(', ')}`);
+      assert.equal(liveCandidate.stateDir, centralizedStateDir, 'should use centralized state dir from OMX_ROOT');
+      
+      // Verify selection mode is 'active' for the live session
+      const selection = selectSession(candidates);
+      assert.equal(selection.mode, 'active', 'should select as active session');
+      assert.equal(selection.selected?.sessionId, liveSessionId, 'should select the live centralized session');
+    } finally {
+      await rm(centralizedRoot, { recursive: true, force: true });
+      await rm(worktreeRoot, { recursive: true, force: true });
+    }
+  });
+  it('discovers live sessions from HUD panes with OMX_TEAM_STATE_ROOT (team HUDs)', async () => {
+    const teamStateRoot = await mkdtemp(join(tmpdir(), 'omx-team-'));
+    const worktreeRoot = await mkdtemp(join(tmpdir(), 'omx-worktree-'));
+    try {
+      const worktreeStateDir = join(worktreeRoot, '.omx', 'state');
+      await mkdir(teamStateRoot, { recursive: true });
+      await mkdir(worktreeStateDir, { recursive: true });
+      
+      // Live session in team state dir (used directly, not .omx/state appended)
+      const liveSessionId = 'live-team-sess';
+      await writeFile(
+        join(teamStateRoot, 'session.json'),
+        JSON.stringify({ session_id: liveSessionId, pid: process.pid, cwd: worktreeRoot, started_at: new Date(NOW).toISOString() })
+      );
+      
+      // Stale session in worktree local state dir
+      const staleSessionId = 'stale-local-sess';
+      await writeFile(
+        join(worktreeStateDir, 'session.json'),
+        JSON.stringify({ session_id: staleSessionId, cwd: worktreeRoot, started_at: new Date(NOW - 100000).toISOString() })
+      );
+      
+      // HUD pane with OMX_TEAM_STATE_ROOT in start command
+      const hudPaneObj = hudPane('%1', `OMX_TEAM_STATE_ROOT=${teamStateRoot} OMX_TMUX_HUD_OWNER=1`, worktreeRoot);
+      
+      // Simulate /proc unavailable: no processes
+      const processes: ProcSample[] = [];
+      const panes = [hudPaneObj];
+      
+      // Discovery should find the live team session via the HUD pane
+      const candidates = discoverCandidates(worktreeRoot, processes, panes);
+      
+      // Verify we found the live session
+      const liveCandidate = candidates.find((c) => c.sessionId === liveSessionId);
+      assert.ok(liveCandidate, `should discover live team session via HUD pane with OMX_TEAM_STATE_ROOT; found candidates: ${candidates.map((c) => c.sessionId).join(', ')}`);
+      assert.equal(liveCandidate.stateDir, teamStateRoot, 'should use team state root directly (not appending .omx/state)');
+      
+      // Verify selection mode is 'active' for the live session
+      const selection = selectSession(candidates);
+      assert.equal(selection.mode, 'active', 'should select as active session');
+      assert.equal(selection.selected?.sessionId, liveSessionId, 'should select the live team session');
+    } finally {
+      await rm(teamStateRoot, { recursive: true, force: true });
+      await rm(worktreeRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('triage ranking', () => {

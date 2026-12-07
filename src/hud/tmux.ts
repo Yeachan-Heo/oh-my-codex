@@ -305,6 +305,8 @@ interface PosixHudEnvAssignments {
   attempted: boolean;
   valid: boolean;
   values: Map<string, string[]>;
+  /** Every env-prefix assignment, including non-owner keys; owner ambiguity checks use `values` only. */
+  allValues: Map<string, string[]>;
 }
 
 function lexPosixWords(command: string): string[] | null {
@@ -388,10 +390,11 @@ function normalizeTmuxPaneStartCommand(command: string): string {
 
 function parsePosixHudEnvAssignments(command: string): PosixHudEnvAssignments {
   const values = new Map<string, string[]>();
+  const allValues = new Map<string, string[]>();
   const normalizedCommand = normalizeTmuxPaneStartCommand(command);
   const attempted = HUD_OWNER_ENV_KEYS.some((key) => normalizedCommand.includes(key));
   const words = lexPosixWords(normalizedCommand);
-  if (!words) return { attempted, valid: false, values };
+  if (!words) return { attempted, valid: false, values, allValues };
 
   const inspect = (tokens: string[]): boolean => {
     let commandStarted = false;
@@ -399,14 +402,12 @@ function parsePosixHudEnvAssignments(command: string): PosixHudEnvAssignments {
     for (let index = 0; index < tokens.length; index += 1) {
       const token = tokens[index]!;
       const assignment = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(token);
-      if (assignment && isHudOwnerEnvKey(assignment[1]!) && (!commandStarted || acceptsEnvAssignments)) {
+      if (assignment && (!commandStarted || acceptsEnvAssignments)) {
         const key = assignment[1]!;
-        const existing = values.get(key) ?? [];
-        existing.push(assignment[2]!);
-        values.set(key, existing);
+        allValues.set(key, [...(allValues.get(key) ?? []), assignment[2]!]);
+        if (isHudOwnerEnvKey(key)) values.set(key, [...(values.get(key) ?? []), assignment[2]!]);
         continue;
       }
-      if (assignment && (!commandStarted || acceptsEnvAssignments)) continue;
       if (token === '-c' && index + 1 < tokens.length) {
         const nested = lexPosixWords(tokens[index + 1]!);
         if (!nested || !inspect(nested)) return false;
@@ -424,12 +425,12 @@ function parsePosixHudEnvAssignments(command: string): PosixHudEnvAssignments {
     }
     return true;
   };
-  return { attempted, valid: inspect(words), values };
+  return { attempted, valid: inspect(words), values, allValues };
 }
 
 function parseShellEnvAssignments(command: string, key: string): string[] {
   const parsed = parsePosixHudEnvAssignments(command);
-  return parsed.valid ? (parsed.values.get(key) ?? []) : [];
+  return parsed.valid ? (parsed.allValues.get(key) ?? []) : [];
 }
 
 function parseShellEnvAssignment(command: string, key: string): string | undefined {
@@ -591,6 +592,11 @@ export function hasValidHudOwnerMarker(pane: TmuxPaneSnapshot): boolean {
   const command = `${pane.startCommand} ${pane.currentCommand}`;
   if (hasAmbiguousHudOwnerMetadata(command)) return false;
   return parseHudEnvAssignment(command, OMX_TMUX_HUD_OWNER_ENV) === '1';
+}
+
+/** Read one env-prefix value from a HUD pane command (POSIX or PowerShell), or undefined if absent or ambiguous. */
+export function readHudPaneEnvValue(pane: TmuxPaneSnapshot, key: string): string | undefined {
+  return parseHudEnvAssignment(`${pane.startCommand} ${pane.currentCommand}`, key);
 }
 
 function hasOmxCliToken(command: string): boolean {
