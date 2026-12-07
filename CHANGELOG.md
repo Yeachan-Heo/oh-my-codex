@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 
+## [0.22.43] - 2026-12-07
+
+Patch release includes ralplan Architect feedback loop refinement.
+
+### Fixed
+
+- **LOOP BACK TO PLANNER ON ARCHITECT ITERATE/REJECT (FIXES #4342) (#4343):** The $ralplan skill now sends the plan back to the Planner when the Architect returns ITERATE or REJECT and then returns it for Architect review, within the same 5-iteration cap; a resumed Ralplan/Autopilot run in that state now revises the plan instead of stalling. Contributor: @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.42...v0.22.43
+
 ## [0.22.42] - 2026-12-07
 
 Patch release includes npm prefix preservation and documentation updates.
