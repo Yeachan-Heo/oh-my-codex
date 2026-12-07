@@ -19,6 +19,7 @@ import {
   consolidateHostWideFindingsByFingerprint,
   computeCpuPercent,
   defaultSupervisionDeps,
+  discoverCandidates,
   evaluateChecks,
   findDuplicateIssue,
   fingerprintFor,
@@ -481,6 +482,62 @@ describe('session selection', () => {
   it('honours an explicit session id', () => {
     const selection = selectSession([candidate({ sessionId: 'a' }), candidate({ sessionId: 'b', stateMtimeMs: 1 })], 'b');
     assert.equal(selection.selected?.sessionId, 'b');
+  });
+  it('discovers live sessions from HUD panes with OMX_ROOT (issue #4336: macOS without /proc)', async () => {
+    const centralizedRoot = await mkdtemp(join(tmpdir(), 'omx-centralized-'));
+    const worktreeRoot = await mkdtemp(join(tmpdir(), 'omx-worktree-'));
+    try {
+      const centralizedStateDir = join(centralizedRoot, '.omx', 'state');
+      const worktreeStateDir = join(worktreeRoot, '.omx', 'state');
+      await mkdir(centralizedStateDir, { recursive: true });
+      await mkdir(worktreeStateDir, { recursive: true });
+      
+      // Live session in centralized state dir (OMX_ROOT) with current process pid to simulate an alive process
+      const liveSessionId = 'live-centralized-sess';
+      await writeFile(
+        join(centralizedStateDir, 'session.json'),
+        JSON.stringify({ session_id: liveSessionId, pid: process.pid, cwd: worktreeRoot, started_at: new Date(NOW).toISOString() })
+      );
+      
+      // Stale session in worktree local state dir with no pid
+      const staleSessionId = 'stale-local-sess';
+      await writeFile(
+        join(worktreeStateDir, 'session.json'),
+        JSON.stringify({ session_id: staleSessionId, cwd: worktreeRoot, started_at: new Date(NOW - 100000).toISOString() })
+      );
+      
+      // HUD pane with OMX_ROOT in start command, /proc unavailable (no processes)
+      const hudPane = {
+        paneId: '%1',
+        windowId: '@1',
+        sessionId: '$1',
+        currentCommand: 'node',
+        startCommand: `env OMX_ROOT=${centralizedRoot} node /x/omx.js hud --watch`,
+        currentPath: worktreeRoot,
+        paneDead: false,
+        panePid: '888',
+      };
+      
+      // Simulate /proc unavailable: no processes
+      const processes: ProcSample[] = [];
+      const panes = [hudPane];
+      
+      // Discovery should find the live centralized session via the HUD pane
+      const candidates = discoverCandidates(worktreeRoot, processes, panes);
+      
+      // Verify we found the live session
+      const liveCandidate = candidates.find((c) => c.sessionId === liveSessionId);
+      assert.ok(liveCandidate, 'should discover live centralized session via HUD pane with OMX_ROOT');
+      assert.equal(liveCandidate.stateDir, centralizedStateDir, 'should use centralized state dir from OMX_ROOT');
+      
+      // Verify selection mode is 'active' for the live session
+      const selection = selectSession(candidates);
+      assert.equal(selection.mode, 'active', 'should select as active session');
+      assert.equal(selection.selected?.sessionId, liveSessionId, 'should select the live centralized session');
+    } finally {
+      await rm(centralizedRoot, { recursive: true, force: true });
+      await rm(worktreeRoot, { recursive: true, force: true });
+    }
   });
 });
 

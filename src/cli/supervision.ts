@@ -1156,6 +1156,24 @@ export function rolloutCwd(path: string): string | null {
   }
 }
 
+/** Extract OMX_ROOT or OMX_STATE_ROOT from a HUD pane's start command using simple regex parsing. */
+function extractOmxRootFromPane(pane: TmuxPaneSnapshot): string | undefined {
+  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  // Match patterns like: env OMX_ROOT=/path or OMX_ROOT=/path or $env:OMX_ROOT="/path" (PowerShell)
+  // POSIX: look for OMX_ROOT=/path or OMX_STATE_ROOT=/path with word boundaries
+  const posixMatch = /(?:^|\s)(?:OMX_ROOT|OMX_STATE_ROOT)=([^\s]+)(?:\s|$)/.exec(command);
+  if (posixMatch && posixMatch[1]) {
+    const value = posixMatch[1];
+    // Remove quotes if present
+    const unquoted = value.replace(/^['"]|['"]$/g, '');
+    return unquoted;
+  }
+  // PowerShell: $env:OMX_ROOT="/path"
+  const psMatch = /\$env:(?:OMX_ROOT|OMX_STATE_ROOT)\s*=\s*['"]?([^'"\s]+)['"]?/.exec(command);
+  if (psMatch && psMatch[1]) return psMatch[1];
+  return undefined;
+}
+
 function readCandidate(cwd: string, omxRoot: string | undefined, rolloutMtimeMs: number | null, source: string): SessionCandidate | null {
   const stateDir = omxRoot ? stateDirForRoot(omxRoot) : getBaseStateDir(cwd, {});
   const sessionPath = join(stateDir, 'session.json');
@@ -1177,7 +1195,7 @@ function readCandidate(cwd: string, omxRoot: string | undefined, rolloutMtimeMs:
   };
 }
 
-function discoverCandidates(cwd: string, processes: readonly ProcSample[], panes: readonly TmuxPaneSnapshot[]): SessionCandidate[] {
+export function discoverCandidates(cwd: string, processes: readonly ProcSample[], panes: readonly TmuxPaneSnapshot[]): SessionCandidate[] {
   const byId = new Map<string, SessionCandidate>();
   const add = (candidate: SessionCandidate | null) => {
     if (!candidate) return;
@@ -1190,7 +1208,7 @@ function discoverCandidates(cwd: string, processes: readonly ProcSample[], panes
     if (proc.cwd) add(readCandidate(proc.cwd, proc.omxRoot, null, `${proc.kind} pid ${proc.pid}`));
   }
   for (const pane of panes) {
-    if (pane.currentPath && isHudWatchPane(pane)) add(readCandidate(pane.currentPath, undefined, null, `HUD pane ${pane.paneId}`));
+    if (pane.currentPath && isHudWatchPane(pane)) add(readCandidate(pane.currentPath, extractOmxRootFromPane(pane), null, `HUD pane ${pane.paneId}`));
   }
   const rollouts = newestRollouts(join(codexHome(), 'sessions'), 12);
   for (const rollout of rollouts) {
