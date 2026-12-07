@@ -491,21 +491,21 @@ describe('session selection', () => {
       const worktreeStateDir = join(worktreeRoot, '.omx', 'state');
       await mkdir(centralizedStateDir, { recursive: true });
       await mkdir(worktreeStateDir, { recursive: true });
-      
+
       // Live session in centralized state dir (OMX_ROOT) with current process pid to simulate an alive process
       const liveSessionId = 'live-centralized-sess';
       await writeFile(
         join(centralizedStateDir, 'session.json'),
         JSON.stringify({ session_id: liveSessionId, pid: process.pid, cwd: worktreeRoot, started_at: new Date(NOW).toISOString() })
       );
-      
+
       // Stale session in worktree local state dir with no pid
       const staleSessionId = 'stale-local-sess';
       await writeFile(
         join(worktreeStateDir, 'session.json'),
         JSON.stringify({ session_id: staleSessionId, cwd: worktreeRoot, started_at: new Date(NOW - 100000).toISOString() })
       );
-      
+
       // HUD pane with OMX_ROOT in start command, /proc unavailable (no processes)
       const hudPane = {
         paneId: '%1',
@@ -517,19 +517,19 @@ describe('session selection', () => {
         paneDead: false,
         panePid: '888',
       };
-      
+
       // Simulate /proc unavailable: no processes
       const processes: ProcSample[] = [];
       const panes = [hudPane];
-      
+
       // Discovery should find the live centralized session via the HUD pane
       const candidates = discoverCandidates(worktreeRoot, processes, panes);
-      
+
       // Verify we found the live session
       const liveCandidate = candidates.find((c) => c.sessionId === liveSessionId);
       assert.ok(liveCandidate, 'should discover live centralized session via HUD pane with OMX_ROOT');
       assert.equal(liveCandidate.stateDir, centralizedStateDir, 'should use centralized state dir from OMX_ROOT');
-      
+
       // Verify selection mode is 'active' for the live session
       const selection = selectSession(candidates);
       assert.equal(selection.mode, 'active', 'should select as active session');
@@ -548,37 +548,37 @@ describe('session selection', () => {
       const worktreeStateDir = join(worktreeRoot, '.omx', 'state');
       await mkdir(centralizedStateDir, { recursive: true });
       await mkdir(worktreeStateDir, { recursive: true });
-      
+
       // Live session in centralized state dir with current process pid
       const liveSessionId = 'live-centralized-sess';
       await writeFile(
         join(centralizedStateDir, 'session.json'),
         JSON.stringify({ session_id: liveSessionId, pid: process.pid, cwd: worktreeRoot, started_at: new Date(NOW).toISOString() })
       );
-      
+
       // Stale session in worktree local state dir
       const staleSessionId = 'stale-local-sess';
       await writeFile(
         join(worktreeStateDir, 'session.json'),
         JSON.stringify({ session_id: staleSessionId, cwd: worktreeRoot, started_at: new Date(NOW - 100000).toISOString() })
       );
-      
+
       // HUD pane with quoted OMX_ROOT in start command (spaces in path)
       // Using env OMX_ROOT=/path pattern that shell would parse
       const hudPaneObj = hudPane('%1', `OMX_ROOT="${centralizedRoot}"`, worktreeRoot);
-      
+
       // Simulate /proc unavailable: no processes
       const processes: ProcSample[] = [];
       const panes = [hudPaneObj];
-      
+
       // Discovery should find the live centralized session via the HUD pane
       const candidates = discoverCandidates(worktreeRoot, processes, panes);
-      
+
       // Verify we found the live session
       const liveCandidate = candidates.find((c) => c.sessionId === liveSessionId);
       assert.ok(liveCandidate, `should discover live centralized session via HUD pane with quoted OMX_ROOT; found candidates: ${candidates.map((c) => c.sessionId).join(', ')}`);
       assert.equal(liveCandidate.stateDir, centralizedStateDir, 'should use centralized state dir from OMX_ROOT');
-      
+
       // Verify selection mode is 'active' for the live session
       const selection = selectSession(candidates);
       assert.equal(selection.mode, 'active', 'should select as active session');
@@ -595,36 +595,36 @@ describe('session selection', () => {
       const worktreeStateDir = join(worktreeRoot, '.omx', 'state');
       await mkdir(teamStateRoot, { recursive: true });
       await mkdir(worktreeStateDir, { recursive: true });
-      
+
       // Live session in team state dir (used directly, not .omx/state appended)
       const liveSessionId = 'live-team-sess';
       await writeFile(
         join(teamStateRoot, 'session.json'),
         JSON.stringify({ session_id: liveSessionId, pid: process.pid, cwd: worktreeRoot, started_at: new Date(NOW).toISOString() })
       );
-      
+
       // Stale session in worktree local state dir
       const staleSessionId = 'stale-local-sess';
       await writeFile(
         join(worktreeStateDir, 'session.json'),
         JSON.stringify({ session_id: staleSessionId, cwd: worktreeRoot, started_at: new Date(NOW - 100000).toISOString() })
       );
-      
+
       // HUD pane with OMX_TEAM_STATE_ROOT in start command
       const hudPaneObj = hudPane('%1', `OMX_TEAM_STATE_ROOT=${teamStateRoot} OMX_TMUX_HUD_OWNER=1`, worktreeRoot);
-      
+
       // Simulate /proc unavailable: no processes
       const processes: ProcSample[] = [];
       const panes = [hudPaneObj];
-      
+
       // Discovery should find the live team session via the HUD pane
       const candidates = discoverCandidates(worktreeRoot, processes, panes);
-      
+
       // Verify we found the live session
       const liveCandidate = candidates.find((c) => c.sessionId === liveSessionId);
       assert.ok(liveCandidate, `should discover live team session via HUD pane with OMX_TEAM_STATE_ROOT; found candidates: ${candidates.map((c) => c.sessionId).join(', ')}`);
       assert.equal(liveCandidate.stateDir, teamStateRoot, 'should use team state root directly (not appending .omx/state)');
-      
+
       // Verify selection mode is 'active' for the live session
       const selection = selectSession(candidates);
       assert.equal(selection.mode, 'active', 'should select as active session');

@@ -1160,13 +1160,13 @@ export function rolloutCwd(path: string): string | null {
 function resolveHudPaneStateDir(pane: TmuxPaneSnapshot): string | undefined {
   const teamStateRoot = readHudPaneEnvValue(pane, 'OMX_TEAM_STATE_ROOT');
   if (teamStateRoot) return teamStateRoot;
-  
+
   const omxRoot = readHudPaneEnvValue(pane, 'OMX_ROOT');
   if (omxRoot) return stateDirForRoot(omxRoot);
-  
+
   const omxStateRoot = readHudPaneEnvValue(pane, 'OMX_STATE_ROOT');
   if (omxStateRoot) return stateDirForRoot(omxStateRoot);
-  
+
   return undefined;
 }
 
