@@ -35,6 +35,14 @@ Use one prompt per non-empty line. Markdown bullets, numbered lists, and task ch
 - `omx mission resume <file>` reads the existing summary for that mission, skips tasks already marked `passed`, leaves `blocked` and `needs-human-review` tasks untouched for operator follow-up, treats stale `running` tasks as retryable, and continues failed/skipped/planned/pending tasks. The command exits non-zero when blocked/review/failure states remain.
 - `omx mission rerun <file> --task <id>` reruns one specific task from the existing summary, including a previously failed, blocked, needs-human-review, or passed task. The command exits non-zero if the mission is still not fully passed afterward.
 
+## Resuming a saved mission
+
+`resume` and `rerun` verify that the supplied path matches the summary's recorded absolute `input_path` before running tasks or writing artifacts. The check compares pathnames after normalizing ordinary spellings such as `./`. Use the recorded spelling for paths supplied through symlinks or absolute paths containing `..` segments. The original path also works if the file is unavailable. Both commands execute the saved task prompts even after you edit the file. Use `plan` or `run` to load edits into a fresh snapshot.
+
+Choose a distinct `--slug <name>` when two checklist basenames normalize to the same slug. For a fresh mission, omit `--summary` or supply a new summary path. For recovery, reuse the selected `--slug` and any `--summary` path. The input path check applies to whichever summary these options select.
+
+Version 1 summaries with a fully qualified absolute `input_path` work with the same check. If moving or renaming a project changes the input path, restore the original location to continue the saved mission or plan a fresh mission at the new location with a distinct slug and summary path. Plan a fresh mission if the saved input path is missing, invalid, or was already mislabeled by an earlier run.
+
 ## Artifacts
 
 Each run writes operator-readable state under `.omx/missions/<slug>/`:

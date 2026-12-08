@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { omxRoot } from "../utils/paths.js";
 
 export const MISSION_HELP = `omx mission - Run a prompt checklist sequentially through omx exec
@@ -7,11 +7,13 @@ export const MISSION_HELP = `omx mission - Run a prompt checklist sequentially t
 Usage:
   omx mission <file> [--dry-run] [--continue-on-error] [--summary <path>] [--slug <name>] [--json] [-- <codex exec args...>]
   omx mission run <file> [options]
-  omx mission plan <file> [--json]
+  omx mission plan <file> [--summary <path>] [--slug <name>] [--json]
   omx mission status <file|slug> [--json] [--summary <path>]
   omx mission mark <file|slug> --task <id> --status <blocked|needs-human-review> [--json] [--summary <path>]
-  omx mission resume <file> [--continue-on-error] [--summary <path>] [--json] [-- <codex exec args...>]
-  omx mission rerun <file> --task <id> [--summary <path>] [--json] [-- <codex exec args...>]
+  omx mission resume <file> [--continue-on-error] [--summary <path>] [--slug <name>] [--json] [-- <codex exec args...>]
+  omx mission rerun <file> --task <id> [--summary <path>] [--slug <name>] [--json] [-- <codex exec args...>]
+
+Resume and rerun verify the saved input path and execute the saved task prompts.
 
 Input format:
   - One task per non-empty line
@@ -269,9 +271,14 @@ async function appendLedger(ledgerPath: string, event: Record<string, unknown>):
   await writeFile(ledgerPath, `${existing}${JSON.stringify(event)}\n`, "utf-8");
 }
 
+function isAbsoluteInputPath(path: string): boolean {
+  // A single leading slash on Windows still leaves the drive implicit.
+  return isAbsolute(path) && (sep !== "\\" || parse(path).root.length > 1);
+}
+
 function resolveMissionPaths(cwd: string, parsed: ParsedMissionArgs): MissionPaths {
   const looksLikePath = parsed.file.includes("/") || parsed.file.includes("\\") || parsed.file.endsWith(".md") || parsed.file.endsWith(".txt");
-  const inputPath = isAbsolute(parsed.file) ? parsed.file : resolve(cwd, parsed.file);
+  const inputPath = isAbsoluteInputPath(parsed.file) ? parsed.file : resolve(cwd, parsed.file);
   const baseSlug = parsed.slug ?? ((parsed.action === "status" || parsed.action === "mark") && !looksLikePath ? parsed.file : slugify(basename(inputPath, extname(inputPath))));
   const slug = slugify(baseSlug);
   const missionRoot = join(omxRoot(cwd), "missions", slug);
@@ -299,6 +306,25 @@ async function readSummary(summaryPath: string): Promise<MissionSummary> {
     throw new MissionCommandError(`Invalid mission summary at ${summaryPath}.`);
   }
   return summary;
+}
+
+function comparableInputPath(path: string): string {
+  // Collapsing a parent segment in an absolute path can change its meaning at a symlink.
+  const segments = path.split(sep === "\\" ? /[\\/]/ : "/");
+  return segments.includes("..") ? path : resolve(path);
+}
+
+function validateSummaryInput(summary: MissionSummary, paths: MissionPaths): void {
+  const recordedPath = summary.input_path;
+  const newMissionHint = "To plan a new mission, use a distinct --slug. Omit --summary or supply an unused summary path.";
+  if (typeof recordedPath !== "string" || !isAbsoluteInputPath(recordedPath)) {
+    throw new MissionCommandError(`Mission summary at ${paths.summaryPath} has no valid absolute input_path. ${newMissionHint}`);
+  }
+  if (comparableInputPath(recordedPath) === comparableInputPath(paths.inputPath)) return;
+
+  throw new MissionCommandError(
+    `Mission input mismatch for summary at ${paths.summaryPath}. Expected ${recordedPath}, received ${paths.inputPath}. Use the original input path. ${newMissionHint}`,
+  );
 }
 
 function syncSummary(summary: MissionSummary, updates: Partial<Pick<MissionSummary, "status" | "dry_run" | "continue_on_error" | "codex_args">>): void {
@@ -396,13 +422,13 @@ export async function missionCommand(args: string[], options: MissionCommandOpti
 
     if (parsed.action === "resume" || parsed.action === "rerun") {
       const summary = await readSummary(paths.summaryPath);
+      validateSummaryInput(summary, paths);
       const runTask = options.runTask;
       if (!runTask) throw new MissionCommandError("Mission execution requires a task runner; use status for read-only inspection.");
       if (parsed.action === "rerun" && !summary.tasks.some((task) => task.id === parsed.taskId)) {
         throw new MissionCommandError(`No mission task found for --task ${parsed.taskId}.`);
       }
 
-      summary.input_path = paths.inputPath;
       summary.dry_run = false;
       summary.continue_on_error = parsed.continueOnError;
       summary.codex_args = parsed.codexArgs;
