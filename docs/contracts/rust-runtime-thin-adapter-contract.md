@@ -32,20 +32,39 @@ Rust-authored compatibility views.
 
 ## Rust-authored runtime files
 
-The `RuntimeEngine` (in `crates/omx-runtime-core/src/engine.rs`) writes the following files via `persist()` and `write_compatibility_view()`:
+The `RuntimeEngine` (in `crates/omx-runtime-core/src/engine.rs`) writes the following files in the configured `state_dir`:
 
 | File | Written by | Content |
 |---|---|---|
 | `snapshot.json` | `persist()` | Full `RuntimeSnapshot` — `schema_version`, `authority`, `backlog`, `replay`, `readiness` |
-| `events.json` | `persist()` | Append-only event log — array of `RuntimeEvent` values in `#[serde(tag = "event")]` format |
-| `authority.json` | `write_compatibility_view()` | `AuthoritySnapshot` section for TS readers |
-| `backlog.json` | `write_compatibility_view()` | `BacklogSnapshot` counts (`pending`, `notified`, `delivered`, `failed`) for TS readers |
-| `readiness.json` | `write_compatibility_view()` | `ReadinessSnapshot` (`ready`, `reasons`) for TS readers |
-| `replay.json` | `write_compatibility_view()` | `ReplaySnapshot` state for TS readers |
-| `dispatch.json` | `write_compatibility_view()` | Full `DispatchLog` (array of `DispatchRecord` entries) for team status readers |
-| `mailbox.json` | `write_compatibility_view()` | Full `MailboxLog` (array of `MailboxRecord` entries) for team/message readers |
+| `events.json` | `persist()` | Authoritative event log, an array of `RuntimeEvent` values in `#[serde(tag = "event")]` format |
+| `dispatch-seen.json` | `persist()` | Permanent dispatch request IDs, including IDs whose events were compacted or removed |
+| `authority.json` | `write_snapshot_sections()` | `AuthoritySnapshot` section for TS readers |
+| `backlog.json` | `write_snapshot_sections()` | `BacklogSnapshot` counts (`pending`, `notified`, `delivered`, `failed`) for TS readers |
+| `readiness.json` | `write_snapshot_sections()` | `ReadinessSnapshot` (`ready`, `reasons`) for TS readers |
+| `replay.json` | `write_snapshot_sections()` | `ReplaySnapshot` state for TS readers |
+| `dispatch.json` | `persist()` | Full `DispatchLog` with a `records` array for team status readers |
+| `mailbox.json` | `persist()` | Full `MailboxLog` with a `records` array for team/message readers |
 
-All files are written atomically to the configured `state_dir`. TS readers must treat these files as read-only; the Rust engine is the sole writer.
+With `engine.lock` held exclusively, `persist()` publishes the snapshot,
+dispatch ID ledger, events, mailbox, and dispatch in that order. For each
+file it writes and syncs a unique temporary file in `state_dir`, renames it
+over the destination, and syncs the directory where supported. On Unix,
+replacement preserves the existing file's access mode.
+
+A failure before a file's rename preserves the previous bytes at that path.
+A directory sync error can be reported after the replacement is visible.
+The guarantee applies to each file independently, so an interruption can
+leave newer events alongside older projections.
+
+Reload replays the events and checks dispatch IDs against the ledger. It uses
+the mailbox projection to recover bodies absent from legacy creation events.
+Load still fails closed when a replay input is invalid.
+
+The CLI writes the four snapshot sections after `persist()`. Core callers
+can use `write_compatibility_view()` to export those sections and both
+projections. That method takes the same engine lock when publishing the
+projections. TS readers treat the Rust-authored files as read-only.
 
 ## Thin-adapter rules
 

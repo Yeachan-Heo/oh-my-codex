@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
-use std::io::Write;
+use std::fs::File;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -320,40 +322,34 @@ impl RuntimeEngine {
     }
 
     pub fn persist(&self) -> Result<(), EngineError> {
-        let dir = self.state_dir.as_ref().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "no state_dir configured")
-        })?;
+        let dir = self.state_dir()?;
         std::fs::create_dir_all(dir)?;
+        let _lock = lock_engine_for_write(dir)?;
 
-        let lock_file = std::fs::File::create(dir.join("engine.lock"))?;
-        FileExt::lock_exclusive(&lock_file)?;
-
-        let snapshot_json = serde_json::to_string_pretty(&self.snapshot())?;
-        std::fs::write(dir.join("snapshot.json"), snapshot_json)?;
+        publish_json(dir, "snapshot.json", &self.snapshot())?;
 
         // Publish the permanent dispatch identity ledger before any compaction/removal
         // can make its corresponding events unavailable. A crash can conservatively
         // retain extra IDs, but can never make an accepted ID reusable.
         persist_dispatch_seen_ledger(dir, &self.seen_dispatch_ids)?;
 
-        let events_json = serde_json::to_string_pretty(&self.event_log)?;
-        std::fs::write(dir.join("events.json"), events_json)?;
-
-        let mailbox_json = serde_json::to_string_pretty(&self.mailbox)?;
-        std::fs::write(dir.join("mailbox.json"), mailbox_json)?;
-        let dispatch_json = serde_json::to_string_pretty(&self.dispatch)?;
-        std::fs::write(dir.join("dispatch.json"), dispatch_json)?;
-
-        drop(lock_file);
-        Ok(())
+        publish_json(dir, "events.json", &self.event_log)?;
+        publish_json(dir, "mailbox.json", &self.mailbox)?;
+        publish_json(dir, "dispatch.json", &self.dispatch)
     }
 
     /// Write compatibility view files for legacy TS readers (team/doctor/HUD).
-    /// Writes individual section files alongside the main snapshot.
     pub fn write_compatibility_view(&self) -> Result<(), EngineError> {
-        let dir = self.state_dir.as_ref().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "no state_dir configured")
-        })?;
+        self.write_snapshot_sections()?;
+        let dir = self.state_dir()?;
+        let _lock = lock_engine_for_write(dir)?;
+        publish_json(dir, "dispatch.json", &self.dispatch)?;
+        publish_json(dir, "mailbox.json", &self.mailbox)
+    }
+
+    /// Write individual snapshot sections. `persist` publishes mailbox and dispatch.
+    pub fn write_snapshot_sections(&self) -> Result<(), EngineError> {
+        let dir = self.state_dir()?;
         std::fs::create_dir_all(dir)?;
 
         let snapshot = self.snapshot();
@@ -371,15 +367,13 @@ impl RuntimeEngine {
         let replay_json = serde_json::to_string_pretty(&snapshot.replay)?;
         std::fs::write(dir.join("replay.json"), replay_json)?;
 
-        // Write dispatch records for team status readers
-        let dispatch_json = serde_json::to_string_pretty(&self.dispatch)?;
-        std::fs::write(dir.join("dispatch.json"), dispatch_json)?;
-
-        // Write mailbox records
-        let mailbox_json = serde_json::to_string_pretty(&self.mailbox)?;
-        std::fs::write(dir.join("mailbox.json"), mailbox_json)?;
-
         Ok(())
+    }
+
+    fn state_dir(&self) -> Result<&Path, EngineError> {
+        self.state_dir.as_deref().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "no state_dir configured").into()
+        })
     }
 
     pub fn load(state_dir: impl Into<PathBuf>) -> Result<Self, EngineError> {
@@ -506,6 +500,63 @@ impl Default for RuntimeEngine {
     }
 }
 
+fn lock_engine_for_write(dir: &Path) -> io::Result<File> {
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("engine.lock"))?;
+    FileExt::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
+fn publish_json(dir: &Path, filename: &str, value: &impl Serialize) -> Result<(), EngineError> {
+    static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+    let json = serde_json::to_vec_pretty(value)?;
+    let destination = dir.join(filename);
+    let pid = std::process::id();
+    let mut options = File::options();
+    options.write(true).create_new(true);
+
+    #[cfg(unix)]
+    let permissions = match destination.metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+            Some(metadata.permissions())
+        }
+        Ok(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+
+    let (temporary_path, mut file) = loop {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{filename}.tmp-{pid}-{sequence}"));
+        match options.open(&path) {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+
+    let written = (|| {
+        file.write_all(&json)?;
+        #[cfg(unix)]
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    })();
+    // Close the temporary file before replacing the destination on Windows.
+    drop(file);
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temporary_path, destination)) {
+        let _ = std::fs::remove_file(&temporary_path);
+        return Err(error.into());
+    }
+    sync_directory(dir)
+}
+
 fn persist_dispatch_seen_ledger(
     dir: &Path,
     seen_dispatch_ids: &BTreeSet<String>,
@@ -515,15 +566,7 @@ fn persist_dispatch_seen_ledger(
         ledger_epoch: DISPATCH_SEEN_LEDGER_EPOCH,
         request_ids: seen_dispatch_ids.iter().cloned().collect(),
     };
-    let path = dir.join(DISPATCH_SEEN_LEDGER_FILE);
-    let temporary_path = dir.join(format!("{DISPATCH_SEEN_LEDGER_FILE}.tmp"));
-    let json = serde_json::to_vec_pretty(&ledger)?;
-    let mut temporary_file = std::fs::File::create(&temporary_path)?;
-    temporary_file.write_all(&json)?;
-    temporary_file.sync_all()?;
-    std::fs::rename(temporary_path, path)?;
-    sync_directory(dir)?;
-    Ok(())
+    publish_json(dir, DISPATCH_SEEN_LEDGER_FILE, &ledger)
 }
 
 fn parse_dispatch_seen_ledger(json: &str) -> Result<BTreeSet<String>, EngineError> {

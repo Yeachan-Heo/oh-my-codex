@@ -121,7 +121,7 @@ fn run() -> Result<(), String> {
                     .persist()
                     .map_err(|e| format!("persist failed: {e}"))?;
                 engine
-                    .write_compatibility_view()
+                    .write_snapshot_sections()
                     .map_err(|e| format!("compatibility view failed: {e}"))?;
             }
 
