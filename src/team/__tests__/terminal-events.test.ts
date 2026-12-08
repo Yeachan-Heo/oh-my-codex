@@ -195,6 +195,43 @@ test('reopening publishes a terminal record whose first event append failed', as
   assert.deepEqual(published.map((event) => event.metadata?.terminal_task_version), [task.version + 1, second.task.version]);
 });
 
+test('reopening an observed legacy completion publishes it for waiters', { timeout: 15_000 }, async (t) => {
+  const cwd = await setup(t);
+  const { task } = await startTask(cwd);
+  await writeWorkerStatus(team, worker, { state: 'working', updated_at: new Date().toISOString() }, cwd);
+  await monitorTeam(team, cwd);
+  assert.equal((await readMonitorSnapshot(team, cwd))?.taskStatusById[task.id], 'in_progress');
+  await writeFile(taskPath(cwd, task.id), JSON.stringify({
+    ...task, status: 'completed', claim: undefined, version: task.version + 1,
+  }));
+  await writeWorkerStatus(team, worker, { state: 'done', updated_at: new Date().toISOString() }, cwd);
+  const { event_id: cursor } = await cursorEvent(cwd);
+  const waiting = waitForTeamEvent(team, cwd, {
+    afterEventId: cursor, type: 'task_completed', taskId: task.id, timeoutMs: 3_000, pollMs: 25,
+  });
+  t.after(async () => { await waiting; });
+
+  const path = teamEventLogPath(team, cwd);
+  let reopened = false;
+  fs.appendFile = async (file, data, options) => {
+    if (!reopened && file === path && typeof data === 'string' && data.includes('"type":"worker_state_changed"')) {
+      // This append runs after the phase read and before the final snapshot barrier.
+      reopened = true;
+      assert.equal((await updateTask(team, task.id, { status: 'pending' }, cwd))?.status, 'pending');
+    }
+    await append(file, data, options);
+  };
+  syncBuiltinESMExports();
+  assert.equal((await monitorTeam(team, cwd))?.tasks.completed, 1);
+  assert.equal(reopened, true);
+  await monitorTeam(team, cwd);
+
+  const observed = await waiting;
+  const published = await readTeamEvents(team, cwd, { type: 'task_completed', taskId: task.id });
+  assert.deepEqual({ status: observed.status, count: published.length }, { status: 'event', count: 1 });
+  assert.equal(observed.cursor, published[0].event_id);
+});
+
 test('reused team and task IDs with the same version have separate terminal events', async (t) => {
   const cwd = await setup(t);
   const first = await startTask(cwd);

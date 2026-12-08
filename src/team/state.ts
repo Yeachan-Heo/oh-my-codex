@@ -2054,7 +2054,10 @@ export async function renewTaskClaim(
 async function publishTerminalTaskEvent(teamName: string, cwd: string, task: TeamTask): Promise<void> {
   const config = await readTeamConfigRaw(teamName, cwd);
   if (!config) throw new Error(`team_config_missing:${teamName}`);
-  await publishTerminalTaskEvents(teamName, cwd, config, [task]);
+  const previous = task.terminal_version === undefined
+    ? await readMonitorSnapshot(teamName, cwd)
+    : undefined;
+  await publishTerminalTaskEvents(teamName, cwd, config, [task], previous);
 }
 
 export async function transitionTaskStatus(

@@ -37,8 +37,9 @@ The Team instance, task ID, and version at entry into terminal status identify
 the transition. Event IDs are UUIDs and remain valid as cursors in file order.
 For legacy UUID events, a matching Team, task, terminal event type, and worker
 count as publication when the event time is at or after the Team's creation,
-the task's creation, and the recorded terminal time. Legacy tasks without a
-terminal time are eligible for repair when monitor observes a status change.
+the task's creation, and the recorded terminal time. Repairing a legacy task
+without a terminal time requires a different prior status for that task in
+the latest monitor snapshot.
 For such a completion, the old monitor marker can corroborate a matching UUID
 record written at or after the Team and task were created. The record must be
 present in the event log.
