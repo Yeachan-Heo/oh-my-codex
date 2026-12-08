@@ -35,6 +35,8 @@ Launch repair, setup, uninstall, and other OMX config writers use a shared lock 
 
 On POSIX systems, single-file updates use `cp -p` to carry ownership and permission metadata into the replacement. A linked config is updated at its target and keeps the link in place.
 
+On Windows, single-file updates stage replacements with the existing file's discretionary access control list (DACL) and ownership. OMX checks these before writing the staged config and again before replacement. If Windows cannot preserve these permissions, the update stops and leaves `config.toml` in place.
+
 This coordination applies to writers using the OMX lock protocol. Codex and external editors can still change the file between OMX's final baseline check and replacement.
 
 ## AGENTS.md exists, but doctor says the OMX contract is missing

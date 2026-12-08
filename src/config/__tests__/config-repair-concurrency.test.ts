@@ -7,6 +7,7 @@ import { join, relative, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "@iarna/toml";
+import { resolveWindowsPowerShellPath } from "../codex-hooks.js";
 import { mergeConfig, repairConfigIfNeeded } from "../generator.js";
 
 const userConfig = [
@@ -335,6 +336,85 @@ test("repair retains an extended ACL and its owning-group restriction", {
   assert.equal(await repairConfigIfNeeded(config, project), true);
   assert.equal(execFileSync("getfacl", ["-cpn", config], { encoding: "utf8" }), before);
   assert.equal(await fs.readFile(config, "utf8"), userConfig + launcherFixed);
+});
+
+function runWindowsAclFixture(path: string, command: string): string {
+  const script = `
+$ErrorActionPreference = 'Stop'
+$path = $env:OMX_TEST_CONFIG_PATH
+$sections = [System.Security.AccessControl.AccessControlSections]'Access, Owner, Group'
+${command}
+`;
+  return execFileSync(resolveWindowsPowerShellPath(),
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
+    { env: { ...process.env, OMX_TEST_CONFIG_PATH: path }, encoding: "utf8" }).trim();
+}
+
+const readWindowsAcl = "([IO.File]::GetAccessControl($path, $sections)).GetSecurityDescriptorSddlForm($sections)";
+
+function windowsAclEntries(sddl: string): string {
+  // Compare the owner, group, ACEs and protection flag. Windows can
+  // recompute the auto-inheritance bookkeeping when creating the stage.
+  return sddl.replace(/D:(P?)(?:AI|AR)+/, "D:$1");
+}
+
+for (const kind of ["inherited", "protected"] as const) {
+  test(`Windows config ACL is preserved for an ${kind === "inherited" ? "inherited" : "explicitly protected"} DACL`, {
+    skip: process.platform !== "win32", timeout: 30_000,
+  }, async (t) => {
+    const { codexHome, config, project } = await isolatedConfig(t);
+    runWindowsAclFixture(codexHome, `
+$acl = [IO.Directory]::GetAccessControl($path)
+$everyone = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+  $everyone, 'ReadAndExecute', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+[IO.Directory]::SetAccessControl($path, $acl)
+`);
+    await fs.writeFile(config, (userConfig + launcherGap).replaceAll("\n", "\r\n"));
+    const inherited = runWindowsAclFixture(config, readWindowsAcl);
+    assert.match(inherited, /;;;(?:WD|S-1-1-0)\)/);
+    let before = inherited;
+    if (kind === "protected") {
+      before = runWindowsAclFixture(config, `
+$acl = [IO.File]::GetAccessControl($path, $sections)
+$acl.SetAccessRuleProtection($true, $false)
+$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
+[IO.File]::SetAccessControl($path, $acl)
+${readWindowsAcl}
+`);
+      assert.match(before, /D:P/);
+      assert.doesNotMatch(before, /;;;(?:WD|S-1-1-0)\)/);
+    }
+
+    assert.equal(await repairConfigIfNeeded(config, project), true);
+    assert.equal(windowsAclEntries(runWindowsAclFixture(config, readWindowsAcl)), windowsAclEntries(before));
+    assert.deepEqual(await fs.readFile(config), Buffer.from((userConfig + launcherFixed).replaceAll("\n", "\r\n")));
+  });
+}
+
+test("Windows config ACL mismatch during preparation preserves the original file", {
+  skip: process.platform !== "win32", timeout: 30_000,
+}, async (t) => {
+  const { codexHome, config, project } = await isolatedConfig(t);
+  // The direct child inherits the deny rule. The nested lock stage cannot inherit it.
+  runWindowsAclFixture(codexHome, `
+$acl = [IO.Directory]::GetAccessControl($path)
+$anonymous = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-7')
+$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
+  $anonymous, 'ReadData', 'ObjectInherit', 'NoPropagateInherit', 'Deny'))
+[IO.Directory]::SetAccessControl($path, $acl)
+`);
+  const original = userConfig + launcherGap;
+  await fs.writeFile(config, original);
+  const before = await fs.stat(config);
+  const acl = runWindowsAclFixture(config, readWindowsAcl);
+  assert.match(acl, /\(D;ID;[^;]+;;;(?:AN|S-1-5-7)\)/);
+  await assert.rejects(repairConfigIfNeeded(config, project), /Could not preserve the Windows Codex config ACL/);
+  assert.equal((await fs.stat(config)).ino, before.ino);
+  assert.equal(runWindowsAclFixture(config, readWindowsAcl), acl);
+  assert.equal(await fs.readFile(config, "utf8"), original);
+  assert.deepEqual(await fs.readdir(codexHome), ["config.toml"]);
 });
 
 test("repair through a symlink waits while setup parks the referent", {
