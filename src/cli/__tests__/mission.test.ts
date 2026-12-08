@@ -107,6 +107,21 @@ describe("omx mission", () => {
     });
   });
 
+  it("keeps absolute input paths with symlink parent traversal", async () => {
+    if (process.platform === "win32") return;
+    await withTempDir(async (cwd) => {
+      await mkdir(join(cwd, "other", "child"), { recursive: true });
+      await writeFile(join(cwd, "tasks.md"), "- [ ] Wrong file\n", "utf-8");
+      await writeFile(join(cwd, "other", "tasks.md"), "- [ ] Right file\n", "utf-8");
+      await symlink(join(cwd, "other", "child"), join(cwd, "link"));
+
+      await missionCommand(["plan", `${cwd}/link/../tasks.md`], { cwd, stdout: () => undefined });
+
+      const summary = JSON.parse(await readFile(join(cwd, ".omx", "missions", "tasks", "summary.json"), "utf-8"));
+      assert.equal(summary.tasks[0].prompt, "Right file");
+    });
+  });
+
   it("reports invalid summary JSON as a mission error", async () => {
     await withTempDir(async (cwd) => {
       const summaryPath = join(cwd, "summary.json");

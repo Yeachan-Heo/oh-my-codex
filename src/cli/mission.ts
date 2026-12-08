@@ -273,7 +273,7 @@ async function appendLedger(ledgerPath: string, event: Record<string, unknown>):
 
 function resolveMissionPaths(cwd: string, parsed: ParsedMissionArgs): MissionPaths {
   const looksLikePath = parsed.file.includes("/") || parsed.file.includes("\\") || parsed.file.endsWith(".md") || parsed.file.endsWith(".txt");
-  const inputPath = resolve(cwd, parsed.file);
+  const inputPath = isAbsolute(parsed.file) ? parsed.file : resolve(cwd, parsed.file);
   const baseSlug = parsed.slug ?? ((parsed.action === "status" || parsed.action === "mark") && !looksLikePath ? parsed.file : slugify(basename(inputPath, extname(inputPath))));
   const slug = slugify(baseSlug);
   const missionRoot = join(omxRoot(cwd), "missions", slug);
