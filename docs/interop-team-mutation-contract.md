@@ -260,6 +260,8 @@ When brokers inspect team events via `read-events` / `await-event`:
   - Runtime enforces `in_progress -> completed|failed`; other transitions return `invalid_transition`.
 - `release-task-claim` intentionally resets the task to `pending`; it is not a completion operation.
 - `update-task` only accepts `subject`, `description`, `blocked_by`, and `requires_code_change` as mutable fields.
+- `create-task` and `update-task` accept `blocked_by` as an array of task ID strings, including an empty array. Invalid values return `invalid_input` before writing team state.
+- If a stored task's effective dependency list is malformed, `claim-task` returns `operation_failed` with the team and task ID and leaves the task file untouched.
 - `append-event.type` and `write-task-approval.status` enforce strict enum validation.
 
 ### Task claim renewal

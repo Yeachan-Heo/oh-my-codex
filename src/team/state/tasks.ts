@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { existsSync } from 'fs';
 import { readFile, readdir, lstat } from 'fs/promises';
-import type { TeamTaskStatus } from '../contracts.js';
+import { parseValidatedTaskIdArray, type TeamTaskStatus } from '../contracts.js';
 import type {
   TeamTask,
   TeamTaskCoordinationComplianceEvidence,
@@ -36,7 +36,7 @@ export async function computeTaskReadiness(
   const task = await deps.readTask(teamName, taskId, cwd);
   if (!task) return { ready: false, reason: 'blocked_dependency', dependencies: [] };
 
-  const depIds = task.depends_on ?? task.blocked_by ?? [];
+  const depIds = parseValidatedTaskIdArray(task.depends_on ?? task.blocked_by ?? [], `Task ${teamName}/${taskId} dependencies`);
   if (depIds.length === 0) return { ready: true };
 
   const depTasks = await Promise.all(depIds.map((depId) => deps.readTask(teamName, depId, cwd)));
