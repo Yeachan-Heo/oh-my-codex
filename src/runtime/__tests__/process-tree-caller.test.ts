@@ -11,20 +11,27 @@ import type { ProcessTreeRunOptions, ProcessTreeRunResult } from '../process-tre
 
 const execFileAsync = promisify(execFile);
 const helperUrl = new URL('../process-tree.js', import.meta.url);
-const caller = `
+const callerSource = (handler: string, afterResult = '') => `
   import { runProcessTreeWithTimeout } from ${JSON.stringify(helperUrl.href)};
   const [options, ...args] = process.argv.slice(1);
   // A caller with its own handler decides how to terminate.
-  process.on('SIGINT', () => {});
+  ${handler}
   const started = performance.now();
   const result = await runProcessTreeWithTimeout(process.execPath, args, {
     ...JSON.parse(options), cleanupOnParentExit: true,
   });
+  ${afterResult}
   console.log(JSON.stringify({
     result, elapsedMs: Math.round(performance.now() - started),
     completedAt: String(process.hrtime.bigint()),
   }));
 `;
+const caller = callerSource("process.on('SIGINT', () => {});");
+// One-shot handler: it is removed once it fires, but the caller still owns the signal.
+const onceCaller = callerSource(
+  "process.once('SIGINT', () => {});",
+  "await new Promise((resolve) => setTimeout(resolve, 200));",
+);
 
 const descendant = `
   const { readFileSync, renameSync, writeFileSync } = require('node:fs');
@@ -57,9 +64,9 @@ const wrapper = String.raw`
   if (mode === 'inherited') process.exitCode = 7;
 `;
 
-async function callHelper(args: string[], options: ProcessTreeRunOptions, cwd?: string) {
+async function callHelper(args: string[], options: ProcessTreeRunOptions, cwd?: string, source = caller) {
   const { stdout, stderr } = await execFileAsync(process.execPath, [
-    '--input-type=module', '-e', caller, '--', JSON.stringify(options), ...args,
+    '--input-type=module', '-e', source, '--', JSON.stringify(options), ...args,
   ], { cwd, timeout: 10_000, killSignal: 'SIGKILL' });
   assert.equal(stderr, '');
   return JSON.parse(stdout) as { result: ProcessTreeRunResult; elapsedMs: number; completedAt: string };
@@ -95,6 +102,21 @@ it('lets an independent caller exit without a grace delay for a normal command',
   assert.equal(result.signal, null);
   assert.equal(result.timedOut, false);
   assert.equal(result.stdout, 'done\n');
+});
+
+it('does not re-raise a signal the caller handled with process.once', { skip: process.platform !== 'linux' }, async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'omx-process-tree-caller-'));
+  t.after(() => {
+    try {
+      cleanFixtureGroup(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  const { result } = await callHelper(
+    ['--input-type=module', '-e', wrapper, '--', 'cancel'], { timeoutMs: 5_000, sigkillGraceMs: 500 }, root, onceCaller,
+  );
+  assert.equal(result.signal, 'SIGINT');
 });
 
 const cases = [

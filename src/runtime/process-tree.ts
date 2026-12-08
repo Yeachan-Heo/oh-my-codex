@@ -149,6 +149,8 @@ export function runProcessTreeWithTimeout(
       windowsHide: true,
     });
 
+    // Snapshot before registering our handlers: a caller's process.once handler is gone after it fires.
+    const callerHandledSignals = new Set(cleanupSignals.filter((signal) => process.listenerCount(signal) > 0));
     let parentSignal: NodeJS.Signals | undefined;
     const parentCleanupHandler = (signal?: NodeJS.Signals | number): void => {
       if (typeof signal === 'string') parentSignal = signal;
@@ -186,7 +188,7 @@ export function runProcessTreeWithTimeout(
       removeParentCleanupHandlers();
       resolve(completedResult);
       // Our handler replaced the default action; restore it unless the caller handles the signal.
-      if (parentSignal && process.listenerCount(parentSignal) === 0) process.kill(process.pid, parentSignal);
+      if (parentSignal && !callerHandledSignals.has(parentSignal)) process.kill(process.pid, parentSignal);
     };
 
     const terminate = (signal: NodeJS.Signals = killSignal): void => {
