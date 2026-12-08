@@ -183,9 +183,8 @@ import {
 } from "../team/tmux-session.js";
 import { getPackageRoot } from "../utils/package.js";
 import { codexConfigPath, codexHome, omxRoot, rememberOmxLaunchContext, resolveOmxCliEntryPath } from "../utils/paths.js";
-import { cleanCodexModelAvailabilityNuxIfNeeded, extractSharedMcpRegistryServersFromConfig, repairConfigIfNeeded, repairProjectScopeTrustStateForLaunch, syncProjectScopeTrustStateFromRuntime } from "../config/generator.js";
-import type { UnifiedMcpRegistryServer } from "../config/mcp-registry.js";
-import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
+import { cleanCodexModelAvailabilityNuxIfNeeded, repairConfigIfNeeded, repairProjectScopeTrustStateForLaunch, syncProjectScopeTrustStateFromRuntime } from "../config/generator.js";
+import { isCodexConfigSidecar, readCodexConfig, updateCodexConfig } from "../config/config-file.js";
 import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_MIN_LAUNCH_WINDOW_HEIGHT_LINES, isTmuxWindowTooCrampedForHudSplit } from "../hud/constants.js";
 import { OMX_TMUX_HUD_OWNER_ENV } from "../hud/reconcile.js";
 import { readUltragoalState } from "../hud/state.js";
@@ -2181,6 +2180,7 @@ export async function prepareRuntimeCodexHomeForProjectLaunch(
   }
 
   for (const entry of await readdir(projectCodexHome, { withFileTypes: true })) {
+    if (isCodexConfigSidecar(entry.name)) continue;
     if (!shouldMirrorProjectLaunchRuntimeEntry(entry.name, options.includeHistoryArtifacts === true)) continue;
     if (PROJECT_LAUNCH_RUNTIME_SKIPPED_ENTRY_NAMES.has(entry.name)) continue;
     // Issue #3629: never mirror project auth into the runtime home. The
@@ -2202,15 +2202,10 @@ export async function prepareRuntimeCodexHomeForProjectLaunch(
     }
     if (entry.name === "config.toml") {
       const projectHooksPath = join(projectCodexHome, "hooks.json");
-      const projectConfig = await readFile(source, "utf-8");
-      const launchConfig = repairProjectScopeTrustStateForLaunch(
-        projectConfig,
-        projectHooksPath,
+      const { content: launchConfig } = await updateCodexConfig(source, (content) =>
+        content === null ? null : repairProjectScopeTrustStateForLaunch(content, projectHooksPath),
       );
-      if (launchConfig !== projectConfig) {
-        await writeFile(source, launchConfig, "utf-8");
-      }
-      await writeFile(destination, launchConfig, "utf-8");
+      if (launchConfig !== null) await writeFile(destination, launchConfig, "utf-8");
       continue;
     }
 	if (entry.name === "plugins" && entry.isDirectory()) {
@@ -2407,15 +2402,10 @@ export async function preflightResumeOmxPluginState(
   const currentCacheDir = materialized.cacheDir ?? (version ? join(selectedCodexHomeDir, "plugins", "cache", "oh-my-codex-local", "oh-my-codex", version) : undefined);
   const prunedStaleDirs: string[] = [];
 
-  const nextConfig = upsertLocalOmxMarketplaceRegistration(
-    upsertLocalOmxPluginEnablement(existingConfig),
-    pkgRoot,
+  await mkdir(selectedCodexHomeDir, { recursive: true });
+  const { changed: configUpdated } = await updateCodexConfig(configPath, (current) =>
+    upsertLocalOmxMarketplaceRegistration(upsertLocalOmxPluginEnablement(current ?? ""), pkgRoot),
   );
-  const configUpdated = nextConfig !== existingConfig;
-  if (configUpdated) {
-    await mkdir(dirname(configPath), { recursive: true });
-    await writeFile(configPath, nextConfig, "utf-8");
-  }
 
   return {
     status: "prepared",
@@ -2546,19 +2536,17 @@ export async function persistProjectLaunchRuntimeProjectTrustState(
   if (!existsSync(runtimeConfigPath)) return;
   const projectConfigPath = join(projectCodexHome, "config.toml");
   const runtimeConfig = await readFile(runtimeConfigPath, "utf-8");
-  const projectConfig = existsSync(projectConfigPath)
-    ? await readFile(projectConfigPath, "utf-8")
-    : "";
   const projectHooksPath = join(projectCodexHome, "hooks.json");
-  const nextProjectConfig = syncProjectScopeTrustStateFromRuntime(
-    projectConfig,
-    runtimeConfig,
-    projectHooksPath,
-  );
-  if (nextProjectConfig !== projectConfig) {
-    await mkdir(projectCodexHome, { recursive: true });
-    await writeFile(projectConfigPath, nextProjectConfig, "utf-8");
-  }
+  const baseline = await readCodexConfig(projectConfigPath);
+  const next = syncProjectScopeTrustStateFromRuntime(baseline ?? "", runtimeConfig, projectHooksPath);
+  if (next === (baseline ?? "")) return;
+  await mkdir(projectCodexHome, { recursive: true });
+  await updateCodexConfig(projectConfigPath, (current) => {
+    // The runtime snapshot can omit a newer trust entry. Reapplying the
+    // same snapshot to a newer project config would treat that entry as deleted.
+    if (current !== baseline) throw new Error(`Project config changed while persisting runtime trust at ${projectConfigPath}`);
+    return next;
+  });
 }
 
 export async function cleanupRuntimeCodexHome(
@@ -3640,52 +3628,6 @@ export function classifyCodexExecFailure(
     kind: "launch-error",
     code,
     message,
-  };
-}
-
-export async function resolveLaunchConfigRepairOptions(
-  cwd: string,
-  configPath: string,
-): Promise<{
-  includeFirstPartyMcp: boolean;
-  sharedMcpServers?: UnifiedMcpRegistryServer[];
-  sharedMcpRegistrySource?: string;
-}> {
-  let content: string | undefined;
-  const readConfig = async (): Promise<string | undefined> => {
-    if (content !== undefined) return content;
-    if (!existsSync(configPath)) return undefined;
-    content = await readFile(configPath, "utf-8");
-    return content;
-  };
-
-  const existingContent = await readConfig();
-  const sharedMcpRegistry = existingContent
-    ? extractSharedMcpRegistryServersFromConfig(existingContent)
-    : { servers: [] };
-  const sharedMcpOptions =
-    sharedMcpRegistry.servers.length > 0
-      ? {
-          sharedMcpServers: sharedMcpRegistry.servers,
-          sharedMcpRegistrySource: sharedMcpRegistry.sourcePath,
-        }
-      : {};
-
-  if (readPersistedSetupPreferences(cwd)?.mcpMode === "compat") {
-    return { includeFirstPartyMcp: true, ...sharedMcpOptions };
-  }
-
-  if (existingContent) {
-    const hasExistingFirstPartyMcp = OMX_FIRST_PARTY_MCP_SERVER_NAMES.some((name) =>
-      new RegExp(`^\\s*\\[mcp_servers\\.${name}\\]\\s*$`, "m").test(existingContent),
-    );
-    if (hasExistingFirstPartyMcp || sharedMcpRegistry.servers.length > 0) {
-      return { includeFirstPartyMcp: hasExistingFirstPartyMcp, ...sharedMcpOptions };
-    }
-  }
-
-  return {
-    includeFirstPartyMcp: false,
   };
 }
 
@@ -5606,15 +5548,22 @@ async function reasoningCommand(args: string[]): Promise<void> {
     );
   }
 
-  const { mkdir, readFile, writeFile } = await import("fs/promises");
   await mkdir(dirname(configPath), { recursive: true });
-
-  const existing = existsSync(configPath)
-    ? await readFile(configPath, "utf-8")
-    : "";
-  const updated = upsertTopLevelTomlString(existing, REASONING_KEY, mode);
-  await writeFile(configPath, updated);
+  await updateCodexConfig(configPath, (existing) =>
+    upsertTopLevelTomlString(existing ?? "", REASONING_KEY, mode),
+  );
   console.log(`Set ${REASONING_KEY}="${mode}" in ${configPath}`);
+}
+
+async function repairLaunchConfig(cwd: string): Promise<void> {
+  const configPath = resolveCodexConfigPathForLaunch(cwd);
+  try {
+    if (await repairConfigIfNeeded(configPath, getPackageRoot())) {
+      console.log("[omx] Repaired managed config.toml compatibility issue.");
+    }
+  } catch (error) {
+    console.warn(`[omx] Skipped config.toml compatibility repair: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 export async function launchWithAuthHotswap(args: string[]): Promise<void> {
@@ -5666,17 +5615,7 @@ export async function launchWithAuthHotswap(args: string[]): Promise<void> {
   } catch (err) {
     logCliOperationFailure(err);
   }
-  try {
-    const configPath = resolveCodexConfigPathForLaunch(launchCwd, process.env);
-    const repaired = await repairConfigIfNeeded(
-      configPath,
-      getPackageRoot(),
-      await resolveLaunchConfigRepairOptions(launchCwd, configPath),
-    );
-    if (repaired) console.log("[omx] Repaired managed config.toml compatibility issue.");
-  } catch {
-    // Non-fatal: repair failure must not block launch
-  }
+  await repairLaunchConfig(launchCwd);
 
   const status = await runAuthHotswap({
     cwd,
@@ -5808,19 +5747,7 @@ export async function launchWithHud(args: string[]): Promise<void> {
   // After an omx version upgrade the OLD setup code (still in memory) may
   // have written a config.toml with duplicate [tui] sections.  Codex CLI's
   // TOML parser rejects duplicates, so we repair before spawning the CLI.
-  try {
-    const configPath = resolveCodexConfigPathForLaunch(launchCwd, process.env);
-    const repaired = await repairConfigIfNeeded(
-      configPath,
-      getPackageRoot(),
-      await resolveLaunchConfigRepairOptions(launchCwd, configPath),
-    );
-    if (repaired) {
-      console.log("[omx] Repaired managed config.toml compatibility issue.");
-    }
-  } catch {
-    // Non-fatal: repair failure must not block launch
-  }
+  await repairLaunchConfig(launchCwd);
 
   const resumePrepared = isResumeCodexLaunch(normalizedArgs)
     ? await prepareResumeCodexHomeForLaunch(launchCwd, sessionId, normalizedArgs, process.env)
@@ -6088,19 +6015,7 @@ export async function execWithOverlay(args: string[]): Promise<void> {
     logCliOperationFailure(err);
   }
 
-  try {
-    const configPath = resolveCodexConfigPathForLaunch(launchCwd, process.env);
-    const repaired = await repairConfigIfNeeded(
-      configPath,
-      getPackageRoot(),
-      await resolveLaunchConfigRepairOptions(launchCwd, configPath),
-    );
-    if (repaired) {
-      console.log("[omx] Repaired managed config.toml compatibility issue.");
-    }
-  } catch {
-    // Non-fatal
-  }
+  await repairLaunchConfig(launchCwd);
 
   const preparedCodexHome = await prepareCodexHomeForLaunch(launchCwd, sessionId, process.env);
   const codexHomeOverride = preparedCodexHome.codexHomeOverride;
