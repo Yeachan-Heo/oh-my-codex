@@ -52,6 +52,12 @@ Optional timeout tuning (default: 1500ms):
 export OMX_HOOK_PLUGIN_TIMEOUT_MS=1500
 ```
 
+On POSIX, a supervisor keeps the runner's process group reserved until dispatch
+finishes. On timeout it sends `SIGTERM` to the group, then sends `SIGKILL` after
+250 ms. Dispatch waits for group cleanup for up to 500 ms before returning
+`timeout`. The supervisor also cleans up when the active caller exits.
+On Windows, the timeout signals the runner directly.
+
 ## Native event pipeline (v1)
 
 Native/derived plugin events come from two places:

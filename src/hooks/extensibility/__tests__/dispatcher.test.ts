@@ -353,18 +353,19 @@ export async function onHookEvent() {}
         join(dir, 'ignore-sigterm.mjs'),
         `import { writeFileSync } from 'node:fs';
         export async function onHookEvent() {
-          writeFileSync(process.env.OMX_TEST_PLUGIN_PID_FILE, String(process.pid));
           process.on('SIGTERM', () => {});
+          writeFileSync(process.env.OMX_TEST_PLUGIN_PID_FILE, String(process.pid));
           setInterval(() => {}, 60_000);
           await new Promise(() => {});
         }`,
       );
 
       const event = buildHookEvent('session-start');
+      const timeoutMs = 1_000;
       const startedAt = Date.now();
       const result = await dispatchHookEvent(event, {
         cwd,
-        timeoutMs: 300,
+        timeoutMs,
         env: { ...process.env, OMX_HOOK_PLUGINS: '1', OMX_TEST_PLUGIN_PID_FILE: pidFile },
       });
       const elapsedMs = Date.now() - startedAt;
@@ -375,7 +376,7 @@ export async function onHookEvent() {}
       assert.equal(result.results.length, 1);
       assert.equal(result.results[0].ok, false);
       assert.equal(result.results[0].status, 'timeout');
-      assert.ok(elapsedMs < 1500, `dispatch should timeout promptly (elapsed=${elapsedMs}ms)`);
+      assert.ok(elapsedMs < timeoutMs + 1_000, `dispatch should timeout promptly (elapsed=${elapsedMs}ms)`);
       await waitForProcessExit(pid);
     } finally {
       await rm(cwd, { recursive: true, force: true });
