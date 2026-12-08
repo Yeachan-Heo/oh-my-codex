@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.52] - 2026-12-09
+
+Patch release includes terminal task event reconciliation after partial failures and plugin runner cleanup on hook timeouts.
+
+### Fixed
+
+- **FIX(TEAM): TERMINAL TASK EVENTS RECONCILED AFTER PARTIAL FAILURES (#4379):** Team terminal task events are reconciled after partial failures (failed event appends, unreadable event logs, failed snapshot reads/writes, reopen after a failed first append, legacy UUID events), so each terminal task publishes exactly one event and waiters are not stranded. Contributor: @wufei-png.
+- **FIX(HOOK): PLUGIN RUNNER CLEANUP ON TIMEOUT (#4382):** Hook plugin timeouts reap the plugin runner before killing its process group, cleaning up the plugin's owned descendants. Contributor: @wufei-png.
+
+### Maintenance
+
+- **CI: COMPILED NODE TESTS REQUIRE GROUPED MATRIX JOB (#4381):** CI now requires every compiled Node test to belong to a grouped matrix job.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.51...v0.22.52
+
 ## [0.22.51] - 2026-12-08
 
 Patch release includes top-level TOML string read escape handling, MCP diagnostics reporting, runtime scoped mailbox indexing, and launch config repair atomicity.
