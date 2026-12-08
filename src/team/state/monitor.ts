@@ -53,7 +53,7 @@ export interface TeamMonitorSnapshotState {
   workerTurnCountByName: Record<string, number>;
   workerTaskIdByName: Record<string, string>;
   mailboxNotifiedByMessageId: Record<string, string>;
-  completedEventTaskIds: Record<string, boolean>;
+  completedEventTaskIds?: Record<string, boolean>;
   integrationByWorker?: Record<string, TeamWorkerIntegrationState>;
   monitorTimings?: {
     list_tasks_ms: number;
@@ -249,14 +249,15 @@ export async function readMonitorSnapshot(
   teamName: string,
   cwd: string,
   monitorSnapshotPath: MonitorDeps['monitorSnapshotPath'],
+  { forUpdate = false }: { forUpdate?: boolean } = {},
 ): Promise<TeamMonitorSnapshotState | null> {
   const p = monitorSnapshotPath(teamName, cwd);
-  if (!existsSync(p)) return null;
-
   try {
     const raw = await readFile(p, 'utf-8');
     const parsed = JSON.parse(raw) as Partial<TeamMonitorSnapshotState>;
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(`invalid_monitor_snapshot:${teamName}`);
+    }
     const monitorTimings = (() => {
       const candidate = parsed.monitorTimings as TeamMonitorSnapshotState['monitorTimings'];
       if (!candidate || typeof candidate !== 'object') return undefined;
@@ -283,7 +284,8 @@ export async function readMonitorSnapshot(
       integrationByWorker: normalizeIntegrationByWorker(parsed.integrationByWorker),
       monitorTimings,
     };
-  } catch {
+  } catch (error) {
+    if (forUpdate && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     return null;
   }
 }

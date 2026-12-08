@@ -1,4 +1,4 @@
-import { appendFile, readFile, writeFile, mkdir, rm, rename, readdir, open, realpath } from 'fs/promises';
+import { readFile, writeFile, mkdir, rm, rename, readdir, open, realpath } from 'fs/promises';
 import { basename, join, dirname, resolve, sep } from 'path';
 import { existsSync } from 'fs';
 import { randomUUID } from 'crypto';
@@ -6,6 +6,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import { readUsableSessionState } from '../hooks/session.js';
 import { syncRegularFile } from '../utils/file-durability.js';
 import { isTerminalPhase, type TeamPhase, type TerminalPhase } from './orchestrator.js';
+import { appendTeamEvent, publishTerminalTaskEvents } from './state/events.js';
 import {
   computeTaskReadiness as computeTaskReadinessImpl,
   claimTask as claimTaskImpl,
@@ -82,6 +83,7 @@ import { resolveCanonicalTeamStateRoot } from './state-root.js';
 import { normalizeTeamTaskCoordinationPlanForStorage } from './coordination-protocol.js';
 
 export type { TeamDispatchRequestStatus, TeamWorkerIntegrationStatus } from './contracts.js';
+export { appendTeamEvent };
 
 export interface StartupCleanupPane {
   pane_id: string;
@@ -98,6 +100,7 @@ export interface TeamConfig {
   max_workers: number; // default 20, configurable up to 20
   workers: WorkerInfo[];
   created_at: string;
+  team_instance_id?: string;
   tmux_session: string; // "omx-team-{name}"
   tmux_session_id?: string;
   tmux_session_created?: string;
@@ -228,6 +231,8 @@ export interface TeamTask {
   lane?: string;
   allocation_reason?: string;
   version?: number;
+  /** Task version at entry into the current terminal status. */
+  terminal_version?: number;
   claim?: TeamTaskClaim;
   created_at: string;
   completed_at?: string;
@@ -338,6 +343,7 @@ export interface TeamManifestV2 {
   workers: WorkerInfo[];
   next_task_id: number;
   created_at: string;
+  team_instance_id?: string;
   leader_cwd?: string;
   team_state_root?: string;
   workspace_mode?: 'single' | 'worktree';
@@ -1188,6 +1194,7 @@ export async function initTeamState(
     max_workers: maxWorkers,
     workers,
     created_at: new Date().toISOString(),
+    team_instance_id: randomUUID(),
     tmux_session: `omx-team-${teamName}`,
     tmux_session_id: undefined,
     tmux_session_created: undefined,
@@ -1246,6 +1253,7 @@ export async function initTeamState(
       workers,
       next_task_id: 1,
       created_at: config.created_at,
+      team_instance_id: config.team_instance_id,
       leader_cwd: workspace.leader_cwd,
       team_state_root: workspace.team_state_root,
       workspace_mode: workspace.workspace_mode,
@@ -1349,6 +1357,7 @@ function teamConfigFromManifest(manifest: TeamManifestV2): TeamConfig {
     max_workers: DEFAULT_MAX_WORKERS,
     workers: manifest.workers,
     created_at: manifest.created_at,
+    team_instance_id: manifest.team_instance_id,
     tmux_session: manifest.tmux_session,
     tmux_session_id: manifest.tmux_session_id,
     tmux_session_created: manifest.tmux_session_created,
@@ -1446,6 +1455,7 @@ function teamManifestFromConfig(config: TeamConfig): TeamManifestV2 {
     workers: normalized.workers,
     next_task_id: normalizeNextTaskId(normalized.next_task_id),
     created_at: normalized.created_at,
+    team_instance_id: normalized.team_instance_id,
     leader_cwd: normalized.leader_cwd,
     team_state_root: normalized.team_state_root,
     workspace_mode: normalized.workspace_mode,
@@ -1846,6 +1856,7 @@ export async function createTask(
       status: validatedTask.status ?? 'pending',
       verified_head: undefined,
       version: 1,
+      terminal_version: undefined,
     };
 
     await writeAtomic(taskFilePath(teamName, nextId, cwd), JSON.stringify(created, null, 2));
@@ -1910,13 +1921,22 @@ export async function updateTask(
       }
       const rawDeps = updates.depends_on ?? updates.blocked_by;
       const normalizedDeps = Array.isArray(rawDeps) ? rawDeps : [];
+      const status = updates.status ?? existing.status;
+      const version = Math.max(1, existing.version ?? 1) + 1;
+      let terminalVersion = existing.terminal_version;
+      if (status !== existing.status) {
+        if (isTerminalTaskStatus(existing.status)) await publishTerminalTaskEvent(teamName, cwd, existing);
+        terminalVersion = isTerminalTaskStatus(status) ? version : undefined;
+      }
       const merged = normalizeTask({
         ...normalizeTask(existing),
         ...updates,
         id: existing.id,
+        status,
         created_at: existing.created_at,
         depends_on: rawDeps == null ? existing.depends_on : normalizedDeps,
-        version: Math.max(1, existing.version ?? 1) + 1,
+        version,
+        terminal_version: terminalVersion,
       });
       await writeAtomic(taskFilePath(teamName, taskId, cwd), JSON.stringify(merged, null, 2));
       return merged;
@@ -2031,6 +2051,12 @@ export async function renewTaskClaim(
   });
 }
 
+async function publishTerminalTaskEvent(teamName: string, cwd: string, task: TeamTask): Promise<void> {
+  const config = await readTeamConfigRaw(teamName, cwd);
+  if (!config) throw new Error(`team_config_missing:${teamName}`);
+  await publishTerminalTaskEvents(teamName, cwd, config, [task]);
+}
+
 export async function transitionTaskStatus(
   teamName: string,
   taskId: string,
@@ -2056,9 +2082,7 @@ export async function transitionTaskStatus(
       taskFilePath,
       writeAtomic,
       persistTaskOwnership: (task) => persistTaskOwnership(teamName, task, cwd),
-      appendTeamEvent,
-      readMonitorSnapshot,
-      writeMonitorSnapshot,
+      publishTerminalTaskEvent: (task) => publishTerminalTaskEvent(teamName, cwd, task),
     });
   });
 }
@@ -2107,19 +2131,6 @@ export async function reclaimExpiredTaskClaim(
       persistTaskOwnership: (task) => persistTaskOwnership(teamName, task, cwd),
     });
   });
-}
-
-export async function appendTeamEvent(teamName: string, event: Omit<TeamEvent, 'event_id' | 'created_at' | 'team'>, cwd: string): Promise<TeamEvent> {
-  const full = {
-    ...event,
-    event_id: randomUUID(),
-    team: teamName,
-    created_at: new Date().toISOString(),
-  } as TeamEvent;
-  const p = teamEventLogPath(teamName, cwd);
-  await mkdir(dirname(p), { recursive: true });
-  await appendFile(p, `${JSON.stringify(full)}\n`, 'utf8');
-  return full;
 }
 
 async function readMailbox(teamName: string, workerName: string, cwd: string): Promise<TeamMailbox> {
@@ -2873,8 +2884,8 @@ export interface TeamMonitorSnapshotState {
   workerTurnCountByName: Record<string, number>;
   workerTaskIdByName: Record<string, string>;
   mailboxNotifiedByMessageId: Record<string, string>;
-  /** Task IDs for which a task_completed event has already been emitted (from any path). */
-  completedEventTaskIds: Record<string, boolean>;
+  /** Legacy snapshot field. Terminal events are reconciled from the event log. */
+  completedEventTaskIds?: Record<string, boolean>;
   integrationByWorker?: Record<string, TeamWorkerIntegrationState>;
   /** Optional timing telemetry from the most recent monitorTeam poll. */
   monitorTimings?: {
@@ -2986,11 +2997,13 @@ function normalizeTeamLeaderAttentionState(
   };
 }
 
+/** A read for an update fails if the existing snapshot cannot be read. */
 export async function readMonitorSnapshot(
   teamName: string,
   cwd: string,
+  options?: { forUpdate?: boolean },
 ): Promise<TeamMonitorSnapshotState | null> {
-  return await readMonitorSnapshotImpl(teamName, cwd, monitorSnapshotPath);
+  return await readMonitorSnapshotImpl(teamName, cwd, monitorSnapshotPath, options);
 }
 
 export async function writeMonitorSnapshot(

@@ -358,7 +358,7 @@ for (const target of ['worker', 'leader']) {
 }
 
 for (const boundary of ['task-read', 'integration']) {
-  test(`a completion at ${boundary} keeps its marker and emits one event`, async () => {
+  test(`a completion at ${boundary} emits one event across monitor passes`, async () => {
     const { repo } = await twoVerifiedWorkers();
     const originalAppend = fsPromises.appendFile;
     const originalReaddir = fsPromises.readdir;
@@ -367,8 +367,11 @@ for (const boundary of ['task-read', 'integration']) {
       const cfg = await S.readTeamConfig('audit', repo);
       assert.ok(cfg); cfg.workers[0].pid = process.pid; await S.saveTeamConfig(cfg, repo);
       const task = await S.createTask('audit', { subject: 'Research', description: 'Concurrent completion', status: 'pending', owner: 'worker-2' }, repo);
-      const previous = await S.readMonitorSnapshot('audit', repo);
-      assert.ok(previous); previous.taskStatusById[task.id] = 'pending'; await S.writeMonitorSnapshot('audit', previous, repo);
+      await S.writeMonitorSnapshot('audit', {
+        taskStatusById: { [task.id]: 'pending' },
+        workerAliveByName: {}, workerStateByName: {}, workerTurnCountByName: {},
+        workerTaskIdByName: {}, mailboxNotifiedByMessageId: {},
+      }, repo);
       const finish = async () => {
         completed = true;
         const claim = await S.claimTask('audit', task.id, 'worker-2', null, repo);
@@ -387,10 +390,11 @@ for (const boundary of ['task-read', 'integration']) {
       await monitorTeam('audit', repo);
       fsPromises.appendFile = originalAppend; fsPromises.readdir = originalReaddir; syncBuiltinESMExports();
       assert.equal(completed, true);
-      assert.equal((await S.readMonitorSnapshot('audit', repo))?.completedEventTaskIds[task.id], true);
+      const completedEvents = () => readTeamEvents('audit', repo, { type: 'task_completed', taskId: task.id });
+      const published = await completedEvents();
+      assert.equal(published.length, 1);
       await monitorTeam('audit', repo);
-      const events = await readTeamEvents('audit', repo);
-      assert.equal(events.filter(event => event.type === 'task_completed' && event.task_id === task.id).length, 1);
+      assert.deepEqual(await completedEvents(), published);
     } finally {
       fsPromises.appendFile = originalAppend; fsPromises.readdir = originalReaddir; syncBuiltinESMExports();
       await rm(repo, { recursive: true, force: true });

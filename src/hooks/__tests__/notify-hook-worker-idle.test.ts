@@ -887,7 +887,7 @@ exit 0
       const eventsPath = join(eventsDir, 'events.ndjson');
       assert.ok(existsSync(eventsPath), 'events.ndjson should exist');
       const content = await readFile(eventsPath, 'utf-8');
-      const events = content.trim().split('\n').map(line => JSON.parse(line));
+      const events = content.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const workerIdleEvent = events.find((e: { type: string; orchestration_intent?: string }) => e.type === 'worker_idle');
       assert.ok(workerIdleEvent, 'should have a worker_idle event');
       assert.equal(workerIdleEvent.team, teamName);

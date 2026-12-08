@@ -668,7 +668,7 @@ describe('notify-hook team leader nudge', () => {
       const eventsPath = join(teamDir, 'events', 'events.ndjson');
       assert.ok(existsSync(eventsPath), 'events.ndjson should exist');
       const eventsContent = await readFile(eventsPath, 'utf-8');
-      const events = eventsContent.trim().split('\n').map(line => JSON.parse(line));
+      const events = eventsContent.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const nudgeEvent = events.find((e: { type: string; orchestration_intent?: string }) => e.type === 'team_leader_nudge');
       assert.ok(nudgeEvent, 'should have team_leader_nudge event');
       assert.equal(nudgeEvent.reason, 'done_waiting_on_leader');
@@ -1710,7 +1710,7 @@ exit 0
       assert.doesNotMatch(tmuxLog, /\[OMX_INTENT:/);
 
       const eventsPath = join(teamDir, 'events', 'events.ndjson');
-      const events = (await readFile(eventsPath, 'utf-8')).trim().split('\n').map(line => JSON.parse(line));
+      const events = (await readFile(eventsPath, 'utf-8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const nudgeEvent = events.find((e: { type?: string; reason?: string; orchestration_intent?: string }) =>
         e.type === 'team_leader_nudge' && e.reason === 'ack_without_start_evidence');
       assert.ok(nudgeEvent, 'should emit an ack_without_start_evidence leader nudge');
@@ -1794,7 +1794,7 @@ exit 0
       assert.match(tmuxLog, /Next: read messages; keep orchestrating; if done, gracefully shut down: omx team shutdown ack-with-start\./);
 
       const eventsPath = join(teamDir, 'events', 'events.ndjson');
-      const events = (await readFile(eventsPath, 'utf-8')).trim().split('\n').map(line => JSON.parse(line));
+      const events = (await readFile(eventsPath, 'utf-8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const nudgeEvent = events.find((e: { type?: string; reason?: string; orchestration_intent?: string }) => e.type === 'team_leader_nudge');
       assert.equal(nudgeEvent?.reason, 'new_mailbox_message');
     });
@@ -2863,7 +2863,7 @@ exit 0
 
       const eventsPath = join(teamDir, 'events', 'events.ndjson');
       const eventsRaw = await readFile(eventsPath, 'utf-8').catch(() => '');
-      const events = eventsRaw.trim() ? eventsRaw.trim().split('\n').map(line => JSON.parse(line)) : [];
+      const events = eventsRaw.trim() ? eventsRaw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
       const nudgeEvent = events.find((e: { type?: string }) => e.type === 'team_leader_nudge');
       assert.equal(nudgeEvent, undefined);
     });
@@ -2990,7 +2990,7 @@ exit 0
 
       const eventsPath = join(teamDir, 'events', 'events.ndjson');
       const eventsRaw = await readFile(eventsPath, 'utf-8').catch(() => '');
-      const events = eventsRaw.trim() ? eventsRaw.trim().split('\n').map(line => JSON.parse(line)) : [];
+      const events = eventsRaw.trim() ? eventsRaw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
       const nudgeEvent = events.find((e: { type?: string }) => e.type === 'team_leader_nudge');
       assert.equal(nudgeEvent, undefined);
     });
@@ -3657,7 +3657,7 @@ exit 0
       const eventsPath = join(eventsDir, 'events.ndjson');
       assert.ok(existsSync(eventsPath), 'events.ndjson should exist after nudge');
       const eventsContent = await readFile(eventsPath, 'utf-8');
-      const events = eventsContent.trim().split('\n').map(line => JSON.parse(line));
+      const events = eventsContent.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const nudgeEvent = events.find((e: { type: string; orchestration_intent?: string }) => e.type === 'team_leader_nudge');
       assert.ok(nudgeEvent, 'should have a team_leader_nudge event');
       assert.equal(nudgeEvent.team, teamName);
@@ -3722,7 +3722,7 @@ exit 0
       const eventsPath = join(eventsDir, 'events.ndjson');
       assert.ok(existsSync(eventsPath), 'events.ndjson should exist');
       const eventsContent = await readFile(eventsPath, 'utf-8');
-      const events = eventsContent.trim().split('\n').map(line => JSON.parse(line));
+      const events = eventsContent.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const deferred = events.find((e: { type?: string; reason?: string }) =>
         e.type === 'leader_notification_deferred' && e.reason === 'leader_pane_missing_no_injection');
       assert.ok(deferred);
@@ -3908,7 +3908,7 @@ exit 0
       const eventsPath = join(eventsDir, 'events.ndjson');
       assert.ok(existsSync(eventsPath), 'events.ndjson should exist');
       const eventsContent = await readFile(eventsPath, 'utf-8');
-      const events = eventsContent.trim().split('\n').map(line => JSON.parse(line));
+      const events = eventsContent.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const nudgeEvent = events.find((e: { type: string }) => e.type === 'team_leader_nudge');
       assert.ok(nudgeEvent);
       assert.equal(nudgeEvent.reason, 'stale_leader_with_messages');
