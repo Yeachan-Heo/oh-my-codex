@@ -261,11 +261,10 @@ async function readEvents(root: string, limit: number): Promise<SidecarEvent[]> 
   const path = join(root, 'events', 'events.ndjson');
   const raw = await readTailText(path, DEFAULT_EVENT_TAIL_BYTES);
   if (!raw) return [];
-  const lines = raw
-    .split('\n')
-    .filter((line) => line.trim().length > 0);
-  if (lines.length > 0 && !raw.startsWith('{')) lines.shift();
+  const lines = raw.split('\n');
+  if (!raw.startsWith('{')) lines.shift();
   return lines
+    .filter((line) => line.trim().length > 0)
     .map((line) => {
       try { return normalizeEvent(JSON.parse(line) as unknown); } catch { return null; }
     })

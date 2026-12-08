@@ -82,6 +82,7 @@ describe('collectSidecarSnapshot', () => {
       });
       await mkdir(join(teamRoot, 'events'), { recursive: true });
       await writeFile(join(teamRoot, 'events', 'events.ndjson'), [
+        '',
         JSON.stringify({ event_id: 'e1', team: 'demo', type: 'worker_idle', worker: 'worker-2', reason: 'waiting', created_at: '2026-04-27T02:00:03.000Z' }),
         JSON.stringify({ event_id: 'e2', team: 'demo', type: 'task_failed', worker: 'worker-2', task_id: '3', reason: 'smoke failed', created_at: '2026-04-27T02:00:04.000Z' }),
       ].join('\n'));

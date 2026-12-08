@@ -122,6 +122,7 @@ import {
   teamContinuationRequiredDiagnostic,
   writeTeamManifestV2 as writeTeamManifestV2State,
 } from './state.js';
+import { publishTerminalTaskEvents } from './state/events.js';
 import {
   queueInboxNotification,
   queueDirectMailboxMessage,
@@ -1371,7 +1372,7 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
       await withTeamTaskMembershipBarrier(teamName, cwd, async () => {
         const latest = await readMonitorSnapshot(teamName, cwd) ?? previous ?? {
           taskStatusById: {}, workerAliveByName: {}, workerStateByName: {}, workerTurnCountByName: {},
-          workerTaskIdByName: {}, mailboxNotifiedByMessageId: {}, completedEventTaskIds: {},
+          workerTaskIdByName: {}, mailboxNotifiedByMessageId: {},
         };
         await writeMonitorSnapshot(teamName, {
           ...latest, integrationByWorker: { ...latest.integrationByWorker, ...next },
@@ -4839,9 +4840,9 @@ export async function startTeam(
 }
 
 function monitorMembership(config: TeamConfig) {
-  const { created_at, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id, workers } = config;
+  const { created_at, team_instance_id, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id, workers } = config;
   return {
-    created_at, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id,
+    created_at, team_instance_id, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id,
     // Task assignment can bump the config generation without invalidating worker observations.
     workers: workers.map(({ assigned_tasks: _assignedTasks, ...worker }) => worker),
   };
@@ -5108,7 +5109,7 @@ async function monitorTeamSnapshot(
   }
 
   if (!readOnly) {
-    await emitMonitorDerivedEvents(sanitized, taskView, workers, previousSnapshot, config.worker_launch_mode, cwd);
+    await emitMonitorWorkerEvents(sanitized, workers, previousSnapshot, config.worker_launch_mode, cwd);
   }
   const mailboxDeliveryStartMs = performance.now();
   const mailboxNotifiedByMessageId = phaseState.terminal_epoch
@@ -5146,17 +5147,24 @@ async function monitorTeamSnapshot(
   const updatedAt = new Date().toISOString();
   const totalMs = performance.now() - monitorStartMs;
   if (!readOnly) await withTeamTaskMembershipBarrier(sanitized, cwd, async () => {
-    const latest = await readMonitorSnapshot(sanitized, cwd);
+    const current = await readTeamConfig(sanitized, cwd);
+    if (!current || current.created_at !== config.created_at || current.team_instance_id !== config.team_instance_id) return;
+    let snapshotTasks = taskView;
+    if (taskCounts.completed > 0 || taskCounts.failed > 0) {
+      // Reconcile against the status baseline that this write will replace.
+      snapshotTasks = await listTasks(sanitized, cwd);
+      const latest = await readMonitorSnapshot(sanitized, cwd);
+      await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks, latest?.taskStatusById);
+    }
     await writeMonitorSnapshot(
       sanitized,
       {
-        taskStatusById: Object.fromEntries(taskView.map((t) => [t.id, t.status])),
+        taskStatusById: Object.fromEntries(snapshotTasks.map((t) => [t.id, t.status])),
         workerAliveByName: Object.fromEntries(workers.map((w) => [w.name, w.alive])),
         workerStateByName: Object.fromEntries(workers.map((w) => [w.name, w.status.state])),
         workerTurnCountByName: Object.fromEntries(workers.map((w) => [w.name, w.heartbeat?.turn_count ?? 0])),
         workerTaskIdByName: Object.fromEntries(workers.map((w) => [w.name, w.status.current_task_id ?? ''])),
         mailboxNotifiedByMessageId,
-        completedEventTaskIds: { ...previousSnapshot?.completedEventTaskIds, ...latest?.completedEventTaskIds },
         integrationByWorker,
         monitorTimings: {
           list_tasks_ms: Number(listTasksMs.toFixed(2)),
@@ -6475,41 +6483,13 @@ async function isTaskApprovedForExecution(teamName: string, taskId: string, cwd:
   return record?.status === 'approved';
 }
 
-async function emitMonitorDerivedEvents(
+async function emitMonitorWorkerEvents(
   teamName: string,
-  tasks: TeamTask[],
   workers: TeamSnapshot['workers'],
   previous: TeamMonitorSnapshotState | null,
   workerLaunchMode: TeamConfig['worker_launch_mode'],
   cwd: string,
 ): Promise<void> {
-  await withTeamTaskMembershipBarrier(teamName, cwd, async () => {
-    const latest = await readMonitorSnapshot(teamName, cwd) ?? previous;
-    const completedEventTaskIds = { ...previous?.completedEventTaskIds, ...latest?.completedEventTaskIds };
-    let changed = false;
-    for (const task of tasks) {
-      const prevStatus = previous?.taskStatusById[task.id];
-      if (prevStatus && prevStatus !== 'completed' && task.status === 'completed') {
-        // Skip if a task_completed event was already emitted by transitionTaskStatus (issue #161).
-        if (completedEventTaskIds[task.id]) continue;
-        await appendTeamEvent(
-          teamName,
-          {
-            type: 'task_completed',
-            worker: task.owner || 'unknown',
-            task_id: task.id,
-            message_id: null,
-            reason: undefined,
-          },
-          cwd
-        );
-        completedEventTaskIds[task.id] = true;
-        changed = true;
-      }
-    }
-    if (changed && latest) await writeMonitorSnapshot(teamName, { ...latest, completedEventTaskIds }, cwd);
-  });
-
   for (const worker of workers) {
     const prevAlive = previous?.workerAliveByName[worker.name];
     const shouldEmitInitialPromptWorkerStop = workerLaunchMode === 'prompt' && prevAlive === undefined;

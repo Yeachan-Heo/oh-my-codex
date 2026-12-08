@@ -53,7 +53,7 @@ export interface TeamMonitorSnapshotState {
   workerTurnCountByName: Record<string, number>;
   workerTaskIdByName: Record<string, string>;
   mailboxNotifiedByMessageId: Record<string, string>;
-  completedEventTaskIds: Record<string, boolean>;
+  completedEventTaskIds?: Record<string, boolean>;
   integrationByWorker?: Record<string, TeamWorkerIntegrationState>;
   monitorTimings?: {
     list_tasks_ms: number;

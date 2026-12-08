@@ -9088,7 +9088,7 @@ esac
       const eventLogPath = join(cwd, '.omx', 'state', 'team', 'team-ack-evt', 'events', 'events.ndjson');
       assert.ok(existsSync(eventLogPath), 'event log should exist');
       const raw = await readFile(eventLogPath, 'utf-8');
-      const events = raw.trim().split('\n').map(line => JSON.parse(line));
+      const events = raw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const ackEvents = events.filter((e: { type: string }) => e.type === 'shutdown_ack');
       assert.equal(ackEvents.length, 1, 'should have exactly one shutdown_ack event');
       assert.equal(ackEvents[0].worker, 'worker-1');
@@ -14572,8 +14572,7 @@ esac
       // Establish a baseline snapshot (task is pending).
       await monitorTeam('team-no-dup', cwd);
 
-      // Complete the task via the claim-safe path — this emits the first task_completed event
-      // and records the task ID in the monitor snapshot.
+      // Complete the task via the claim-safe path, which appends task_completed.
       const claim = await claimTask('team-no-dup', t.id, 'worker-1', null, cwd);
       assert.ok(claim.ok);
       if (!claim.ok) throw new Error('claim failed');

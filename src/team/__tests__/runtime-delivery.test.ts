@@ -208,7 +208,7 @@ describe('monitorTeam code delivery success gate', () => {
     git(repo, 'merge-base', '--is-ancestor', head, 'HEAD');
     assert.equal(git(worker, 'status', '--porcelain', '--untracked-files=all'), '');
     const snapshotBefore = await readMonitorSnapshot(team, repo);
-    assert.deepEqual(snapshotBefore?.integrationByWorker, {});
+    assert.deepEqual(snapshotBefore?.integrationByWorker ?? {}, {});
     const metadata = await rebaseMetadata(metadataPath);
     const phasePath = join(repo, '.omx/state/team', team, 'phase.json');
     const phaseBefore = await readFile(phasePath, 'utf8');
