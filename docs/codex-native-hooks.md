@@ -112,6 +112,25 @@ configuration. Re-running it is safe.
 
 On modern Codex (verified against v0.172.0), root `SessionStart` binds the launcher’s native identity. Forked and fresh native children instead receive `SubagentStart` with both `session_id` and `agent_id` set to the child ID. OMX requires those IDs to agree with the event’s child transcript metadata and the transcript’s parent to match that bound session or one of its already tracked threads. A missing transcript or unbound parent is ignored rather than guessed. This includes Team worker subprocesses without a native session binding; the Team HUD still displays their worker rows. The HUD lists the child until completion or 30 minutes without a tracking update, so a missed stop cannot leave a permanent row. Modern `SubagentStop` also uses the child ID for both fields; OMX completes only a child already tracked in the selected session. Older parent-ID stop payloads and child `SessionStart` evidence retain their compatibility paths. The new observation does not authorize reopening a child or modify root-session state.
 
+## Lifecycle plugin dispatch
+
+The native dispatcher atomically claims `session-start`, `stop`, `session-end`,
+and `keyword-detector` envelopes with a session ID before running plugins. The
+identity includes the event name, session, thread, turn, mode, and context.
+Different identities can dispatch concurrently, including different turns or
+contexts for the same event name.
+
+Deliveries with an empty plugin list skip the receipt transaction. With a
+healthy receipt store, an identical delivery is skipped while the claim is
+active and for five seconds after successful dispatch. One successful plugin
+is enough to record success. If every plugin fails, the claim is released for
+retry. An abandoned claim expires two
+minutes after its last renewal. Expiry also allows recovery when the dispatcher
+cannot write the completion or release. If the claim transaction is unavailable,
+the dispatcher reports `dedupe_unavailable` and a later delivery can try to claim
+the event again. A retry can repeat side effects that a plugin performed before
+reporting failure or before a process crash.
+
 ## PreToolUse: conductor and native-child write boundary
 
 The Main-root Conductor write guard blocks source, package, git, and substantive
