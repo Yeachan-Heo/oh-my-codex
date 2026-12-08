@@ -216,6 +216,28 @@ it('cleans up the active runner group when the caller is interrupted', { skip: p
   assert.equal((await readHeartbeats(cwd)).length, count, 'the TERM-resistant descendant stopped');
 });
 
+it('cleans up the runner group when the caller is SIGKILLed', { skip: process.platform === 'win32' }, async (t) => {
+  const cwd = await createProcessFixture(t, 'ignore-term');
+  const child = spawnCaller(cwd, 10_000);
+  child.stdout.resume();
+  child.stderr.resume();
+  const closed = once(child, 'close');
+  void closed.catch(() => {});
+  const ready = join(cwd, 'descendant.ready');
+  const readyDeadline = performance.now() + 3_000;
+  while (!existsSync(ready) && performance.now() < readyDeadline) await delay(10);
+  assert.ok(existsSync(ready), 'the descendant started');
+  const runnerPid = Number(await readFile(join(cwd, 'runner.ready'), 'utf8'));
+  child.kill('SIGKILL');
+  await closed;
+
+  await delay(2_000);
+  assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
+  const count = (await readHeartbeats(cwd)).length;
+  await delay(150);
+  assert.equal((await readHeartbeats(cwd)).length, count, 'the descendant stopped');
+});
+
 it('preserves direct runner timeout in the Windows branch', async (t) => {
   const cwd = await createProcessFixture(t, 'child');
   const { result, returnedAt } = await callDispatcher(cwd, 1_000, 'win32');

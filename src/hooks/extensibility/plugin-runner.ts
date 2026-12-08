@@ -33,7 +33,18 @@ function finish(result: RunnerResult, exitCode: number): void {
   process.exit(exitCode);
 }
 
+// The runner leads its own process group. If the caller is SIGKILLed (e.g. Codex
+// kills the hook's group on timeout) the runner is reparented: take the group down.
+function exitWithCaller(): void {
+  if (process.platform === 'win32') return;
+  const callerPid = process.ppid;
+  setInterval(() => {
+    if (process.ppid !== callerPid) process.kill(-process.pid, 'SIGKILL');
+  }, 500).unref();
+}
+
 async function main(): Promise<void> {
+  exitWithCaller();
   // The dispatcher passes the request as a file; stdin is the fallback.
   const requestPath = process.argv[2];
   const raw = requestPath ? readFileSync(requestPath, 'utf-8').trim() : await readStdin();
