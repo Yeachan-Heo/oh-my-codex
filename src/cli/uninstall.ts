@@ -43,6 +43,7 @@ import {
   type ManagedCodexHookTrustState,
   type ManagedCodexHooksPlan,
 } from "../config/codex-hooks.js";
+import { withCodexConfigLock } from "../config/config-file.js";
 import { getPackageRoot } from "../utils/package.js";
 import { AGENT_DEFINITIONS } from "../agents/definitions.js";
 import { detectLegacySkillRootOverlap } from "../utils/paths.js";
@@ -1848,13 +1849,16 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
   // Resolve scope (explicit --scope overrides persisted scope)
   const scope = options.scope ?? readPersistedSetupScope(projectRoot) ?? "user";
   const scopeDirs = resolveScopeDirectories(scope, projectRoot);
-  if (!dryRun) {
+  if (!dryRun && existsSync(scopeDirs.codexHomeDir)) {
+    await captureControlledTopology(scopeDirs.codexHomeDir, scopeDirs.codexConfigFile);
     const recoveryTracker: RegularFileDurabilityTracker = { degraded: false };
-    const recovery = await recoverNativeHookClaimJournal(
-      scopeDirs.codexHomeDir,
-      uninstallClaimJournalDurability(
-        recoveryTracker,
-        options.transactionPlatform ?? process.platform,
+    const recovery = await withCodexConfigLock(scopeDirs.codexConfigFile, () =>
+      recoverNativeHookClaimJournal(
+        scopeDirs.codexHomeDir,
+        uninstallClaimJournalDurability(
+          recoveryTracker,
+          options.transactionPlatform ?? process.platform,
+        ),
       ),
     );
     recordRegularFileSyncOutcome(recoveryTracker, recovery.outcome);
@@ -2007,13 +2011,18 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
   if (!keepConfig) console.log("[2/6] Cleaning config.toml...");
   if (!dryRun) {
     const mutationTracker: RegularFileDurabilityTracker = { degraded: false };
-    await commitUninstallArtifactTransaction(artifactTransaction, {
+    const commit = () => commitUninstallArtifactTransaction(artifactTransaction, {
       transactionFailureInjector: options.transactionFailureInjector,
       transactionTemporaryPath: options.transactionTemporaryPath,
       transactionPlatform,
       regularFileSyncForTest: options.regularFileSyncForTest,
       durabilityTracker: mutationTracker,
     });
+    if (existsSync(scopeDirs.codexHomeDir)) {
+      await withCodexConfigLock(scopeDirs.codexConfigFile, commit);
+    } else {
+      await commit();
+    }
     emitDegradedDurabilityWarning("native-hook uninstall", mutationTracker);
   }
   if (verbose) {

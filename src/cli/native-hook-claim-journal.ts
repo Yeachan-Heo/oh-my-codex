@@ -179,7 +179,7 @@ async function readRegularBytes(path: string): Promise<Buffer | null> {
 	}
 }
 
-function journalPath(root: string): string {
+export function nativeHookClaimJournalPath(root: string): string {
 	return join(root, ".omx", "native-hook-claim-journal.json");
 }
 
@@ -193,7 +193,7 @@ export async function persistNativeHookClaimJournal(
 ): Promise<RegularFileSyncOutcome> {
 	assertControlledPath(root, entry.canonicalPath);
 	assertControlledPath(root, entry.claimPath);
-	const directory = dirname(journalPath(root));
+	const directory = dirname(nativeHookClaimJournalPath(root));
 	let directoryCreated = false;
 	try {
 		await lstat(directory);
@@ -207,7 +207,7 @@ export async function persistNativeHookClaimJournal(
 		throw new Error(`Native hook claim journal directory is unsafe: ${directory}`);
 	}
 	if (directoryCreated) await durability.syncDirectory(dirname(directory));
-	const path = journalPath(root);
+	const path = nativeHookClaimJournalPath(root);
 	const payload: ClaimJournalEntry = {
 		version: 1,
 		ownerPid: process.pid,
@@ -235,7 +235,7 @@ export async function clearNativeHookClaimJournal(
 	root: string,
 	durability: NativeHookClaimJournalDurability,
 ): Promise<void> {
-	const path = journalPath(root);
+	const path = nativeHookClaimJournalPath(root);
 	try {
 		await rm(path);
 		await durability.syncDirectory(dirname(path));
@@ -248,7 +248,7 @@ export async function recoverNativeHookClaimJournal(
 	root: string,
 	durability: NativeHookClaimJournalDurability,
 ): Promise<{ recovered: boolean; outcome: RegularFileSyncOutcome }> {
-	const path = journalPath(root);
+	const path = nativeHookClaimJournalPath(root);
 	let parsed: ClaimJournalEntry;
 	try {
 		const stat = await lstat(path);

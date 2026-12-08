@@ -27,6 +27,7 @@ import { createInterface } from "readline/promises";
 import { homedir } from "os";
 import TOML from "@iarna/toml";
 import { createHash } from "crypto";
+import { withCodexConfigLock } from "../config/config-file.js";
 import {
 	clearNativeHookClaimJournal as clearNativeHookClaimJournalWithDurability,
 	createNativeHookClaimJournalDurability,
@@ -2125,10 +2126,8 @@ async function commitNativeHookTransaction(
 	backupContext: SetupBackupContext,
 	tracker: RegularFileDurabilityTracker,
 	summary: SetupCategorySummary,
-	options: Pick<SetupOptions, "dryRun" | "verbose">,
+	options: Pick<SetupOptions, "verbose">,
 ): Promise<void> {
-	if (options.dryRun) return;
-
 	await assertNativeHookTransactionAncestorPrecondition(ancestorPrecondition);
 
 	for (const precondition of preconditions) {
@@ -4615,11 +4614,14 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 		?? "enabled";
 	const isTeamModeEnabled = teamModeEnabled(resolvedTeamMode);
 	const scopeDirs = resolveScopeDirectories(resolvedScope.scope, projectRoot);
-	if (!dryRun) {
+	if (!dryRun && existsSync(scopeDirs.codexHomeDir)) {
+		await captureNativeHookTransactionAncestorSnapshots([scopeDirs.codexHomeDir]);
 		const recoveryTracker: RegularFileDurabilityTracker = { degraded: false };
-		const recovery = await recoverNativeHookClaimJournal(
-			scopeDirs.codexHomeDir,
-			nativeHookClaimJournalDurability(recoveryTracker),
+		const recovery = await withCodexConfigLock(scopeDirs.codexConfigFile, () =>
+			recoverNativeHookClaimJournal(
+				scopeDirs.codexHomeDir,
+				nativeHookClaimJournalDurability(recoveryTracker),
+			),
 		);
 		recordRegularFileSyncOutcome(recoveryTracker, recovery.outcome);
 		if (recovery.recovered) {
@@ -4802,18 +4804,37 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 	await assertNativeHookTransactionAncestorPrecondition(
 		nativeHookTransactionAncestorPrecondition,
 	);
+	const commitSetupConfig = async (
+		tracker: RegularFileDurabilityTracker,
+		configSummary: SetupCategorySummary,
+	): Promise<void> => {
+		if (dryRun) return;
+		// Normal setup creates the scope directories before committing.
+		// --disable-hooks can reach this point with a fresh Codex home.
+		if (!existsSync(scopeDirs.codexHomeDir)) {
+			await assertNativeHookTransactionAncestorPrecondition(nativeHookTransactionAncestorPrecondition);
+			await mkdir(scopeDirs.codexHomeDir, { recursive: true });
+			await refreshNativeHookTransactionAncestorPrecondition(
+				nativeHookTransactionAncestorPrecondition,
+				scopeDirs.codexConfigFile,
+			);
+		}
+		await withCodexConfigLock(scopeDirs.codexConfigFile, () =>
+			commitNativeHookTransaction(
+				nativeHookSetupTransaction.artifacts,
+				nativeHookSetupTransaction.preconditions,
+				nativeHookTransactionAncestorPrecondition,
+				backupContext,
+				tracker,
+				configSummary,
+				{ verbose },
+			),
+		);
+	};
 	if (disableHooks) {
 		const disableSummary = createEmptyRunSummary();
 		const durabilityTracker: RegularFileDurabilityTracker = { degraded: false };
-		await commitNativeHookTransaction(
-			nativeHookSetupTransaction.artifacts,
-			nativeHookSetupTransaction.preconditions,
-			nativeHookTransactionAncestorPrecondition,
-			backupContext,
-			durabilityTracker,
-			disableSummary.config,
-			{ dryRun, verbose },
-		);
+		await commitSetupConfig(durabilityTracker, disableSummary.config);
 		emitDegradedDurabilityWarning("native-hook setup", durabilityTracker);
 		console.log(
 			`${dryRun ? "Would disable" : "Disabled"} OMX hook registrations; non-OMX hooks and .omx artifacts were preserved.`,
@@ -5646,15 +5667,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			nativeHookSetupTransaction.artifacts.map((artifact) => artifact.path),
 		);
 	const nativeHookSetupDurabilityTracker: RegularFileDurabilityTracker = { degraded: false };
-	await commitNativeHookTransaction(
-		nativeHookSetupTransaction.artifacts,
-		nativeHookSetupTransaction.preconditions,
-		nativeHookTransactionAncestorPrecondition,
-		backupContext,
-		nativeHookSetupDurabilityTracker,
-		summary.config,
-		{ dryRun, verbose },
-	);
+	await commitSetupConfig(nativeHookSetupDurabilityTracker, summary.config);
 	emitDegradedDurabilityWarning("native-hook setup", nativeHookSetupDurabilityTracker);
 
 	console.log('Setup complete! Run "omx doctor" to verify installation.');

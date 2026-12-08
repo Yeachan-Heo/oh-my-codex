@@ -57,9 +57,12 @@ A directory sync error can be reported after the replacement is visible.
 The guarantee applies to each file independently, so an interruption can
 leave newer events alongside older projections.
 
-Reload replays the events and checks dispatch IDs against the ledger. It uses
-the mailbox projection to recover bodies absent from legacy creation events.
-Load still fails closed when a replay input is invalid.
+Reload replays events in order and checks dispatch IDs against the ledger.
+Mailbox recovery uses in-memory indexes for record positions by Team and message
+ID. Acknowledgements without a Team require a message ID unique across the
+mailbox. Legacy creation events recover missing bodies from a unique projection
+record with the same Team and message ID. The projection still stores its
+records in order, and load fails closed when a replay input is invalid.
 
 The CLI writes the four snapshot sections after `persist()`. Core callers
 can use `write_compatibility_view()` to export those sections and both

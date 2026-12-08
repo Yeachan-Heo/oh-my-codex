@@ -582,6 +582,11 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - name: Run Windows config repair regressions
+        run: >-
+          node --test
+          --test-name-pattern="Windows config ACL|refuses a changed baseline before publishing the staged bytes"
+          dist/config/__tests__/config-repair-concurrency.test.js
       - name: Run Windows history materialization regressions
         run: >-
           node --test

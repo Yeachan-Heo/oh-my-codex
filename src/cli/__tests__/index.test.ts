@@ -47,7 +47,6 @@ import {
   resolveSetupScopeArg,
   resolveSetupTeamModeArg,
   resolveSetupAgentsMergePolicyArg,
-  resolveLaunchConfigRepairOptions,
   readPersistedSetupPreferences,
   readPersistedSetupScope,
   resolveCodexConfigPathForLaunch,
@@ -3019,11 +3018,7 @@ describe("project launch scope helpers", () => {
       assert.match(clean, /^\[mcp_servers\.eslint\]$/m);
 
       await writeFile(configPath, `${clean}\n[tui]\nstatus_line = ["git-branch"]\n`);
-      const repaired = await repairConfigIfNeeded(
-        configPath,
-        wd,
-        await resolveLaunchConfigRepairOptions(wd, configPath),
-      );
+      const repaired = await repairConfigIfNeeded(configPath, wd);
       const repairedToml = await readFile(configPath, "utf-8");
 
       assert.equal(repaired, true);
@@ -3047,11 +3042,7 @@ describe("project launch scope helpers", () => {
       assert.match(clean, /^\[mcp_servers\.omx_state\]$/m);
 
       await writeFile(configPath, `${clean}\n[tui]\nstatus_line = ["git-branch"]\n`);
-      const repaired = await repairConfigIfNeeded(
-        configPath,
-        wd,
-        await resolveLaunchConfigRepairOptions(wd, configPath),
-      );
+      const repaired = await repairConfigIfNeeded(configPath, wd);
       const repairedToml = await readFile(configPath, "utf-8");
 
       assert.equal(repaired, true);

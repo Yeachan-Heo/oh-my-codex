@@ -9,7 +9,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
-import { execFile } from 'child_process';
+import { execFile, type ExecFileException } from 'child_process';
 import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
 import { join, relative, extname, basename, resolve } from 'path';
 import { existsSync } from 'fs';
@@ -38,7 +38,6 @@ async function exec(cmd: string, args: string[], options: { cwd?: string; timeou
     });
   } catch (err: unknown) {
     const e = err as { stdout?: string; stderr?: string; code?: number };
-    // tsc returns exit code 2 for type errors but stdout still has the output
     if (e.stdout !== undefined) {
       return { stdout: e.stdout || '', stderr: e.stderr || '' };
     }
@@ -48,31 +47,57 @@ async function exec(cmd: string, args: string[], options: { cwd?: string; timeou
 
 // ── Diagnostics (tsc --noEmit wrapper) ────────────────────────────────────
 
-interface Diagnostic {
-  file: string;
-  line: number;
-  character: number;
+interface GlobalDiagnostic {
   severity: 'error' | 'warning';
   code: string;
   message: string;
 }
 
-function parseTscOutput(output: string, projectDir: string): Diagnostic[] {
+interface FileDiagnostic extends GlobalDiagnostic {
+  file: string;
+  line: number;
+  character: number;
+}
+
+type Diagnostic = GlobalDiagnostic | FileDiagnostic;
+type TscOutput = { stdout: string; stderr: string };
+type TscRunner = (
+  cmd: string,
+  args: string[],
+  options: { cwd: string; timeout: number; maxBuffer: number }
+) => Promise<TscOutput>;
+type TscExecutionError = ExecFileException & Partial<TscOutput>;
+
+function parseTscOutput({ stdout = '', stderr = '' }: Partial<TscOutput>, projectDir: string): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
-  // tsc format: src/foo.ts(10,5): error TS2304: Cannot find name 'x'.
-  const re = /^(.+?)\((\d+),(\d+)\):\s+(error|warning)\s+(TS\d+):\s+(.+)$/gm;
-  let match;
-  while ((match = re.exec(output)) !== null) {
-    diagnostics.push({
-      file: join(projectDir, match[1]),
-      line: parseInt(match[2], 10),
-      character: parseInt(match[3], 10),
-      severity: match[4] as 'error' | 'warning',
-      code: match[5],
-      message: match[6],
-    });
+  const re = /^(?:(.+?)\((\d+),(\d+)\):[ \t]+)?(error|warning)[ \t]+(TS\d+):[ \t]+(.+)$/gm;
+  for (const [, file, line, character, severity, code, message] of `${stdout}\n${stderr}`.matchAll(re)) {
+    const diagnostic: GlobalDiagnostic = { severity: severity as 'error' | 'warning', code, message };
+    if (file) {
+      diagnostics.push({ file: join(projectDir, file), line: Number(line), character: Number(character), ...diagnostic });
+    } else {
+      diagnostics.push(diagnostic);
+    }
   }
   return diagnostics;
+}
+
+function describeTscFailure({ code, signal, killed, message, stdout, stderr }: TscExecutionError): string {
+  let reason: string;
+  if (code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    reason = `exceeded its output limit (${message})`;
+  } else if (killed) {
+    // execFile also kills the process on buffer overflow, handled above.
+    reason = `timed out${signal ? ` (${signal})` : ''}`;
+  } else if (signal) {
+    reason = `was terminated by ${signal}`;
+  } else if (typeof code === 'number') {
+    reason = `exited with code ${code}`;
+  } else {
+    reason = `could not start (${message})`;
+  }
+  const detail = stderr?.trim() || (typeof code === 'number' ? stdout?.trim() : '');
+  return `TypeScript diagnostics backend ${reason}${detail ? `: ${detail.slice(0, 2048)}` : ''}`;
 }
 
 async function findTsconfig(dir: string): Promise<string | null> {
@@ -83,19 +108,12 @@ async function findTsconfig(dir: string): Promise<string | null> {
   return null;
 }
 
-type ExecResult = { stdout: string; stderr: string };
-type ExecRunner = (
-  cmd: string,
-  args: string[],
-  options?: { cwd?: string; timeout?: number }
-) => Promise<ExecResult>;
-
 export async function runTscDiagnostics(
   target: string,
   projectDir: string,
-  severity?: string,
-  runCommand: ExecRunner = exec
-): Promise<{ diagnostics: Diagnostic[]; command: string }> {
+  _severity?: string,
+  runCommand: TscRunner = execFileAsync
+): Promise<{ diagnostics: Diagnostic[]; command: string } | { error: string }> {
   const tsconfig = await findTsconfig(projectDir);
   if (!tsconfig) {
     return { diagnostics: [], command: 'tsc skipped: no tsconfig found' };
@@ -106,24 +124,27 @@ export async function runTscDiagnostics(
   const args = ['--noEmit', '--pretty', 'false', '--incremental', 'true', '--tsBuildInfoFile', tsBuildInfoFile];
   args.push('--project', tsconfig);
 
-  let stdout = '';
-  let stderr = '';
+  let diagnostics: Diagnostic[];
   try {
-    ({ stdout, stderr } = await runCommand('npx', ['tsc', ...args], { cwd: projectDir, timeout: 60000 }));
+    const output = await runCommand('npx', ['tsc', ...args], {
+      cwd: projectDir,
+      timeout: 60_000,
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    diagnostics = parseTscOutput(output, projectDir);
+  } catch (err) {
+    const failure = err as TscExecutionError;
+    const { code, signal, killed } = failure;
+    // tsc can report diagnostics with exit code 1 or 2.
+    diagnostics = (code === 1 || code === 2) && !signal && !killed ? parseTscOutput(failure, projectDir) : [];
+    if (diagnostics.length === 0) return { error: describeTscFailure(failure) };
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
-  const output = stdout + '\n' + stderr;
-  let diagnostics = parseTscOutput(output, projectDir);
 
   // Filter to specific file if target is a file (not directory)
   if (target && !target.endsWith('/') && existsSync(target)) {
-    diagnostics = diagnostics.filter(d => d.file === target || d.file.endsWith('/' + basename(target)));
-  }
-
-  // Filter by severity
-  if (severity && severity !== 'error') {
-    // tsc only emits errors, so warning/info/hint filters return empty
+    diagnostics = diagnostics.filter(d => !('file' in d) || d.file === target || d.file.endsWith('/' + basename(target)));
   }
 
   return { diagnostics, command: `npx tsc ${args.join(' ')}` };
@@ -456,9 +477,10 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: buildCodeIntelServerTools(),
 }));
 
-export async function handleCodeIntelToolCall(request: {
-  params: { name: string; arguments?: Record<string, unknown> };
-}) {
+export async function handleCodeIntelToolCall(
+  request: { params: { name: string; arguments?: Record<string, unknown> } },
+  options?: { runDiagnosticsCommand?: TscRunner },
+) {
   const { name, arguments: args } = request.params;
   const a = (args || {}) as Record<string, unknown>;
 
@@ -475,7 +497,8 @@ export async function handleCodeIntelToolCall(request: {
         if (parent === projectDir) break;
         projectDir = parent;
       }
-      const result = await runTscDiagnostics(file, projectDir, a.severity as string);
+      const result = await runTscDiagnostics(file, projectDir, a.severity as string, options?.runDiagnosticsCommand);
+      if ('error' in result) return errorResult(result.error);
       return text({
         file,
         diagnosticCount: result.diagnostics.length,
@@ -487,10 +510,16 @@ export async function handleCodeIntelToolCall(request: {
     case 'lsp_diagnostics_directory': {
       const dir = a.directory as string;
       if (!dir) return errorResult('directory is required');
-      const result = await runTscDiagnostics('', dir, a.severity as string);
+      const result = await runTscDiagnostics('', dir, a.severity as string, options?.runDiagnosticsCommand);
+      if ('error' in result) return errorResult(result.error);
       // Group by file
-      const byFile: Record<string, Diagnostic[]> = {};
+      const byFile: Record<string, FileDiagnostic[]> = {};
+      const globalDiagnostics: GlobalDiagnostic[] = [];
       for (const d of result.diagnostics) {
+        if (!('file' in d)) {
+          globalDiagnostics.push(d);
+          continue;
+        }
         const rel = relative(dir, d.file);
         if (!byFile[rel]) byFile[rel] = [];
         byFile[rel].push(d);
@@ -501,6 +530,7 @@ export async function handleCodeIntelToolCall(request: {
         totalWarnings: result.diagnostics.filter(d => d.severity === 'warning').length,
         fileCount: Object.keys(byFile).length,
         diagnosticsByFile: byFile,
+        ...(globalDiagnostics.length > 0 ? { globalDiagnostics } : {}),
         command: result.command,
       });
     }
@@ -683,6 +713,6 @@ export async function handleCodeIntelToolCall(request: {
   }
 }
 
-server.setRequestHandler(CallToolRequestSchema, handleCodeIntelToolCall);
+server.setRequestHandler(CallToolRequestSchema, request => handleCodeIntelToolCall(request));
 
 autoStartStdioMcpServer('code_intel', server);

@@ -27,6 +27,18 @@ Treat the boundary this way:
 - `codex login status` green: the active Codex profile can see login state.
 - `omx exec ...` returns `OMX-EXEC-OK`: real execution, auth, provider routing, and current working-directory assumptions are working together.
 
+## Config repair and concurrent edits
+
+Launch repair checks the selected `config.toml` for the retired `[mcp_servers.omx_team_run]` table, duplicate `[tui]` tables, and missing launcher-backed MCP startup timeouts. A healthy configuration is left in place.
+
+Launch repair, setup, uninstall, and other OMX config writers use a shared lock for the same file. Under the lock, repair recalculates against the current configuration and atomically replaces the file only when a fix remains. Setup aborts if the config it planned from has changed. Rerunning setup plans against the latest file.
+
+On POSIX systems, single-file updates use `cp -p` to carry ownership and permission metadata into the replacement. A linked config is updated at its target and keeps the link in place.
+
+On Windows, single-file updates stage replacements with the existing file's discretionary access control list (DACL) and ownership. OMX checks these before writing the staged config and again before replacement. If Windows cannot preserve these permissions, the update stops and leaves `config.toml` in place.
+
+This coordination applies to writers using the OMX lock protocol. Codex and external editors can still change the file between OMX's final baseline check and replacement.
+
 ## AGENTS.md exists, but doctor says the OMX contract is missing
 
 Other Codex ecosystem tools may rewrite `AGENTS.md` while leaving OMX prompts, skills, hooks, and config in place. In that case `omx doctor` warns when the file exists but no longer carries the generated OMX AGENTS contract marker.

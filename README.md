@@ -494,6 +494,7 @@ These are operator/support surfaces:
   - `omx uninstall` removes OMX-managed wrappers from `.codex/hooks.json` but keeps the file when user hooks remain
 - `omx update` checks npm immediately, installs the newest global OMX build, then reruns the same interactive setup refresh path
 - launch-time update checks are throttled and prompt by default; use `OMX_AUTO_UPDATE=0` to disable them or `OMX_AUTO_UPDATE=defer` to schedule deferred updates without a prompt
+- On launch, OMX repairs known compatibility issues in the active `config.toml`. See [config repair and concurrent edits](./docs/troubleshooting.md#config-repair-and-concurrent-edits).
 - agent model tiers: frontier (`OMX_DEFAULT_FRONTIER_MODEL`) defaults to `gpt-6.2-astra` for `planner`, `architect`, and `critic`; standard (`OMX_DEFAULT_STANDARD_MODEL`) defaults to `gpt-6.2-sol` for every other non-spark role; spark (`OMX_DEFAULT_SPARK_MODEL`) defaults to `gpt-6-luna` for `explore`, `style-reviewer`, and `vision`. Standard never inherits frontier, and spark never inherits the main model. Per-role precedence is `.omx-config.json` `agentModels[role]` > tier env var > built-in tier default. The `config.toml` root model is for the main/leader session only (setup seeds `gpt-6.2-sol`) and does not affect agent tiers; `agentModels` is empty by default. Reasoning effort remains role-specific and can be overridden with `agentReasoning`
 - `.omx-config.json` model/env routing is documented in [the model/env routing reference](./docs/reference/omx-config-schema-routing.md); only edit keys supported by your installed OMX version
 - Model selection belongs in `.omx-config.json` (`agentModels` and tier defaults), not generated `.codex/agents/*.toml` headers. Setup/update regenerates those model fields; `omx doctor` reports drift and whether `developer_instructions` is customized or an ambiguous legacy version. See [agent tiers](./docs/shared/agent-tiers.md).
@@ -546,6 +547,20 @@ Examples:
 omx sparkshell git status
 omx sparkshell --tmux-pane %12 --tail-lines 400
 ```
+
+### TypeScript diagnostics
+
+```bash
+omx code-intel lsp_diagnostics_directory --input '{"directory":"."}' --json
+```
+
+Compiler diagnostics count toward `totalErrors` and `totalWarnings`. The tool
+reports diagnostics without a file location in `globalDiagnostics` and groups
+file diagnostics in `diagnosticsByFile`. A completed check exits with status
+`0`, including when the compiler reports errors. A directory without a
+TypeScript config returns the `tsc skipped: no tsconfig found` command marker.
+If the backend fails to start or complete, the CLI returns an `error` and
+exits with status `1`. The MCP tool marks the same error with `isError: true`.
 
 ### Wiki
 
