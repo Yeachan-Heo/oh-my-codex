@@ -5323,6 +5323,55 @@ describe("detached tmux new-session sequencing", () => {
     }
   });
 
+  it("creates a runtime shim when OMX_ROOT has missing parent directories", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-root-"));
+    const boxedRoot = join(cwd, "missing", "nested", "root");
+    const prevOmxRoot = process.env.OMX_ROOT;
+    try {
+      process.env.OMX_ROOT = boxedRoot;
+
+      const shimDir = ensureOmxRuntimeCommandShim(
+        cwd,
+        "/repo/dist/cli/omx.js",
+        "/usr/local/bin/node",
+      );
+      const shimPath = omxRuntimeCommandShimPath(cwd);
+
+      assert.equal(shimDir, dirname(shimPath));
+      assert.equal(existsSync(boxedRoot), true);
+      assert.equal(existsSync(shimPath), true);
+    } finally {
+      if (typeof prevOmxRoot === "string") process.env.OMX_ROOT = prevOmxRoot;
+      else delete process.env.OMX_ROOT;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects symlinked runtime shim directories under OMX_ROOT", async () => {
+    if (process.platform === "win32") return;
+    const cwd = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-root-symlink-"));
+    const boxedRoot = join(cwd, "nested", "root");
+    const prevOmxRoot = process.env.OMX_ROOT;
+    try {
+      process.env.OMX_ROOT = boxedRoot;
+      const shimDir = dirname(omxRuntimeCommandShimPath(cwd));
+      const runtimeDir = dirname(shimDir);
+      const externalTarget = join(cwd, "external-bin");
+      await mkdir(externalTarget);
+      await mkdir(runtimeDir, { recursive: true });
+      await symlink(externalTarget, shimDir);
+
+      assert.throws(
+        () => ensureOmxRuntimeCommandShim(cwd, "/repo/dist/cli/omx.js", "/usr/local/bin/node"),
+        /symlink/,
+      );
+    } finally {
+      if (typeof prevOmxRoot === "string") process.env.OMX_ROOT = prevOmxRoot;
+      else delete process.env.OMX_ROOT;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("prepends the repo-local omx shim before global PATH entries", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-env-"));
     try {
