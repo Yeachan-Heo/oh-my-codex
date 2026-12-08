@@ -28,10 +28,10 @@ Direct writes to `.omx/state/team/...` are unsupported and may violate runtime i
 The transition validates the claim, writes the terminal task and its version,
 then appends `task_completed` or `task_failed`. If the append fails, the task
 record still reflects the accepted transition. A transition retry reports
-`already_terminal`. The next writable monitor poll checks the current task
-records and the event log under the Team task/membership barrier and appends
-any missing terminal event. An internal reopen reconciles the outgoing terminal
-record before changing its status.
+`already_terminal`. Before replacing its status snapshot, a writable monitor
+rereads the task records, checks the event log, and appends any missing terminal
+event under the Team task/membership barrier. An internal reopen reconciles the
+outgoing terminal record before changing its status.
 
 The Team instance, task ID, and version at entry into terminal status identify
 the transition. Event IDs are UUIDs and remain valid as cursors in file order.

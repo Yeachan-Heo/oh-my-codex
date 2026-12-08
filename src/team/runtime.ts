@@ -5149,13 +5149,10 @@ async function monitorTeamSnapshot(
   if (!readOnly) await withTeamTaskMembershipBarrier(sanitized, cwd, async () => {
     const current = await readTeamConfig(sanitized, cwd);
     if (!current || current.created_at !== config.created_at || current.team_instance_id !== config.team_instance_id) return;
-    let snapshotTasks = taskView;
-    if (taskCounts.completed > 0 || taskCounts.failed > 0) {
-      // Reconcile against the status baseline that this write will replace.
-      snapshotTasks = await listTasks(sanitized, cwd);
-      const latest = await readMonitorSnapshot(sanitized, cwd);
-      await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks, latest);
-    }
+    // Another poll can advance the snapshot after this poll reads the phase's tasks.
+    const snapshotTasks = await listTasks(sanitized, cwd);
+    const latest = await readMonitorSnapshot(sanitized, cwd);
+    await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks, latest);
     await writeMonitorSnapshot(
       sanitized,
       {

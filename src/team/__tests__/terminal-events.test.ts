@@ -349,6 +349,54 @@ test('monitor repairs a legacy completion using a snapshot written during its wo
   assert.deepEqual(published.filter((event) => event.type === 'task_completed').map((event) => event.task_id), [task.id]);
 });
 
+test('monitor preserves a marked legacy completion across overlapping polls', { timeout: 15_000 }, async (t) => {
+  const cwd = await setup(t);
+  const { task } = await startTask(cwd);
+  await writeWorkerStatus(team, worker, { state: 'working', updated_at: new Date().toISOString() }, cwd);
+  await monitorTeam(team, cwd);
+  const snapshot = await readMonitorSnapshot(team, cwd);
+  assert.equal(snapshot?.taskStatusById[task.id], 'in_progress');
+  await writeWorkerStatus(team, worker, { state: 'done', updated_at: new Date().toISOString() }, cwd);
+
+  // Worker events are emitted after the phase read, outside the task barrier.
+  const path = teamEventLogPath(team, cwd);
+  let signalPaused!: () => void;
+  let resume!: () => void;
+  const paused = new Promise<void>((resolve) => { signalPaused = resolve; });
+  const resumePoll = new Promise<void>((resolve) => { resume = resolve; });
+  let didPause = false;
+  fs.appendFile = async (file, data, options) => {
+    if (!didPause && file === path && typeof data === 'string' && data.includes('"type":"worker_state_changed"')) {
+      didPause = true;
+      signalPaused();
+      await resumePoll;
+    }
+    await append(file, data, options);
+  };
+  syncBuiltinESMExports();
+  const delayed = monitorTeam(team, cwd);
+  const completions = () => readTeamEvents(team, cwd, { type: 'task_completed', taskId: task.id });
+  let legacyId: string;
+  try {
+    await Promise.race([paused, delayed.then(() => assert.fail('monitor never reached the worker event append'))]);
+    await writeFile(taskPath(cwd, task.id), JSON.stringify({
+      ...task, status: 'completed', claim: undefined, version: task.version + 1,
+    }));
+    const legacy = await appendTeamEvent(team, { type: 'task_completed', worker, task_id: task.id }, cwd);
+    legacyId = legacy.event_id;
+    await writeMonitorSnapshot(team, { ...snapshot, completedEventTaskIds: { [task.id]: true } }, cwd);
+    assert.equal((await monitorTeam(team, cwd))?.tasks.completed, 1);
+    assert.deepEqual((await completions()).map((event) => event.event_id), [legacyId]);
+  } finally {
+    resume();
+    await delayed;
+  }
+
+  assert.equal((await delayed)?.tasks.completed, 0);
+  await monitorTeam(team, cwd);
+  assert.deepEqual((await completions()).map((event) => event.event_id), [legacyId]);
+});
+
 for (const partial of ['truncated', 'without-newline'] as const) {
   test(`terminal event recovery preserves the log after an append leaves a ${partial} record`, async (t) => {
     const cwd = await setup(t);
