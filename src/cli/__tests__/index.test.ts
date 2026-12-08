@@ -2263,13 +2263,13 @@ describe("reapStaleNotifyFallbackWatcher", () => {
       const pidPath = join(cwd, "notify-fallback.pid");
       await writeFile(
         pidPath,
-        JSON.stringify({ pid: 4321, started_at: "2026-04-05T00:00:00.000Z" }),
+        JSON.stringify({ pid: 4321, started_at: "2026-04-05T00:00:00.000Z", process_start_identity: "watcher-birth" }),
         "utf-8",
       );
       const killed: Array<{ pid: number; signal?: NodeJS.Signals }> = [];
 
       await reapStaleNotifyFallbackWatcher(pidPath, {
-        isWatcherProcess: () => true,
+        readStartIdentity: async () => "watcher-birth",
         tryKillPid(pid, signal) {
           killed.push({ pid, signal });
           return true;
@@ -2306,7 +2306,7 @@ describe("reapStaleNotifyFallbackWatcher", () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-esrch-notify-fallback-"));
     try {
       const pidPath = join(cwd, "notify-fallback.pid");
-      await writeFile(pidPath, JSON.stringify({ pid: 99 }), "utf-8");
+      await writeFile(pidPath, JSON.stringify({ pid: 99, process_start_identity: "watcher-birth" }), "utf-8");
 
       const warnings: Array<{ message: unknown; meta: unknown }> = [];
       await reapStaleNotifyFallbackWatcher(pidPath, {
@@ -2322,7 +2322,7 @@ describe("reapStaleNotifyFallbackWatcher", () => {
       const warned: Array<{ message: unknown; meta: unknown }> = [];
       await reapStaleNotifyFallbackWatcher(pidPath, {
         readFile: async (path, encoding) => readFile(path, encoding),
-        isWatcherProcess: () => true,
+        readStartIdentity: async () => "watcher-birth",
         tryKillPid() {
           throw new Error("permission denied");
         },
@@ -6049,11 +6049,11 @@ exit 0
   it("reapStaleNotifyFallbackWatcher skips kill when process identity does not match a watcher", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-reap-pid-identity-"));
     const pidPath = join(cwd, "watcher.pid");
-    await writeFile(pidPath, JSON.stringify({ pid: 99999, started_at: new Date().toISOString() }));
+    await writeFile(pidPath, JSON.stringify({ pid: 99999, process_start_identity: "original-birth" }));
 
     const killed: number[] = [];
     await reapStaleNotifyFallbackWatcher(pidPath, {
-      isWatcherProcess: () => false,
+      readStartIdentity: async () => "reused-birth",
       tryKillPid: (pid) => { killed.push(pid); return true; },
     });
 
@@ -6064,11 +6064,11 @@ exit 0
   it("reapStaleNotifyFallbackWatcher sends SIGTERM only after confirming watcher identity", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-reap-pid-confirmed-"));
     const pidPath = join(cwd, "watcher.pid");
-    await writeFile(pidPath, JSON.stringify({ pid: 12345, started_at: "2026-04-05T00:00:00.000Z" }));
+    await writeFile(pidPath, JSON.stringify({ pid: 12345, started_at: "2026-04-05T00:00:00.000Z", process_start_identity: "watcher-birth" }));
 
     const killed: number[] = [];
     await reapStaleNotifyFallbackWatcher(pidPath, {
-      isWatcherProcess: () => true,
+      readStartIdentity: async () => "watcher-birth",
       tryKillPid: (pid) => { killed.push(pid); return true; },
     });
 
@@ -6094,29 +6094,18 @@ exit 0
     await rm(cwd, { recursive: true, force: true });
   });
 
-  it("reuses legacy plain-text PID parsing without widening stale reap semantics across PID reuse", async () => {
+  it("does not signal a PID from a legacy plain-text record", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-reap-legacy-pid-"));
     try {
       const pidPath = join(cwd, "watcher.pid");
       await writeFile(pidPath, "12345\n", "utf-8");
 
-      const observed: number[] = [];
-      await reapStaleNotifyFallbackWatcher(pidPath, {
-        isWatcherProcess(pid) {
-          observed.push(pid);
-          return false;
-        },
-        tryKillPid: (pid) => {
-          observed.push(pid);
-          return true;
-        },
+    const reaped = await reapStaleNotifyFallbackWatcher(pidPath, {
+      isWatcherProcess: () => true,
+      tryKillPid: () => assert.fail("legacy PIDs lack birth evidence"),
       });
 
-      assert.deepEqual(
-        observed,
-        [12345],
-        "legacy plain-text PID files should still identity-check reused PIDs before any kill",
-      );
+    assert.equal(reaped, "identity_mismatch");
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -6128,15 +6117,15 @@ exit 0
       const pidPath = join(cwd, "watcher.pid");
       await writeFile(
         pidPath,
-        JSON.stringify({ pid: 54321, started_at: "2026-04-05T00:00:00.000Z" }),
+      JSON.stringify({ pid: 54321, started_at: "2026-04-05T00:00:00.000Z", process_start_identity: "watcher-birth" }),
         "utf-8",
       );
 
       const observed: Array<{ step: "identity" | "kill"; pid: number }> = [];
       await reapStaleNotifyFallbackWatcher(pidPath, {
-        isWatcherProcess(pid) {
+      async readStartIdentity(pid) {
           observed.push({ step: "identity", pid });
-          return true;
+        return "watcher-birth";
         },
         tryKillPid(pid) {
           observed.push({ step: "kill", pid });
