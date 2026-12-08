@@ -2,14 +2,15 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import fsPromises, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { monitorTeam } from '../runtime.js';
 import {
   initTeamState, createTask, readTeamConfig, saveTeamConfig, claimTask, transitionTaskStatus,
-  readMonitorSnapshot, writeMonitorSnapshot, writeWorkerStatus, updateTask, readTask,
+  readMonitorSnapshot, writeMonitorSnapshot, writeWorkerStatus, updateTask, readTask, readTeamPhase, writeTeamPhase,
 } from '../state.js';
 
 const team = 'delivery-gate';
@@ -100,6 +101,50 @@ describe('monitorTeam code delivery success gate', () => {
     assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8'), 'feature.txt\n');
     assert.equal((await rootState()).active, false);
     assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+  });
+
+  it('rechecks delivery when work completes before phase publication with a stale failure receipt', async (t) => {
+    await commit(worker, 'feature.txt');
+    await writeWorkerStatus(team, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, repo);
+    assert.equal((await monitorTeam(team, repo))?.phase, 'team-exec');
+    const previous = await readMonitorSnapshot(team, repo);
+    const phase = await readTeamPhase(team, repo);
+    assert.ok(previous && phase);
+    await writeMonitorSnapshot(team, { ...previous, integrationByWorker: { 'worker-1': { status: 'integration_failed' } } }, repo);
+    await writeTeamPhase(team, { ...phase, current_fix_attempt: phase.max_fix_attempts }, repo);
+
+    const stateRoot = join(repo, '.omx', 'state');
+    const statusPath = join(stateRoot, 'team', team, 'workers', 'worker-1', 'status.json');
+    const phaseLock = join(stateRoot, '.team-locks', `${team}.membership`);
+    let scanned = false;
+    let completedBeforePublication = false;
+    const readFileFromDisk = fsPromises.readFile;
+    const mkdirOnDisk = fsPromises.mkdir;
+    t.mock.method(fsPromises, 'readFile', async (...args: Parameters<typeof readFile>) => {
+      const content = await readFileFromDisk(...args);
+      if (args[0] === statusPath) scanned = true;
+      return content;
+    });
+    t.mock.method(fsPromises, 'mkdir', async (...args: Parameters<typeof mkdir>) => {
+      // A working worker has no eligible Git handoff. Its next membership lock
+      // acquisition is for phase publication, after delivery was classified.
+      if (scanned && !completedBeforePublication && args[0] === phaseLock) {
+        completedBeforePublication = true;
+        await completeTask();
+      }
+      return await mkdirOnDisk(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      const snapshot = await monitorTeam(team, repo);
+      assert.equal(completedBeforePublication, true);
+      assert.equal(snapshot?.phase, 'complete');
+      assert.equal(snapshot?.tasks.completed, 1);
+      assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8'), 'feature.txt\n');
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
   });
 
   it('accepts recorded cherry-pick delivery even when source HEAD is not an ancestor', async () => {
