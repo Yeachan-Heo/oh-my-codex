@@ -404,6 +404,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - name: Verify Node test group coverage
+        run: node --test dist/verification/__tests__/ci-rust-gates.test.js
       - name: Upload prebuilt dist artifact
         uses: actions/upload-artifact@v4
         with:
@@ -476,6 +478,11 @@ jobs:
               dist/ralph/__tests__
               dist/ralplan/__tests__
               dist/runtime/__tests__
+              dist/goal-workflows/__tests__
+              dist/leader/__tests__
+              dist/question/__tests__
+              dist/sidecar/__tests__
+              dist/ultragoal/__tests__
             catalog-check: false
           - node-version: 20
             lane: hooks-notify-platform
@@ -488,6 +495,9 @@ jobs:
               dist/hud/__tests__
               dist/verification/__tests__
               dist/openclaw/__tests__
+              dist/adapt/__tests__
+              dist/adapt/herdr/__tests__
+              dist/scripts/notify-hook/__tests__
             catalog-check: false
           - node-version: 20
             lane: cli-core-rest
@@ -507,6 +517,13 @@ jobs:
               dist/subagents/__tests__
               dist/utils/__tests__
               dist/visual/__tests__
+              dist/auth/__tests__
+              dist/bin/__tests__
+              dist/capabilities/__tests__
+              dist/document-refresh/__tests__
+              dist/url-reader/__tests__
+              dist/vscode/__tests__
+              dist/wiki/__tests__
             catalog-check: true
           - node-version: 22
             lane: smoke
