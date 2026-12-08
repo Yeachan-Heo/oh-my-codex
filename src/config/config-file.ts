@@ -1,93 +1,15 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { constants, existsSync, type Stats } from "node:fs";
-import { access, lstat, mkdir, open, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { existsSync, type Stats } from "node:fs";
+import { lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { finished } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
-import { promisify } from "node:util";
 import { nativeHookClaimJournalPath } from "../cli/native-hook-claim-journal.js";
-import { syncRegularFile } from "../utils/file-durability.js";
 import { canonicalizeComparablePath } from "../utils/paths.js";
-import { resolveWindowsPowerShellPath } from "./codex-hooks.js";
 
 const CONFIG_SIDECAR_PREFIX = ".omx-config-";
 const LOCK_WAIT_MS = 10_000;
 const currentHost = hostname();
-const execFileAsync = promisify(execFile);
-
-const WINDOWS_CONFIG_ACL_COMMAND = Buffer.from(`
-$ErrorActionPreference = 'Stop'
-$sections = [System.Security.AccessControl.AccessControlSections]'Access, Owner, Group'
-$source = [IO.File]::GetAccessControl($env:OMX_CONFIG_TARGET, $sections)
-
-function Get-ConfigAccessDescriptor($security) {
-  $descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($security.GetSecurityDescriptorBinaryForm(), 0)
-  # Windows can recalculate these flags when creating a file with the same DACL.
-  $inheritance = [System.Security.AccessControl.ControlFlags]'DiscretionaryAclAutoInherited, DiscretionaryAclAutoInheritRequired'
-  $descriptor.SetFlags($descriptor.ControlFlags -band (-bnot $inheritance))
-  return $descriptor.GetSddlForm($sections)
-}
-
-function Assert-ConfigAccessDescriptor($staged) {
-  if ((Get-ConfigAccessDescriptor $staged) -cne (Get-ConfigAccessDescriptor $source)) {
-    throw 'Staged Codex config DACL or ownership differs from the original.'
-  }
-}
-
-if ($env:OMX_CONFIG_ACL_OPERATION -eq 'stage') {
-  $rights = [System.Security.AccessControl.FileSystemRights]'Write, ReadPermissions, Synchronize'
-  $handle = [IO.FileStream]::new(
-    $env:OMX_CONFIG_STAGING, [IO.FileMode]::CreateNew, $rights,
-    [IO.FileShare]::None, 4096, [IO.FileOptions]::None, $source)
-  try {
-    Assert-ConfigAccessDescriptor ($handle.GetAccessControl())
-    [Console]::OpenStandardInput().CopyTo($handle)
-    $handle.Flush()
-    try {
-      $handle.Flush($true)
-    } catch {
-      # Like syncRegularFile, tolerate Windows EPERM from the disk flush only.
-      # These are HRESULTs for ERROR_ACCESS_DENIED and ERROR_PRIVILEGE_NOT_HELD.
-      if ($_.Exception.GetBaseException().HResult -notin @(0x80070005, 0x80070522)) { throw }
-    }
-  } finally {
-    $handle.Dispose()
-  }
-} else {
-  Assert-ConfigAccessDescriptor ([IO.File]::GetAccessControl($env:OMX_CONFIG_STAGING, $sections))
-}
-`, "utf16le").toString("base64");
-
-async function preserveWindowsConfigAcl(target: string, staging: string, content?: string): Promise<void> {
-  const operation = content === undefined ? "verify" : "stage";
-  try {
-    const command = execFileAsync(resolveWindowsPowerShellPath(),
-      ["-NoProfile", "-NonInteractive", "-EncodedCommand", WINDOWS_CONFIG_ACL_COMMAND], {
-        env: { ...process.env, OMX_CONFIG_TARGET: target, OMX_CONFIG_STAGING: staging, OMX_CONFIG_ACL_OPERATION: operation },
-        windowsHide: true,
-      });
-    if (content === undefined) {
-      await command;
-      return;
-    }
-    const input = command.child.stdin;
-    if (!input) {
-      await command;
-      throw new Error("Windows PowerShell could not open a config input pipe.");
-    }
-    const written = finished(input, { cleanup: true });
-    input.end(content, "utf8");
-    // Wait for PowerShell to close the stage even if the pipe fails.
-    const results = await Promise.allSettled([command, written]);
-    for (const result of results) {
-      if (result.status === "rejected") throw result.reason;
-    }
-  } catch (cause) {
-    throw new Error(`Could not preserve the Windows Codex config ACL at ${target}`, { cause });
-  }
-}
 
 export function isCodexConfigSidecar(name: string): boolean {
   return name.startsWith(CONFIG_SIDECAR_PREFIX);
@@ -270,7 +192,7 @@ export async function updateCodexConfig(
     return { content: initial, changed: false };
   }
 
-  return withCodexConfigLock(target, async (ownerDirectory) => {
+  return withCodexConfigLock(target, async () => {
     if (await resolveCodexConfigTarget(path) !== target) {
       throw new Error(`Codex config target changed at ${path}`);
     }
@@ -281,44 +203,12 @@ export async function updateCodexConfig(
     if (existsSync(nativeHookClaimJournalPath(dirname(target)))) {
       throw new Error(`Codex config has a pending native-hook transaction at ${path}. Run omx setup or uninstall to recover it.`);
     }
-    if (before && content !== null) {
-      if (before.stat.nlink !== 1) throw new Error(`Refusing to replace hard-linked Codex config at ${target}`);
-      if (!Buffer.from(content, "utf8").equals(before.bytes)) {
-        throw new Error(`Refusing to edit Codex config with invalid UTF-8 at ${path}`);
-      }
-      await access(target, constants.W_OK);
-    }
-
-    const staging = join(ownerDirectory, "config.tmp");
-    const windowsReplacement = before !== null && process.platform === "win32";
-    if (windowsReplacement) {
-      // Create the stage with the original DACL and write through that same handle.
-      await preserveWindowsConfigAcl(target, staging, next);
-      await preserveWindowsConfigAcl(target, staging);
-    } else {
-      if (before) {
-        // The mode alone would turn a POSIX ACL mask into owning-group bits.
-        await execFileAsync("cp", ["-p", target, staging]);
-      }
-      const handle = await open(staging, before ? "r+" : "wx", 0o600);
-      try {
-        if (before) {
-          const temporary = await handle.stat();
-          if (temporary.uid !== before.stat.uid || temporary.gid !== before.stat.gid) {
-            throw new Error(`Could not preserve Codex config ownership at ${path}`);
-          }
-          await handle.truncate(0);
-        }
-        await handle.writeFile(next, "utf8");
-        if (before) await handle.chmod(before.stat.mode & 0o7777);
-        await syncRegularFile(handle);
-      } finally {
-        await handle.close();
-        }
+    if (before && !Buffer.from(content ?? "", "utf8").equals(before.bytes)) {
+      throw new Error(`Refusing to edit Codex config with invalid UTF-8 at ${path}`);
     }
 
     // Best effort for editors outside the lock protocol. They can still
-    // write between this check and rename.
+    // write between this check and the write.
     const current = await readConfigSnapshot(target);
     const matches = before && current
       ? sameFileState(before.stat, current.stat) && before.bytes.equals(current.bytes)
@@ -326,7 +216,8 @@ export async function updateCodexConfig(
     if (!matches || await resolveCodexConfigTarget(path) !== target) {
       throw new Error(`Codex config changed before publication at ${path}`);
     }
-    await rename(staging, target);
+    // Write in place: the inode keeps its mode, owner, ACL, links and symlink target.
+    await writeFile(target, next, "utf8");
     return { content: next, changed: true };
   });
 }

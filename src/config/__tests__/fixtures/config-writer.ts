@@ -10,6 +10,7 @@ const [writer, pauseAt, scope, runtimeHome] = process.argv.slice(2);
 const configPath = resolveCodexConfigPathForLaunch(process.cwd());
 const canonicalPath = join(await fs.realpath(dirname(configPath)), basename(configPath));
 const rename = fs.rename;
+const writeFile = fs.writeFile;
 let lockAttempts = 0;
 let paused = false;
 let contended = false;
@@ -38,6 +39,16 @@ fs.rename = async (from, to) => {
     throw error;
   }
 };
+// Repair and trust publish by writing the config in place.
+fs.writeFile = (async (path, ...args) => {
+  if (!paused && pauseAt === "publish" && path === canonicalPath) {
+    paused = true;
+    const released = once(process, "message");
+    process.send?.("paused");
+    await released;
+  }
+  return writeFile(path, ...args);
+}) as typeof writeFile;
 syncBuiltinESMExports();
 
 try {

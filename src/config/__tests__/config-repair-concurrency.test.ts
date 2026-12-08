@@ -7,7 +7,6 @@ import { join, relative, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "@iarna/toml";
-import { resolveWindowsPowerShellPath } from "../codex-hooks.js";
 import { mergeConfig, repairConfigIfNeeded } from "../generator.js";
 
 const userConfig = [
@@ -213,27 +212,26 @@ test("setup aborts when repair publishes after setup planned", { timeout: 30_000
   await assert.rejects(fs.stat(join(fixture.codexHome, "hooks.json")), { code: "ENOENT" });
 });
 
-test("refuses a changed baseline before publishing the staged bytes", async (t) => {
+test("refuses a changed baseline before publishing", async (t) => {
   const { config, project, codexHome } = await isolatedConfig(t);
   await fs.writeFile(config, 'model = "old-model"\n' + launcherGap);
-  const lstat = fs.lstat;
-  fs.lstat = (async (...args: Parameters<typeof lstat>) => {
-    if (args[0] === config) {
-      const entries = await fs.readdir(codexHome, { recursive: true, withFileTypes: true });
-      // Both staging paths stat the config again before publishing.
-      if (entries.some((entry) => entry.isFile() && entry.name === "config.tmp")) {
-        fs.lstat = lstat;
-        syncBuiltinESMExports();
-        await fs.writeFile(config, userConfig);
-      }
+  const readFile = fs.readFile;
+  let reads = 0;
+  fs.readFile = (async (...args: Parameters<typeof readFile>) => {
+    const bytes = await readFile(...args);
+    // Reads: initial, locked snapshot, pre-publication check. Change the file while the snapshot is read.
+    if (args[0] === config && ++reads === 2) {
+      fs.readFile = readFile;
+      syncBuiltinESMExports();
+      await fs.writeFile(config, userConfig);
     }
-    return lstat(...args);
-  }) as typeof lstat;
+    return bytes;
+  }) as typeof readFile;
   syncBuiltinESMExports();
   try {
-    await assert.rejects(repairConfigIfNeeded(config, project), /Codex config changed before publication/);
+    await assert.rejects(repairConfigIfNeeded(config, project), /Codex config changed (while reading|before publication)/);
   } finally {
-    fs.lstat = lstat;
+    fs.readFile = readFile;
     syncBuiltinESMExports();
   }
   assert.deepEqual(await fs.readFile(config), Buffer.from(userConfig));
@@ -245,16 +243,16 @@ test("failed publication preserves the original file and lets repair retry", asy
   const original = Buffer.from(userConfig + launcherGap);
   await fs.writeFile(config, original);
   const before = await fs.stat(config);
-  const rename = fs.rename;
-  fs.rename = async (from, to) => {
-    if (to === config) throw Object.assign(new Error("injected rename failure"), { code: "EIO" });
-    await rename(from, to);
-  };
+  const writeFile = fs.writeFile;
+  fs.writeFile = (async (path, ...args) => {
+    if (path === config) throw Object.assign(new Error("injected write failure"), { code: "EIO" });
+    return writeFile(path, ...args);
+  }) as typeof writeFile;
   syncBuiltinESMExports();
   try {
     await assert.rejects(repairConfigIfNeeded(config, project), { code: "EIO" });
   } finally {
-    fs.rename = rename;
+    fs.writeFile = writeFile;
     syncBuiltinESMExports();
   }
   assert.deepEqual(await fs.readFile(config), original);
@@ -337,84 +335,6 @@ test("repair retains an extended ACL and its owning-group restriction", {
   assert.equal(await repairConfigIfNeeded(config, project), true);
   assert.equal(execFileSync("getfacl", ["-cpn", config], { encoding: "utf8" }), before);
   assert.equal(await fs.readFile(config, "utf8"), userConfig + launcherFixed);
-});
-
-function runWindowsAclFixture(path: string, command: string): string {
-  const script = `
-$ErrorActionPreference = 'Stop'
-$path = $env:OMX_TEST_CONFIG_PATH
-$sections = [System.Security.AccessControl.AccessControlSections]'Access, Owner, Group'
-${command}
-`;
-  return execFileSync(resolveWindowsPowerShellPath(),
-    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-    { env: { ...process.env, OMX_TEST_CONFIG_PATH: path }, encoding: "utf8" }).trim();
-}
-
-const readWindowsAcl = "([IO.File]::GetAccessControl($path, $sections)).GetSecurityDescriptorSddlForm($sections)";
-
-function windowsAclEntries(sddl: string): string {
-  // Compare the owner, group, ACEs and protection flag. Windows can
-  // recompute the auto-inheritance bookkeeping when creating the stage.
-  return sddl.replace(/D:(P?)(?:AI|AR)+/, "D:$1");
-}
-
-for (const kind of ["inherited", "protected"] as const) {
-  test(`Windows config ACL is preserved for an ${kind === "inherited" ? "inherited" : "explicitly protected"} DACL`, {
-    skip: process.platform !== "win32", timeout: 30_000,
-  }, async (t) => {
-    const { codexHome, config, project } = await isolatedConfig(t);
-    runWindowsAclFixture(codexHome, `
-$acl = [IO.Directory]::GetAccessControl($path)
-$everyone = [System.Security.Principal.SecurityIdentifier]::new('S-1-1-0')
-$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
-  $everyone, 'ReadAndExecute', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
-[IO.Directory]::SetAccessControl($path, $acl)
-`);
-    await fs.writeFile(config, (userConfig + launcherGap).replaceAll("\n", "\r\n"));
-    const inherited = runWindowsAclFixture(config, readWindowsAcl);
-    assert.match(inherited, /;;;(?:WD|S-1-1-0)\)/);
-    let before = inherited;
-    if (kind === "protected") {
-      before = runWindowsAclFixture(config, `
-$acl = [IO.File]::GetAccessControl($path, $sections)
-$acl.SetAccessRuleProtection($true, $false)
-$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'Allow'))
-[IO.File]::SetAccessControl($path, $acl)
-${readWindowsAcl}
-`);
-      assert.match(before, /D:P/);
-      assert.doesNotMatch(before, /;;;(?:WD|S-1-1-0)\)/);
-    }
-
-    assert.equal(await repairConfigIfNeeded(config, project), true);
-    assert.equal(windowsAclEntries(runWindowsAclFixture(config, readWindowsAcl)), windowsAclEntries(before));
-    assert.deepEqual(await fs.readFile(config), Buffer.from((userConfig + launcherFixed).replaceAll("\n", "\r\n")));
-  });
-}
-
-test("Windows config ACL preparation failure preserves the original file", {
-  skip: process.platform !== "win32", timeout: 30_000,
-}, async (t) => {
-  const { codexHome, config, project } = await isolatedConfig(t);
-  const original = userConfig + launcherGap;
-  await fs.writeFile(config, original);
-  const before = await fs.stat(config);
-  const acl = runWindowsAclFixture(config, readWindowsAcl);
-  const systemRoot = process.env.SystemRoot;
-  // The isolated directory has no Windows PowerShell executable.
-  process.env.SystemRoot = codexHome;
-  try {
-    await assert.rejects(repairConfigIfNeeded(config, project), /Could not preserve the Windows Codex config ACL/);
-  } finally {
-    if (systemRoot === undefined) delete process.env.SystemRoot;
-    else process.env.SystemRoot = systemRoot;
-  }
-  assert.equal((await fs.stat(config)).ino, before.ino);
-  assert.equal(runWindowsAclFixture(config, readWindowsAcl), acl);
-  assert.equal(await fs.readFile(config, "utf8"), original);
-  assert.deepEqual(await fs.readdir(codexHome), ["config.toml"]);
 });
 
 test("repair through a symlink waits while setup parks the referent", {
