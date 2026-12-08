@@ -1404,7 +1404,7 @@ describe('question answer injection', () => {
       ...buildSendPaneArgvs('%11', '[omx question answered] proceed', false),
       ['send-keys', '-t', '%11', 'Enter'],
     ]);
-    assert.deepEqual(sleeps, [200]);
+    assert.deepEqual(sleeps, [250]);
     assert.equal(calls.some((argv) => argv.includes('C-m')), false);
   });
 
@@ -1447,7 +1447,7 @@ describe('question answer injection', () => {
       ...buildSendPaneArgvs('%11', '[omx question answered] first: a; second: d', false),
       ['send-keys', '-t', '%11', 'Enter'],
     ]);
-    assert.deepEqual(sleeps, [200]);
+    assert.deepEqual(sleeps, [250]);
   });
 });
 
