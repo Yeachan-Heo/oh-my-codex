@@ -68,6 +68,7 @@ import {
   TEAM_NAME_SAFE_PATTERN,
   WORKER_NAME_SAFE_PATTERN,
   TASK_ID_SAFE_PATTERN,
+  parseValidatedTaskIdArray,
   TEAM_TASK_STATUSES,
   type TeamWorkerIntegrationStatus,
   canTransitionTeamTaskStatus,
@@ -1811,6 +1812,14 @@ export async function createTask(
   task: Omit<TeamTask, 'id' | 'created_at'>,
   cwd: string
 ): Promise<TeamTaskV2> {
+  const validatedTask = { ...task };
+  if (validatedTask.blocked_by !== undefined) {
+    validatedTask.blocked_by = parseValidatedTaskIdArray(validatedTask.blocked_by, 'blocked_by');
+  }
+  if (validatedTask.depends_on !== undefined) {
+    validatedTask.depends_on = parseValidatedTaskIdArray(validatedTask.depends_on, 'depends_on');
+  }
+
   return withTeamTaskBarrier(teamName, cwd, async () => {
     await recoverTeamMembershipTaskTransaction(teamName, cwd);
     const cfg = await readTeamConfig(teamName, cwd);
@@ -1829,14 +1838,13 @@ export async function createTask(
 
     const created: TeamTaskV2 = {
       ...normalizeTask({
-        ...task,
+        ...validatedTask,
         id: nextId,
         created_at: new Date().toISOString(),
       }),
       id: nextId,
-      status: task.status ?? 'pending',
+      status: validatedTask.status ?? 'pending',
       verified_head: undefined,
-      depends_on: task.depends_on ?? task.blocked_by ?? [],
       version: 1,
     };
 
@@ -1900,14 +1908,14 @@ export async function updateTask(
       if (existing.requires_code_change === true && updates.requires_code_change === false) {
         throw new Error('Cannot disable completion evidence for an implementation task.');
       }
-      const rawDeps = updates.depends_on ?? updates.blocked_by ?? existing.depends_on ?? existing.blocked_by ?? [];
+      const rawDeps = updates.depends_on ?? updates.blocked_by;
       const normalizedDeps = Array.isArray(rawDeps) ? rawDeps : [];
       const merged = normalizeTask({
         ...normalizeTask(existing),
         ...updates,
         id: existing.id,
         created_at: existing.created_at,
-        depends_on: normalizedDeps,
+        depends_on: rawDeps == null ? existing.depends_on : normalizedDeps,
         version: Math.max(1, existing.version ?? 1) + 1,
       });
       await writeAtomic(taskFilePath(teamName, taskId, cwd), JSON.stringify(merged, null, 2));
