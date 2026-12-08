@@ -414,10 +414,14 @@ impl RuntimeEngine {
         drop(lock_file);
 
         let mut engine = Self::new().with_state_dir(&dir);
-        // Replay all events to rebuild state. Duplicate/out-of-order dispatch history
-        // is rejected by replay, rather than silently repaired.
+        let has_mailbox_projection = mailbox.is_some();
+        if let Some(mut mailbox) = mailbox {
+            recover_mailbox_bodies(&mut mailbox, &mut events);
+            engine.mailbox = mailbox;
+        }
+        // Replay events in order. Duplicate/out-of-order dispatch history is rejected.
         for event in &events {
-            replay_event(&mut engine, event)?;
+            replay_event(&mut engine, event, has_mailbox_projection)?;
         }
         let authoritative_dispatch_ids = collect_legacy_dispatch_ids(&events)?;
         if !authoritative_dispatch_ids.is_subset(&ledger)
@@ -432,62 +436,6 @@ impl RuntimeEngine {
         engine
             .dispatch
             .recover_pending_hook_attempts(&dispatch_projection);
-
-        if let Some(mut mailbox_state) = mailbox {
-            let mut body_by_message = std::collections::HashMap::new();
-            for record in mailbox_state.records() {
-                body_by_message
-                    .entry((record.team_name.clone(), record.message_id.clone()))
-                    .and_modify(|body| *body = None)
-                    .or_insert(Some(record.body.clone()));
-            }
-
-            for event in &mut events {
-                if let RuntimeEvent::MailboxMessageCreated {
-                    team_name,
-                    message_id,
-                    body,
-                    ..
-                } = event
-                {
-                    if body.is_none() {
-                        if let Some(Some(record_body)) =
-                            body_by_message.get(&(team_name.clone(), message_id.clone()))
-                        {
-                            if !record_body.is_empty() {
-                                *body = Some(record_body.clone());
-                            }
-                        }
-                    }
-                    if let Some(body) = body.as_deref() {
-                        mailbox_state.recover_body(team_name.as_deref(), message_id, body);
-                    }
-                }
-            }
-            engine.mailbox = mailbox_state;
-            for event in &events {
-                match event {
-                    RuntimeEvent::MailboxMessageCreated {
-                        team_name,
-                        message_id,
-                        ..
-                    } if !engine.mailbox.records().iter().any(|record| {
-                        record.message_id == *message_id
-                            && record.team_name.as_deref() == team_name.as_deref()
-                    }) =>
-                    {
-                        replay_event(&mut engine, event)?
-                    }
-                    RuntimeEvent::MailboxNotified { .. }
-                    | RuntimeEvent::MailboxDelivered { .. }
-                        if !mailbox_acknowledgement_is_reflected(&engine.mailbox, event) =>
-                    {
-                        replay_event(&mut engine, event)?;
-                    }
-                    _ => {}
-                }
-            }
-        }
 
         engine.event_log = events;
         Ok(engine)
@@ -701,7 +649,39 @@ fn replay_dispatch_event(
     }
 }
 
-fn replay_event(engine: &mut RuntimeEngine, event: &RuntimeEvent) -> Result<(), DispatchError> {
+fn recover_mailbox_bodies(mailbox: &mut MailboxLog, events: &mut [RuntimeEvent]) {
+    // Legacy events may only recover bodies from the original projection.
+    for event in events.iter_mut() {
+        if let RuntimeEvent::MailboxMessageCreated {
+            team_name,
+            message_id,
+            body: body @ None,
+            ..
+        } = event
+        {
+            *body = mailbox
+                .recoverable_body(team_name.as_deref(), message_id)
+                .map(str::to_owned);
+        }
+    }
+    for event in events {
+        if let RuntimeEvent::MailboxMessageCreated {
+            team_name,
+            message_id,
+            body: Some(body),
+            ..
+        } = event
+        {
+            mailbox.recover_body(team_name.as_deref(), message_id, body);
+        }
+    }
+}
+
+fn replay_event(
+    engine: &mut RuntimeEngine,
+    event: &RuntimeEvent,
+    has_mailbox_projection: bool,
+) -> Result<(), DispatchError> {
     match event {
         RuntimeEvent::AuthorityAcquired {
             owner,
@@ -727,110 +707,39 @@ fn replay_event(engine: &mut RuntimeEngine, event: &RuntimeEvent) -> Result<(), 
             to_worker,
             body,
         } => {
-            engine.mailbox.replay_create(
-                team_name.clone(),
-                message_id,
-                from_worker,
-                to_worker,
-                body.as_deref().unwrap_or(""),
-            );
+            if !has_mailbox_projection || !engine.mailbox.contains(team_name.as_deref(), message_id)
+            {
+                engine.mailbox.replay_create(
+                    team_name.clone(),
+                    message_id,
+                    from_worker,
+                    to_worker,
+                    body.as_deref().unwrap_or(""),
+                );
+            }
         }
         RuntimeEvent::MailboxNotified {
             message_id,
             team_name,
+        } => {
+            engine.mailbox.replay_notified(
+                message_id,
+                team_name.as_deref(),
+                has_mailbox_projection,
+            );
         }
-        | RuntimeEvent::MailboxDelivered {
+        RuntimeEvent::MailboxDelivered {
             message_id,
             team_name,
         } => {
-            // Older acknowledgement events have no scope and are safe only for a unique ID.
-            let replay_team = team_name.clone().or_else(|| {
-                let mut records = engine
-                    .mailbox
-                    .records()
-                    .iter()
-                    .filter(|record| record.message_id == *message_id);
-                let first = records.next()?;
-                if records.next().is_none() {
-                    first.team_name.clone()
-                } else {
-                    None
-                }
-            });
-            if matches!(event, RuntimeEvent::MailboxNotified { .. }) {
-                let _ = engine
-                    .mailbox
-                    .mark_notified(message_id, replay_team.as_deref());
-            } else {
-                let _ = engine
-                    .mailbox
-                    .mark_delivered(message_id, replay_team.as_deref());
-            }
+            engine
+                .mailbox
+                .replay_delivered(message_id, team_name.as_deref());
         }
         RuntimeEvent::DispatchRecordsRemoved { .. } | RuntimeEvent::SnapshotCaptured => {}
         event => replay_dispatch_event(&mut engine.dispatch, event)?,
     }
     Ok(())
-}
-
-fn mailbox_acknowledgement_is_reflected(mailbox: &MailboxLog, event: &RuntimeEvent) -> bool {
-    let (message_id, team_name, delivered) = match event {
-        RuntimeEvent::MailboxNotified {
-            message_id,
-            team_name,
-        } => (message_id.as_str(), team_name.as_deref(), false),
-        RuntimeEvent::MailboxDelivered {
-            message_id,
-            team_name,
-        } => (message_id.as_str(), team_name.as_deref(), true),
-        _ => return false,
-    };
-
-    let record = if let Some(team_name) = team_name {
-        let mut scoped = mailbox.records().iter().filter(|record| {
-            record.message_id == message_id && record.team_name.as_deref() == Some(team_name)
-        });
-        match scoped.next() {
-            Some(record) => {
-                if scoped.next().is_none() {
-                    Some(record)
-                } else {
-                    None
-                }
-            }
-            None => {
-                let mut matches = mailbox
-                    .records()
-                    .iter()
-                    .filter(|record| record.message_id == message_id);
-                let first = matches.next();
-                if matches.next().is_none() {
-                    first.filter(|record| record.team_name.is_none())
-                } else {
-                    None
-                }
-            }
-        }
-    } else {
-        let mut matches = mailbox
-            .records()
-            .iter()
-            .filter(|record| record.message_id == message_id);
-        let first = matches.next();
-        if matches.next().is_none() {
-            first
-        } else {
-            None
-        }
-    };
-
-    record.is_some_and(|record| {
-        if delivered {
-            record.delivered_at.is_some()
-        } else {
-            record.notified_at.is_some() || record.delivered_at.is_some()
-        }
-    })
 }
 
 pub fn derive_readiness(
@@ -1065,7 +974,7 @@ mod tests {
                 to_worker: "worker-1".into(),
                 body: Some("payload".into()),
             };
-            replay_event(&mut engine, &event).unwrap();
+            replay_event(&mut engine, &event, false).unwrap();
             engine.event_log.push(event);
         }
         engine
@@ -1113,7 +1022,7 @@ mod tests {
                     "event": event, "message_id": "legacy-event"
                 }))
                 .unwrap();
-                replay_event(&mut engine, &event).unwrap();
+                replay_event(&mut engine, &event, false).unwrap();
             }
             for record in engine.mailbox.records() {
                 assert_eq!(record.notified_at.is_some(), scopes.len() == 1);
@@ -1269,6 +1178,71 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_replay_resolves_collisions_in_event_order() {
+        let dir =
+            std::env::temp_dir().join(format!("omx-mailbox-replay-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = RuntimeEngine::new().with_state_dir(&dir);
+        let created = |team: &str, body: &str| RuntimeEvent::MailboxMessageCreated {
+            team_name: Some(team.into()),
+            message_id: "shared".into(),
+            from_worker: "leader-fixed".into(),
+            to_worker: "worker-1".into(),
+            body: Some(body.into()),
+        };
+        let notified = |team: Option<&str>| RuntimeEvent::MailboxNotified {
+            team_name: team.map(String::from),
+            message_id: "shared".into(),
+        };
+        let delivered = |team: Option<&str>| RuntimeEvent::MailboxDelivered {
+            team_name: team.map(String::from),
+            message_id: "shared".into(),
+        };
+        engine.event_log = vec![
+            delivered(None),
+            created("alpha", "first"),
+            notified(None),
+            created("beta", "second"),
+            delivered(None),
+            delivered(Some("beta")),
+            notified(Some("beta")),
+            created("beta", "duplicate"),
+            delivered(Some("beta")),
+        ];
+        engine.persist().unwrap();
+
+        for has_projection in [true, false] {
+            if !has_projection {
+                std::fs::remove_file(dir.join("mailbox.json")).unwrap();
+            }
+            let loaded = RuntimeEngine::load(&dir).unwrap();
+            assert_eq!(loaded.event_log(), engine.event_log());
+            let records: Vec<_> = loaded
+                .mailbox
+                .records()
+                .iter()
+                .map(|record| {
+                    (
+                        record.team_name.as_deref(),
+                        record.body.as_str(),
+                        record.notified_at.is_some(),
+                        record.delivered_at.is_some(),
+                    )
+                })
+                .collect();
+            let mut expected = vec![
+                (Some("alpha"), "first", true, false),
+                (Some("beta"), "second", false, true),
+            ];
+            if !has_projection {
+                expected.push((Some("beta"), "duplicate", false, false));
+            }
+            assert_eq!(records, expected);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn persist_and_load_round_trip_preserves_mailbox_body() {
         let dir = std::env::temp_dir().join("omx-runtime-test-mailbox-body");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1367,16 +1341,17 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let created = |body| RuntimeEvent::MailboxMessageCreated {
+            team_name: Some("alpha".into()),
+            message_id: "msg-scoped".into(),
+            from_worker: "worker-1".into(),
+            to_worker: "leader-fixed".into(),
+            body,
+        };
         std::fs::write(
             dir.join("events.json"),
-            serde_json::to_string_pretty(&vec![RuntimeEvent::MailboxMessageCreated {
-                team_name: Some("alpha".into()),
-                message_id: "msg-scoped".into(),
-                from_worker: "worker-1".into(),
-                to_worker: "leader-fixed".into(),
-                body: Some("event body".into()),
-            }])
-            .unwrap(),
+            serde_json::to_string_pretty(&[created(Some("event body".into())), created(None)])
+                .unwrap(),
         )
         .unwrap();
         std::fs::write(
@@ -1404,6 +1379,10 @@ mod tests {
         std::fs::write(dir.join("engine.lock"), "").unwrap();
 
         let loaded = RuntimeEngine::load(&dir).unwrap();
+        assert!(matches!(
+            loaded.event_log()[1],
+            RuntimeEvent::MailboxMessageCreated { body: None, .. }
+        ));
         loaded.persist().unwrap();
         let mailbox_json = std::fs::read_to_string(dir.join("mailbox.json")).unwrap();
         let mailbox: serde_json::Value = serde_json::from_str(&mailbox_json).unwrap();
@@ -1469,7 +1448,7 @@ mod tests {
                 to_worker: "worker-1".into(),
                 body: Some(body.into()),
             };
-            replay_event(&mut engine, &event).unwrap();
+            replay_event(&mut engine, &event, false).unwrap();
             engine.event_log.push(event);
         }
         engine.persist().unwrap();
