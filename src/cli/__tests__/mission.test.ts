@@ -1,8 +1,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { HELP } from "../index.js";
 import { missionCommand, parseMissionTasks } from "../mission.js";
 
@@ -122,6 +122,171 @@ describe("omx mission", () => {
       assert.deepEqual(err, [`[mission] Invalid mission summary at ${summaryPath}.`]);
       assert.equal(process.exitCode, 1);
       process.exitCode = undefined;
+    });
+  });
+
+  const inputCollisions = [
+    {
+      name: "same basename in different directories",
+      original: "a/tasks.md",
+      other: "b/tasks.md",
+      slug: "tasks",
+    },
+    {
+      name: "a retargeted input directory symlink",
+      original: "a/tasks.md",
+      other: "b/tasks.md",
+      alias: "current/tasks.md",
+      slug: "tasks",
+    },
+    {
+      name: "different basenames that normalize to the same slug",
+      original: "Release Jobs!.md",
+      other: "release_jobs.md",
+      slug: "release-jobs",
+    },
+    {
+      name: "explicit slugs that normalize to the same slug",
+      original: "first.md",
+      other: "second.md",
+      slug: "release-jobs",
+      planFlags: ["--slug", "Release Jobs!"],
+      recoveryFlags: ["--slug", "release_jobs"],
+    },
+    {
+      name: "an explicitly selected summary",
+      original: "first.md",
+      other: "second.md",
+      slug: "first",
+      summaryFile: "saved.json",
+      planFlags: ["--summary", "saved.json"],
+      recoveryFlags: ["--summary", "saved.json"],
+    },
+  ];
+
+  for (const collision of inputCollisions) {
+    it(`rejects resume and rerun for ${collision.name} without touching artifacts`, async () => {
+      await withTempDir(async (cwd) => {
+        const originalInput = join(cwd, collision.original);
+        const otherInput = join(cwd, collision.other);
+        await mkdir(dirname(originalInput), { recursive: true });
+        await mkdir(dirname(otherInput), { recursive: true });
+        await writeFile(originalInput, "Only execute job A\n", "utf-8");
+        await writeFile(otherInput, "Only execute job B\n", "utf-8");
+        const plannedInput = collision.alias ?? collision.original;
+        const aliasDir = collision.alias ? dirname(join(cwd, collision.alias)) : undefined;
+        if (aliasDir) await symlink(dirname(originalInput), aliasDir, "junction");
+        await missionCommand(["plan", plannedInput, ...(collision.planFlags ?? [])], {
+          cwd,
+          stdout: () => undefined,
+        });
+        if (aliasDir) {
+          await rm(aliasDir);
+          await symlink(dirname(otherInput), aliasDir, "junction");
+        }
+
+        const missionRoot = join(cwd, ".omx", "missions", collision.slug);
+        const summaryPath = collision.summaryFile
+          ? join(cwd, collision.summaryFile)
+          : join(missionRoot, "summary.json");
+        const ledgerPath = join(missionRoot, "ledger.jsonl");
+        const summaryBefore = await readFile(summaryPath);
+        const ledgerBefore = await readFile(ledgerPath);
+
+        for (const action of [["resume"], ["rerun", "--task", "task-001"]]) {
+          const errors: string[] = [];
+          const seen: string[] = [];
+          await missionCommand([...action, collision.other, ...(collision.recoveryFlags ?? [])], {
+            cwd,
+            stdout: () => undefined,
+            stderr: (line) => errors.push(line),
+            runTask: async (prompt) => {
+              seen.push(prompt);
+              return 0;
+            },
+          });
+          const exitCode = process.exitCode;
+          process.exitCode = undefined;
+
+          assert.deepEqual(seen, []);
+          assert.equal(exitCode, 1);
+          assert.equal(errors.length, 1);
+          assert.match(errors[0] ?? "", /mission input mismatch/i);
+          assert.ok(errors[0]?.includes(join(cwd, plannedInput)));
+          assert.ok(errors[0]?.includes(otherInput));
+          assert.deepEqual(await readFile(summaryPath), summaryBefore);
+          assert.deepEqual(await readFile(ledgerPath), ledgerBefore);
+        }
+        if (collision.summaryFile) {
+          await assert.rejects(readFile(join(cwd, ".omx", "missions", "second", "ledger.jsonl")), { code: "ENOENT" });
+        }
+      });
+    });
+  }
+
+  it("recovers a version 1 snapshot after editing and removing the original input", async () => {
+    await withTempDir(async (cwd) => {
+      const input = join(cwd, "mission.md");
+      const summaryPath = join(cwd, "saved.json");
+      const flags = ["--summary", summaryPath, "--slug", "snapshot"];
+      await writeFile(input, "Saved prompt\n", "utf-8");
+      await missionCommand(["plan", "mission.md", ...flags], { cwd, stdout: () => undefined });
+      await writeFile(input, "Edited prompt\n", "utf-8");
+
+      const seen: string[] = [];
+      const options = {
+        cwd,
+        stdout: () => undefined,
+        runTask: async (prompt: string) => {
+          seen.push(prompt);
+          return 0;
+        },
+      };
+      await missionCommand(["resume", `${cwd}${sep}.${sep}mission.md`, ...flags], options);
+      const resumed = JSON.parse(await readFile(summaryPath, "utf-8"));
+      assert.equal(resumed.input_path, input);
+      await rm(input);
+      await missionCommand(["rerun", input, "--task", "task-001", ...flags], options);
+
+      assert.deepEqual(seen, ["Saved prompt", "Saved prompt"]);
+      const summary = JSON.parse(await readFile(summaryPath, "utf-8"));
+      assert.equal(summary.version, 1);
+      assert.equal(summary.input_path, input);
+      assert.equal(summary.status, "passed");
+    });
+  });
+
+  it("rejects a legacy summary without a verifiable input path", async () => {
+    await withTempDir(async (cwd) => {
+      await writeFile(join(cwd, "mission.md"), "Saved prompt\n", "utf-8");
+      await missionCommand(["plan", "mission.md"], { cwd, stdout: () => undefined });
+      const summaryPath = join(cwd, ".omx", "missions", "mission", "summary.json");
+      const ledgerPath = join(cwd, ".omx", "missions", "mission", "ledger.jsonl");
+      const summary = JSON.parse(await readFile(summaryPath, "utf-8"));
+      delete summary.input_path;
+      const summaryBefore = Buffer.from(JSON.stringify(summary));
+      await writeFile(summaryPath, summaryBefore);
+      const ledgerBefore = await readFile(ledgerPath);
+      const errors: string[] = [];
+      const seen: string[] = [];
+
+      await missionCommand(["resume", "mission.md"], {
+        cwd,
+        stdout: () => undefined,
+        stderr: (line) => errors.push(line),
+        runTask: async (prompt) => {
+          seen.push(prompt);
+          return 0;
+        },
+      });
+      const exitCode = process.exitCode;
+      process.exitCode = undefined;
+
+      assert.deepEqual(seen, []);
+      assert.equal(exitCode, 1);
+      assert.match(errors.join("\n"), /absolute input_path/);
+      assert.deepEqual(await readFile(summaryPath), summaryBefore);
+      assert.deepEqual(await readFile(ledgerPath), ledgerBefore);
     });
   });
 
