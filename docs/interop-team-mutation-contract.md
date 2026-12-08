@@ -39,6 +39,9 @@ For legacy UUID events, a matching Team, task, terminal event type, and worker
 count as publication when the event time is at or after the Team's creation,
 the task's creation, and the recorded terminal time. Legacy tasks without a
 terminal time are eligible for repair when monitor observes a status change.
+For such a completion, the old monitor marker can corroborate a matching UUID
+record written at or after the Team and task were created. The record must be
+present in the event log.
 A complete JSON record at the end of the log is readable with or without a final
 newline. Each append starts and ends with a newline so an interrupted line stays
 separate from the next event. Readers skip blank and malformed lines.

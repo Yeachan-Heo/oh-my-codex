@@ -265,6 +265,35 @@ test('legacy UUID events qualify by terminal time and remain readable as cursors
   assert.deepEqual(published.filter((event) => event.type === 'task_failed').map((event) => event.event_id), [stale.event_id, observed.cursor]);
 });
 
+for (const scenario of ['marked', 'unmarked', 'predates-task'] as const) {
+  test(`legacy completion without a terminal timestamp handles ${scenario} UUID evidence`, async (t) => {
+    const cwd = await setup(t);
+    const { task } = await startTask(cwd);
+    await monitorTeam(team, cwd);
+    const snapshot = await readMonitorSnapshot(team, cwd);
+    assert.equal(snapshot?.taskStatusById[task.id], 'in_progress');
+    if (scenario !== 'unmarked') {
+      await writeMonitorSnapshot(team, { ...snapshot, completedEventTaskIds: { [task.id]: true } }, cwd);
+    }
+    await writeFile(taskPath(cwd, task.id), JSON.stringify({
+      ...task, status: 'completed', claim: undefined, version: task.version + 1,
+    }));
+    const legacy = {
+      event_id: randomUUID(), team, type: 'task_completed', worker, task_id: task.id,
+      created_at: scenario === 'predates-task'
+        ? new Date(Date.parse(task.created_at) - 1).toISOString()
+        : new Date().toISOString(),
+    };
+    await appendFile(teamEventLogPath(team, cwd), `${JSON.stringify(legacy)}\n`);
+
+    await monitorTeam(team, cwd);
+    await monitorTeam(team, cwd);
+    const published = (await logRows(cwd)).filter((event) => event.type === 'task_completed');
+    assert.deepEqual(published[0], legacy);
+    assert.equal(published.length, scenario === 'marked' ? 1 : 2);
+  });
+}
+
 test('an unreadable event log leaves publication for a later monitor pass', async (t) => {
   const cwd = await setup(t);
   const { task, claimToken } = await startTask(cwd);

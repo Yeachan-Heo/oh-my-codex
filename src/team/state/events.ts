@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { TeamConfig, TeamEvent, TeamTask } from './types.js';
+import type { TeamConfig, TeamEvent, TeamMonitorSnapshotState, TeamTask } from './types.js';
 import { isWakeableTeamEventType } from '../contracts.js';
 import { teamEventLogPath } from '../state.js';
 import { appendTeamEventRecord } from './event-log.js';
@@ -98,12 +98,12 @@ export async function publishTerminalTaskEvents(
   cwd: string,
   config: Pick<TeamConfig, 'created_at' | 'team_instance_id'>,
   tasks: TeamTask[],
-  previousStatusById: Record<string, string> = {},
+  previous?: Pick<TeamMonitorSnapshotState, 'taskStatusById' | 'completedEventTaskIds'> | null,
 ): Promise<void> {
   const candidates = tasks.flatMap((task) => {
     if (task.status !== 'completed' && task.status !== 'failed') return [];
     const terminalTime = Date.parse(task.completed_at ?? '');
-    const previousStatus = previousStatusById[task.id];
+    const previousStatus = previous?.taskStatusById[task.id];
     if (task.terminal_version === undefined && !Number.isFinite(terminalTime)
       && (previousStatus === undefined || previousStatus === task.status)) return [];
     // Old records have no frozen version. Keep their repair key stable across metadata edits.
@@ -143,8 +143,13 @@ export async function publishTerminalTaskEvents(
     if (published.has(key)) continue;
     const worker = task.owner || 'unknown';
     const legacyTimestamp = legacyPublishedAt.get(JSON.stringify([type, task.id, worker]));
-    if (task.terminal_version === undefined && legacyTimestamp !== undefined
-      && legacyTimestamp >= Math.max(terminalTime, teamCreatedAt, Date.parse(task.created_at))) continue;
+    if (task.terminal_version === undefined && legacyTimestamp !== undefined) {
+      const creationTime = Math.max(teamCreatedAt, Date.parse(task.created_at));
+      // The old completion marker can corroborate a log record when the task has no terminal time.
+      const markedCompletion = type === 'task_completed' && previous?.completedEventTaskIds?.[task.id] === true;
+      if (legacyTimestamp >= creationTime
+        && (Number.isFinite(terminalTime) ? legacyTimestamp >= terminalTime : markedCompletion)) continue;
+    }
     await appendEvent(path, teamName, {
       type,
       worker,

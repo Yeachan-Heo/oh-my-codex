@@ -5154,7 +5154,7 @@ async function monitorTeamSnapshot(
       // Reconcile against the status baseline that this write will replace.
       snapshotTasks = await listTasks(sanitized, cwd);
       const latest = await readMonitorSnapshot(sanitized, cwd);
-      await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks, latest?.taskStatusById);
+      await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks, latest);
     }
     await writeMonitorSnapshot(
       sanitized,
