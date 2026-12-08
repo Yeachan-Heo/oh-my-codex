@@ -376,6 +376,25 @@ Use `omx mission` when you have a short checklist of OmX/Codex prompts that shou
 
 `resume` and `rerun` verify the input path recorded in the summary and execute the saved task prompts.
 
+### Provider advisors
+
+Use `omx ask` to send a task with role guidance to a local Claude or Gemini CLI.
+
+```bash
+omx ask claude --agent-prompt executor "Review this change"
+omx ask gemini --agent-prompt=planner --prompt "Plan the migration"
+```
+
+The command uses `CODEX_HOME` when set, the project's `.codex` after project setup, or `~/.codex` for user setup. It looks for the role in this order.
+
+1. `prompts/<role>.md` in the selected Codex home, including legacy prompt overrides.
+2. `developer_instructions` in `agents/<role>.toml` in that home, including custom instructions and the native roles installed by plugin setup.
+3. The Markdown role prompt bundled with OMX.
+
+The Team role `team-executor` requires a role file in the selected Codex home.
+For custom native roles, use the name shown in the TOML filename.
+An empty selected prompt or invalid native role file stops the command with an error. The advisor artifact records the original task and the final prompt separately.
+
 ### Export a previous conversation
 
 Use `omx session search "a phrase you remember"` to find a session ID, then

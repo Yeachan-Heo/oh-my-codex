@@ -1,10 +1,13 @@
 import { spawnSync } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
+import { existsSync } from 'fs';
 import { readFile, readdir } from 'fs/promises';
 import { isAbsolute, join } from 'path';
 import { constants as osConstants } from 'os';
+import { parse as parseToml } from '@iarna/toml';
+import { NATIVE_AGENT_NAME_PATTERN, TEAM_MODE_NATIVE_AGENT_NAMES } from '../agents/policy.js';
 import { getPackageRoot } from '../utils/package.js';
-import { codexPromptsDir } from '../utils/paths.js';
+import { codexAgentsDir, codexHome } from '../utils/paths.js';
+import { resolveCodexHomeForLaunch } from './codex-home.js';
 
 export const ASK_USAGE = [
   'Usage: omx ask <claude|gemini> <question or task>',
@@ -21,7 +24,6 @@ const ASK_PROVIDER_SET = new Set<string>(ASK_PROVIDERS);
 const ASK_ADVISOR_SCRIPT_ENV = 'OMX_ASK_ADVISOR_SCRIPT';
 const ASK_AGENT_PROMPT_FLAG = '--agent-prompt';
 const ASK_ORIGINAL_TASK_ENV = 'OMX_ASK_ORIGINAL_TASK';
-const SAFE_ROLE_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 export interface ParsedAskArgs {
   provider: AskProvider;
@@ -33,59 +35,77 @@ function askUsageError(reason: string): Error {
   return new Error(`${reason}\n${ASK_USAGE}`);
 }
 
-function resolveAskPromptsDir(cwd: string, env: NodeJS.ProcessEnv = process.env): string {
-  const codexHomeOverride = env.CODEX_HOME?.trim();
-  if (codexHomeOverride) {
-    return join(codexHomeOverride, 'prompts');
-  }
-
+function parseNativeRoleInstructions(content: string, path: string): string {
+  let instructions: unknown;
   try {
-    const scopePath = join(cwd, '.omx', 'setup-scope.json');
-    if (existsSync(scopePath)) {
-      const parsed = JSON.parse(readFileSync(scopePath, 'utf-8')) as Partial<{ scope: string }>;
-      if (parsed.scope === 'project' || parsed.scope === 'project-local') {
-        return join(cwd, '.codex', 'prompts');
-      }
-    }
-  } catch {
-    // Ignore malformed persisted scope and fall back to user prompts.
+    instructions = parseToml(content).developer_instructions;
+  } catch (error) {
+    throw new Error(`[ask] invalid native agent TOML: ${path}`, { cause: error });
   }
 
-  return codexPromptsDir();
+  const prompt = typeof instructions === 'string' ? instructions.trim() : '';
+  if (!prompt) {
+    throw new Error(`[ask] ${path} must define non-empty developer_instructions.`);
+  }
+  return prompt;
 }
 
 async function resolveAgentPromptContent(
   role: string,
-  promptsDir: string,
+  packageRoot: string,
 ): Promise<string> {
-  const normalizedRole = role.trim().toLowerCase();
-  if (!SAFE_ROLE_PATTERN.test(normalizedRole)) {
-    throw new Error(`[ask] invalid --agent-prompt role "${role}". Expected lowercase role names like "executor" or "test-engineer".`);
+  const roleName = role.trim();
+  if (!NATIVE_AGENT_NAME_PATTERN.test(roleName)) {
+    throw new Error(`[ask] invalid --agent-prompt role "${role}". Use letters, digits, hyphens, or underscores, starting with a letter or digit.`);
   }
 
-  if (!existsSync(promptsDir)) {
-    throw new Error(`[ask] prompts directory not found: ${promptsDir}. Run "omx setup" to install prompts.`);
+  const codexHomeDir = resolveCodexHomeForLaunch(process.cwd())?.trim() || codexHome();
+  const lowercaseRole = roleName.toLowerCase();
+  // Preserve the legacy case-insensitive lookup and prefer the exact native agent name.
+  const sources = [
+    { dir: join(codexHomeDir, 'prompts'), extension: '.md', names: new Set([lowercaseRole, roleName]) },
+    { dir: codexAgentsDir(codexHomeDir), extension: '.toml', names: new Set([roleName, lowercaseRole]) },
+    {
+      dir: join(packageRoot, 'prompts'),
+      extension: '.md',
+      names: [lowercaseRole],
+      excludedRoles: TEAM_MODE_NATIVE_AGENT_NAMES,
+    },
+  ];
+  for (const { dir, extension, names, excludedRoles } of sources) {
+    for (const name of names) {
+      if (excludedRoles?.has(name)) continue;
+      const path = join(dir, `${name}${extension}`);
+      let content: string;
+      try {
+        content = await readFile(path, 'utf-8');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw error;
+      }
+
+      if (extension === '.toml') return parseNativeRoleInstructions(content, path);
+      const prompt = content.trim();
+      if (!prompt) {
+        throw new Error(`[ask] --agent-prompt role "${name}" is empty: ${path}`);
+      }
+      return prompt;
+    }
   }
 
-  const promptPath = join(promptsDir, `${normalizedRole}.md`);
-  if (!existsSync(promptPath)) {
-    const files = await readdir(promptsDir).catch(() => [] as string[]);
-    const availableRoles = files
-      .filter((file) => file.endsWith('.md'))
-      .map((file) => file.slice(0, -3))
-      .sort();
-    const availableSuffix = availableRoles.length > 0
-      ? ` Available roles: ${availableRoles.join(', ')}.`
-      : '';
-    throw new Error(`[ask] --agent-prompt role "${normalizedRole}" not found in ${promptsDir}.${availableSuffix}`);
-  }
-
-  const content = (await readFile(promptPath, 'utf-8')).trim();
-  if (!content) {
-    throw new Error(`[ask] --agent-prompt role "${normalizedRole}" is empty: ${promptPath}`);
-  }
-
-  return content;
+  const discoveredRoles = await Promise.all(sources.map(async ({ dir, extension, excludedRoles }) => {
+    const files = await readdir(dir).catch(() => []);
+    return files
+      .filter((file) => file.endsWith(extension))
+      .map((file) => file.slice(0, -extension.length))
+      .filter((name) => NATIVE_AGENT_NAME_PATTERN.test(name) && !excludedRoles?.has(name));
+  }));
+  const availableRoles = [...new Set(discoveredRoles.flat())].sort();
+  const availableSuffix = availableRoles.length > 0
+    ? ` Available roles: ${availableRoles.join(', ')}.`
+    : '';
+  const searched = sources.map(({ dir }) => dir).join(', ');
+  throw new Error(`[ask] --agent-prompt role "${roleName}" not found in ${searched}.${availableSuffix}`);
 }
 
 export function parseAskArgs(args: readonly string[]): ParsedAskArgs {
@@ -175,7 +195,6 @@ export async function askCommand(args: string[]): Promise<void> {
   const parsed = parseAskArgs(args);
   const packageRoot = getPackageRoot();
   const advisorScriptPath = resolveAskAdvisorScriptPath(packageRoot);
-  const promptsDir = resolveAskPromptsDir(process.cwd(), process.env);
 
   if (!existsSync(advisorScriptPath)) {
     throw new Error(`[ask] advisor script not found: ${advisorScriptPath}`);
@@ -183,7 +202,7 @@ export async function askCommand(args: string[]): Promise<void> {
 
   let finalPrompt = parsed.prompt;
   if (parsed.agentPromptRole) {
-    const agentPromptContent = await resolveAgentPromptContent(parsed.agentPromptRole, promptsDir);
+    const agentPromptContent = await resolveAgentPromptContent(parsed.agentPromptRole, packageRoot);
     finalPrompt = `${agentPromptContent}\n\n${parsed.prompt}`;
   }
 

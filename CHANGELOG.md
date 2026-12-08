@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.50] - 2026-12-08
+
+Patch release includes runProcessTreeWithTimeout refinement, agent role resolution in ask, and task dependency validation.
+
+### Fixed
+
+- **RUNPROCESSTREEWITHTIMEOUT WAITS FOR RESIDUAL PROCESS GROUP CLEANUP (#4369):** The `runProcessTreeWithTimeout` function now waits for the residual process group to be cleaned up (TERM-resistant descendants are swept with the configured signal at exit) before resolving, so callers no longer exit leaving live descendants. Contributor: @wufei-png.
+- **FIX(ASK): RESOLVE AGENT ROLES IN PLUGIN INSTALLATIONS (#4370):** `omx ask --agent-prompt` resolves agent roles from plugin installations and scoped Markdown/native overrides, and reports unknown roles or empty/invalid overrides before launching a provider. Contributor: @wufei-png.
+- **FIX(TEAM): VALIDATE TASK DEPENDENCIES BEFORE CREATION (#4371):** Team task creation validates task dependencies (unknown or invalid dependency IDs are rejected) before the task is created. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.49...v0.22.50
+
 ## [0.22.49] - 2026-12-08
 
 Patch release includes post-launch cleanup isolation and atomic lifecycle hook dispatch.

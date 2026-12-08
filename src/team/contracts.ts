@@ -2,6 +2,24 @@ export const TEAM_NAME_SAFE_PATTERN = /^[a-z0-9][a-z0-9-]{0,29}$/;
 export const WORKER_NAME_SAFE_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const TASK_ID_SAFE_PATTERN = /^\d{1,20}$/;
 
+export function parseValidatedTaskIdArray(value: unknown, fieldName: string): string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`${fieldName} must be an array of task IDs (strings)`);
+  }
+  const taskIds: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      throw new Error(`${fieldName} entries must be strings`);
+    }
+    const normalized = item.trim();
+    if (!TASK_ID_SAFE_PATTERN.test(normalized)) {
+      throw new Error(`${fieldName} contains invalid task ID: "${item}"`);
+    }
+    taskIds.push(normalized);
+  }
+  return taskIds;
+}
+
 export const TEAM_TASK_STATUSES = ['pending', 'blocked', 'in_progress', 'completed', 'failed'] as const;
 export type TeamTaskStatus = (typeof TEAM_TASK_STATUSES)[number];
 

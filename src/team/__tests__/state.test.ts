@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, rm, unlink, writeFile, readFile, mkdir, open, rename, utimes, symlink } from 'fs/promises';
+import { chmod, mkdtemp, rm, unlink, writeFile, readFile, readdir, mkdir, open, rename, utimes, symlink } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import fs, { existsSync, readFileSync } from 'fs';
@@ -1352,6 +1352,39 @@ exit 1
       const claim = await claimTask('team-deps', t.id, 'worker-1', t.version ?? 1, cwd);
       assert.equal(claim.ok, false);
       assert.equal(claim.ok ? 'x' : claim.error, 'blocked_dependency');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a claim on malformed historical dependencies and preserves the task file', async () => {
+    const team = 'team-legacy-deps';
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-team-claim-'));
+    try {
+      await initTeamState(team, 't', 'executor', 1, cwd);
+      const taskPath = join(cwd, '.omx', 'state', 'team', team, 'tasks', 'task-1.json');
+      const task = {
+        id: '1', subject: 'legacy', description: 'd', status: 'pending', created_at: new Date().toISOString(),
+      };
+      const diagnostic = /Task team-legacy-deps\/1 dependencies/;
+      for (const dependencies of [
+        { blocked_by: '2' },
+        { depends_on: { length: 0 } },
+        { depends_on: [2] },
+        { depends_on: ['bad-id'] },
+        { depends_on: '', blocked_by: ['2'] },
+      ]) {
+        const bytes = Buffer.from(JSON.stringify({ ...task, ...dependencies }, null, 2) + '\n');
+        await writeFile(taskPath, bytes);
+        await assert.rejects(() => computeTaskReadiness(team, task.id, cwd), diagnostic);
+        await assert.rejects(() => claimTask(team, task.id, 'worker-1', null, cwd), diagnostic);
+        assert.deepEqual(await readFile(taskPath), bytes);
+      }
+
+      const edited = await updateTask(team, task.id, { subject: 'Renamed legacy task' }, cwd);
+      assert.equal(edited?.depends_on, '');
+      assert.deepEqual(edited?.blocked_by, ['2']);
+      await assert.rejects(() => claimTask(team, task.id, 'worker-1', null, cwd), diagnostic);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -4332,6 +4365,40 @@ exit 1
 
       assert.equal(t1.id, '1');
       assert.equal(t2.id, '2');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('validates both programmatic dependency fields before allocating a task ID', async () => {
+    const team = 'team-create-deps';
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-team-state-'));
+    try {
+      await initTeamState(team, 't', 'executor', 1, cwd);
+      const root = join(cwd, '.omx', 'state', 'team', team);
+      const counterPaths = [join(root, 'config.json'), join(root, 'manifest.v2.json')];
+      const before = await Promise.all(counterPaths.map((path) => readFile(path)));
+      const task = { subject: 's', description: 'd', status: 'pending' as const };
+
+      await assert.rejects(
+        () => createTask(team, { ...task, depends_on: [2] as never, blocked_by: ['2'] }, cwd),
+        /depends_on entries must be strings/,
+      );
+      await assert.rejects(
+        () => createTask(team, { ...task, depends_on: ['2'], blocked_by: '2' as never }, cwd),
+        /blocked_by must be an array/,
+      );
+
+      assert.deepEqual(await readdir(join(root, 'tasks')), []);
+      assert.deepEqual(await Promise.all(counterPaths.map((path) => readFile(path))), before);
+
+      const input = { ...task, depends_on: [' 2 '], blocked_by: [' 3 '] };
+      const creating = createTask(team, input, cwd);
+      input.blocked_by.push('bad-id');
+      const created = await creating;
+      assert.equal(created.id, '1');
+      assert.deepEqual(created.depends_on, ['2']);
+      assert.deepEqual(created.blocked_by, ['3']);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
