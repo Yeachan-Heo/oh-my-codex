@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isPidLive } from '../../../runtime/__tests__/process-liveness.js';
 import type { HookPluginDispatchResult } from '../types.js';
 
 const dispatcherUrl = new URL('../dispatcher.js', import.meta.url).href;
@@ -94,11 +95,12 @@ async function createProcessFixture(t: TestContext, mode: string): Promise<strin
   return cwd;
 }
 
-function spawnCaller(cwd: string, timeoutMs: number, platform = process.platform) {
+function spawnCaller(cwd: string, timeoutMs: number, platform = process.platform, tmp = tmpdir()) {
   return spawn(process.execPath, [
     '--input-type=module', '-e', caller, '--', String(timeoutMs), platform,
   ], {
     cwd,
+    env: { ...process.env, TMPDIR: tmp },
     detached: process.platform !== 'win32',
     stdio: ['ignore', 'pipe', 'pipe'],
     signal: AbortSignal.timeout(5_000),
@@ -217,6 +219,26 @@ it('cleans up the active runner group when the caller is interrupted', { skip: p
   assert.equal((await readHeartbeats(cwd)).length, count, 'the TERM-resistant descendant stopped');
 });
 
+it('leaves no request file behind when the caller is interrupted', { skip: process.platform === 'win32' }, async (t) => {
+  const cwd = await createProcessFixture(t, 'ignore-term');
+  const tmp = join(cwd, 'tmp');
+  await mkdir(tmp);
+  const child = spawnCaller(cwd, 4_000, process.platform, tmp);
+  child.stdout.resume();
+  child.stderr.resume();
+  const closed = once(child, 'close');
+  void closed.catch(() => {});
+  const ready = join(cwd, 'descendant.ready');
+  const readyDeadline = performance.now() + 3_000;
+  while (!existsSync(ready) && performance.now() < readyDeadline) await delay(10);
+  assert.ok(existsSync(ready), 'the descendant started');
+  assert.ok(child.pid);
+  process.kill(-child.pid, 'SIGINT');
+  await closed;
+  await delay(400);
+  assert.deepEqual((await readdir(tmp)).filter((name) => name.startsWith('omx-plugin-request-')), []);
+});
+
 it('cleans up the runner group when the caller is SIGKILLed', { skip: process.platform === 'win32' }, async (t) => {
   const cwd = await createProcessFixture(t, 'ignore-term');
   const child = spawnCaller(cwd, 10_000);
@@ -233,7 +255,7 @@ it('cleans up the runner group when the caller is SIGKILLed', { skip: process.pl
   await closed;
 
   await delay(2_000);
-  assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
+  assert.equal(isPidLive(runnerPid), false, 'the runner is gone');
   const count = (await readHeartbeats(cwd)).length;
   await delay(150);
   assert.equal((await readHeartbeats(cwd)).length, count, 'the descendant stopped');
@@ -244,7 +266,7 @@ it('preserves direct runner timeout in the Windows branch', async (t) => {
   const { result, returnedAt } = await callDispatcher(cwd, 1_000, 'win32');
   assert.equal(result.status, 'timeout');
   const runnerPid = Number(await readFile(join(cwd, 'runner.ready'), 'utf8'));
-  assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
+  assert.equal(isPidLive(runnerPid), false, 'the runner is gone');
   await delay(150);
   const beats = await readHeartbeats(cwd);
   assert.ok(beats.some((beat) => beat > BigInt(returnedAt)), 'the direct kill did not signal the descendant');

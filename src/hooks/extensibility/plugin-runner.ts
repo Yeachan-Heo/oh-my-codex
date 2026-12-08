@@ -1,5 +1,5 @@
-import { readFileSync, writeSync } from 'fs';
-import { basename } from 'path';
+import { readFileSync, rmSync, writeSync } from 'fs';
+import { basename, dirname } from 'path';
 import { pathToFileURL } from 'url';
 import { createHookPluginSdk } from './sdk.js';
 import { readStdin } from './plugin-runner-stdin.js';
@@ -48,6 +48,8 @@ async function main(): Promise<void> {
   // The dispatcher passes the request as a file; stdin is the fallback.
   const requestPath = process.argv[2];
   const raw = requestPath ? readFileSync(requestPath, 'utf-8').trim() : await readStdin();
+  // The request carries prompt payloads: delete it now so an interrupted caller cannot leak it.
+  if (requestPath) rmSync(dirname(requestPath), { recursive: true, force: true });
   if (!raw) {
     finish({ ok: false, plugin: 'unknown', reason: 'empty_request' }, 1);
     return;

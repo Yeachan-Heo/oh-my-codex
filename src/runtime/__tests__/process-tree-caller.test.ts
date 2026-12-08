@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { isLive, readProcessStat } from './process-liveness.js';
 import type { ProcessTreeRunOptions, ProcessTreeRunResult } from '../process-tree.js';
 
 const execFileAsync = promisify(execFile);
@@ -64,18 +65,6 @@ async function callHelper(args: string[], options: ProcessTreeRunOptions, cwd?: 
   return JSON.parse(stdout) as { result: ProcessTreeRunResult; elapsedMs: number; completedAt: string };
 }
 
-function readProcessStat(path: string) {
-  try {
-    const stat = readFileSync(path, 'utf8');
-    const pid = Number(stat.slice(0, stat.indexOf(' ')));
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    return { pid, state: fields[0], pgid: Number(fields[2]), session: Number(fields[3]), startTicks: fields[19] };
-  } catch (error) {
-    if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
-    throw error;
-  }
-}
-
 type ProcessStat = NonNullable<ReturnType<typeof readProcessStat>>;
 
 function fixtureState(original: ProcessStat): string | undefined {
@@ -83,10 +72,6 @@ function fixtureState(original: ProcessStat): string | undefined {
   if (current?.startTicks === original.startTicks
     && current.pgid === original.pgid && current.session === original.session) return current.state;
   return undefined;
-}
-
-function isLive(state: string | undefined): boolean {
-  return state !== undefined && state !== 'Z' && state !== 'X';
 }
 
 function cleanFixtureGroup(root: string): void {
