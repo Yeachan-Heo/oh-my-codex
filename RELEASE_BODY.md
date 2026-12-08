@@ -1,24 +1,17 @@
-# oh-my-codex v0.22.52
+# oh-my-codex v0.22.53
 
 ## Summary
 
-Patch release includes terminal task event reconciliation after partial failures and plugin runner cleanup on hook timeouts.
+Patch release includes OMX_ROOT directory creation for nested missing parent directories.
 
 ## Key Improvements
 
-### Terminal Task Event Reconciliation After Partial Failures
-- **FIX(TEAM): TERMINAL TASK EVENTS RECONCILED AFTER PARTIAL FAILURES (#4379):** Team terminal task events are reconciled after partial failures (failed event appends, unreadable event logs, failed snapshot reads/writes, reopen after a failed first append, legacy UUID events), so each terminal task publishes exactly one event and waiters are not stranded.
-
-### Plugin Runner Cleanup on Hook Timeout
-- **FIX(HOOK): PLUGIN RUNNER CLEANUP ON TIMEOUT (#4382):** Hook plugin timeouts reap the plugin runner before killing its process group, cleaning up the plugin's owned descendants.
-
-## Maintenance
-
-- **CI: COMPILED NODE TESTS REQUIRE GROUPED MATRIX JOB (#4381):** CI now requires every compiled Node test to belong to a grouped matrix job.
+### Launch with Custom OMX_ROOT Nested Under Missing Directories
+- **FIX(RUNTIME): LAUNCH WITH CUSTOM OMX_ROOT NESTED UNDER MISSING DIRECTORIES (#4395):** Launching with a custom OMX_ROOT nested under missing directories no longer fails with ENOENT; the runtime command shim now creates missing ancestors while managed .omx/runtime/bin directories still reject symlinks and non-directories. Fixes #4393.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.52`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.53`.
 
 ## Verification
 
@@ -27,9 +20,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to the contributors who made this release possible: @wufei-png and @Yeachan-Heo.
+Thanks to the contributors who made this release possible: @iqdoctor and @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.51...v0.22.52
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.52...v0.22.53
 
 —
 *[Release brought to you by the OMX team]*
