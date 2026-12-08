@@ -547,6 +547,20 @@ omx sparkshell git status
 omx sparkshell --tmux-pane %12 --tail-lines 400
 ```
 
+### TypeScript diagnostics
+
+```bash
+omx code-intel lsp_diagnostics_directory --input '{"directory":"."}' --json
+```
+
+Compiler diagnostics count toward `totalErrors` and `totalWarnings`. The tool
+reports diagnostics without a file location in `globalDiagnostics` and groups
+file diagnostics in `diagnosticsByFile`. A completed check exits with status
+`0`, including when the compiler reports errors. A directory without a
+TypeScript config returns the `tsc skipped: no tsconfig found` command marker.
+If the backend fails to start or complete, the CLI returns an `error` and
+exits with status `1`. The MCP tool marks the same error with `isError: true`.
+
 ### Wiki
 
 - `omx wiki` is the CLI-first JSON surface for wiki operations; `omx_wiki` MCP is explicit compatibility only
