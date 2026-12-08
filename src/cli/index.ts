@@ -3739,7 +3739,7 @@ function ensureRuntimeShimDirectory(path: string): void {
     }
     return;
   }
-  mkdirSync(path, { mode: 0o700 });
+  mkdirSync(path, { mode: 0o700, recursive: true });
 }
 
 function buildOmxRuntimeCommandShim(
