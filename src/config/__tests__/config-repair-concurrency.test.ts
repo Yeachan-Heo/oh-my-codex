@@ -393,24 +393,23 @@ ${readWindowsAcl}
   });
 }
 
-test("Windows config ACL mismatch during preparation preserves the original file", {
+test("Windows config ACL preparation failure preserves the original file", {
   skip: process.platform !== "win32", timeout: 30_000,
 }, async (t) => {
   const { codexHome, config, project } = await isolatedConfig(t);
-  // The direct child inherits the deny rule. The nested lock stage cannot inherit it.
-  runWindowsAclFixture(codexHome, `
-$acl = [IO.Directory]::GetAccessControl($path)
-$anonymous = [System.Security.Principal.SecurityIdentifier]::new('S-1-5-7')
-$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new(
-  $anonymous, 'ReadData', 'ObjectInherit', 'NoPropagateInherit', 'Deny'))
-[IO.Directory]::SetAccessControl($path, $acl)
-`);
   const original = userConfig + launcherGap;
   await fs.writeFile(config, original);
   const before = await fs.stat(config);
   const acl = runWindowsAclFixture(config, readWindowsAcl);
-  assert.match(acl, /\(D;ID;[^;]+;;;(?:AN|S-1-5-7)\)/);
-  await assert.rejects(repairConfigIfNeeded(config, project), /Could not preserve the Windows Codex config ACL/);
+  const systemRoot = process.env.SystemRoot;
+  // The isolated directory has no Windows PowerShell executable.
+  process.env.SystemRoot = codexHome;
+  try {
+    await assert.rejects(repairConfigIfNeeded(config, project), /Could not preserve the Windows Codex config ACL/);
+  } finally {
+    if (systemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = systemRoot;
+  }
   assert.equal((await fs.stat(config)).ino, before.ino);
   assert.equal(runWindowsAclFixture(config, readWindowsAcl), acl);
   assert.equal(await fs.readFile(config, "utf8"), original);
