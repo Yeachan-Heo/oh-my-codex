@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claimTask, createTask, initTeamState, readMonitorSnapshot, readTask, releaseTaskClaim, saveTeamConfig, transitionTaskStatus, updateTask, teamEventLogPath } from '../state.js';
+import { claimTask, createTask, initTeamState, readTask, releaseTaskClaim, saveTeamConfig, transitionTaskStatus, updateTask, teamEventLogPath } from '../state.js';
+import { readTeamEvents } from '../state/events.js';
 import { executeTeamApiOperation } from '../api-interop.js';
 import { monitorTeam } from '../runtime.js';
 import { buildTeamExecutionPlan } from '../../cli/team.js';
@@ -303,7 +304,7 @@ describe('worker completion evidence', () => {
         assert.ok(!rejected.ok && rejected.error === 'invalid_completion_evidence');
         assert.match(rejected.reason ?? '', /Verification/);
         assert.equal((await readTask('proof', task.id, cwd))?.status, 'in_progress');
-        assert.equal((await readMonitorSnapshot('proof', cwd))?.completedEventTaskIds?.[task.id], undefined);
+        assert.deepEqual(await readTeamEvents('proof', cwd, { type: 'task_completed', taskId: task.id }), []);
       }
       const completed = await transitionTaskStatus('proof', task.id, 'in_progress', 'completed', claim.claimToken, cwd, { result: `Verification:\n- PASS node --test: 2 tests passed\n${marker}` });
       assert.equal(completed.ok, true);
@@ -445,7 +446,7 @@ describe('worker completion evidence', () => {
         assert.equal(response.ok, false);
         if (!response.ok) assert.equal(response.error, 'invalid_completion_evidence');
         assert.equal((await readTask('proof', task.id, cwd))?.status, 'in_progress');
-        assert.equal((await readMonitorSnapshot('proof', cwd))?.completedEventTaskIds?.[task.id], undefined);
+        assert.deepEqual(await readTeamEvents('proof', cwd, { type: 'task_completed', taskId: task.id }), []);
       };
       await reject('Tests passed');
       await reject(`EVIDENCE_RECORDED: ${path}`);

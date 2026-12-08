@@ -6,8 +6,9 @@
  * It must not depend on idle/heartbeat freshness or inferred progress stalls.
  */
 
+import { appendTeamEventRecord } from '../../team/state/event-log.js';
 import { existsSync } from 'fs';
-import { appendFile, mkdir, rename, rm, stat, writeFile } from 'fs/promises';
+import { mkdir, rename, rm, stat, writeFile } from 'fs/promises';
 import { dirname, join, relative } from 'path';
 import { DEFAULT_MARKER, paneHasActiveTask } from '../tmux-hook-engine.js';
 import { appendTeamDeliveryLog } from '../../team/delivery-log.js';
@@ -119,7 +120,7 @@ async function appendWorkerStopEventIfTeamExists(stateDir, teamName, event) {
   if (!ready) return false;
   const eventsPath = join(eventsDir, 'events.ndjson');
   try {
-    await appendFile(eventsPath, JSON.stringify(event) + '\n');
+    await appendTeamEventRecord(eventsPath, event);
   } catch (error) {
     if (error?.code === 'ENOENT' && !existsSync(teamDir)) return false;
     throw error;

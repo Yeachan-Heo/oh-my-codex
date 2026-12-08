@@ -3,8 +3,9 @@
  * Team worker: heartbeat, idle detection, and leader notification.
  */
 
+import { appendTeamEventRecord } from '../../team/state/event-log.js';
 import { renewWorkerTaskLease, reportWorkerTaskLeaseLoss } from './team-worker-lease.js';
-import { readFile, writeFile, mkdir, appendFile, rename, stat, readdir, rm } from 'fs/promises';
+import { readFile, writeFile, mkdir, rename, stat, readdir, rm } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { resolveWorkerNotifyTeamStateRootPath } from '../../team/state-root.js';
@@ -327,7 +328,7 @@ async function emitLeaderPaneMissingDeferred({
     pane_current_command: paneCurrentCommand || null,
     source_type: sourceType,
   };
-  await appendFile(eventsPath, JSON.stringify(event) + '\n').catch(() => {});
+  await appendTeamEventRecord(eventsPath, event).catch(() => {});
 }
 
 export async function updateWorkerHeartbeat(stateDir, teamName, workerName) {
@@ -521,7 +522,7 @@ export async function maybeNotifyLeaderAllWorkersIdle({ cwd, stateDir, logsDir, 
         orchestration_intent: orchestrationIntent,
         created_at: nowIso,
       };
-      await appendFile(eventsPath, JSON.stringify(event) + '\n');
+      await appendTeamEventRecord(eventsPath, event);
     } catch { /* best effort */ }
 
     await logTmuxHookEvent(logsDir, {
@@ -749,7 +750,7 @@ export async function maybeNotifyLeaderWorkerIdle({ cwd, stateDir, logsDir, pars
         orchestration_intent: orchestrationIntent,
         created_at: nowIso,
       };
-      await appendFile(eventsPath, JSON.stringify(event) + '\n');
+      await appendTeamEventRecord(eventsPath, event);
     } catch { /* best effort */ }
 
     await logTmuxHookEvent(logsDir, {

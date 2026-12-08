@@ -1,26 +1,24 @@
-# oh-my-codex v0.22.51
+# oh-my-codex v0.22.52
 
 ## Summary
 
-Patch release includes top-level TOML string read escape handling, MCP diagnostics reporting, runtime scoped mailbox indexing, and launch config repair atomicity.
+Patch release includes terminal task event reconciliation after partial failures and plugin runner cleanup on hook timeouts.
 
 ## Key Improvements
 
-### Top-Level TOML String Reads Decode Basic-String Escapes
-- **FIX(TOML): TOP-LEVEL TOML STRING READS DECODE BASIC-STRING ESCAPES (#4375):** Top-level TOML string reads now decode basic-string escapes (\\, ", \n, \t, \uXXXX etc.) and writes escape control characters, so read/upsert round-trips no longer double-escape values like Windows paths shown by `omx reasoning`/`omx auth`.
+### Terminal Task Event Reconciliation After Partial Failures
+- **FIX(TEAM): TERMINAL TASK EVENTS RECONCILED AFTER PARTIAL FAILURES (#4379):** Team terminal task events are reconciled after partial failures (failed event appends, unreadable event logs, failed snapshot reads/writes, reopen after a failed first append, legacy UUID events), so each terminal task publishes exactly one event and waiters are not stranded.
 
-### MCP Diagnostics Report Backend Failures
-- **FIX(CODE-INTEL): MCP DIAGNOSTICS REPORT BACKEND FAILURES (#4377):** Code-intel MCP diagnostics now report backend failures (tsc/LSP errors) instead of silently returning empty diagnostics.
+### Plugin Runner Cleanup on Hook Timeout
+- **FIX(HOOK): PLUGIN RUNNER CLEANUP ON TIMEOUT (#4382):** Hook plugin timeouts reap the plugin runner before killing its process group, cleaning up the plugin's owned descendants.
 
-### Runtime Scoped Mailbox History Indexing
-- **FIX(RUNTIME): SCOPED MAILBOX HISTORY INDEXING (#4378):** omx-runtime indexes scoped mailbox history lookups (perf, no behavior change).
+## Maintenance
 
-### Launch Config Repair Atomicity and Serialization
-- **FIX(LAUNCH-CONFIG): ATOMIC REPAIR SERIALIZATION AND VALIDATION (#4367):** Launch config repair serializes writes to each Codex config.toml under a lock, recomputes from the current file, validates the baseline and publishes by atomic rename only when a fix remains, so concurrent model/MCP/trust edits are no longer erased; setup and uninstall use the same lock.
+- **CI: COMPILED NODE TESTS REQUIRE GROUPED MATRIX JOB (#4381):** CI now requires every compiled Node test to belong to a grouped matrix job.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.51`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.52`.
 
 ## Verification
 
@@ -29,9 +27,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to the contributors who made this release possible: @doufuchuan, @wufei-png and @Yeachan-Heo.
+Thanks to the contributors who made this release possible: @wufei-png and @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.50...v0.22.51
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.51...v0.22.52
 
 —
 *[Release brought to you by the OMX team]*
