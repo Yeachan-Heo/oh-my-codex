@@ -129,6 +129,15 @@ SDK surface includes:
 - `sdk.omx.notifyFallback.read()`
 - `sdk.omx.updateCheck.read()`
 
+Each plugin stores its state in `.omx/state/hooks/plugins/<plugin-id>/data.json`.
+State writes and deletes are serialized per file, including when separate hook
+processes run concurrently. A read sees a complete state file before or after
+a change. A missing file is empty state. Invalid JSON or a non-object value
+causes state operations to reject and leaves the existing file intact.
+On POSIX, new files use mode `0600`. Updates preserve the permissions of an
+existing writable file. An update that would replace a symbolic link fails
+and leaves the link and its target intact.
+
 `sdk.omx` is intentionally narrow and read-only in pass one. These helpers read the
 repo-root `.omx/state/*.json` runtime files for the current workspace.
 
