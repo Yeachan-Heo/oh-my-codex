@@ -1865,6 +1865,24 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('rejects publication when the claim is replaced but the stage is not yet swept', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
+    const resourcePath = join(cwd, 'lock-resource');
+    try {
+      __setCrossProcessPublishBarrierForTest(() => {
+        writeFileSync(crossProcessLockPath(resourcePath), crossProcessLockClaim('successor-token', process.pid, Date.now(), 'remote-test-host'));
+      });
+      assert.throws(
+        () => withCrossProcessFileLockSync(resourcePath, (context) => context.publish('S_A')),
+        CrossProcessLockLostError,
+      );
+      assert.equal(existsSync(resourcePath), false);
+    } finally {
+      __setCrossProcessPublishBarrierForTest(null);
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('reports lock loss when a successor sweeps a staged slot before publication opens it', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
     const resourcePath = join(cwd, 'lock-resource');

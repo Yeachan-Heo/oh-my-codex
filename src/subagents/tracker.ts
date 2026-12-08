@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fchmodSync, ftruncateSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, ftruncateSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -814,7 +814,7 @@ export function withCrossProcessFileLockSync<T>(
           }
           fchmodSync(descriptor, mode);
           ftruncateSync(descriptor, 0);
-          writeSync(descriptor, contents);
+          writeFileSync(descriptor, contents, 'utf8');
         } finally {
           closeSync(descriptor);
         }
@@ -822,6 +822,7 @@ export function withCrossProcessFileLockSync<T>(
         const barrier = crossProcessPublishBarrier;
         crossProcessPublishBarrier = null;
         barrier?.();
+        assertCrossProcessFileLockOwnership(lockPath, token);
         try {
           renameSync(stagePath, resourcePath);
         } catch (error) {
