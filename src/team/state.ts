@@ -1,7 +1,6 @@
 import { readFile, writeFile, mkdir, rm, rename, readdir, open, realpath } from 'fs/promises';
 import { basename, join, dirname, resolve, sep } from 'path';
 import { existsSync } from 'fs';
-import { randomUUID } from 'crypto';
 import { AsyncLocalStorage } from 'async_hooks';
 import { readUsableSessionState } from '../hooks/session.js';
 import { syncRegularFile } from '../utils/file-durability.js';
@@ -100,7 +99,6 @@ export interface TeamConfig {
   max_workers: number; // default 20, configurable up to 20
   workers: WorkerInfo[];
   created_at: string;
-  team_instance_id?: string;
   tmux_session: string; // "omx-team-{name}"
   tmux_session_id?: string;
   tmux_session_created?: string;
@@ -343,7 +341,6 @@ export interface TeamManifestV2 {
   workers: WorkerInfo[];
   next_task_id: number;
   created_at: string;
-  team_instance_id?: string;
   leader_cwd?: string;
   team_state_root?: string;
   workspace_mode?: 'single' | 'worktree';
@@ -1194,7 +1191,6 @@ export async function initTeamState(
     max_workers: maxWorkers,
     workers,
     created_at: new Date().toISOString(),
-    team_instance_id: randomUUID(),
     tmux_session: `omx-team-${teamName}`,
     tmux_session_id: undefined,
     tmux_session_created: undefined,
@@ -1253,7 +1249,6 @@ export async function initTeamState(
       workers,
       next_task_id: 1,
       created_at: config.created_at,
-      team_instance_id: config.team_instance_id,
       leader_cwd: workspace.leader_cwd,
       team_state_root: workspace.team_state_root,
       workspace_mode: workspace.workspace_mode,
@@ -1357,7 +1352,6 @@ function teamConfigFromManifest(manifest: TeamManifestV2): TeamConfig {
     max_workers: DEFAULT_MAX_WORKERS,
     workers: manifest.workers,
     created_at: manifest.created_at,
-    team_instance_id: manifest.team_instance_id,
     tmux_session: manifest.tmux_session,
     tmux_session_id: manifest.tmux_session_id,
     tmux_session_created: manifest.tmux_session_created,
@@ -1455,7 +1449,6 @@ function teamManifestFromConfig(config: TeamConfig): TeamManifestV2 {
     workers: normalized.workers,
     next_task_id: normalizeNextTaskId(normalized.next_task_id),
     created_at: normalized.created_at,
-    team_instance_id: normalized.team_instance_id,
     leader_cwd: normalized.leader_cwd,
     team_state_root: normalized.team_state_root,
     workspace_mode: normalized.workspace_mode,
@@ -2052,9 +2045,7 @@ export async function renewTaskClaim(
 }
 
 async function publishTerminalTaskEvent(teamName: string, cwd: string, task: TeamTask): Promise<void> {
-  const config = await readTeamConfigRaw(teamName, cwd);
-  if (!config) throw new Error(`team_config_missing:${teamName}`);
-  await publishTerminalTaskEvents(teamName, cwd, config, [task]);
+  await publishTerminalTaskEvents(teamName, cwd, [task]);
 }
 
 export async function transitionTaskStatus(

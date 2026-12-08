@@ -4840,9 +4840,9 @@ export async function startTeam(
 }
 
 function monitorMembership(config: TeamConfig) {
-  const { created_at, team_instance_id, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id, workers } = config;
+  const { created_at, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id, workers } = config;
   return {
-    created_at, team_instance_id, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id,
+    created_at, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id,
     // Task assignment can bump the config generation without invalidating worker observations.
     workers: workers.map(({ assigned_tasks: _assignedTasks, ...worker }) => worker),
   };
@@ -5148,10 +5148,10 @@ async function monitorTeamSnapshot(
   const totalMs = performance.now() - monitorStartMs;
   if (!readOnly) await withTeamTaskMembershipBarrier(sanitized, cwd, async () => {
     const current = await readTeamConfig(sanitized, cwd);
-    if (!current || current.created_at !== config.created_at || current.team_instance_id !== config.team_instance_id) return;
+    if (!current || current.created_at !== config.created_at) return;
     // Another poll can advance the snapshot after this poll reads the phase's tasks.
     const snapshotTasks = await listTasks(sanitized, cwd);
-    await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks);
+    await publishTerminalTaskEvents(sanitized, cwd, snapshotTasks);
     await writeMonitorSnapshot(
       sanitized,
       {

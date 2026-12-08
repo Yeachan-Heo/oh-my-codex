@@ -18,7 +18,6 @@ export interface TeamConfig {
   max_workers: number;
   workers: WorkerInfo[];
   created_at: string;
-  team_instance_id?: string;
   tmux_session: string;
   next_task_id: number;
   leader_cwd?: string;
@@ -239,7 +238,6 @@ export interface TeamManifestV2 {
   workers: WorkerInfo[];
   next_task_id: number;
   created_at: string;
-  team_instance_id?: string;
   leader_cwd?: string;
   team_state_root?: string;
   workspace_mode?: 'single' | 'worktree';

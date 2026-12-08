@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { TeamConfig, TeamEvent, TeamTask } from './types.js';
+import type { TeamEvent, TeamTask } from './types.js';
 import { isWakeableTeamEventType } from '../contracts.js';
-import { readMonitorSnapshot, teamEventLogPath } from '../state.js';
+import { teamEventLogPath } from '../state.js';
 import { appendTeamEventRecord } from './event-log.js';
 
 type TeamEventInput = Omit<TeamEvent, 'event_id' | 'created_at' | 'team'>;
@@ -90,32 +90,15 @@ function parseTeamEventLine(line: string): TeamEvent | null {
   }
 }
 
-const LEGACY_EVENT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-/** The caller holds the Team task/membership barrier for the current config and task records. */
+/** The caller holds the Team task/membership barrier for the current task records. */
 export async function publishTerminalTaskEvents(
   teamName: string,
   cwd: string,
-  config: Pick<TeamConfig, 'created_at' | 'team_instance_id'>,
   tasks: TeamTask[],
 ): Promise<void> {
-  const terminalTasks = tasks.flatMap((task) => {
-    if (task.status !== 'completed' && task.status !== 'failed') return [];
-    const terminalTime = Date.parse(task.completed_at ?? '');
-    const needsPriorStatus = task.terminal_version === undefined && !Number.isFinite(terminalTime);
-    // Old records have no frozen version. Keep their repair key stable across metadata edits.
-    const version = task.terminal_version ?? `legacy:${Number.isFinite(terminalTime) ? task.completed_at : task.created_at}`;
-    const type = task.status === 'completed' ? 'task_completed' as const : 'task_failed' as const;
-    return [{ task, terminalTime, needsPriorStatus, version, type }];
-  });
-  const previous = terminalTasks.some(({ needsPriorStatus }) => needsPriorStatus)
-    ? await readMonitorSnapshot(teamName, cwd, { forUpdate: true })
-    : null;
-  const candidates = terminalTasks.filter(({ task, needsPriorStatus }) => {
-    if (!needsPriorStatus) return true;
-    const previousStatus = previous?.taskStatusById[task.id];
-    return previousStatus !== undefined && previousStatus !== task.status;
-  });
+  // Records written before terminal_version existed are not repaired.
+  const candidates = tasks.filter((task) =>
+    (task.status === 'completed' || task.status === 'failed') && task.terminal_version !== undefined);
   if (candidates.length === 0) return;
 
   const path = teamEventLogPath(teamName, cwd);
@@ -124,44 +107,26 @@ export async function publishTerminalTaskEvents(
     if (error.code === 'ENOENT') return '';
     throw error;
   });
-  const teamInstance = config.team_instance_id ?? `legacy:${config.created_at}`;
   const published = new Set<string>();
-  const legacyPublishedAt = new Map<string, number>();
   for (const line of raw.split('\n')) {
     const event = parseTeamEventLine(line);
-    if (event?.team !== teamName || !event.task_id || (event.type !== 'task_completed' && event.type !== 'task_failed')) continue;
-    const eventInstance = event.metadata?.team_instance_id;
-    const eventVersion = event.metadata?.terminal_task_version;
-    if (eventInstance === teamInstance && (typeof eventVersion === 'number' || typeof eventVersion === 'string')) {
-      published.add(JSON.stringify([event.type, event.task_id, eventVersion]));
-    } else if (eventInstance === undefined && eventVersion === undefined && LEGACY_EVENT_UUID.test(event.event_id)) {
-      const timestamp = Date.parse(event.created_at);
-      if (!Number.isFinite(timestamp)) continue;
-      const key = JSON.stringify([event.type, event.task_id, event.worker]);
-      legacyPublishedAt.set(key, Math.max(timestamp, legacyPublishedAt.get(key) ?? -Infinity));
+    const version = event?.metadata?.terminal_task_version;
+    if (event?.team === teamName && event.task_id && version !== undefined) {
+      published.add(JSON.stringify([event.type, event.task_id, version]));
     }
   }
 
-  const teamCreatedAt = Date.parse(config.created_at);
-  for (const { task, terminalTime, version, type } of candidates) {
-    const key = JSON.stringify([type, task.id, version]);
+  for (const task of candidates) {
+    const type = task.status === 'completed' ? 'task_completed' as const : 'task_failed' as const;
+    const key = JSON.stringify([type, task.id, task.terminal_version]);
     if (published.has(key)) continue;
-    const worker = task.owner || 'unknown';
-    const legacyTimestamp = legacyPublishedAt.get(JSON.stringify([type, task.id, worker]));
-    if (task.terminal_version === undefined && legacyTimestamp !== undefined) {
-      const creationTime = Math.max(teamCreatedAt, Date.parse(task.created_at));
-      // The old completion marker can corroborate a log record when the task has no terminal time.
-      const markedCompletion = type === 'task_completed' && previous?.completedEventTaskIds?.[task.id] === true;
-      if (legacyTimestamp >= creationTime
-        && (Number.isFinite(terminalTime) ? legacyTimestamp >= terminalTime : markedCompletion)) continue;
-    }
     await appendEvent(path, teamName, {
       type,
-      worker,
+      worker: task.owner || 'unknown',
       task_id: task.id,
       message_id: null,
       reason: type === 'task_failed' ? task.error || 'task_failed' : undefined,
-      metadata: { team_instance_id: teamInstance, terminal_task_version: version },
+      metadata: { terminal_task_version: task.terminal_version },
     });
     published.add(key);
   }

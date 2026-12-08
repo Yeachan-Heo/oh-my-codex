@@ -33,17 +33,9 @@ rereads the task records, checks the event log, and appends any missing terminal
 event under the Team task/membership barrier. An internal reopen reconciles the
 outgoing terminal record before changing its status.
 
-The Team instance, task ID, and version at entry into terminal status identify
-the transition. Event IDs are UUIDs and remain valid as cursors in file order.
-For legacy UUID events, a matching Team, task, terminal event type, and worker
-count as publication when the event time is at or after the Team's creation,
-the task's creation, and the recorded terminal time. Repairing a legacy task
-without a terminal time requires a different prior status for that task in
-the latest monitor snapshot. If that snapshot cannot be read, monitor and
-reopen leave the prior snapshot and terminal task available for retry.
-For such a completion, the old monitor marker can corroborate a matching UUID
-record written at or after the Team and task were created. The record must be
-present in the event log.
+The task ID and version at entry into terminal status identify the transition.
+Event IDs are UUIDs and remain valid as cursors in file order. Task records
+written before `terminal_version` existed are not repaired.
 A complete JSON record at the end of the log is readable with or without a final
 newline. Each append starts and ends with a newline so an interrupted line stays
 separate from the next event. Readers skip blank and malformed lines.

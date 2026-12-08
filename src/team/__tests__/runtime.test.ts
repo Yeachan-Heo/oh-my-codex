@@ -7621,7 +7621,7 @@ esac
       // Transition task to completed and worker status to idle.
       await writeAtomic(
         join(cwd, '.omx', 'state', 'team', 'team-events', 'tasks', `task-${t.id}.json`),
-        JSON.stringify({ ...t, status: 'completed', owner: 'worker-1' }, null, 2),
+        JSON.stringify({ ...t, status: 'completed', owner: 'worker-1', terminal_version: 2, version: 2 }, null, 2),
       );
       await writeAtomic(
         join(cwd, '.omx', 'state', 'team', 'team-events', 'workers', 'worker-1', 'status.json'),
