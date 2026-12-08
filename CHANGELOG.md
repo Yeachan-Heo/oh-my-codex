@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.48] - 2026-12-08
+
+Patch release includes atomic temp file + fsync + rename for event log durability.
+
+### Fixed
+
+- **PRESERVE EVENT LOG DURABILITY WITH ATOMIC RENAME (#4362):** omx-runtime now publishes snapshot, dispatch ID ledger, events, mailbox and dispatch JSON via a unique same-directory temp file + fsync + atomic rename, preserving Unix modes, so a failed write can no longer truncate the event log and block Team retry/event replay. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.47...v0.22.48
+
 ## [0.22.47] - 2026-12-08
 
 Patch release includes mission resume/rerun validation, team monitor terminal phase atomicity, and Hook Plugin SDK serialization.
