@@ -3,7 +3,6 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -459,12 +458,12 @@ fn lock_engine_for_write(dir: &Path) -> io::Result<File> {
 }
 
 fn publish_json(dir: &Path, filename: &str, value: &impl Serialize) -> Result<(), EngineError> {
-    static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
     let json = serde_json::to_vec_pretty(value)?;
     let destination = dir.join(filename);
-    let pid = std::process::id();
+    // Writers hold engine.lock, so one fixed temporary name per file is enough.
+    let temporary_path = dir.join(format!("{filename}.tmp"));
     let mut options = File::options();
-    options.write(true).create_new(true);
+    options.write(true).create(true).truncate(true);
 
     #[cfg(unix)]
     let permissions = match destination.metadata() {
@@ -478,15 +477,7 @@ fn publish_json(dir: &Path, filename: &str, value: &impl Serialize) -> Result<()
         Err(error) => return Err(error.into()),
     };
 
-    let (temporary_path, mut file) = loop {
-        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!("{filename}.tmp-{pid}-{sequence}"));
-        match options.open(&path) {
-            Ok(file) => break (path, file),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
-        }
-    };
+    let mut file = options.open(&temporary_path)?;
 
     let written = (|| {
         file.write_all(&json)?;
