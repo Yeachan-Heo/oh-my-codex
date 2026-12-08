@@ -4,6 +4,7 @@ import { buildPlatformCommandSpec } from '../utils/platform-command.js';
 
 const DEFAULT_SIGTERM_GRACE_MS = 1_000;
 const DEFAULT_PROCESS_LIMIT_POLL_MS = 100;
+const PROCESS_GROUP_POLL_MS = 25;
 
 export interface ProcessTreeRunOptions {
   cwd?: string;
@@ -132,9 +133,11 @@ export function runProcessTreeWithTimeout(
     let timedOut = false;
     let processLimitExceeded = false;
     let outputLimitExceeded = false;
-    let settled = false;
+    let completedResult: ProcessTreeRunResult | undefined;
     let timeoutTimer: NodeJS.Timeout | undefined;
-    let sigkillTimer: NodeJS.Timeout | undefined;
+    // Undefined before termination, null after group cleanup or forced termination.
+    let sigkillTimer: NodeJS.Timeout | null | undefined;
+    let processGroupTimer: NodeJS.Timeout | undefined;
     let processLimitTimer: NodeJS.Timeout | undefined;
     const cleanupSignals: NodeJS.Signals[] = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 
@@ -145,15 +148,6 @@ export function runProcessTreeWithTimeout(
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
-
-    const terminate = (signal: NodeJS.Signals = killSignal): void => {
-      killProcessTree(child, platform, signal);
-      if (signal !== 'SIGKILL') {
-        sigkillTimer ??= setTimeout(() => {
-          if (!settled) killProcessTree(child, platform, 'SIGKILL');
-        }, sigkillGraceMs);
-      }
-    };
 
     const parentCleanupHandler = (signal?: NodeJS.Signals | number): void => {
       terminate(typeof signal === 'string' ? signal : killSignal);
@@ -172,14 +166,48 @@ export function runProcessTreeWithTimeout(
       process.off('exit', parentCleanupHandler);
     };
 
-    const finish = (result: Omit<ProcessTreeRunResult, 'stdout' | 'stderr' | 'timedOut' | 'processLimitExceeded' | 'outputLimitExceeded'>): void => {
-      if (settled) return;
-      settled = true;
-      if (timeoutTimer) clearTimeout(timeoutTimer);
+    const processGroupExists = (): boolean => {
+      if (platform === 'win32' || child.pid === undefined) return false;
+      try {
+        process.kill(-child.pid, 0);
+        return true;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+      }
+    };
+
+    const completeCleanup = (): void => {
       if (sigkillTimer) clearTimeout(sigkillTimer);
-      if (processLimitTimer) clearInterval(processLimitTimer);
+      sigkillTimer = null;
+      if (processGroupTimer) clearInterval(processGroupTimer);
+      if (!completedResult) return;
       removeParentCleanupHandlers();
-      resolve({ ...result, stdout, stderr, timedOut, processLimitExceeded, outputLimitExceeded });
+      resolve(completedResult);
+    };
+
+    const terminate = (signal: NodeJS.Signals = killSignal): void => {
+      if (sigkillTimer === null) return;
+      killProcessTree(child, platform, signal);
+      if (signal === 'SIGKILL') {
+        completeCleanup();
+      } else if (sigkillTimer === undefined) {
+        // Keep the caller alive until the group exits or receives SIGKILL.
+        sigkillTimer = setTimeout(() => terminate('SIGKILL'), sigkillGraceMs);
+      }
+    };
+
+    const finish = (result: Omit<ProcessTreeRunResult, 'stdout' | 'stderr' | 'timedOut' | 'processLimitExceeded' | 'outputLimitExceeded'>): void => {
+      if (completedResult) return;
+      completedResult = { ...result, stdout, stderr, timedOut, processLimitExceeded, outputLimitExceeded };
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (processLimitTimer) clearInterval(processLimitTimer);
+      if (!sigkillTimer || !processGroupExists()) {
+        completeCleanup();
+        return;
+      }
+      processGroupTimer = setInterval(() => {
+        if (!processGroupExists()) completeCleanup();
+      }, PROCESS_GROUP_POLL_MS);
     };
 
     const appendBoundedOutput = (current: string, chunk: string): string => {
@@ -202,24 +230,13 @@ export function runProcessTreeWithTimeout(
     child.stderr.on('data', (chunk: string) => {
       stderr = appendBoundedOutput(stderr, chunk);
     });
-    const sweepProcessGroupAfterParentExit = (): void => {
-      if (platform === 'win32') return;
-      killProcessTree(child, platform, killSignal);
-      const residualSigkillTimer = setTimeout(() => {
-        killProcessTree(child, platform, 'SIGKILL');
-      }, sigkillGraceMs);
-      residualSigkillTimer.unref?.();
-    };
-
     child.on('error', (error: NodeJS.ErrnoException) => {
       finish({ status: null, signal: null, error });
     });
     child.on('exit', () => {
-      // `close` waits for stdio EOF, so a direct wrapper that exits while a
-      // grandchild keeps inherited stdout/stderr open can otherwise sit until
-      // timeout. Sweep as soon as the direct parent exits, then let `close`
-      // report the parent's status and captured output.
-      sweepProcessGroupAfterParentExit();
+      // Inherited stdio can hold `close` open. Sweep at `exit` with the
+      // configured signal, even after forwarding a parent signal.
+      if (sigkillTimer !== null && processGroupExists()) terminate();
     });
     child.on('close', (status: number | null, signal: NodeJS.Signals | null) => {
       finish({ status, signal });
@@ -227,14 +244,14 @@ export function runProcessTreeWithTimeout(
 
     if (timeoutMs !== undefined) {
       timeoutTimer = setTimeout(() => {
-        if (settled) return;
+        if (completedResult) return;
         timedOut = true;
         terminate();
       }, timeoutMs);
     }
     if (platform === 'linux' && maxProcessCount !== undefined) {
       processLimitTimer = setInterval(() => {
-        if (settled || child.pid === undefined) return;
+        if (completedResult || child.pid === undefined) return;
         const descendants = countDescendantsLinux(child.pid);
         if (descendants === undefined) return;
         if (descendants + 1 > maxProcessCount) {
