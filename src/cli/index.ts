@@ -183,7 +183,13 @@ import {
 } from "../team/tmux-session.js";
 import { getPackageRoot } from "../utils/package.js";
 import { codexConfigPath, codexHome, omxRoot, rememberOmxLaunchContext, resolveOmxCliEntryPath } from "../utils/paths.js";
-import { cleanCodexModelAvailabilityNuxIfNeeded, repairConfigIfNeeded, repairProjectScopeTrustStateForLaunch, syncProjectScopeTrustStateFromRuntime } from "../config/generator.js";
+import {
+  captureProjectScopeTrustBaseline,
+  cleanCodexModelAvailabilityNuxIfNeeded,
+  planProjectScopeTrustWriteback,
+  repairConfigIfNeeded,
+  repairProjectScopeTrustStateForLaunch,
+} from "../config/generator.js";
 import { isCodexConfigSidecar, readCodexConfig, updateCodexConfig } from "../config/config-file.js";
 import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_MIN_LAUNCH_WINDOW_HEIGHT_LINES, isTmuxWindowTooCrampedForHudSplit } from "../hud/constants.js";
 import { OMX_TMUX_HUD_OWNER_ENV } from "../hud/reconcile.js";
@@ -1166,6 +1172,7 @@ const PROJECT_LAUNCH_RUNTIME_SKIPPED_ENTRY_NAMES = new Set([
   "hooks.json",
   ...USER_GLOBAL_AGENTS_FILE_NAMES,
 ]);
+const PROJECT_TRUST_BASELINE_FILE = ".omx-config-project-trust-baseline.toml";
 
 function shouldMirrorProjectLaunchRuntimeEntry(entryName: string, includeHistoryArtifacts: boolean): boolean {
   if (PROJECT_LAUNCH_DURABLE_HISTORY_ENTRY_NAMES.has(entryName)) return true;
@@ -2173,13 +2180,11 @@ export async function prepareRuntimeCodexHomeForProjectLaunch(
   await rm(runtimeCodexHome, { recursive: true, force: true });
   await mkdir(runtimeCodexHome, { recursive: true });
 
-  if (!existsSync(projectCodexHome)) {
-    await ensureProjectLaunchRuntimeHistoryLinks(runtimeCodexHome, projectCodexHome, new Set(), options.createSymlink);
-    await materializeUserGlobalAgentsFile(runtimeCodexHome, options.userCodexHome);
-    return runtimeCodexHome;
-  }
-
-  for (const entry of await readdir(projectCodexHome, { withFileTypes: true })) {
+  const projectExists = existsSync(projectCodexHome);
+  const projectHooksPath = join(projectCodexHome, "hooks.json");
+  const entries = projectExists ? await readdir(projectCodexHome, { withFileTypes: true }) : [];
+  let launchConfig = "";
+  for (const entry of entries) {
     if (isCodexConfigSidecar(entry.name)) continue;
     if (!shouldMirrorProjectLaunchRuntimeEntry(entry.name, options.includeHistoryArtifacts === true)) continue;
     if (PROJECT_LAUNCH_RUNTIME_SKIPPED_ENTRY_NAMES.has(entry.name)) continue;
@@ -2201,11 +2206,13 @@ export async function prepareRuntimeCodexHomeForProjectLaunch(
       }
     }
     if (entry.name === "config.toml") {
-      const projectHooksPath = join(projectCodexHome, "hooks.json");
-      const { content: launchConfig } = await updateCodexConfig(source, (content) =>
+      const { content } = await updateCodexConfig(source, (content) =>
         content === null ? null : repairProjectScopeTrustStateForLaunch(content, projectHooksPath),
       );
-      if (launchConfig !== null) await writeFile(destination, launchConfig, "utf-8");
+      if (content !== null) {
+        launchConfig = content;
+        await writeFile(destination, content, "utf-8");
+      }
       continue;
     }
 	if (entry.name === "plugins" && entry.isDirectory()) {
@@ -2214,8 +2221,13 @@ export async function prepareRuntimeCodexHomeForProjectLaunch(
 	}
     await linkOrCopyCodexHomeEntry(source, destination);
   }
+  const trustBaseline = captureProjectScopeTrustBaseline(launchConfig, projectHooksPath);
+  if (trustBaseline !== undefined) {
+    await writeFile(join(runtimeCodexHome, PROJECT_TRUST_BASELINE_FILE), trustBaseline, { mode: 0o600, flag: "wx" });
+  }
+
   let skippedHistoryEntryNames = new Set<string>();
-  if (options.includeHistoryArtifacts === true) {
+  if (projectExists && options.includeHistoryArtifacts === true) {
     const extraHistoryCodexHomes = options.extraHistoryCodexHomes ?? [];
     const mergingHistory = extraHistoryCodexHomes.length > 0;
     const mergedHistorySourceRealpaths = new Set<string>();
@@ -2532,20 +2544,18 @@ export async function persistProjectLaunchRuntimeProjectTrustState(
   projectCodexHome: string | undefined,
 ): Promise<void> {
   if (!runtimeCodexHome || !projectCodexHome) return;
-  const runtimeConfigPath = join(runtimeCodexHome, "config.toml");
-  if (!existsSync(runtimeConfigPath)) return;
   const projectConfigPath = join(projectCodexHome, "config.toml");
-  const runtimeConfig = await readFile(runtimeConfigPath, "utf-8");
-  const projectHooksPath = join(projectCodexHome, "hooks.json");
-  const baseline = await readCodexConfig(projectConfigPath);
-  const next = syncProjectScopeTrustStateFromRuntime(baseline ?? "", runtimeConfig, projectHooksPath);
-  if (next === (baseline ?? "")) return;
+  const baseline = await readCodexConfig(join(runtimeCodexHome, PROJECT_TRUST_BASELINE_FILE));
+  if (baseline === null) return;
+  const runtime = await readCodexConfig(join(runtimeCodexHome, "config.toml"));
+  if (runtime === null) return;
+  const applyTrust = planProjectScopeTrustWriteback(baseline, runtime, join(projectCodexHome, "hooks.json"));
+  if (!applyTrust) return;
+
   await mkdir(projectCodexHome, { recursive: true });
   await updateCodexConfig(projectConfigPath, (current) => {
-    // The runtime snapshot can omit a newer trust entry. Reapplying the
-    // same snapshot to a newer project config would treat that entry as deleted.
-    if (current !== baseline) throw new Error(`Project config changed while persisting runtime trust at ${projectConfigPath}`);
-    return next;
+    const next = applyTrust(current ?? "");
+    return next === (current ?? "") ? current : next;
   });
 }
 

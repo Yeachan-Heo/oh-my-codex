@@ -7,6 +7,7 @@ import { join, relative, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "@iarna/toml";
+import { prepareRuntimeCodexHomeForProjectLaunch, persistProjectLaunchRuntimeProjectTrustState } from "../../cli/index.js";
 import { resolveWindowsPowerShellPath } from "../codex-hooks.js";
 import { mergeConfig, repairConfigIfNeeded } from "../generator.js";
 
@@ -36,6 +37,19 @@ async function isolatedConfig(t: TestContext) {
   const codexHome = join(root, "codex-home");
   await Promise.all([project, home, codexHome].map((path) => fs.mkdir(path)));
   return { project, home, codexHome, config: join(codexHome, "config.toml") };
+}
+
+async function isolatedTrustConfig(t: TestContext) {
+  const fixture = await isolatedConfig(t);
+  const { project, home, codexHome } = fixture;
+  const previousOmxRoot = process.env.OMX_ROOT;
+  process.env.OMX_ROOT = join(project, ".omx");
+  t.after(() => {
+    if (previousOmxRoot === undefined) delete process.env.OMX_ROOT;
+    else process.env.OMX_ROOT = previousOmxRoot;
+  });
+  const prepareRuntime = (id: string) => prepareRuntimeCodexHomeForProjectLaunch(project, id, codexHome, { userCodexHome: home });
+  return { ...fixture, prepareRuntime };
 }
 
 type WriterResult = { result: boolean | "setup complete" | "trust persisted" } | { error: string };
@@ -496,36 +510,92 @@ test("a one-file writer leaves a parked config for setup recovery", { timeout: 3
   assert.match(result, /^startup_timeout_sec = 15$/m);
 });
 
-test("an older runtime trust snapshot cannot replace a concurrent trust commit", { timeout: 30_000 }, async (t) => {
-  const fixture = await isolatedConfig(t);
-  const firstRuntime = join(fixture.project, "first-runtime");
-  const laterRuntime = join(fixture.project, "later-runtime");
-  const unchangedRuntime = join(fixture.project, "unchanged-runtime");
+test("a later unchanged runtime leaves an earlier session's saved trust intact", async (t) => {
+  const { codexHome, config, prepareRuntime } = await isolatedTrustConfig(t);
+  const baseline = 'model = "custom-model"\n';
+  await fs.writeFile(config, baseline);
+  const first = await prepareRuntime("first");
+  const later = await prepareRuntime("later");
+  await fs.appendFile(join(first, "config.toml"), '\n[projects."/tmp/newly-trusted"]\ntrust_level = "trusted"\n');
+
+  await persistProjectLaunchRuntimeProjectTrustState(first, codexHome);
+  const saved = await fs.readFile(config, "utf8");
+  assert.deepEqual(parse(saved).projects, { "/tmp/newly-trusted": { trust_level: "trusted" } });
+
+  await persistProjectLaunchRuntimeProjectTrustState(later, codexHome);
+  assert.equal(await fs.readFile(config, "utf8"), saved);
+});
+
+test("concurrent runtimes merge independent trust edits after acquiring the config lock", { timeout: 30_000 }, async (t) => {
+  const fixture = await isolatedTrustConfig(t);
+  const { project, config, prepareRuntime } = fixture;
   const baseline = 'model = "custom-model"\n';
   const newTrust = '\n[projects."/tmp/newly-trusted"]\ntrust_level = "trusted"\n';
-  const oldTrust = '\n[projects."/tmp/older-trust-change"]\ntrust_level = "trusted"\n';
-  await fs.writeFile(fixture.config, baseline);
+  const otherTrust = '\n[projects."/tmp/other-trust-change"]\ntrust_level = "trusted"\n';
+  await fs.writeFile(config, baseline);
+  const firstRuntime = await prepareRuntime("first");
+  const laterRuntime = await prepareRuntime("later");
+  const unchangedRuntime = await prepareRuntime("unchanged");
   await Promise.all([
-    [firstRuntime, baseline + newTrust],
-    [laterRuntime, baseline + oldTrust],
-    [unchangedRuntime, baseline],
-  ].map(async ([home, contents]) => {
-    await fs.mkdir(home);
-    await fs.writeFile(join(home, "config.toml"), contents);
-  }));
+    fs.appendFile(join(firstRuntime, "config.toml"), newTrust),
+    fs.appendFile(join(laterRuntime, "config.toml"), otherTrust),
+  ]);
 
-  const owner = startWriter(t, fixture, "trust", "publish", "user", fixture.project, firstRuntime);
+  const owner = startWriter(t, fixture, "trust", "publish", "user", project, firstRuntime);
   await owner.waitFor("paused");
-  const unchanged = startWriter(t, fixture, "trust", undefined, "user", fixture.project, unchangedRuntime);
+  const unchanged = startWriter(t, fixture, "trust", undefined, "user", project, unchangedRuntime);
   assert.deepEqual(await unchanged.result(), { result: "trust persisted" });
-  const stale = startWriter(t, fixture, "trust", undefined, "user", fixture.project, laterRuntime);
-  await stale.waitFor("contended");
+  const follower = startWriter(t, fixture, "trust", undefined, "user", project, laterRuntime);
+  await follower.waitFor("contended");
   owner.release();
 
   assert.deepEqual(await owner.result(), { result: "trust persisted" });
-  const result = await stale.result();
-  assert.match("error" in result ? result.error : "", /Project config changed while persisting runtime trust/);
-  const persisted = parse(await fs.readFile(fixture.config, "utf8"));
-  assert.deepEqual(persisted.projects, { "/tmp/newly-trusted": { trust_level: "trusted" } });
-  assert.equal(await fs.readFile(join(laterRuntime, "config.toml"), "utf8"), baseline + oldTrust);
+  assert.deepEqual(await follower.result(), { result: "trust persisted" });
+  const persisted = parse(await fs.readFile(config, "utf8"));
+  assert.deepEqual(persisted.projects, {
+    "/tmp/newly-trusted": { trust_level: "trusted" },
+    "/tmp/other-trust-change": { trust_level: "trusted" },
+  });
+});
+
+test("runtime trust writeback keeps newer decisions and applies independent removals", async (t) => {
+  const { codexHome, config, prepareRuntime } = await isolatedTrustConfig(t);
+  const hook = join(codexHome, "hooks.json") + ":pre_tool_use:0:0";
+  const base = '# Keep user formatting\nmodel  =  "custom-model"\n';
+  const firstProject = '\n[projects."/tmp/changed"]\ntrust_level = "trusted"\n';
+  const removedProject = '\n[projects."/tmp/removed"]\ntrust_level = "trusted"\n';
+  const hookEntry = `\n[hooks.state.${JSON.stringify(hook)}]\ntrusted_hash = "sha256:initial"\n`;
+  await fs.writeFile(config, base);
+
+  const seeding = await prepareRuntime("seed");
+  await fs.appendFile(join(seeding, "config.toml"), firstProject + removedProject + hookEntry);
+  await persistProjectLaunchRuntimeProjectTrustState(seeding, codexHome);
+
+  const first = await prepareRuntime("first");
+  const later = await prepareRuntime("later");
+  await fs.writeFile(join(first, "config.toml"),
+    base + firstProject.replace('"trusted"', '"untrusted"') + removedProject + hookEntry.replace("sha256:initial", "sha256:newer"));
+  await persistProjectLaunchRuntimeProjectTrustState(first, codexHome);
+
+  // The later session removed both projects and the hook from its own snapshot.
+  await fs.writeFile(join(later, "config.toml"), base);
+  await persistProjectLaunchRuntimeProjectTrustState(later, codexHome);
+
+  const saved = await fs.readFile(config, "utf8");
+  assert.ok(saved.startsWith(base));
+  const persisted = parse(saved);
+  assert.deepEqual(persisted.projects, { "/tmp/changed": { trust_level: "untrusted" } });
+  assert.deepEqual(persisted.hooks, { state: { [hook]: { trusted_hash: "sha256:newer" } } });
+});
+
+test("trust writeback skips a pre-upgrade runtime with no launch baseline", async (t) => {
+  const { project, codexHome, config } = await isolatedConfig(t);
+  const before = 'model = "custom-model"\n';
+  await fs.writeFile(config, before);
+  const runtime = join(project, "legacy-runtime");
+  await fs.mkdir(runtime);
+  await fs.writeFile(join(runtime, "config.toml"), before + '\n[projects."/tmp/old"]\ntrust_level = "trusted"\n');
+
+  await persistProjectLaunchRuntimeProjectTrustState(runtime, codexHome);
+  assert.equal(await fs.readFile(config, "utf8"), before);
 });
