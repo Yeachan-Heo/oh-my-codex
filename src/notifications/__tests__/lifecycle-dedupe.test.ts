@@ -10,8 +10,6 @@ import {
   completeLifecycleHookBroadcast,
   shouldSendLifecycleNotification,
   recordLifecycleNotificationSent,
-  shouldSendLifecycleHookBroadcast,
-  recordLifecycleHookBroadcastSent,
   renewLifecycleHookBroadcastClaim,
   releaseLifecycleHookBroadcast,
 } from '../lifecycle-dedupe.js';
@@ -147,32 +145,43 @@ describe('lifecycle notification dedupe', () => {
 
       completeLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', retryClaim.claimId!, startMs + 4);
       assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs + 5).acquired, false);
-      assert.equal(shouldSendLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs + 5_003), false);
-      assert.equal(shouldSendLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs + 5_004), true);
+      assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs + 5_003).acquired, false);
       assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs + 5_004).acquired, true);
     } finally {
       await rm(stateDir, { recursive: true, force: true });
     }
   });
 
-  it('allows a replay to reclaim a child-hook receipt after an abandoned claim expires', async () => {
-    const stateDir = await mkdtemp(join(tmpdir(), 'omx-lifecycle-hook-claim-expiry-'));
-    const sessionId = 'claim-expiry-session';
-    const eventKey = 'subagent-stop:["child-a","turn-1"]';
-    const startMs = Date.parse('2026-04-12T00:00:00.000Z');
-    try {
-      const abandonedClaim = claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs);
-      assert.equal(abandonedClaim.acquired, true);
-      assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs + 119_999).acquired, false);
+  for (const eventKey of ['subagent-stop:["child-a","turn-1"]', 'keyword-detector']) {
+    it(`renews and reclaims ${eventKey} without stale owners settling the replacement claim`, async () => {
+      const stateDir = await mkdtemp(join(tmpdir(), 'omx-lifecycle-hook-claim-expiry-'));
+      const sessionId = 'claim-expiry-session';
+      const startMs = Date.parse('2026-04-12T00:00:00.000Z');
+      try {
+        const abandonedClaim = claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs);
+        assert.equal(abandonedClaim.acquired, true);
+        assert.ok(abandonedClaim.claimId);
+        const renewedAt = startMs + 1_000;
+        assert.equal(renewLifecycleHookBroadcastClaim(
+          stateDir, sessionId, eventKey, 'fingerprint', abandonedClaim.claimId, renewedAt,
+        ), true);
+        const expiresAt = renewedAt + 120_000;
+        assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', expiresAt - 1).acquired, false);
 
-      const recoveredClaim = claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', startMs + 120_000);
-      assert.equal(recoveredClaim.acquired, true);
-      assert.ok(recoveredClaim.claimId);
-      releaseLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', recoveredClaim.claimId!, startMs + 120_001);
-    } finally {
-      await rm(stateDir, { recursive: true, force: true });
-    }
-  });
+        const recoveredClaim = claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', expiresAt);
+        assert.equal(recoveredClaim.acquired, true);
+        assert.ok(recoveredClaim.claimId);
+        releaseLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', abandonedClaim.claimId, expiresAt + 1);
+        completeLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', abandonedClaim.claimId, expiresAt + 2);
+        assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', expiresAt + 3).acquired, false);
+
+        releaseLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', recoveredClaim.claimId, expiresAt + 4);
+        assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, eventKey, 'fingerprint', expiresAt + 5).acquired, true);
+      } finally {
+        await rm(stateDir, { recursive: true, force: true });
+      }
+    });
+  }
 
   it('fails closed on non-record lifecycle receipt state', async () => {
     const stateDir = await mkdtemp(join(tmpdir(), 'omx-lifecycle-invalid-hook-state-'));
@@ -231,7 +240,7 @@ describe('lifecycle notification dedupe', () => {
     }
   });
 
-  it('prunes expired child-turn keys while retaining live keys and other lifecycle state', async () => {
+  it('prunes expired child and ordinary hook receipts while retaining live receipts and notifications', async () => {
     const stateDir = await mkdtemp(join(tmpdir(), 'omx-lifecycle-child-expiry-'));
     try {
       const payload = buildPayload();
@@ -240,18 +249,49 @@ describe('lifecycle notification dedupe', () => {
       const liveKey = 'subagent-stop:["child-b","turn-1"]';
       const nextKey = 'subagent-stop:["child-a","turn-2"]';
       recordLifecycleNotificationSent(stateDir, payload, startMs);
-      recordLifecycleHookBroadcastSent(stateDir, payload.sessionId, 'stop', 'leader', startMs);
-      recordLifecycleHookBroadcastSent(stateDir, payload.sessionId, oldKey, 'old', startMs);
-      recordLifecycleHookBroadcastSent(stateDir, payload.sessionId, liveKey, 'live', startMs + 1_000);
-      recordLifecycleHookBroadcastSent(stateDir, payload.sessionId, nextKey, 'next', startMs + 5_000);
+      for (const [eventKey, fingerprint, at] of [
+        ['stop', 'old-leader', startMs],
+        ['stop', 'live-leader', startMs + 1_000],
+        [oldKey, 'old', startMs],
+        [liveKey, 'live', startMs + 1_000],
+      ] as const) {
+        const claim = claimLifecycleHookBroadcast(stateDir, payload.sessionId, eventKey, fingerprint, at);
+        assert.equal(claim.acquired, true);
+        assert.ok(claim.claimId);
+        completeLifecycleHookBroadcast(stateDir, payload.sessionId, eventKey, fingerprint, claim.claimId, at);
+      }
+      assert.equal(claimLifecycleHookBroadcast(stateDir, payload.sessionId, nextKey, 'next', startMs + 5_000).acquired, true);
       const state = JSON.parse(await readFile(join(stateDir, 'sessions', payload.sessionId!, 'lifecycle-notif-state.json'), 'utf8'));
       assert.equal(state.hookEvents[oldKey], undefined);
       assert.equal(state.hookEvents[liveKey].fingerprint, 'live');
       assert.equal(state.hookEvents[nextKey].fingerprint, 'next');
-      assert.equal(state.hookEvents.stop.fingerprint, 'leader');
+      assert.deepEqual(
+        Object.values(state.hookEvents as Record<string, { fingerprint: string }>).map(({ fingerprint }) => fingerprint).sort(),
+        ['live', 'live-leader', 'next'],
+      );
       assert.ok(state.events['session-end']);
-      assert.equal(shouldSendLifecycleHookBroadcast(stateDir, payload.sessionId, liveKey, 'live', startMs + 5_999), false);
-      assert.equal(shouldSendLifecycleHookBroadcast(stateDir, payload.sessionId, liveKey, 'live', startMs + 6_000), true);
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it('honors unexpired ordinary hook receipts stored under the legacy event name', async () => {
+    const stateDir = await mkdtemp(join(tmpdir(), 'omx-lifecycle-legacy-hook-'));
+    const sessionId = 'legacy-hook-session';
+    const sessionDir = join(stateDir, 'sessions', sessionId);
+    const startMs = Date.parse('2026-04-12T00:00:00.000Z');
+    try {
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(join(sessionDir, 'lifecycle-notif-state.json'), JSON.stringify({
+        hookEvents: { 'keyword-detector': { fingerprint: 'original', sentAt: new Date(startMs).toISOString() } },
+      }));
+
+      assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, 'keyword-detector', 'new-context', startMs + 1).acquired, true);
+      assert.deepEqual(
+        claimLifecycleHookBroadcast(stateDir, sessionId, 'keyword-detector', 'original', startMs + 4_999),
+        { acquired: false, reason: 'duplicate' },
+      );
+      assert.equal(claimLifecycleHookBroadcast(stateDir, sessionId, 'keyword-detector', 'original', startMs + 5_000).acquired, true);
     } finally {
       await rm(stateDir, { recursive: true, force: true });
     }
@@ -320,16 +360,11 @@ describe('lifecycle notification dedupe', () => {
       const hookFingerprint = 'fp:keyword-detector:turn-1';
 
       recordLifecycleNotificationSent(stateDir, payload);
-      assert.equal(
-        shouldSendLifecycleHookBroadcast(stateDir, payload.sessionId, 'keyword-detector', hookFingerprint),
-        true,
-      );
-
-      recordLifecycleHookBroadcastSent(stateDir, payload.sessionId, 'keyword-detector', hookFingerprint);
-      assert.equal(
-        shouldSendLifecycleHookBroadcast(stateDir, payload.sessionId, 'keyword-detector', hookFingerprint),
-        false,
-      );
+      const claim = claimLifecycleHookBroadcast(stateDir, payload.sessionId, 'keyword-detector', hookFingerprint);
+      assert.equal(claim.acquired, true);
+      assert.ok(claim.claimId);
+      completeLifecycleHookBroadcast(stateDir, payload.sessionId, 'keyword-detector', hookFingerprint, claim.claimId);
+      assert.equal(claimLifecycleHookBroadcast(stateDir, payload.sessionId, 'keyword-detector', hookFingerprint).acquired, false);
       assert.equal(shouldSendLifecycleNotification(stateDir, payload), false);
     } finally {
       await rm(stateDir, { recursive: true, force: true });

@@ -10,9 +10,7 @@ import {
 	completeLifecycleHookBroadcast,
 	createLifecycleBroadcastFingerprint,
 	renewLifecycleHookBroadcastClaim,
-	recordLifecycleHookBroadcastSent,
 	releaseLifecycleHookBroadcast,
-	shouldSendLifecycleHookBroadcast,
 } from "../../notifications/lifecycle-dedupe.js";
 import {
 	discoverHookPlugins,
@@ -35,7 +33,8 @@ interface RunnerResult {
 
 const RESULT_PREFIX = "__OMX_PLUGIN_RESULT__ ";
 const RUNNER_SIGKILL_GRACE_MS = 250;
-const CHILD_COMPLETION_CLAIM_RENEW_INTERVAL_MS = 15_000;
+const LIFECYCLE_CLAIM_RENEW_INTERVAL_MS = 15_000;
+const DEDUPED_NATIVE_SESSION_EVENTS = new Set(["session-start", "stop", "session-end", "keyword-detector"]);
 
 function hooksLogPath(cwd: string): string {
 	const day = new Date().toISOString().slice(0, 10);
@@ -291,57 +290,40 @@ function shouldForceEnableRuntimeHookDispatch(
 	return event.source === "native" || event.source === "derived";
 }
 
-function shouldDedupeHookEvent(event: HookEventEnvelope): boolean {
-	if (event.source !== "native") return false;
-	if (event.event === "subagent-stop" || (event.event === "stop" && event.context.is_subagent_stop === true)) {
-		return getNativeSubagentCompletionIdentity(event) !== null;
-	}
-	return event.event === "session-start"
-		|| event.event === "stop"
-		|| event.event === "session-end"
-		|| event.event === "keyword-detector";
-}
-
-function getNativeSubagentCompletionIdentity(
-	event: HookEventEnvelope,
-): { threadId: string; turnId: string } | null {
+function getHookEventDedupeIdentity(event: HookEventEnvelope) {
 	if (event.source !== "native") return null;
-	const threadId = event.thread_id?.trim();
-	const turnId = event.turn_id?.trim();
-	if (!threadId || !turnId) return null;
-	if (event.event === "subagent-stop") return { threadId, turnId };
-	if (event.event === "stop" && event.context.is_subagent_stop === true) return { threadId, turnId };
-	return null;
-}
-
-function buildHookEventFingerprint(event: HookEventEnvelope): string {
-	const subagentCompletion = getNativeSubagentCompletionIdentity(event);
-	if (subagentCompletion) {
+	if (event.event === "subagent-stop" || (event.event === "stop" && event.context.is_subagent_stop === true)) {
+		const threadId = event.thread_id?.trim();
+		const turnId = event.turn_id?.trim();
+		if (!threadId || !turnId) return null;
 		// Legacy Stop and SubagentStop can carry different session aliases.
-		return createLifecycleBroadcastFingerprint({
-			event: "subagent-completion",
+		return {
+			sessionId: threadId,
+			eventKey: `subagent-stop:${JSON.stringify([threadId, turnId])}`,
+			fingerprint: createLifecycleBroadcastFingerprint({
+				event: "subagent-completion",
+				source: event.source,
+				thread_id: threadId,
+				turn_id: turnId,
+			}),
+		};
+	}
+	if (!event.session_id || !DEDUPED_NATIVE_SESSION_EVENTS.has(event.event)) {
+		return null;
+	}
+	return {
+		sessionId: event.session_id,
+		eventKey: event.event,
+		fingerprint: createLifecycleBroadcastFingerprint({
+			event: event.event,
 			source: event.source,
-			thread_id: subagentCompletion.threadId,
-			turn_id: subagentCompletion.turnId,
-		});
-	}
-	return createLifecycleBroadcastFingerprint({
-		event: event.event,
-		source: event.source,
-		session_id: event.session_id || "",
-		thread_id: event.thread_id || "",
-		turn_id: event.turn_id || "",
-		mode: event.mode || "",
-		context: event.context,
-	});
-}
-
-function buildHookEventDedupeKey(event: HookEventEnvelope): string {
-	const subagentCompletion = getNativeSubagentCompletionIdentity(event);
-	if (subagentCompletion) {
-		return `subagent-stop:${JSON.stringify([subagentCompletion.threadId, subagentCompletion.turnId])}`;
-	}
-	return event.event;
+			session_id: event.session_id,
+			thread_id: event.thread_id || "",
+			turn_id: event.turn_id || "",
+			mode: event.mode || "",
+			context: event.context,
+		}),
+	};
 }
 
 export async function dispatchHookEvent(
@@ -391,68 +373,52 @@ export async function dispatchHookEvent(
 		return summary;
 	}
 
-	const dedupeFingerprint = shouldDedupeHookEvent(event)
-		? buildHookEventFingerprint(event)
-		: "";
-	const dedupeEventKey = buildHookEventDedupeKey(event);
-	const subagentCompletion = getNativeSubagentCompletionIdentity(event);
-	// Legacy child Stop and SubagentStop can carry different session aliases.
-	const dedupeSessionId = subagentCompletion?.threadId ?? event.session_id;
+	const plugins = await discoverHookPlugins(options.pluginDiscoveryCwd ?? cwd);
+	if (plugins.length === 0) return summary;
+
+	const dedupe = getHookEventDedupeIdentity(event);
 	let dedupeClaimId: string | undefined;
-	let shouldDispatch = true;
-	let dedupeBlockReason = "deduped";
-	if (dedupeFingerprint && subagentCompletion) {
+	if (dedupe) {
 		const claim = claimLifecycleHookBroadcast(
 			stateRoot,
-			dedupeSessionId,
-			dedupeEventKey,
-			dedupeFingerprint,
+			dedupe.sessionId,
+			dedupe.eventKey,
+			dedupe.fingerprint,
 		);
-		shouldDispatch = claim.acquired;
-		if (claim.acquired) dedupeClaimId = claim.claimId;
-		else if (claim.reason === "unavailable") dedupeBlockReason = "dedupe_unavailable";
-	} else if (dedupeFingerprint) {
-		shouldDispatch = shouldSendLifecycleHookBroadcast(
-			stateRoot,
-			event.session_id,
-			dedupeEventKey,
-			dedupeFingerprint,
-		);
-	}
-	if (dedupeFingerprint && !shouldDispatch) {
-		summary.reason = dedupeBlockReason;
-		await appendHooksLog(cwd, {
-			type: "hook_dispatch",
-			event: event.event,
-			source: event.source,
-			enabled: true,
-			reason: dedupeBlockReason,
-			session_id: event.session_id || null,
-			thread_id: event.thread_id || null,
-			turn_id: event.turn_id || null,
-		});
-		return summary;
+		if (!claim.acquired) {
+			summary.reason = claim.reason === "duplicate" ? "deduped" : "dedupe_unavailable";
+			await appendHooksLog(cwd, {
+				type: "hook_dispatch",
+				event: event.event,
+				source: event.source,
+				enabled: true,
+				reason: summary.reason,
+				session_id: event.session_id || null,
+				thread_id: event.thread_id || null,
+				turn_id: event.turn_id || null,
+			});
+			return summary;
+		}
+		dedupeClaimId = claim.claimId;
 	}
 
-	let dedupeClaimFinalized = false;
 	let dedupeClaimRenewalFailed = false;
 	let dedupeClaimRenewalTimer: ReturnType<typeof setInterval> | undefined;
 	try {
 		const claimId = dedupeClaimId;
-		if (subagentCompletion && claimId) {
+		if (dedupe && claimId) {
 			dedupeClaimRenewalTimer = setInterval(() => {
 				if (!renewLifecycleHookBroadcastClaim(
 					stateRoot,
-					dedupeSessionId,
-					dedupeEventKey,
-					dedupeFingerprint,
+					dedupe.sessionId,
+					dedupe.eventKey,
+					dedupe.fingerprint,
 					claimId,
 				)) {
 					dedupeClaimRenewalFailed = true;
 				}
-			}, CHILD_COMPLETION_CLAIM_RENEW_INTERVAL_MS);
+			}, LIFECYCLE_CLAIM_RENEW_INTERVAL_MS);
 		}
-		const plugins = await discoverHookPlugins(options.pluginDiscoveryCwd ?? cwd);
 		summary.plugin_count = plugins.length;
 
 		const inTeamWorker = isTeamWorker(env);
@@ -462,10 +428,7 @@ export async function dispatchHookEvent(
 			options.sideEffectsEnabled ?? (!inTeamWorker || allowTeamSideEffects);
 
 		for (const plugin of plugins) {
-			if (dedupeClaimRenewalFailed) {
-				summary.reason = "dedupe_unavailable";
-				break;
-			}
+			if (dedupeClaimRenewalFailed) break;
 			const result = await runPluginRunner(
 				plugin,
 				event,
@@ -489,56 +452,20 @@ export async function dispatchHookEvent(
 		}
 
 		if (dedupeClaimRenewalFailed) summary.reason = "dedupe_unavailable";
-		if (dedupeFingerprint && summary.results.some((result) => result.ok)) {
-			if (subagentCompletion && dedupeClaimId) {
-				completeLifecycleHookBroadcast(
-					stateRoot,
-					dedupeSessionId,
-					dedupeEventKey,
-					dedupeFingerprint,
-					dedupeClaimId,
-				);
-				dedupeClaimFinalized = true;
-			} else {
-				recordLifecycleHookBroadcastSent(
-					stateRoot,
-					event.session_id,
-					dedupeEventKey,
-					dedupeFingerprint,
-				);
-			}
-		} else if (subagentCompletion && dedupeClaimId) {
-			releaseLifecycleHookBroadcast(
-				stateRoot,
-				dedupeSessionId,
-				dedupeEventKey,
-				dedupeFingerprint,
-				dedupeClaimId,
-			);
-			dedupeClaimFinalized = true;
-		}
-
 		return summary;
 	} finally {
 		if (dedupeClaimRenewalTimer) clearInterval(dedupeClaimRenewalTimer);
-		if (subagentCompletion && dedupeClaimId && !dedupeClaimFinalized) {
-			if (summary.results.some((result) => result.ok)) {
-				completeLifecycleHookBroadcast(
-					stateRoot,
-					dedupeSessionId,
-					dedupeEventKey,
-					dedupeFingerprint,
-					dedupeClaimId,
-				);
-			} else {
-				releaseLifecycleHookBroadcast(
-					stateRoot,
-					dedupeSessionId,
-					dedupeEventKey,
-					dedupeFingerprint,
-					dedupeClaimId,
-				);
-			}
+		if (dedupe && dedupeClaimId) {
+			const finalizeClaim = summary.results.some((result) => result.ok)
+				? completeLifecycleHookBroadcast
+				: releaseLifecycleHookBroadcast;
+			finalizeClaim(
+				stateRoot,
+				dedupe.sessionId,
+				dedupe.eventKey,
+				dedupe.fingerprint,
+				dedupeClaimId,
+			);
 		}
 	}
 }
