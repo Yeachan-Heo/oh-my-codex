@@ -1,17 +1,21 @@
-# oh-my-codex v0.22.45
+# oh-my-codex v0.22.46
 
 ## Summary
 
-Patch release includes discovery of active OMX supervision sessions.
+Patch release includes answer settle delay increase and dependency updates.
 
 ## Key Improvements
 
-### OMX Supervision Session Discovery
-- **DISCOVER ACTIVE OMX SUPERVISION SESSIONS (#4349):** The `omx supervision` command now discovers live OMX sessions from the centralized project state roots (~/.omx/projects/**/.omx/state/session.json) with recorded-owner liveness, so it works on macOS without /proc and for sessions without a HUD; tmux, process and Session Scout data are only corroboration; conflicting live pointers are excluded instead of falling back to a stale session; host-wide findings are no longer attributed to a stale fallback session. Contributor: @iqdoctor.
+### Answer Submit Timing
+- **INCREASE ANSWER SETTLE DELAY TO 250MS (#4352):** Question answers now wait 250 ms (was 200 ms) before the named Enter submit, giving more margin over Codex's 120 ms paste-burst window.
+
+### Runtime Dependencies
+- **UPGRADE WINDOWS-SYS TO 0.101.0 (#4353):** Updated windows-sys from 0.61.2 to 0.101.0 in omx-runtime for improved Windows platform support.
+- **UPGRADE BIOMEJS TO 2.6.10 (#4354):** Updated @biomejs/biome from 2.6.9 to 2.6.10 (dev) for the latest development tooling.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.45`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.46`.
 
 ## Verification
 
@@ -20,9 +24,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to the contributors who made this release possible.
+Thanks to the contributors who made this release possible: @iqdoctor and @Yeachan-Heo.
 
-**Full Changelog**: [`v0.22.43...v0.22.44`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.43...v0.22.44)
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.45...v0.22.46
 
 —
 *[Release brought to you by the OMX team]*

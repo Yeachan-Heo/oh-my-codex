@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 ## [Unreleased]
 
 
+## [0.22.46] - 2026-12-08
+
+Patch release includes answer settle delay increase and dependency updates.
+
+### Fixed
+
+- **INCREASE ANSWER SETTLE DELAY TO 250MS (#4352):** Question answers now wait 250 ms (was 200 ms) before the named Enter submit, giving more margin over Codex's 120 ms paste-burst window. Contributor: @iqdoctor.
+
+### Changed
+
+- **UPGRADE WINDOWS-SYS TO 0.101.0 (#4353):** Updated windows-sys from 0.61.2 to 0.101.0 in omx-runtime. Contributor: @iqdoctor.
+- **UPGRADE BIOMEJS TO 2.6.10 (#4354):** Updated @biomejs/biome from 2.6.9 to 2.6.10 (dev). Contributor: @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.45...v0.22.46
+
 ## [0.22.45] - 2026-12-08
 
 Patch release includes discovery of active OMX supervision sessions.
