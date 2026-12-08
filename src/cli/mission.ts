@@ -1,5 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { omxRoot } from "../utils/paths.js";
 
 export const MISSION_HELP = `omx mission - Run a prompt checklist sequentially through omx exec
@@ -271,14 +271,9 @@ async function appendLedger(ledgerPath: string, event: Record<string, unknown>):
   await writeFile(ledgerPath, `${existing}${JSON.stringify(event)}\n`, "utf-8");
 }
 
-function isAbsoluteInputPath(path: string): boolean {
-  // A single leading slash on Windows still leaves the drive implicit.
-  return isAbsolute(path) && (sep !== "\\" || parse(path).root.length > 1);
-}
-
 function resolveMissionPaths(cwd: string, parsed: ParsedMissionArgs): MissionPaths {
   const looksLikePath = parsed.file.includes("/") || parsed.file.includes("\\") || parsed.file.endsWith(".md") || parsed.file.endsWith(".txt");
-  const inputPath = isAbsoluteInputPath(parsed.file) ? parsed.file : resolve(cwd, parsed.file);
+  const inputPath = resolve(cwd, parsed.file);
   const baseSlug = parsed.slug ?? ((parsed.action === "status" || parsed.action === "mark") && !looksLikePath ? parsed.file : slugify(basename(inputPath, extname(inputPath))));
   const slug = slugify(baseSlug);
   const missionRoot = join(omxRoot(cwd), "missions", slug);
@@ -308,19 +303,13 @@ async function readSummary(summaryPath: string): Promise<MissionSummary> {
   return summary;
 }
 
-function comparableInputPath(path: string): string {
-  // Collapsing a parent segment in an absolute path can change its meaning at a symlink.
-  const segments = path.split(sep === "\\" ? /[\\/]/ : "/");
-  return segments.includes("..") ? path : resolve(path);
-}
-
 function validateSummaryInput(summary: MissionSummary, paths: MissionPaths): void {
   const recordedPath = summary.input_path;
   const newMissionHint = "To plan a new mission, use a distinct --slug. Omit --summary or supply an unused summary path.";
-  if (typeof recordedPath !== "string" || !isAbsoluteInputPath(recordedPath)) {
+  if (typeof recordedPath !== "string" || !isAbsolute(recordedPath)) {
     throw new MissionCommandError(`Mission summary at ${paths.summaryPath} has no valid absolute input_path. ${newMissionHint}`);
   }
-  if (comparableInputPath(recordedPath) === comparableInputPath(paths.inputPath)) return;
+  if (resolve(recordedPath) === resolve(paths.inputPath)) return;
 
   throw new MissionCommandError(
     `Mission input mismatch for summary at ${paths.summaryPath}. Expected ${recordedPath}, received ${paths.inputPath}. Use the original input path. ${newMissionHint}`,
