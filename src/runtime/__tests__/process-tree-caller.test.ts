@@ -13,6 +13,8 @@ const helperUrl = new URL('../process-tree.js', import.meta.url);
 const caller = `
   import { runProcessTreeWithTimeout } from ${JSON.stringify(helperUrl.href)};
   const [options, ...args] = process.argv.slice(1);
+  // A caller with its own handler decides how to terminate.
+  process.on('SIGINT', () => {});
   const started = performance.now();
   const result = await runProcessTreeWithTimeout(process.execPath, args, {
     ...JSON.parse(options), cleanupOnParentExit: true,

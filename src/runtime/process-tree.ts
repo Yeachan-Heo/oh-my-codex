@@ -149,7 +149,9 @@ export function runProcessTreeWithTimeout(
       windowsHide: true,
     });
 
+    let parentSignal: NodeJS.Signals | undefined;
     const parentCleanupHandler = (signal?: NodeJS.Signals | number): void => {
+      if (typeof signal === 'string') parentSignal = signal;
       terminate(typeof signal === 'string' ? signal : killSignal);
     };
 
@@ -183,6 +185,8 @@ export function runProcessTreeWithTimeout(
       if (!completedResult) return;
       removeParentCleanupHandlers();
       resolve(completedResult);
+      // Our handler replaced the default action; restore it unless the caller handles the signal.
+      if (parentSignal && process.listenerCount(parentSignal) === 0) process.kill(process.pid, parentSignal);
     };
 
     const terminate = (signal: NodeJS.Signals = killSignal): void => {

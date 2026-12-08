@@ -208,7 +208,8 @@ it('cleans up the active runner group when the caller is interrupted', { skip: p
   assert.ok(existsSync(ready), 'the descendant started');
   assert.ok(child.pid);
   process.kill(-child.pid, 'SIGINT');
-  await closed;
+  const [code, signal] = await closed;
+  assert.equal(signal, 'SIGINT', `the caller kept running (exit ${code})`);
 
   await delay(400);
   const count = (await readHeartbeats(cwd)).length;
@@ -244,6 +245,7 @@ it('preserves direct runner timeout in the Windows branch', async (t) => {
   assert.equal(result.status, 'timeout');
   const runnerPid = Number(await readFile(join(cwd, 'runner.ready'), 'utf8'));
   assert.throws(() => process.kill(runnerPid, 0), { code: 'ESRCH' });
+  await delay(150);
   const beats = await readHeartbeats(cwd);
   assert.ok(beats.some((beat) => beat > BigInt(returnedAt)), 'the direct kill did not signal the descendant');
   t.diagnostic(process.platform === 'win32' ? 'native Windows' : 'Windows branch selected on POSIX');
@@ -280,7 +282,10 @@ it('returns normal plugin output without waiting for the timeout cleanup grace',
   t.diagnostic(`normal caller closed ${afterExitMs.toFixed(1)}ms after runner exit`);
   await delay(150);
   const beats = await readHeartbeats(cwd);
-  assert.ok(beats[beats.length - 1] <= BigInt(returnedAt), 'the residual child was swept at runner exit');
+  // The Windows branch only targets the direct runner, so descendants survive there.
+  if (process.platform !== 'win32') {
+    assert.ok(beats[beats.length - 1] <= BigInt(returnedAt), 'the residual child was swept at runner exit');
+  }
 });
 
 for (const [label, terminate] of [
