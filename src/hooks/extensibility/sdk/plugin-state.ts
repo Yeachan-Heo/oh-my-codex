@@ -1,6 +1,5 @@
-import { accessSync, constants, lstatSync, unlinkSync } from 'fs';
-import { readFile } from 'fs/promises';
-import { withCrossProcessFileLock } from '../../../subagents/tracker.js';
+import { accessSync, constants, lstatSync, readFileSync, unlinkSync } from 'fs';
+import { withCrossProcessFileLockSync } from '../../../subagents/tracker.js';
 import type { HookPluginSdk } from '../types.js';
 import { hookPluginDataPath, hookPluginTmuxStatePath } from './paths.js';
 
@@ -8,10 +7,10 @@ type PluginData = Record<string, unknown>;
 
 const stateDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
-async function readData(dataPath: string): Promise<PluginData> {
+function readData(dataPath: string): PluginData {
   let contents: Buffer;
   try {
-    contents = await readFile(dataPath);
+    contents = readFileSync(dataPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
     throw error;
@@ -52,9 +51,9 @@ function assertWritable(dataPath: string): void {
 function mutateData(
   dataPath: string,
   mutate: (data: PluginData) => PluginData | null | undefined,
-): Promise<void> {
-  return withCrossProcessFileLock(dataPath, async (lock) => {
-    const next = mutate(await readData(dataPath));
+): void {
+  withCrossProcessFileLockSync(dataPath, (lock) => {
+    const next = mutate(readData(dataPath));
     if (next === undefined) return;
     if (next === null) {
       lock.assertOwnership();
@@ -84,27 +83,27 @@ export function createHookPluginStateApi(
   return {
     read: async <T = unknown>(key: string, fallback?: T): Promise<T | undefined> => {
       const safeKey = normalizeHookPluginStateKey(key);
-      const data = await readData(dataPath);
+      const data = readData(dataPath);
       if (!(safeKey in data)) return fallback;
       return data[safeKey] as T;
     },
     write: async (key: string, value: unknown): Promise<void> => {
       const safeKey = normalizeHookPluginStateKey(key);
-      await mutateData(dataPath, (data) => {
+      mutateData(dataPath, (data) => {
         data[safeKey] = value;
         return data;
       });
     },
     delete: async (key: string): Promise<void> => {
       const safeKey = normalizeHookPluginStateKey(key);
-      await mutateData(dataPath, (data) => {
+      mutateData(dataPath, (data) => {
         if (!(safeKey in data)) return;
         delete data[safeKey];
         return data;
       });
     },
     all: async <T extends Record<string, unknown> = Record<string, unknown>>(): Promise<T> => {
-      const data = await readData(dataPath);
+      const data = readData(dataPath);
       return data as T;
     },
   };
@@ -113,6 +112,6 @@ export function createHookPluginStateApi(
 export async function clearHookPluginStateFiles(cwd: string, pluginName: string): Promise<void> {
   const dataPath = hookPluginDataPath(cwd, pluginName);
   const tmuxPath = hookPluginTmuxStatePath(cwd, pluginName);
-  await mutateData(dataPath, () => null);
+  mutateData(dataPath, () => null);
   unlinkIfExists(tmuxPath);
 }

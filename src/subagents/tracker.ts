@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, fchmodSync, ftruncateSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, ftruncateSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
+import { basename, dirname, join } from 'node:path';
 import { AGENT_DEFINITIONS } from '../agents/definitions.js';
 import { getBaseStateDir } from '../state/paths.js';
 import { isUnsupportedNativeSubagentEvidenceForScope, LEADER_CONDUCTOR_SILVER_RULE } from '../leader/contract.js';
@@ -751,13 +750,12 @@ export function __setCrossProcessQuarantineBarrierForTest(
   crossProcessQuarantineBarrier = barrier;
 }
 
-type CrossProcessLockOptions = { maxAttempts?: number; retryMs?: number };
-
-function* acquireCrossProcessFileLock(
-  lockPath: string,
-  token: string,
-  options: CrossProcessLockOptions = {},
-): Generator<number, void> {
+export function withCrossProcessFileLockSync<T>(
+  resourcePath: string,
+  operation: (context: CrossProcessFileLockContext) => T,
+  options: { maxAttempts?: number; retryMs?: number } = {},
+): T {
+  const lockPath = crossProcessLockPath(resourcePath);
   const maxAttempts =
     typeof options.maxAttempts === 'number' && Number.isFinite(options.maxAttempts)
       ? Math.max(1, Math.floor(options.maxAttempts))
@@ -768,127 +766,74 @@ function* acquireCrossProcessFileLock(
       : DEFAULT_CROSS_PROCESS_LOCK_RETRY_MS;
 
   mkdirSync(dirname(lockPath), { recursive: true });
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    if (tryAcquireCrossProcessFileLock(lockPath, token)) return;
-
-    const recovered = recoverCrossProcessFileLock(lockPath, readCrossProcessLockState(lockPath));
-    if (recovered && tryAcquireCrossProcessFileLock(lockPath, token)) return;
-    if (attempt < maxAttempts - 1) yield Math.min(25, retryMs * 2 ** Math.min(attempt, 4));
-  }
-  throw new Error(`Timed out waiting for cross-process lock at ${lockPath}`);
-}
-
-function createCrossProcessFileLockContext(
-  resourcePath: string,
-  lockPath: string,
-  stagePath: string,
-  token: string,
-): CrossProcessFileLockContext {
-  sweepForeignCrossProcessLockStages(resourcePath, token);
-  sweepAbandonedCrossProcessLockArtifacts(resourcePath);
-  createCrossProcessLockStage(stagePath);
-
-  const assertOwnership = () => assertCrossProcessFileLockOwnership(lockPath, token);
-  let needsStage = false;
-  return {
-    assertOwnership,
-    publish(contents) {
-      // Prepare a new stage only if the caller publishes again.
-      if (needsStage) {
-        assertOwnership();
-        createCrossProcessLockStage(stagePath);
-        needsStage = false;
-      }
-
-      let descriptor: number;
-      try {
-        descriptor = openSync(stagePath, 'r+');
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new CrossProcessLockLostError(lockPath);
-        throw error;
-      }
-      try {
-        let mode = 0o600;
-        try {
-          mode = statSync(resourcePath).mode & 0o777;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        ftruncateSync(descriptor, 0);
-        writeFileSync(descriptor, contents, 'utf8');
-        fchmodSync(descriptor, mode);
-      } finally {
-        closeSync(descriptor);
-      }
-
-      const barrier = crossProcessPublishBarrier;
-      crossProcessPublishBarrier = null;
-      barrier?.();
-      assertOwnership();
-      try {
-        renameSync(stagePath, resourcePath);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new CrossProcessLockLostError(lockPath);
-        throw error;
-      }
-      needsStage = true;
-    },
-  };
-}
-
-function releaseCrossProcessFileTransaction(lockPath: string, stagePath: string, token: string): void {
-  try {
-    removeCrossProcessLockFile(stagePath);
-  } finally {
-    releaseCrossProcessFileLock(lockPath, token);
-  }
-}
-
-export function withCrossProcessFileLockSync<T>(
-  resourcePath: string,
-  operation: (context: CrossProcessFileLockContext) => T,
-  options: CrossProcessLockOptions = {},
-): T {
-  const lockPath = crossProcessLockPath(resourcePath);
   const token = randomUUID();
   const stagePath = crossProcessLockStagePath(resourcePath, token);
-  for (const waitMs of acquireCrossProcessFileLock(lockPath, token, options)) {
-    sleepForCrossProcessLockSync(waitMs);
-  }
-  try {
-    return operation(createCrossProcessFileLockContext(resourcePath, lockPath, stagePath, token));
-  } finally {
-    releaseCrossProcessFileTransaction(lockPath, stagePath, token);
-  }
-}
-
-const crossProcessFileLockQueues = new Map<string, Promise<unknown>>();
-
-export async function withCrossProcessFileLock<T>(
-  resourcePath: string,
-  operation: (context: CrossProcessFileLockContext) => Promise<T>,
-): Promise<T> {
-  const lockPath = crossProcessLockPath(resourcePath);
-  const queueKey = resolve(lockPath);
-  const run = async (): Promise<T> => {
-    const token = randomUUID();
-    const stagePath = crossProcessLockStagePath(resourcePath, token);
-    for (const waitMs of acquireCrossProcessFileLock(lockPath, token)) {
-      await delay(waitMs);
+  let acquired = false;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (tryAcquireCrossProcessFileLock(lockPath, token)) {
+      acquired = true;
+      break;
     }
-    try {
-      return await operation(createCrossProcessFileLockContext(resourcePath, lockPath, stagePath, token));
-    } finally {
-      releaseCrossProcessFileTransaction(lockPath, stagePath, token);
+
+    const recovered = recoverCrossProcessFileLock(lockPath, readCrossProcessLockState(lockPath));
+    if (recovered && tryAcquireCrossProcessFileLock(lockPath, token)) {
+      acquired = true;
+      break;
     }
-  };
-  const previous = crossProcessFileLockQueues.get(queueKey) ?? Promise.resolve();
-  const pending = previous.then(run, run);
-  crossProcessFileLockQueues.set(queueKey, pending);
+    if (attempt === maxAttempts - 1) {
+      throw new Error(`Timed out waiting for cross-process lock at ${lockPath}`);
+    }
+    sleepForCrossProcessLockSync(Math.min(25, retryMs * 2 ** Math.min(attempt, 4)));
+  }
+
+  if (!acquired) {
+    throw new Error(`Timed out waiting for cross-process lock at ${lockPath}`);
+  }
+
   try {
-    return await pending;
+    sweepForeignCrossProcessLockStages(resourcePath, token);
+    sweepAbandonedCrossProcessLockArtifacts(resourcePath);
+    createCrossProcessLockStage(stagePath);
+    return operation({
+      assertOwnership: () => assertCrossProcessFileLockOwnership(lockPath, token),
+      publish: (contents: string) => {
+        let descriptor: number;
+        try {
+          descriptor = openSync(stagePath, 'r+');
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new CrossProcessLockLostError(lockPath);
+          throw error;
+        }
+        try {
+          // Atomic replacement must retain the destination's permissions without exposing a private staged copy.
+          let mode = 0o600;
+          try {
+            mode = statSync(resourcePath).mode & 0o777;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+          fchmodSync(descriptor, mode);
+          ftruncateSync(descriptor, 0);
+          writeSync(descriptor, contents);
+        } finally {
+          closeSync(descriptor);
+        }
+
+        const barrier = crossProcessPublishBarrier;
+        crossProcessPublishBarrier = null;
+        barrier?.();
+        try {
+          renameSync(stagePath, resourcePath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new CrossProcessLockLostError(lockPath);
+          throw error;
+        }
+        createCrossProcessLockStage(stagePath);
+      },
+    });
   } finally {
-    if (crossProcessFileLockQueues.get(queueKey) === pending) crossProcessFileLockQueues.delete(queueKey);
+    removeCrossProcessLockFile(stagePath);
+    releaseCrossProcessFileLock(lockPath, token);
   }
 }
 
