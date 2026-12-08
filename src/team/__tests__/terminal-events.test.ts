@@ -62,6 +62,18 @@ function interruptAppend(cwd: string, taskId: string, status: 'failed' | 'comple
   return error;
 }
 
+function interruptSnapshotRead(cwd: string, attempt: number) {
+  const path = join(dirname(dirname(teamEventLogPath(team, cwd))), 'monitor-snapshot.json');
+  const fault = Object.assign(new Error('monitor snapshot read failed'), { code: 'EIO' });
+  let reads = 0;
+  fs.readFile = (async (...args: Parameters<typeof read>) => {
+    if (args[0] === path && ++reads === attempt) throw fault;
+    return await read(...args);
+  }) as typeof fs.readFile;
+  syncBuiltinESMExports();
+  return { fault, interrupted: () => reads >= attempt };
+}
+
 async function logRows(cwd: string): Promise<TeamEvent[]> {
   const raw = await readFile(teamEventLogPath(team, cwd), 'utf8');
   return raw.split('\n').flatMap((line) => {
@@ -349,6 +361,57 @@ test('an unreadable event log leaves publication for a later monitor pass', asyn
   syncBuiltinESMExports();
   await monitorTeam(team, cwd);
   assert.deepEqual(await logRows(cwd), before);
+});
+
+test('a failed final snapshot read preserves a legacy completion for retry', { timeout: 15_000 }, async (t) => {
+  const cwd = await setup(t);
+  const { task } = await startTask(cwd);
+  await monitorTeam(team, cwd);
+  assert.equal((await readMonitorSnapshot(team, cwd))?.taskStatusById[task.id], 'in_progress');
+  await writeFile(taskPath(cwd, task.id), JSON.stringify({
+    ...task, status: 'completed', claim: undefined, version: task.version + 1,
+  }));
+  const { event_id: cursor } = await cursorEvent(cwd);
+  const waiting = waitForTeamEvent(team, cwd, {
+    afterEventId: cursor, type: 'task_completed', taskId: task.id, timeoutMs: 3_000, pollMs: 25,
+  });
+  t.after(async () => { await waiting; });
+
+  const { fault, interrupted } = interruptSnapshotRead(cwd, 2);
+  await monitorTeam(team, cwd).catch(async (error: unknown) => {
+    assert.equal(error, fault);
+    assert.equal((await readMonitorSnapshot(team, cwd))?.taskStatusById[task.id], 'in_progress');
+  });
+  assert.ok(interrupted());
+  await monitorTeam(team, cwd);
+  await monitorTeam(team, cwd);
+
+  const observed = await waiting;
+  const published = await readTeamEvents(team, cwd, { type: 'task_completed', taskId: task.id });
+  assert.deepEqual({ status: observed.status, count: published.length }, { status: 'event', count: 1 });
+  assert.equal(observed.cursor, published[0].event_id);
+});
+
+test('a failed snapshot read leaves a legacy completion available to reopen', async (t) => {
+  const cwd = await setup(t);
+  const { task } = await startTask(cwd);
+  await monitorTeam(team, cwd);
+  await writeFile(taskPath(cwd, task.id), JSON.stringify({
+    ...task, status: 'completed', claim: undefined, version: task.version + 1,
+  }));
+  const { event_id: cursor } = await cursorEvent(cwd);
+  const { fault } = interruptSnapshotRead(cwd, 1);
+  const reopen = () => updateTask(team, task.id, { status: 'pending' }, cwd);
+  const query = { type: 'task_completed', taskId: task.id } as const;
+
+  await assert.rejects(reopen, fault);
+  assert.equal((await readTask(team, task.id, cwd))?.status, 'completed');
+  assert.deepEqual(await readTeamEvents(team, cwd, query), []);
+  assert.equal((await reopen())?.status, 'pending');
+  const observed = await waitForTeamEvent(team, cwd, { ...query, afterEventId: cursor, timeoutMs: 500 });
+  assert.equal(observed.status, 'event');
+  await monitorTeam(team, cwd);
+  assert.deepEqual((await readTeamEvents(team, cwd, query)).map((event) => event.event_id), [observed.cursor]);
 });
 
 test('monitor repairs a legacy completion using a snapshot written during its worker scan', { timeout: 15_000 }, async (t) => {

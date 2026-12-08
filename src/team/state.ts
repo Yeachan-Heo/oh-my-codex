@@ -2054,10 +2054,7 @@ export async function renewTaskClaim(
 async function publishTerminalTaskEvent(teamName: string, cwd: string, task: TeamTask): Promise<void> {
   const config = await readTeamConfigRaw(teamName, cwd);
   if (!config) throw new Error(`team_config_missing:${teamName}`);
-  const previous = task.terminal_version === undefined
-    ? await readMonitorSnapshot(teamName, cwd)
-    : undefined;
-  await publishTerminalTaskEvents(teamName, cwd, config, [task], previous);
+  await publishTerminalTaskEvents(teamName, cwd, config, [task]);
 }
 
 export async function transitionTaskStatus(
@@ -3000,11 +2997,13 @@ function normalizeTeamLeaderAttentionState(
   };
 }
 
+/** A read for an update fails if the existing snapshot cannot be read. */
 export async function readMonitorSnapshot(
   teamName: string,
   cwd: string,
+  options?: { forUpdate?: boolean },
 ): Promise<TeamMonitorSnapshotState | null> {
-  return await readMonitorSnapshotImpl(teamName, cwd, monitorSnapshotPath);
+  return await readMonitorSnapshotImpl(teamName, cwd, monitorSnapshotPath, options);
 }
 
 export async function writeMonitorSnapshot(

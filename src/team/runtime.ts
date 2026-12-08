@@ -1370,7 +1370,7 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
     // Commit receipts must survive failures in the rest of monitorTeam; idle polls need no extra write.
     if (!finished || entries.length > 0) {
       await withTeamTaskMembershipBarrier(teamName, cwd, async () => {
-        const latest = await readMonitorSnapshot(teamName, cwd) ?? previous ?? {
+        const latest = await readMonitorSnapshot(teamName, cwd, { forUpdate: true }) ?? previous ?? {
           taskStatusById: {}, workerAliveByName: {}, workerStateByName: {}, workerTurnCountByName: {},
           workerTaskIdByName: {}, mailboxNotifiedByMessageId: {},
         };
@@ -5151,8 +5151,7 @@ async function monitorTeamSnapshot(
     if (!current || current.created_at !== config.created_at || current.team_instance_id !== config.team_instance_id) return;
     // Another poll can advance the snapshot after this poll reads the phase's tasks.
     const snapshotTasks = await listTasks(sanitized, cwd);
-    const latest = await readMonitorSnapshot(sanitized, cwd);
-    await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks, latest);
+    await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks);
     await writeMonitorSnapshot(
       sanitized,
       {

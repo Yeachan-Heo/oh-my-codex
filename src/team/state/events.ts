@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import type { TeamConfig, TeamEvent, TeamMonitorSnapshotState, TeamTask } from './types.js';
+import type { TeamConfig, TeamEvent, TeamTask } from './types.js';
 import { isWakeableTeamEventType } from '../contracts.js';
-import { teamEventLogPath } from '../state.js';
+import { readMonitorSnapshot, teamEventLogPath } from '../state.js';
 import { appendTeamEventRecord } from './event-log.js';
 
 type TeamEventInput = Omit<TeamEvent, 'event_id' | 'created_at' | 'team'>;
@@ -98,18 +98,23 @@ export async function publishTerminalTaskEvents(
   cwd: string,
   config: Pick<TeamConfig, 'created_at' | 'team_instance_id'>,
   tasks: TeamTask[],
-  previous?: Pick<TeamMonitorSnapshotState, 'taskStatusById' | 'completedEventTaskIds'> | null,
 ): Promise<void> {
-  const candidates = tasks.flatMap((task) => {
+  const terminalTasks = tasks.flatMap((task) => {
     if (task.status !== 'completed' && task.status !== 'failed') return [];
     const terminalTime = Date.parse(task.completed_at ?? '');
-    const previousStatus = previous?.taskStatusById[task.id];
-    if (task.terminal_version === undefined && !Number.isFinite(terminalTime)
-      && (previousStatus === undefined || previousStatus === task.status)) return [];
+    const needsPriorStatus = task.terminal_version === undefined && !Number.isFinite(terminalTime);
     // Old records have no frozen version. Keep their repair key stable across metadata edits.
     const version = task.terminal_version ?? `legacy:${Number.isFinite(terminalTime) ? task.completed_at : task.created_at}`;
     const type = task.status === 'completed' ? 'task_completed' as const : 'task_failed' as const;
-    return [{ task, terminalTime, version, type }];
+    return [{ task, terminalTime, needsPriorStatus, version, type }];
+  });
+  const previous = terminalTasks.some(({ needsPriorStatus }) => needsPriorStatus)
+    ? await readMonitorSnapshot(teamName, cwd, { forUpdate: true })
+    : null;
+  const candidates = terminalTasks.filter(({ task, needsPriorStatus }) => {
+    if (!needsPriorStatus) return true;
+    const previousStatus = previous?.taskStatusById[task.id];
+    return previousStatus !== undefined && previousStatus !== task.status;
   });
   if (candidates.length === 0) return;
 
