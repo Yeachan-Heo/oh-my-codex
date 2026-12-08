@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.53] - 2026-12-09
+
+Patch release includes OMX_ROOT directory creation for nested missing parent directories.
+
+### Fixed
+
+- **FIX(RUNTIME): LAUNCH WITH CUSTOM OMX_ROOT NESTED UNDER MISSING DIRECTORIES (#4395):** Launching with a custom OMX_ROOT nested under missing directories no longer fails with ENOENT; the runtime command shim now creates missing ancestors while managed .omx/runtime/bin directories still reject symlinks and non-directories. Fixes #4393, reported by @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.52...v0.22.53
+
 ## [0.22.52] - 2026-12-09
 
 Patch release includes terminal task event reconciliation after partial failures and plugin runner cleanup on hook timeouts.
