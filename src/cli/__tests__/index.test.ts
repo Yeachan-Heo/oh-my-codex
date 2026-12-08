@@ -5540,6 +5540,57 @@ exit 0
     }
   });
 
+  it("creates runtime shim with missing OMX_ROOT parents", async () => {
+    const baseTemp = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-nested-"));
+    try {
+      // Create a path with multiple missing ancestor directories
+      const cwd = join(baseTemp, "missing", "ancestor", "dirs");
+      const shimPath = omxRuntimeCommandShimPath(cwd);
+
+      // Before fix, this would throw ENOENT because parent dirs don't exist
+      const shimDir = ensureOmxRuntimeCommandShim(
+        cwd,
+        "/repo/dist/cli/omx.js",
+        "/usr/local/bin/node",
+      );
+
+      // Verify the shim was created successfully
+      assert.equal(shimDir, dirname(shimPath));
+      assert.equal(existsSync(shimPath), true);
+      assert.equal(await readFile(shimPath, "utf-8"), [
+        "#!/bin/sh",
+        `exec '/usr/local/bin/node' '/repo/dist/cli/omx.js' "$@"`,
+        "",
+      ].join("\n"));
+      assert.equal((await stat(shimPath)).mode & 0o700, 0o700);
+    } finally {
+      await rm(baseTemp, { recursive: true, force: true });
+    }
+  });
+
+  it("still rejects symlinked runtime shim directories", async () => {
+    if (process.platform === "win32") return;
+    const cwd = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-symlink-dir-"));
+    try {
+      const shimPath = omxRuntimeCommandShimPath(cwd);
+      const runtimeBinDir = dirname(shimPath);
+      const runtimeDir = dirname(runtimeBinDir);
+      const omxDir = dirname(runtimeDir);
+      const externalTarget = join(cwd, "external-bin");
+      await mkdir(externalTarget);
+      await mkdir(runtimeDir, { recursive: true });
+      // Create a symlink at the runtime/bin location
+      await symlink(externalTarget, runtimeBinDir);
+
+      assert.throws(
+        () => ensureOmxRuntimeCommandShim(cwd, "/repo/dist/cli/omx.js", "/usr/local/bin/node"),
+        /symlink/,
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("keeps detached tmux bootstrap bounded when no interactive parent env file is requested", () => {
     const steps = buildDetachedSessionBootstrapSteps(
       "omx-demo",
