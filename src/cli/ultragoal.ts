@@ -121,7 +121,7 @@ async function readStdin(): Promise<string> {
 }
 
 function positionalText(args: readonly string[]): string {
-  const valueTaking = new Set(['--brief', '--brief-file', '--goal', '--goal-id', '--target-goal-id', '--status', '--evidence', '--codex-goal-json', '--codex-goal-mode', '--title', '--objective', '--rationale', '--kind', '--source', '--after-json', '--directive-json', '--directive-file', '--idempotency-key', '--quality-gate-json']);
+  const valueTaking = new Set(['--brief', '--brief-file', '--goal', '--goal-id', '--target-goal-id', '--target-goal-ids', '--status', '--evidence', '--codex-goal-json', '--codex-goal-mode', '--title', '--objective', '--rationale', '--kind', '--source', '--after-json', '--directive-json', '--directive-file', '--idempotency-key', '--quality-gate-json']);
   const words: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -297,6 +297,7 @@ async function parseSteeringProposal(args: readonly string[]): Promise<Ultragoal
     evidence: readValue(args, '--evidence'),
     rationale: readValue(args, '--rationale'),
     targetGoalId: readValue(args, '--target-goal-id') ?? readValue(args, '--goal-id'),
+    targetGoalIds: readValue(args, '--target-goal-ids')?.split(',').map((id) => id.trim()).filter(Boolean),
     title: readValue(args, '--title'),
     objective: readValue(args, '--objective'),
     after,
