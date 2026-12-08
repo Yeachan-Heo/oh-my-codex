@@ -300,7 +300,9 @@ it('returns normal plugin output without waiting for the timeout cleanup grace',
   assert.equal(result.status, 'ok');
   assert.equal(result.reason, 'ok');
   const afterExitMs = Number(closedAt - BigInt(exited.at)) / 1e6;
-  assert.ok(afterExitMs < 250, `the normal caller closed ${afterExitMs}ms after runner exit`);
+  // Cleanup may wait the full 250ms grace when a non-reaping PID 1 leaves a zombie child;
+  // the regression this guards is waiting for the 5s timeout.
+  assert.ok(afterExitMs < 1_000, `the normal caller closed ${afterExitMs}ms after runner exit`);
   t.diagnostic(`normal caller closed ${afterExitMs.toFixed(1)}ms after runner exit`);
   await delay(150);
   const beats = await readHeartbeats(cwd);
