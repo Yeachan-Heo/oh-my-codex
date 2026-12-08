@@ -90,7 +90,6 @@ import { normalizeTerminalWorkflowState } from "../state/terminal-normalization.
 import { readProcessStartIdentity } from "../state/process-identity.js";
 import {
   parseWatcherPidRecord,
-  publishWatcherPidFile,
   removeWatcherPidFileIfUnchanged,
   watcherProcessMatches,
   type WatcherPidRecord,
@@ -9770,7 +9769,6 @@ export async function reapStaleNotifyFallbackWatcher(
     warn?: (message?: unknown, ...optionalParams: unknown[]) => void;
     isWatcherProcess?: (pid: number) => boolean;
     readStartIdentity?: typeof readProcessStartIdentity;
-    launchLineageToken?: string;
     nowMs?: () => number;
     reapGraceMs?: number;
   } = {},
@@ -9789,11 +9787,7 @@ export async function reapStaleNotifyFallbackWatcher(
     const record = parseWatcherPidRecord(await readFileImpl(pidPath, "utf-8"));
     if (!record) return "invalid";
     const matchesProcess = await watcherProcessMatches(record, deps.readStartIdentity);
-    // A different bound token in this state root has already yielded the session pointer.
-    const supersededLaunch = Boolean(
-      deps.launchLineageToken && record.launch_lineage_token && record.launch_lineage_token !== deps.launchLineageToken,
-    );
-    const recent = !supersededLaunch && isWatcherRecordWithinReapGrace(
+    const recent = isWatcherRecordWithinReapGrace(
       record,
       deps.nowMs?.() ?? Date.now(),
       deps.reapGraceMs ?? resolveNotifyFallbackReapGraceMs(),
@@ -9867,10 +9861,9 @@ async function launchOwnedWatcher(
     started_at: new Date().toISOString(),
     cwd: options.cwd,
     session_id: binding.canonicalSessionId,
-    launch_lineage_token: binding.launchLineageToken,
   }, null, 2);
   try {
-    publishWatcherPidFile(pidPath, recordBytes);
+    await writeFile(pidPath, recordBytes);
   } catch (error) {
     console.warn(`[omx] warning: failed to write ${name} pid file`, { path: pidPath, error });
   }
@@ -9883,7 +9876,7 @@ async function startNotifyFallbackWatcher(
   options: { codexHomeOverride?: string; enableAuthority?: boolean; sessionId?: string },
 ): Promise<LaunchWatcherHandle | undefined> {
   const pidPath = notifyFallbackPidPath(binding);
-  const reapResult = await reapStaleNotifyFallbackWatcher(pidPath, { launchLineageToken: binding.launchLineageToken });
+  const reapResult = await reapStaleNotifyFallbackWatcher(pidPath);
   if (reapResult === "recent_active") return;
 
   if (!shouldEnableNotifyFallbackWatcher(process.env, process.platform)) return;

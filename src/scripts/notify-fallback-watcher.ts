@@ -41,7 +41,6 @@ import { deliverNotifyFallback, compactNotifyFallbackDeliveries, NOTIFY_FALLBACK
 import { OMX_RALPH_PANE_OWNER_OPTION } from '../state/mode-state-context.js';
 import { readProcessStartIdentity } from '../state/process-identity.js';
 import {
-  publishWatcherPidFile,
   removeWatcherPidFileIfUnchanged,
   watcherProcessMatches,
   type WatcherPidRecord,
@@ -1034,7 +1033,6 @@ function parsePidFileRecord(raw: string): PidFileRecord | null {
       parent_pid: parsePositivePid(parsed.parent_pid) ?? undefined,
       cwd: safeString(parsed.cwd) || undefined,
       started_at: safeString(parsed.started_at) || undefined,
-      launch_lineage_token: safeString(parsed.launch_lineage_token) || undefined,
       process_start_identity: safeString(parsed.process_start_identity) || undefined,
       max_lifetime_ms: asNumber(parsed.max_lifetime_ms as string | number | undefined, 0) || undefined,
       owner_token: safeString(parsed.owner_token) || undefined,
@@ -1276,10 +1274,7 @@ async function registerPidFile(): Promise<boolean> {
     ? await readProcessStartIdentity(existingRecord.pid)
     : null;
   const matchesBirth = observedBirth !== null && observedBirth === existingRecord?.process_start_identity;
-  if (existingRecord?.launch_lineage_token) {
-    // Standalone launches leave live or unobservable bound watchers to their owner.
-    if (matchesBirth || (observedBirth === null && isPidAlive(existingRecord.pid))) return false;
-  } else if (existingRecord && existingRecord.pid !== process.pid && matchesBirth) {
+  if (existingRecord && existingRecord.pid !== process.pid && matchesBirth) {
     const existingPid = existingRecord.pid;
     try {
       process.kill(existingPid, 'SIGTERM');
@@ -1317,7 +1312,7 @@ async function registerPidFile(): Promise<boolean> {
   };
   const bytes = JSON.stringify(record, null, 2);
   try {
-    if (!publishWatcherPidFile(pidFilePath, bytes, previous)) return false;
+    await writeFile(pidFilePath, bytes);
     standalonePidRecord = bytes;
   } catch (error) {
     await eventLog({ type: 'watcher_error', reason: 'pid_file_write_failed', error: String(error) });

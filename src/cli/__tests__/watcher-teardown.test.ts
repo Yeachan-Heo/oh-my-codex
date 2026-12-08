@@ -192,19 +192,6 @@ test('postLaunch stops its own watchers after a successor publishes replacement 
   await assertRunning(successor);
 });
 
-test('a fresh PID record from a superseded launch does not suppress the new watcher', unixOnly, async (t) => {
-  const { cwd, launch, signaled } = await watcherFixture(t);
-  const first = await launch('launch-a');
-  process.env.OMX_NOTIFY_FALLBACK_REAP_GRACE_MS = '60000';
-  let successor: RunningWatcher[] = [];
-  await postLaunch(cwd, 'launch-a', first.binding, undefined, false, undefined, async () => {
-    successor = (await launch('launch-b')).running;
-    assert.deepEqual(signaled, first.running.map(({ pid }) => pid));
-  });
-  await assertStopped(first.running);
-  await assertRunning(successor);
-});
-
 test('independent live bindings in the same cwd keep their own watcher records', unixOnly, async (t) => {
   const { cwd, launch, signaled } = await watcherFixture(t);
   process.env.OMX_TEAM_STATE_ROOT = join(cwd, 'state-a');
@@ -223,7 +210,7 @@ test('teardown preserves a PID record replaced while signaling the original proc
   const { cwd, launch, beforeSignal } = await watcherFixture(t);
   const first = await launch('launch-a');
   const replacements = first.running.map(({ pid, path, bytes }) => {
-    const replacement = JSON.stringify({ ...JSON.parse(bytes), launch_lineage_token: 'replacement-launch' });
+    const replacement = JSON.stringify({ ...JSON.parse(bytes), started_at: 'replacement-launch' });
     beforeSignal.set(pid, () => writeFileSync(path, replacement));
     return { path, replacement };
   });
@@ -312,7 +299,6 @@ test('teardown of the current launch stops its watchers and removes its PID reco
     assert.ok(processIdentity);
     assert.equal(record.process_start_identity, processIdentity);
     assert.equal(record.session_id, binding.canonicalSessionId);
-    assert.equal(record.launch_lineage_token, binding.launchLineageToken);
   }
   await postLaunch(cwd, 'launch-a', binding);
   await assertStopped(running);
@@ -322,17 +308,13 @@ test('teardown of the current launch stops its watchers and removes its PID reco
   }
 });
 
-test('a standalone notify watcher can reclaim a stale bound record while retaining a live owner', unixOnly, async (t) => {
+test('a standalone notify watcher reclaims a record whose process birth no longer matches', unixOnly, async (t) => {
   const { cwd, launch } = await watcherFixture(t);
   const { running } = await launch('launch-a');
   const [fallback] = running;
   const startStandalone = () => childProcess.spawn(process.execPath, [
     resolveNotifyFallbackWatcherScript(), '--cwd', cwd, '--notify-script', resolveNotifyHookScript(),
   ], { cwd, stdio: 'ignore' });
-
-  const competing = startStandalone();
-  assert.deepEqual(await once(competing, 'exit'), [0, null]);
-  await assertRunning(running);
 
   await writeFile(fallback.path, JSON.stringify({
     ...JSON.parse(fallback.bytes),
