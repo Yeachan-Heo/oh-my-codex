@@ -1,7 +1,9 @@
 import { spawn } from "child_process";
+import { once } from "events";
 import { existsSync } from "fs";
 import { appendFile, mkdir } from "fs/promises";
 import { join } from "path";
+import { setTimeout as delay } from "timers/promises";
 import { getPackageRoot } from "../../utils/package.js";
 import { omxRoot } from "../../utils/paths.js";
 import { getBaseStateDir } from "../../mcp/state-paths.js";
@@ -32,7 +34,9 @@ interface RunnerResult {
 }
 
 const RESULT_PREFIX = "__OMX_PLUGIN_RESULT__ ";
-const RUNNER_SIGKILL_GRACE_MS = 250;
+const RUNNER_SIGTERM_GRACE_MS = 250;
+const RUNNER_GROUP_EXIT_WAIT_MS = 250;
+const RUNNER_GROUP_POLL_MS = 25;
 const LIFECYCLE_CLAIM_RENEW_INTERVAL_MS = 15_000;
 const DEDUPED_NATIVE_SESSION_EVENTS = new Set(["session-start", "stop", "session-end", "keyword-detector"]);
 
@@ -63,6 +67,21 @@ function isTeamWorker(env: NodeJS.ProcessEnv): boolean {
 	);
 }
 
+async function waitForRunnerGroupExit(pid: number): Promise<void> {
+	const deadline = performance.now() + RUNNER_SIGTERM_GRACE_MS + RUNNER_GROUP_EXIT_WAIT_MS;
+	for (;;) {
+		try {
+			process.kill(-pid, 0);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+		}
+		// Unreaped group members may keep the group visible after they exit.
+		const remainingMs = deadline - performance.now();
+		if (remainingMs <= 0) return;
+		await delay(Math.min(RUNNER_GROUP_POLL_MS, remainingMs));
+	}
+}
+
 async function runPluginRunner(
 	plugin: { id: string; path: string; file: string },
 	event: HookEventEnvelope,
@@ -70,13 +89,13 @@ async function runPluginRunner(
 	sideEffectsEnabled: boolean,
 ): Promise<HookPluginDispatchResult> {
 	const started = Date.now();
-	const runnerPath = join(
+	const runnerDir = join(
 		getPackageRoot(),
 		"dist",
 		"hooks",
 		"extensibility",
-		"plugin-runner.js",
 	);
+	const runnerPath = join(runnerDir, "plugin-runner.js");
 	const timeoutMs =
 		options.timeoutMs ?? resolveHookPluginTimeoutMs(options.env);
 
@@ -97,89 +116,81 @@ async function runPluginRunner(
 	}
 
 	return await new Promise<HookPluginDispatchResult>((resolve) => {
-		const child = spawn(process.execPath, [runnerPath], {
+		const ownsProcessGroup = process.platform !== "win32";
+		const args = ownsProcessGroup
+			? [join(runnerDir, "plugin-runner-supervisor.js"), runnerPath, String(RUNNER_SIGTERM_GRACE_MS)]
+			: [runnerPath];
+		const env = { ...process.env, ...options.env };
+		const child = spawn(process.execPath, args, {
 			cwd: options.cwd,
-			stdio: ["pipe", "pipe", "pipe"],
+			detached: ownsProcessGroup,
+			stdio: ownsProcessGroup ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"],
 			windowsHide: true,
-			env: {
-				...process.env,
-				...(options.env || {}),
-			},
+			// The supervisor forwards NODE_OPTIONS to the runner on startup.
+			env: ownsProcessGroup ? { ...env, NODE_OPTIONS: undefined } : env,
 		});
 
 		let stdout = "";
 		let stderr = "";
-		let done = false;
 		let timedOut = false;
-		let sigkillTimer: NodeJS.Timeout | undefined;
 
-		const onStdoutData = (chunk: Buffer) => {
-			stdout += chunk.toString();
+		const onStdoutData = (chunk: string) => {
+			if (!timedOut) stdout += chunk;
 		};
-		const onStderrData = (chunk: Buffer) => {
-			stderr += chunk.toString();
+		const onStderrData = (chunk: string) => {
+			if (!timedOut) stderr += chunk;
 		};
-		let onError: ((error: Error) => void) | undefined;
-		let onClose: (() => void) | undefined;
-		const cleanup = (clearSigkillTimer = true) => {
+		const settle = (result: HookPluginDispatchResult) => {
 			clearTimeout(timer);
-			if (clearSigkillTimer && sigkillTimer) {
-				clearTimeout(sigkillTimer);
-				sigkillTimer = undefined;
-			}
-			child.stdout.off("data", onStdoutData);
-			child.stderr.off("data", onStderrData);
-			if (onError) child.off("error", onError);
-			if (onClose) child.off("close", onClose);
-		};
-
-		const settle = (
-			result: HookPluginDispatchResult,
-			clearSigkillTimer = true,
-		) => {
-			if (done) return;
-			done = true;
-			cleanup(clearSigkillTimer);
+			child.stdout?.off("data", onStdoutData);
+			child.stderr?.off("data", onStderrData);
+			child.off("error", onError);
+			child.off("close", onClose);
 			resolve(result);
 		};
 
-		const timer = setTimeout(() => {
+		const timer = setTimeout(async () => {
 			timedOut = true;
-			try {
-				child.kill("SIGTERM");
-			} catch {
-				// Ignore if process already exited.
-			}
-			sigkillTimer = setTimeout(() => {
-				sigkillTimer = undefined;
-				try {
-					child.kill("SIGKILL");
-				} catch {
-					// Ignore if process already exited.
-				}
-			}, RUNNER_SIGKILL_GRACE_MS);
-
 			const duration = Date.now() - started;
-			settle(
-				{
-					plugin: plugin.id,
-					path: plugin.path,
-					file: plugin.file,
-					plugin_id: plugin.id,
-					ok: false,
-					status: "timeout",
-					reason: "timeout",
-					durationMs: duration,
-					duration_ms: duration,
-				},
-				false,
-			);
+			if (ownsProcessGroup && child.pid !== undefined) {
+				// Signal through the supervisor, which stays in the group.
+				// A numeric PGID can be reused after the group disappears.
+				if (child.connected) child.disconnect();
+				await waitForRunnerGroupExit(child.pid);
+				child.stdin?.destroy();
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+				child.unref();
+			} else {
+				// Windows signals the direct runner.
+				const killRunner = (signal: NodeJS.Signals) => {
+					try {
+						child.kill(signal);
+					} catch {
+						// Ignore if the runner already exited.
+					}
+				};
+				killRunner("SIGTERM");
+				setTimeout(() => killRunner("SIGKILL"), RUNNER_SIGTERM_GRACE_MS);
+			}
+			settle({
+				plugin: plugin.id,
+				path: plugin.path,
+				file: plugin.file,
+				plugin_id: plugin.id,
+				ok: false,
+				status: "timeout",
+				reason: "timeout",
+				durationMs: duration,
+				duration_ms: duration,
+			});
 		}, timeoutMs);
 
-		child.stdout.on("data", onStdoutData);
-		child.stderr.on("data", onStderrData);
+		child.stdout?.setEncoding("utf8").on("data", onStdoutData);
+		child.stderr?.setEncoding("utf8").on("data", onStderrData);
 
-		onError = (error) => {
+		const onError = (error: Error) => {
+			if (timedOut) return;
 			const duration = Date.now() - started;
 			settle({
 				plugin: plugin.id,
@@ -196,24 +207,26 @@ async function runPluginRunner(
 		};
 		child.on("error", onError);
 
-		onClose = () => {
-			if (done) return;
-			const duration = Date.now() - started;
+		if (ownsProcessGroup && child.stdout && child.stderr) {
+			// The runner may close its stdio early, and descendants may
+			// keep it open. Check for both runner exit and drained output.
+			void Promise.all([
+				once(child, "message"),
+				once(child.stdout, "close"),
+				once(child.stderr, "close"),
+			]).then(() => {
+				if (timedOut) return;
+				clearTimeout(timer);
+				child.send("release", () => {});
+			}, () => {
+				// Keep the timeout active if an output stream errors.
+			});
+			child.send({ nodeOptions: env.NODE_OPTIONS }, () => {});
+		}
 
-			if (timedOut) {
-				settle({
-					plugin: plugin.id,
-					path: plugin.path,
-					file: plugin.file,
-					plugin_id: plugin.id,
-					ok: false,
-					status: "timeout",
-					reason: "timeout",
-					durationMs: duration,
-					duration_ms: duration,
-				});
-				return;
-			}
+		const onClose = () => {
+			if (timedOut) return;
+			const duration = Date.now() - started;
 
 			const lines = stdout
 				.split("\n")
@@ -264,7 +277,7 @@ async function runPluginRunner(
 		};
 		child.on("close", onClose);
 
-		child.stdin.write(
+		child.stdin?.write(
 			JSON.stringify({
 				cwd: options.cwd,
 				pluginId: plugin.id,
@@ -274,7 +287,7 @@ async function runPluginRunner(
 				stateRoot: options.stateRoot ?? getBaseStateDir(options.cwd),
 			}),
 		);
-		child.stdin.end();
+		child.stdin?.end();
 	});
 }
 
