@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir as osTmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { withCrossProcessFileLock } from '../../../subagents/tracker.js';
 import { isHookPluginFeatureEnabled, dispatchHookEvent } from '../dispatcher.js';
 import { buildHookEvent } from '../events.js';
 
@@ -62,19 +63,29 @@ describe('dispatchHookEvent', () => {
     }
   });
 
-  it('returns enabled summary with zero plugins for native events even when env is unset', async () => {
+  it('leaves the ledger untouched when discovery finds no plugins and allows a later delivery', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-'));
     try {
-      const event = buildHookEvent('session-start');
-      const result = await dispatchHookEvent(event, {
-        cwd,
-        env: {},
-      });
+      const event = buildHookEvent('session-start', { session_id: 'empty-session' });
+      const stateRoot = join(cwd, 'state');
+      const options = { cwd, stateRoot, env: {} };
+      const result = await dispatchHookEvent(event, options);
 
       assert.equal(result.enabled, true);
       assert.equal(result.reason, 'ok');
       assert.equal(result.plugin_count, 0);
       assert.deepEqual(result.results, []);
+      assert.equal(existsSync(stateRoot), false);
+
+      const dir = join(cwd, '.omx', 'hooks');
+      const runsPath = join(cwd, 'plugin-runs.txt');
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'counter.mjs'), `import { appendFileSync } from 'node:fs';
+export function onHookEvent() { appendFileSync(${JSON.stringify(runsPath)}, 'ran\\n'); }
+`);
+      const replay = await dispatchHookEvent(event, options);
+      assert.equal(replay.results[0]?.ok, true);
+      assert.equal(await readFile(runsPath, 'utf8'), 'ran\n');
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -371,16 +382,16 @@ export async function onHookEvent() {}
     }
   });
 
-  it('dedupes repeated native lifecycle hook dispatches for the same session/turn fingerprint', async () => {
+  it('dispatches concurrent native keyword events with the same fingerprint just once', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-dedupe-'));
     const stateRoot = await mkdtemp(join(tmpdir(), 'omx-dispatch-dedupe-root-'));
     try {
       const dir = join(cwd, '.omx', 'hooks');
       await mkdir(dir, { recursive: true });
-      await writeFile(
-        join(dir, 'good.mjs'),
-        'export async function onHookEvent(event, sdk) { const count = Number((await sdk.state.read("count", 0)) || 0); await sdk.state.write("count", count + 1); }',
-      );
+      const runsPath = join(cwd, 'plugin-runs.txt');
+      await writeFile(join(dir, 'counter.mjs'), `import { appendFileSync } from 'node:fs';
+export function onHookEvent() { appendFileSync(${JSON.stringify(runsPath)}, 'ran\\n'); }
+`);
 
       const event = buildHookEvent('keyword-detector', {
         source: 'native',
@@ -390,24 +401,18 @@ export async function onHookEvent() {}
         context: { phase: 'prompt-submitted', marker: 'same-turn' },
       });
 
-      const first = await dispatchHookEvent(event, {
-        cwd,
-        stateRoot,
-        env: { ...process.env, OMX_HOOK_PLUGINS: '1' },
-      });
-      const second = await dispatchHookEvent(event, {
-        cwd,
-        stateRoot,
-        env: { ...process.env, OMX_HOOK_PLUGINS: '1' },
-      });
+      const options = { cwd, stateRoot, env: {} };
+      const concurrent = await Promise.all([
+        dispatchHookEvent(event, options),
+        dispatchHookEvent(event, options),
+      ]);
+      const replay = await dispatchHookEvent(event, options);
 
-      assert.equal(first.enabled, true);
-      assert.equal(first.results.length, 1);
-      assert.equal(first.results[0].ok, true);
-
-      assert.equal(second.enabled, true);
-      assert.equal(second.reason, 'deduped');
-      assert.equal(second.results.length, 0);
+      assert.equal(await readFile(runsPath, 'utf8'), 'ran\n');
+      assert.deepEqual(concurrent.map(({ reason }) => reason).sort(), ['deduped', 'ok']);
+      assert.equal(concurrent.flatMap(({ results }) => results).filter(({ ok }) => ok).length, 1);
+      assert.equal(replay.reason, 'deduped');
+      assert.deepEqual(replay.results, []);
       assert.equal(existsSync(join(stateRoot, 'sessions', 'sess-1', 'lifecycle-notif-state.json')), true);
       assert.equal(existsSync(join(cwd, '.omx', 'state', 'sessions', 'sess-1', 'lifecycle-notif-state.json')), false);
     } finally {
@@ -416,39 +421,112 @@ export async function onHookEvent() {}
     }
   });
 
-  it('releases a child completion claim when every plugin dispatch fails', async () => {
-    const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-claim-failure-'));
-    const stateRoot = await mkdtemp(join(tmpdir(), 'omx-dispatch-claim-failure-root-'));
+  it('dispatches same-name native events for different sessions, turns, and contexts concurrently', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-distinct-native-'));
     try {
       const dir = join(cwd, '.omx', 'hooks');
+      const runsPath = join(cwd, 'plugin-runs.jsonl');
       await mkdir(dir, { recursive: true });
-      await writeFile(join(dir, 'failing.mjs'), 'export async function onHookEvent() { throw new Error("dispatch failed"); }');
-      const event = buildHookEvent('subagent-stop', {
-        source: 'native',
-        session_id: 'sess-claim-failure',
-        thread_id: 'child-1',
+      await writeFile(join(dir, 'counter.mjs'), `import { appendFileSync } from 'node:fs';
+export function onHookEvent(event) {
+  const record = [event.session_id, event.turn_id, event.context.marker];
+  appendFileSync(${JSON.stringify(runsPath)}, JSON.stringify(record) + '\\n');
+}
+`);
+      // Dotted session IDs share the same fallback receipt file.
+      const event = buildHookEvent('keyword-detector', {
+        session_id: 'sess.one',
+        thread_id: 'thread-1',
         turn_id: 'turn-1',
-        context: {},
+        context: { marker: 'first' },
       });
-      const options = {
-        cwd,
-        stateRoot,
-        env: { ...process.env, OMX_HOOK_PLUGINS: '1' },
-      };
-
-      const first = await dispatchHookEvent(event, options);
-      const second = await dispatchHookEvent(event, options);
-
-      assert.equal(first.results.length, 1);
-      assert.equal(first.results[0].ok, false);
-      assert.equal(second.reason, 'ok');
-      assert.equal(second.results.length, 1);
-      assert.equal(second.results[0].ok, false);
+      const variants = [
+        event,
+        { ...event, session_id: 'sess.two' },
+        { ...event, turn_id: 'turn-2' },
+        { ...event, context: { marker: 'second' } },
+      ];
+      const options = { cwd, stateRoot: join(cwd, 'state'), env: {} };
+      const results = await Promise.all(variants.map((variant) => dispatchHookEvent(variant, options)));
+      assert.deepEqual(results.map(({ results }) => results[0]?.ok), [true, true, true, true]);
+      const replay = await dispatchHookEvent(event, options);
+      assert.equal(replay.reason, 'deduped');
+      assert.deepEqual((await readFile(runsPath, 'utf8')).trim().split('\n').sort(), [
+        '["sess.one","turn-1","first"]',
+        '["sess.one","turn-1","second"]',
+        '["sess.one","turn-2","first"]',
+        '["sess.two","turn-1","first"]',
+      ]);
     } finally {
       await rm(cwd, { recursive: true, force: true });
-      await rm(stateRoot, { recursive: true, force: true });
     }
   });
+
+  it('skips native plugin execution when a healthy ledger stays locked past the claim timeout', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-contended-claim-'));
+    try {
+      const dir = join(cwd, '.omx', 'hooks');
+      const runsPath = join(cwd, 'plugin-runs.txt');
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'counter.mjs'), `import { appendFileSync } from 'node:fs';
+export function onHookEvent() { appendFileSync(${JSON.stringify(runsPath)}, 'ran\\n'); }
+`);
+      const event = buildHookEvent('keyword-detector', {
+        session_id: 'contended-session',
+        turn_id: 'turn-1',
+      });
+      const stateRoot = join(cwd, 'state');
+      const options = { cwd, stateRoot, env: {} };
+      assert.equal((await dispatchHookEvent(event, options)).results[0]?.ok, true);
+
+      const receiptPath = join(stateRoot, 'sessions', 'contended-session', 'lifecycle-notif-state.json');
+      const replay = await withCrossProcessFileLock(receiptPath, () => dispatchHookEvent(event, options));
+      assert.equal(replay.reason, 'dedupe_unavailable');
+      assert.deepEqual(replay.results, []);
+      assert.equal(await readFile(runsPath, 'utf8'), 'ran\n');
+
+      const nextTurn = await dispatchHookEvent({ ...event, turn_id: 'turn-2' }, options);
+      assert.equal(nextTurn.results[0]?.ok, true);
+      assert.equal(await readFile(runsPath, 'utf8'), 'ran\nran\n');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  for (const eventName of ['keyword-detector', 'subagent-stop']) {
+    it(`retries ${eventName} after all plugins fail and dedupes after success`, async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-claim-failure-'));
+      try {
+        const dir = join(cwd, '.omx', 'hooks');
+        const runsPath = join(cwd, 'plugin-runs.txt');
+        await mkdir(dir, { recursive: true });
+        await writeFile(join(dir, 'counter.mjs'), `import { appendFileSync, existsSync } from 'node:fs';
+export function onHookEvent() {
+  const runsPath = ${JSON.stringify(runsPath)};
+  const firstAttempt = !existsSync(runsPath);
+  appendFileSync(runsPath, 'ran\\n');
+  if (firstAttempt) throw new Error('dispatch failed');
+}
+`);
+        const event = buildHookEvent(eventName, {
+          session_id: 'sess-claim-failure',
+          thread_id: 'thread-1',
+          turn_id: 'turn-1',
+        });
+        const options = { cwd, stateRoot: join(cwd, 'state'), env: {} };
+        const first = await dispatchHookEvent(event, options);
+        assert.equal(first.results[0]?.ok, false);
+        assert.equal(await readFile(runsPath, 'utf8'), 'ran\n');
+
+        const retry = await dispatchHookEvent(event, options);
+        assert.equal(retry.results[0]?.ok, true);
+        assert.equal((await dispatchHookEvent(event, options)).reason, 'deduped');
+        assert.equal(await readFile(runsPath, 'utf8'), 'ran\nran\n');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+  }
 
   it('dedupes child completions across child and parent session aliases', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-child-alias-dedupe-'));
@@ -480,12 +558,13 @@ export async function onHookEvent() { appendFileSync(process.env.OMX_TEST_PLUGIN
         context: {},
       });
 
-      const first = await dispatchHookEvent(legacyChildStop, options);
-      const replay = await dispatchHookEvent(nativeSubagentStop, options);
+      const concurrent = await Promise.all([
+        dispatchHookEvent(legacyChildStop, options),
+        dispatchHookEvent(nativeSubagentStop, options),
+      ]);
 
-      assert.equal(first.results[0]?.ok, true);
-      assert.equal(replay.reason, 'deduped');
-      assert.deepEqual(replay.results, []);
+      assert.deepEqual(concurrent.map(({ reason }) => reason).sort(), ['deduped', 'ok']);
+      assert.equal(concurrent.flatMap(({ results }) => results).filter(({ ok }) => ok).length, 1);
       assert.equal((await readFile(runsPath, 'utf8')).trim().split('\n').length, 1);
     } finally {
       await rm(cwd, { recursive: true, force: true });

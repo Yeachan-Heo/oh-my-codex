@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { getBaseStateDir } from '../mcp/state-paths.js';
 import { getPackageRoot } from '../utils/package.js';
 import { resolveOmxCliEntryPath } from '../utils/paths.js';
 
@@ -381,13 +382,17 @@ export async function runHudAuthorityTick(
   const random = deps.random ?? Math.random;
   const jitterMs = jitterMaxMs > 0 ? Math.floor(random() * (jitterMaxMs + 1)) : 0;
   const mergedEnv = { ...process.env, ...options.env };
+  // Root overrides in the watcher are relative to its cwd.
+  for (const key of ['OMX_TEAM_STATE_ROOT', 'OMX_ROOT', 'OMX_STATE_ROOT']) {
+    const root = mergedEnv[key]?.trim();
+    if (root) mergedEnv[key] = resolve(cwd, root);
+  }
   const watcherScript = resolveHudWatcherScript(packageRoot, 'notify-fallback-watcher.js', cwd, mergedEnv);
   const notifyScript = resolveHudWatcherScript(packageRoot, 'notify-hook.js', cwd, mergedEnv);
   const authorityStateDir = join(cwd, '.omx', 'state');
-  // Resolve the watcher state dir the same way the watcher does, respecting OMX_ROOT/OMX_STATE_ROOT
-  // The watcher child runs with `cwd: cwd`, so resolve a relative root against it.
   const watcherRuntimeRoot = resolve(cwd, mergedEnv.OMX_ROOT || mergedEnv.OMX_STATE_ROOT || '.');
-  const watcherStateDir = join(watcherRuntimeRoot, '.omx', 'state');
+  const watcherRuntimeStateDir = join(watcherRuntimeRoot, '.omx', 'state');
+  const watcherStateDir = getBaseStateDir(cwd, mergedEnv);
   const authorityOwnerPath = join(authorityStateDir, 'notify-fallback-authority-owner.json');
   const authorityStatePath = join(authorityStateDir, 'notify-fallback-authority-state.json');
   const authorityLockPath = join(authorityStateDir, 'notify-fallback-authority.lock');
@@ -406,9 +411,9 @@ export async function runHudAuthorityTick(
   }
   // Mode state and team dispatch live under the watcher root when OMX_ROOT/OMX_STATE_ROOT is set,
   // so changes there must lift idle backoff too.
-  const fingerprint = watcherStateDir === authorityStateDir
+  const fingerprint = watcherRuntimeStateDir === authorityStateDir
     ? await readHudStateFingerprint(authorityStateDir)
-    : `${await readHudStateFingerprint(authorityStateDir)}#${await readHudStateFingerprint(watcherStateDir)}`;
+    : `${await readHudStateFingerprint(authorityStateDir)}#${await readHudStateFingerprint(watcherRuntimeStateDir)}`;
   const previousNextAllowedMs = resolveNextAllowedMs(previousState, fingerprint);
   if (previousState && previousNextAllowedMs !== null && nowMs < previousNextAllowedMs) {
     return;
@@ -478,8 +483,7 @@ export async function runHudAuthorityTick(
       {
         cwd,
         env: {
-          ...process.env,
-          ...(options.env ?? {}),
+          ...mergedEnv,
           OMX_HUD_AUTHORITY: '1',
           OMX_HUD_AUTHORITY_MIN_INTERVAL_MS: String(minIntervalMs),
           OMX_HUD_AUTHORITY_JITTER_MS: String(jitterMaxMs),
