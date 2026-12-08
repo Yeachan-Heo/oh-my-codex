@@ -5,6 +5,7 @@ import { readProcessStartIdentity } from './process-identity.js';
 export interface WatcherPidRecord {
   pid: number;
   started_at?: string;
+  launch_lineage_token?: string;
   process_start_identity?: string | null;
 }
 
@@ -16,6 +17,7 @@ export function parseWatcherPidRecord(bytes: string): WatcherPidRecord | null {
   return {
     pid,
     started_at: typeof record?.started_at === 'string' ? record.started_at : undefined,
+    launch_lineage_token: typeof record?.launch_lineage_token === 'string' ? record.launch_lineage_token : undefined,
     process_start_identity: typeof record?.process_start_identity === 'string' ? record.process_start_identity : undefined,
   };
 }

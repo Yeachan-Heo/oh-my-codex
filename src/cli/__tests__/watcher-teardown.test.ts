@@ -192,6 +192,19 @@ test('postLaunch stops its own watchers after a successor publishes replacement 
   await assertRunning(successor);
 });
 
+test('a fresh PID record from a superseded launch does not suppress the new watcher', unixOnly, async (t) => {
+  const { cwd, launch, signaled } = await watcherFixture(t);
+  const first = await launch('launch-a');
+  process.env.OMX_NOTIFY_FALLBACK_REAP_GRACE_MS = '60000';
+  let successor: RunningWatcher[] = [];
+  await postLaunch(cwd, 'launch-a', first.binding, undefined, false, undefined, async () => {
+    successor = (await launch('launch-b')).running;
+    assert.deepEqual(signaled, first.running.map(({ pid }) => pid));
+  });
+  await assertStopped(first.running);
+  await assertRunning(successor);
+});
+
 test('independent live bindings in the same cwd keep their own watcher records', unixOnly, async (t) => {
   const { cwd, launch, signaled } = await watcherFixture(t);
   process.env.OMX_TEAM_STATE_ROOT = join(cwd, 'state-a');
