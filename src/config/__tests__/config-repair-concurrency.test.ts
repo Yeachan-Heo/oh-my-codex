@@ -216,23 +216,24 @@ test("setup aborts when repair publishes after setup planned", { timeout: 30_000
 test("refuses a changed baseline before publishing the staged bytes", async (t) => {
   const { config, project, codexHome } = await isolatedConfig(t);
   await fs.writeFile(config, 'model = "old-model"\n' + launcherGap);
-  const open = fs.open;
-  fs.open = async (...args) => {
-    const handle = await open(...args);
-    if (String(args[0]).endsWith("config.tmp")) {
-      const sync = handle.sync.bind(handle);
-      handle.sync = async () => {
-        await sync();
+  const lstat = fs.lstat;
+  fs.lstat = (async (...args: Parameters<typeof lstat>) => {
+    if (args[0] === config) {
+      const entries = await fs.readdir(codexHome, { recursive: true, withFileTypes: true });
+      // Both staging paths stat the config again before publishing.
+      if (entries.some((entry) => entry.isFile() && entry.name === "config.tmp")) {
+        fs.lstat = lstat;
+        syncBuiltinESMExports();
         await fs.writeFile(config, userConfig);
-      };
+      }
     }
-    return handle;
-  };
+    return lstat(...args);
+  }) as typeof lstat;
   syncBuiltinESMExports();
   try {
     await assert.rejects(repairConfigIfNeeded(config, project), /Codex config changed before publication/);
   } finally {
-    fs.open = open;
+    fs.lstat = lstat;
     syncBuiltinESMExports();
   }
   assert.deepEqual(await fs.readFile(config), Buffer.from(userConfig));
