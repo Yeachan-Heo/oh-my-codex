@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -24,6 +24,14 @@ function jobBlock(workflow: string, jobName: string): string {
 
 function assertJobIf(workflow: string, jobName: string, expected: RegExp): void {
   assert.match(jobBlock(workflow, jobName), expected, `${jobName} should have the expected lane predicate`);
+}
+
+function compiledTestFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = `${directory}/${entry.name}`;
+    if (entry.isDirectory()) return compiledTestFiles(path);
+    return entry.isFile() && entry.name.endsWith('.test.js') ? [path] : [];
+  });
 }
 
 type GitHubJobResult = 'success' | 'failure' | 'cancelled' | 'skipped';
@@ -212,6 +220,31 @@ describe('CI Rust gates', () => {
       /full_suite == 'true'.*ts_changed == 'true'.*rust_changed == 'true'.*native_changed == 'true'.*shared_config_changed == 'true'/s,
     );
     assertJobIf(workflow, 'build', /full_suite == 'true'.*rust_changed == 'true'.*native_changed == 'true'.*shared_config_changed == 'true'/s);
+  });
+
+  it('assigns every compiled Node test to exactly one full-suite lane', () => {
+    const testJob = jobBlock(readCiWorkflow(), 'test');
+    const rows = testJob.split('\n    steps:')[0].split(/^ {10}- /m).slice(1);
+    const testRoots = rows.flatMap((row) => {
+      const lane = row.match(/^ {12}lane: (\S+)$/m)?.[1];
+      assert.ok(lane, 'Each Node test matrix row must name a lane');
+      if (lane === 'smoke') return [];
+
+      const roots = row.match(/^ {12}test-roots: >-?\n((?: {14}\S+\n)+)/m)?.[1];
+      assert.ok(roots, `Missing test-roots for ${lane}`);
+      return roots.trim().split(/\s+/);
+    });
+
+    const files = compiledTestFiles('dist').sort();
+    assert.ok(files.length > 0, 'Build dist before checking Node test groups');
+    const problems: string[] = [];
+    for (const file of files) {
+      const matches = testRoots.filter((root) => file === root || file.startsWith(`${root}/`));
+      if (matches.length === 0) problems.push(`Unassigned: ${file}`);
+      if (matches.length > 1) problems.push(`Overlapping roots for ${file}: ${matches.join(', ')}`);
+    }
+
+    assert.deepEqual(problems, [], 'Each compiled Node test must appear in exactly one full-suite lane');
   });
 
   it('requires rustfmt, clippy, and Rust test coverage gates plus an explicit Rust toolchain setup for the final native build lane', () => {
