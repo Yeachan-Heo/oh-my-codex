@@ -48,7 +48,7 @@ export class QuestionRendererLaunchError extends Error {
 }
 
 const QUESTION_TEXT_SETTLE_MS = 120;
-const QUESTION_ANSWER_SETTLE_MS = 200; // Clears Codex's current 120 ms paste-burst Enter-suppression window.
+const QUESTION_ANSWER_SETTLE_MS = 250; // Defensive margin beyond Codex's 120 ms paste-burst Enter window.
 const QUESTION_RENDERER_PANE_SETTLE_MS = 120;
 const QUESTION_RENDERER_SESSION_SETTLE_MS = 120;
 
