@@ -16,7 +16,7 @@ describe('foreground isolation contract for hook background helpers', () => {
     // The POSIX launcher adds a control pipe after stdin, stdout and stderr.
     assert.match(
       source,
-      new RegExp(String.raw`stdio:\s*\w+\s*\?\s*${standardPipes},\s*['"]pipe['"]\s*\]\s*:\s*${standardPipes}\s*\]`),
+      new RegExp(String.raw`stdio:\s*\w+\s*\?\s*${standardPipes},\s*['"]ipc['"]\s*\]\s*:\s*${standardPipes}\s*\]`),
     );
     assert.match(source, /windowsHide:\s*true/);
   });

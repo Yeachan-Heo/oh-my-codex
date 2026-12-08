@@ -140,6 +140,37 @@ export function onHookEvent() { appendFileSync(${JSON.stringify(runsPath)}, 'ran
     }
   });
 
+  it('applies NODE_OPTIONS preloads only to the plugin runner', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-preload-'));
+    try {
+      const dir = join(cwd, '.omx', 'hooks');
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(cwd, 'runner-preload.cjs'),
+        "require('node:fs').appendFileSync('preload-pids', process.pid + '\\n');",
+      );
+      await writeFile(
+        join(dir, 'record-pid.mjs'),
+        `import { writeFileSync } from 'node:fs';
+export function onHookEvent() { writeFileSync('runner.pid', String(process.pid)); }`,
+      );
+
+      const result = await dispatchHookEvent(buildHookEvent('pre-tool-use'), {
+        cwd,
+        enabled: true,
+        env: { NODE_OPTIONS: '--require=./runner-preload.cjs' },
+      });
+
+      assert.equal(result.results[0]?.status, 'ok');
+      assert.equal(
+        (await readFile(join(cwd, 'preload-pids'), 'utf8')).trim(),
+        await readFile(join(cwd, 'runner.pid'), 'utf8'),
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('forwards explicit stateRoot through the plugin runner to HUD reads', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-root-source-'));
     const stateRoot = await mkdtemp(join(tmpdir(), 'omx-dispatch-root-authority-'));
@@ -377,7 +408,11 @@ export async function onHookEvent() {}
       assert.equal(result.results[0].ok, false);
       assert.equal(result.results[0].status, 'timeout');
       assert.ok(elapsedMs < timeoutMs + 1_000, `dispatch should timeout promptly (elapsed=${elapsedMs}ms)`);
-      await waitForProcessExit(pid);
+      if (process.platform === 'win32') {
+        await waitForProcessExit(pid);
+      } else {
+        assert.equal(processExists(pid), false, 'the runner should be reaped before dispatch returns');
+      }
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

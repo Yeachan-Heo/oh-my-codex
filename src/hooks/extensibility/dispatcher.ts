@@ -3,7 +3,6 @@ import { once } from "events";
 import { existsSync } from "fs";
 import { appendFile, mkdir } from "fs/promises";
 import { join } from "path";
-import type { Duplex } from "stream";
 import { setTimeout as delay } from "timers/promises";
 import { getPackageRoot } from "../../utils/package.js";
 import { omxRoot } from "../../utils/paths.js";
@@ -38,32 +37,6 @@ const RESULT_PREFIX = "__OMX_PLUGIN_RESULT__ ";
 const RUNNER_SIGTERM_GRACE_MS = 250;
 const RUNNER_GROUP_EXIT_WAIT_MS = 250;
 const RUNNER_GROUP_POLL_MS = 25;
-// The control process keeps the group reserved and detects caller exit.
-// The outer shell reports runner exit and reaps the control process on
-// success. The runner inherits only its standard streams.
-const RUNNER_GROUP_LAUNCHER = `
-trap ':' TERM
-(
-  trap '' TERM INT HUP
-  if IFS= read -r command && [ "$command" = release ]; then
-    exit 0
-  fi
-  kill -s TERM 0
-  /bin/sleep "${RUNNER_SIGTERM_GRACE_MS / 1000}"
-  kill -s KILL 0
-) <&3 >/dev/null 2>&1 &
-control_pid=$!
-# Only the runner writes to the caller's stderr pipe.
-exec 4>&2 2>/dev/null
-(exec "$@" 2>&4 3>&- 4>&-)
-runner_status=$?
-trap '' TERM PIPE
-exec 0<&- 1>&- 4>&-
-printf 1 >&3
-exec 3>&-
-wait "$control_pid"
-exit "$runner_status"
-`;
 const LIFECYCLE_CLAIM_RENEW_INTERVAL_MS = 15_000;
 const DEDUPED_NATIVE_SESSION_EVENTS = new Set(["session-start", "stop", "session-end", "keyword-detector"]);
 
@@ -116,13 +89,13 @@ async function runPluginRunner(
 	sideEffectsEnabled: boolean,
 ): Promise<HookPluginDispatchResult> {
 	const started = Date.now();
-	const runnerPath = join(
+	const runnerDir = join(
 		getPackageRoot(),
 		"dist",
 		"hooks",
 		"extensibility",
-		"plugin-runner.js",
 	);
+	const runnerPath = join(runnerDir, "plugin-runner.js");
 	const timeoutMs =
 		options.timeoutMs ?? resolveHookPluginTimeoutMs(options.env);
 
@@ -144,25 +117,22 @@ async function runPluginRunner(
 
 	return await new Promise<HookPluginDispatchResult>((resolve) => {
 		const ownsProcessGroup = process.platform !== "win32";
-		const command = ownsProcessGroup ? "/bin/sh" : process.execPath;
 		const args = ownsProcessGroup
-			? ["-c", RUNNER_GROUP_LAUNCHER, "omx-hook-runner", process.execPath, runnerPath]
+			? [join(runnerDir, "plugin-runner-supervisor.js"), runnerPath, String(RUNNER_SIGTERM_GRACE_MS)]
 			: [runnerPath];
-		const child = spawn(command, args, {
+		const env = { ...process.env, ...options.env };
+		const child = spawn(process.execPath, args, {
 			cwd: options.cwd,
 			detached: ownsProcessGroup,
-			stdio: ownsProcessGroup ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
+			stdio: ownsProcessGroup ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"],
 			windowsHide: true,
-			env: {
-				...process.env,
-				...(options.env || {}),
-			},
+			// The supervisor forwards NODE_OPTIONS to the runner on startup.
+			env: ownsProcessGroup ? { ...env, NODE_OPTIONS: undefined } : env,
 		});
 
 		let stdout = "";
 		let stderr = "";
 		let timedOut = false;
-		const groupControl = child.stdio[3] as Duplex | undefined;
 
 		const onStdoutData = (chunk: string) => {
 			if (!timedOut) stdout += chunk;
@@ -185,9 +155,8 @@ async function runPluginRunner(
 			if (ownsProcessGroup && child.pid !== undefined) {
 				// Signal through the supervisor, which stays in the group.
 				// A numeric PGID can be reused after the group disappears.
-				groupControl?.end();
+				if (child.connected) child.disconnect();
 				await waitForRunnerGroupExit(child.pid);
-				groupControl?.destroy();
 				child.stdin?.destroy();
 				child.stdout?.destroy();
 				child.stderr?.destroy();
@@ -238,21 +207,21 @@ async function runPluginRunner(
 		};
 		child.on("error", onError);
 
-		if (groupControl && child.stdout && child.stderr) {
-			groupControl.on("error", () => {});
+		if (ownsProcessGroup && child.stdout && child.stderr) {
 			// The runner may close its stdio early, and descendants may
 			// keep it open. Check for both runner exit and drained output.
 			void Promise.all([
-				once(groupControl, "data"),
+				once(child, "message"),
 				once(child.stdout, "close"),
 				once(child.stderr, "close"),
 			]).then(() => {
 				if (timedOut) return;
 				clearTimeout(timer);
-				groupControl.end("release\n");
+				child.send("release", () => {});
 			}, () => {
 				// Keep the timeout active if an output stream errors.
 			});
+			child.send({ nodeOptions: env.NODE_OPTIONS }, () => {});
 		}
 
 		const onClose = () => {
