@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.49] - 2026-12-08
+
+Patch release includes post-launch cleanup isolation and atomic lifecycle hook dispatch.
+
+### Fixed
+
+- **POST-LAUNCH CLEANUP TEARS DOWN ONLY ITS OWN WATCHERS (#4363):** A finishing launch now tears down only the watchers its own launch started (each launch records its session, launch lineage and process birth identity), so a finishing launch no longer kills the notify-fallback and derived-event watchers of a newer launch that bound the same state directory. Contributor: @wufei-png.
+- **ATOMIC LIFECYCLE HOOK DISPATCH CLAIMS (#4365):** Native lifecycle hook dispatches (session-start, stop, session-end, keyword-detector) are claimed atomically in the cross-process receipt ledger before plugins run, so concurrent deliveries of the same event run plugins once, while different sessions/turns/contexts get independent claims and failed dispatches stay retryable. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.48...v0.22.49
+
 ## [0.22.48] - 2026-12-08
 
 Patch release includes atomic temp file + fsync + rename for event log durability.
