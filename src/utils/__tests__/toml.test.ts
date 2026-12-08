@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import TOML from "@iarna/toml";
-import { readTopLevelTomlString, upsertTopLevelTomlString } from "../toml.js";
+import { readTopLevelTomlString, upsertTopLevelTomlString, escapeTomlString } from "../toml.js";
 
 describe("quoted TOML string values", () => {
   for (const quote of ['"', "'"]) {
@@ -45,4 +45,43 @@ describe("quoted TOML table boundaries", () => {
       assert.deepEqual(nested, TOML.parse(source));
     });
   }
+});
+
+describe("basic string escape handling", () => {
+  const escapedBasicStringCases: Array<{ name: string; body: string }> = [
+    { name: "escaped backslashes", body: String.raw`C:\\Users\\me\\config.md` },
+    { name: "escaped quotes", body: String.raw`a \"quoted\" b` },
+    { name: "tab and newline", body: String.raw`line\nindented\tend` },
+    { name: "unicode escapes", body: String.raw`caf\u00e9 \U0001F600` },
+  ];
+
+  for (const { name, body } of escapedBasicStringCases) {
+    it(`decodes ${name} like a TOML parser`, () => {
+      const source = `model = "${body}"\n`;
+      assert.equal(readTopLevelTomlString(source, "model"), TOML.parse(source).model);
+    });
+  }
+
+  it("keeps literal (single-quoted) string bodies verbatim", () => {
+    const source = String.raw`model = 'C:\Users\me'` + "\n";
+    assert.equal(readTopLevelTomlString(source, "model"), String.raw`C:\Users\me`);
+    assert.equal(readTopLevelTomlString(source, "model"), TOML.parse(source).model);
+  });
+
+  it("round-trips an escaped Windows path without re-escaping it", () => {
+    const source = String.raw`model = "C:\\Users\\me\\config.md"` + "\n";
+    const read = readTopLevelTomlString(source, "model");
+    assert.equal(read, String.raw`C:\Users\me\config.md`);
+
+    const updated = upsertTopLevelTomlString(source, "model", read as string);
+    assert.equal(updated, source);
+    assert.equal(TOML.parse(updated).model, read);
+  });
+
+  it("escapes control characters so a written value parses back unchanged", () => {
+    const value = 'tab\there\nnewline and "quotes" and \\backslash\\';
+    const written = `model = "${escapeTomlString(value)}"\n`;
+    assert.equal(TOML.parse(written).model, value);
+    assert.equal(readTopLevelTomlString(written, "model"), value);
+  });
 });

@@ -76,11 +76,85 @@ export function upsertTopLevelTomlString(
   return out;
 }
 
+/** Single-character escapes allowed inside a TOML basic (double-quoted) string. */
+const BASIC_STRING_ESCAPES: Record<string, string> = {
+  b: "\b",
+  t: "\t",
+  n: "\n",
+  f: "\f",
+  r: "\r",
+  '"': '"',
+  "\\": "\\",
+};
+
+/** Inverse of BASIC_STRING_ESCAPES, plus the control characters a basic string cannot hold raw. */
+const BASIC_STRING_ESCAPE_BY_CHAR: Record<string, string> = {
+  "\\": "\\\\",
+  '"': '\\"',
+  "\b": "\\b",
+  "\t": "\\t",
+  "\n": "\\n",
+  "\f": "\\f",
+  "\r": "\\r",
+};
+
+/**
+ * Decode the body of a TOML basic string.
+ *
+ * `upsertTopLevelTomlString` writes values with `escapeTomlString`, so reading has
+ * to decode the same escapes; otherwise the reader hands back the raw TOML text and
+ * every read/upsert cycle re-escapes it (`C:\Users` -> `C:\\Users` -> `C:\\\\Users`).
+ * Unknown escape sequences are kept verbatim instead of throwing, matching this
+ * helper's tolerant read behavior.
+ */
+function decodeTomlBasicString(raw: string): string {
+  let out = "";
+  for (let index = 0; index < raw.length; index += 1) {
+    const char = raw[index] ?? "";
+    if (char !== "\\") {
+      out += char;
+      continue;
+    }
+
+    const next = raw[index + 1];
+    if (next === undefined) {
+      out += char;
+      break;
+    }
+
+    const simple = BASIC_STRING_ESCAPES[next];
+    if (simple !== undefined) {
+      out += simple;
+      index += 1;
+      continue;
+    }
+
+    if (next === "u" || next === "U") {
+      const hexLength = next === "u" ? 4 : 8;
+      const hex = raw.slice(index + 2, index + 2 + hexLength);
+      if (hex.length === hexLength && /^[0-9A-Fa-f]+$/.test(hex)) {
+        const codePoint = Number.parseInt(hex, 16);
+        if (codePoint <= 0x10ffff) {
+          out += String.fromCodePoint(codePoint);
+          index += 1 + hexLength;
+          continue;
+        }
+      }
+      out += char;
+      continue;
+    }
+
+    out += char;
+  }
+  return out;
+}
+
 function parseTomlStringValue(value: string): string {
   const trimmed = value.trim();
   if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
-    return trimmed.slice(1, -1);
+    return decodeTomlBasicString(trimmed.slice(1, -1));
   }
+  // Literal strings never contain escapes, so their body is returned verbatim.
   if (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2) {
     return trimmed.slice(1, -1);
   }
@@ -88,5 +162,19 @@ function parseTomlStringValue(value: string): string {
 }
 
 export function escapeTomlString(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  let out = "";
+  for (const char of value) {
+    const escaped = BASIC_STRING_ESCAPE_BY_CHAR[char];
+    if (escaped !== undefined) {
+      out += escaped;
+      continue;
+    }
+    const codePoint = char.codePointAt(0) ?? 0;
+    if (codePoint < 0x20 || codePoint === 0x7f) {
+      out += `\\u${codePoint.toString(16).padStart(4, "0").toUpperCase()}`;
+      continue;
+    }
+    out += char;
+  }
+  return out;
 }
