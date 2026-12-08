@@ -34,11 +34,18 @@ import {
 } from '../subagents/tracker.js';
 import { listNotifyCanonicalActiveTeams } from './notify-hook/active-team.js';
 import { sameFilePath } from '../utils/paths.js';
-import { validateSessionId } from '../mcp/state-paths.js';
+import { getBaseStateDir, validateSessionId } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import { shouldContinueRun } from '../runtime/run-loop.js';
 import { deliverNotifyFallback, compactNotifyFallbackDeliveries, NOTIFY_FALLBACK_LEASE_MS } from './notify-fallback-delivery.js';
 import { OMX_RALPH_PANE_OWNER_OPTION } from '../state/mode-state-context.js';
+import { readProcessStartIdentity } from '../state/process-identity.js';
+import {
+  publishWatcherPidFile,
+  removeWatcherPidFileIfUnchanged,
+  watcherProcessMatches,
+  type WatcherPidRecord,
+} from '../state/watcher-pid.js';
 
 function argValue(name: string, fallback = ''): string {
   const idx = process.argv.indexOf(name);
@@ -164,8 +171,11 @@ const runtimeRoot = resolve(process.env.OMX_ROOT || process.env.OMX_STATE_ROOT |
 const omxDir = join(runtimeRoot, '.omx');
 const logsDir = join(omxDir, 'logs');
 const stateDir = join(omxDir, 'state');
-const statePath = join(stateDir, 'notify-fallback-state.json');
-const pidFilePath = resolve(argValue('--pid-file', join(stateDir, 'notify-fallback.pid')));
+const watcherStateDir = getBaseStateDir(cwd);
+const statePath = join(watcherStateDir, 'notify-fallback-state.json');
+const pidFilePath = resolve(argValue('--pid-file', join(watcherStateDir, 'notify-fallback.pid')));
+const launcherManagedPidFile = process.argv.includes('--launcher-managed-pid-file');
+let standalonePidRecord: string | undefined;
 const logPath = join(logsDir, `notify-fallback-${new Date().toISOString().split('T')[0]}.jsonl`);
 const logRotatePath = `${logPath}.1`;
 const logLockPath = `${logPath}.lock`;
@@ -214,11 +224,9 @@ interface RalphContinueSteerState {
   singleton_lock_path: string;
 }
 
-interface PidFileRecord {
-  pid: number;
+interface PidFileRecord extends WatcherPidRecord {
   parent_pid?: number;
   cwd?: string;
-  started_at?: string;
   max_lifetime_ms?: number;
   owner_token?: string;
 }
@@ -1014,8 +1022,7 @@ function shouldSkipRalphContinue(now: number, candidateIso: string): { skip: boo
   };
 }
 
-async function readPidFileRecord(path: string): Promise<PidFileRecord | null> {
-  const raw = await readFile(path, 'utf-8').catch(() => '');
+function parsePidFileRecord(raw: string): PidFileRecord | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
@@ -1027,6 +1034,8 @@ async function readPidFileRecord(path: string): Promise<PidFileRecord | null> {
       parent_pid: parsePositivePid(parsed.parent_pid) ?? undefined,
       cwd: safeString(parsed.cwd) || undefined,
       started_at: safeString(parsed.started_at) || undefined,
+      launch_lineage_token: safeString(parsed.launch_lineage_token) || undefined,
+      process_start_identity: safeString(parsed.process_start_identity) || undefined,
       max_lifetime_ms: asNumber(parsed.max_lifetime_ms as string | number | undefined, 0) || undefined,
       owner_token: safeString(parsed.owner_token) || undefined,
     };
@@ -1034,6 +1043,10 @@ async function readPidFileRecord(path: string): Promise<PidFileRecord | null> {
     const pid = parsePositivePid(trimmed);
     return pid === null ? null : { pid };
   }
+}
+
+async function readPidFileRecord(path: string): Promise<PidFileRecord | null> {
+  return parsePidFileRecord(await readFile(path, 'utf-8').catch(() => ''));
 }
 
 function createAuthorityBackoffState(
@@ -1137,20 +1150,6 @@ async function resolveAuthorityPrimaryWatcherHealth(now = Date.now()): Promise<A
     threshold_ms: thresholdMs,
   };
 }
-
-async function writePidFileRecord(): Promise<void> {
-  const nextRecord: PidFileRecord = {
-    pid: process.pid,
-    parent_pid: parentPid,
-    cwd,
-    started_at: new Date(startedAt).toISOString(),
-    max_lifetime_ms: maxLifetimeMs,
-    owner_token: watcherOwnerToken,
-  };
-  await writeFile(pidFilePath, JSON.stringify(nextRecord, null, 2)).catch(() => {});
-}
-
-
 
 async function runRalphContinueSteerTick(): Promise<void> {
   const now = Date.now();
@@ -1266,18 +1265,27 @@ async function runRalphWatcherBehaviorTick(): Promise<void> {
   }
 }
 
-async function registerPidFile(): Promise<void> {
-  if (runOnce) return;
+async function registerPidFile(): Promise<boolean> {
+  // The launcher publishes and removes the record for a bound watcher.
+  if (runOnce || launcherManagedPidFile) return true;
   await mkdir(dirname(pidFilePath), { recursive: true }).catch(() => {});
 
-  const existingRecord = await readPidFileRecord(pidFilePath).catch(() => null);
-  const existingPid = existingRecord?.pid ?? null;
-  if (existingPid && existingPid !== process.pid && isPidAlive(existingPid)) {
+  const previous = await readFile(pidFilePath, 'utf-8').catch(() => null);
+  const existingRecord = parsePidFileRecord(previous ?? '');
+  const observedBirth = existingRecord?.process_start_identity
+    ? await readProcessStartIdentity(existingRecord.pid)
+    : null;
+  const matchesBirth = observedBirth !== null && observedBirth === existingRecord?.process_start_identity;
+  if (existingRecord?.launch_lineage_token) {
+    // Standalone launches leave live or unobservable bound watchers to their owner.
+    if (matchesBirth || (observedBirth === null && isPidAlive(existingRecord.pid))) return false;
+  } else if (existingRecord && existingRecord.pid !== process.pid && matchesBirth) {
+    const existingPid = existingRecord.pid;
     try {
       process.kill(existingPid, 'SIGTERM');
       const exitedGracefully = await waitForPidExit(existingPid);
       let forced = false;
-      if (!exitedGracefully && isPidAlive(existingPid)) {
+      if (!exitedGracefully && await watcherProcessMatches(existingRecord)) {
         forced = true;
         process.kill(existingPid, 'SIGKILL');
         await waitForPidExit(existingPid, 1000, 25);
@@ -1298,15 +1306,34 @@ async function registerPidFile(): Promise<void> {
     }
   }
 
-  await writePidFileRecord();
+  const record: PidFileRecord = {
+    pid: process.pid,
+    parent_pid: parentPid,
+    cwd,
+    started_at: new Date(startedAt).toISOString(),
+    max_lifetime_ms: maxLifetimeMs,
+    owner_token: watcherOwnerToken,
+    process_start_identity: await readProcessStartIdentity(process.pid),
+  };
+  const bytes = JSON.stringify(record, null, 2);
+  try {
+    if (!publishWatcherPidFile(pidFilePath, bytes, previous)) return false;
+    standalonePidRecord = bytes;
+  } catch (error) {
+    await eventLog({ type: 'watcher_error', reason: 'pid_file_write_failed', error: String(error) });
+  }
+  return true;
 }
 
 async function removePidFileIfOwned(): Promise<void> {
-  if (runOnce) return;
-  const existingRecord = await readPidFileRecord(pidFilePath).catch(() => null);
-  if (existingRecord?.pid !== process.pid) return;
-  if (existingRecord.owner_token && existingRecord.owner_token !== watcherOwnerToken) return;
-  await unlink(pidFilePath).catch(() => {});
+  if (!standalonePidRecord) return;
+  try {
+    removeWatcherPidFileIfUnchanged(pidFilePath, standalonePidRecord);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      await eventLog({ type: 'watcher_error', reason: 'pid_file_remove_failed', error: String(error) });
+    }
+  }
 }
 
 function parentIsGone(): boolean {
@@ -1316,7 +1343,7 @@ function parentIsGone(): boolean {
 }
 
 async function writeState(extra: Record<string, unknown> = {}): Promise<void> {
-  await mkdir(stateDir, { recursive: true }).catch(() => {});
+  await mkdir(watcherStateDir, { recursive: true }).catch(() => {});
   const state = {
     pid: process.pid,
     parent_pid: parentPid,
@@ -2239,7 +2266,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  await registerPidFile();
+  if (!await registerPidFile()) return;
   await loadPersistedWatcherState();
   if (!(runOnce && authorityOnly)) {
     await eventLog({

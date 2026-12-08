@@ -3,13 +3,14 @@
  * Multi-agent orchestration for OpenAI Codex CLI
  */
 
-import { execFileSync, spawn } from "child_process";
+import { execFileSync, spawn, type ChildProcess } from "child_process";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "path";
 import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "fs";
 import type { BigIntStats } from "fs";
 import { access, chmod, copyFile, cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "fs/promises";
 import { constants as osConstants, homedir } from "os";
 import { createHash, randomUUID } from "crypto";
+import { once } from "node:events";
 import {
   setup,
   SETUP_MCP_MODES,
@@ -86,6 +87,14 @@ import {
 } from "../mcp/state-paths.js";
 import { evaluateRalphCompletionAuditEvidence, isRalphCompletePhase } from "../ralph/completion-audit.js";
 import { normalizeTerminalWorkflowState } from "../state/terminal-normalization.js";
+import { readProcessStartIdentity } from "../state/process-identity.js";
+import {
+  parseWatcherPidRecord,
+  publishWatcherPidFile,
+  removeWatcherPidFileIfUnchanged,
+  watcherProcessMatches,
+  type WatcherPidRecord,
+} from "../state/watcher-pid.js";
 import {
   readPersistedSetupPreferences,
   resolveCodexConfigPathForLaunch,
@@ -8214,6 +8223,7 @@ async function failPreLaunchSetup(binding: LaunchSessionBinding): Promise<void> 
 async function completePreLaunchSetup(
   cwd: string,
   sessionId: string,
+  binding: LaunchSessionBinding,
   notifyTempContract: NotifyTempContract | undefined,
   codexHomeOverride: string | undefined,
   enableNotifyFallbackAuthority: boolean,
@@ -8252,9 +8262,15 @@ async function completePreLaunchSetup(
     return { kind: "failure", operation: "session-metrics", error };
   }
 
-  try { await startNotifyFallbackWatcher(cwd, { codexHomeOverride, enableAuthority: enableNotifyFallbackAuthority, sessionId }); }
+  const watchers: LaunchWatchers = {};
+  launchWatchers.set(binding, watchers);
+  try {
+    watchers.notify = await startNotifyFallbackWatcher(cwd, binding, {
+      codexHomeOverride, enableAuthority: enableNotifyFallbackAuthority, sessionId,
+    });
+  }
   catch (error) { degraded.push("notify-watcher"); logCliOperationFailure(error); }
-  try { await startHookDerivedWatcher(cwd); }
+  try { watchers.derived = await startHookDerivedWatcher(cwd, binding); }
   catch (error) { degraded.push("derived-watcher"); logCliOperationFailure(error); }
   try {
     if (notifyTempContract?.active) {
@@ -8283,7 +8299,7 @@ export async function preLaunch(
 ): Promise<PreLaunchResult> {
   const established = await establishPreLaunchBinding(cwd, sessionId);
   const completion = {
-    ...await completePreLaunchSetup(cwd, sessionId, notifyTempContract, codexHomeOverride, enableNotifyFallbackAuthority, worktreeDirty),
+    ...await completePreLaunchSetup(cwd, sessionId, established.binding, notifyTempContract, codexHomeOverride, enableNotifyFallbackAuthority, worktreeDirty),
     establishmentCleanup: established.cleanup,
   } satisfies CompletionResult;
   if (completion.kind === "failure") {
@@ -9254,6 +9270,7 @@ async function runDetachedSessionLeader(payload: DetachedLeaderPayload): Promise
     const completion = await completePreLaunchSetup(
       payload.cwd,
       payload.sessionId,
+      binding,
       payload.preLaunchOptions.notifyTempContract,
       payload.codexHomeOverride,
       payload.preLaunchOptions.enableNotifyFallbackAuthority,
@@ -9439,6 +9456,7 @@ export async function postLaunch(
   onFinalized?: () => void | Promise<void>,
 ): Promise<void> {
   const sessionStartedAt: string | undefined = binding.startedAt;
+  const watchers = launchWatchers.get(binding);
   // Pointer authority is consumed before any terminal cleanup. A denied or
   // unproven binding must leave every cleanup target untouched.
   let terminalError: unknown;
@@ -9464,7 +9482,9 @@ export async function postLaunch(
 
   // 0. Flush fallback watcher once to reduce race with fast codex exit.
   try {
-    await flushNotifyFallbackOnce(cwd, { codexHomeOverride, enableAuthority: enableNotifyFallbackAuthority, sessionId });
+    await flushNotifyFallbackOnce(cwd, {
+      codexHomeOverride, enableAuthority: enableNotifyFallbackAuthority, sessionId, stateDir: binding.canonicalRealpath,
+    });
   } catch (err) {
     logCliOperationFailure(err);
     // Non-fatal
@@ -9472,7 +9492,7 @@ export async function postLaunch(
 
   // 0. Stop notify fallback watcher first.
   try {
-    await stopNotifyFallbackWatcher(cwd);
+    await stopLaunchWatcher(watchers?.notify);
   } catch (err) {
     logCliOperationFailure(err);
     // Non-fatal
@@ -9480,7 +9500,7 @@ export async function postLaunch(
 
   // 0. Flush derived watcher once on shutdown (opt-in, best effort).
   try {
-    await flushHookDerivedWatcherOnce(cwd);
+    await flushHookDerivedWatcherOnce(cwd, binding.canonicalRealpath);
   } catch (err) {
     logCliOperationFailure(err);
     // Non-fatal
@@ -9488,7 +9508,7 @@ export async function postLaunch(
 
   // 0.1 Stop derived watcher first (opt-in, best effort).
   try {
-    await stopHookDerivedWatcher(cwd);
+    await stopLaunchWatcher(watchers?.derived);
   } catch (err) {
     logCliOperationFailure(err);
     // Non-fatal
@@ -9604,9 +9624,7 @@ export async function runDetachedSessionPostLaunch(
   runtimeCodexHomeForCleanup?: string,
   releaseMarkerPath?: string,
 ): Promise<void> {
-  // The detached child is intentionally unbound: it must never perform parent
-  // pointer finalization or cleanup after the release barrier. It still owns
-  // every non-pointer terminal lifecycle responsibility.
+  // This child has no launch binding or handles for the parent's watchers.
   const failures: unknown[] = [];
   const strict = async (operation: () => Promise<unknown>): Promise<void> => {
     try { await operation(); } catch (error) { failures.push(error); }
@@ -9614,9 +9632,7 @@ export async function runDetachedSessionPostLaunch(
 
   await strict(() => reapPostLaunchOrphanedMcpProcesses());
   await strict(() => flushNotifyFallbackOnce(cwd, { sessionId }));
-  await strict(() => stopNotifyFallbackWatcher(cwd));
   await strict(() => flushHookDerivedWatcherOnce(cwd));
-  await strict(() => stopHookDerivedWatcher(cwd));
   if (projectLocalCodexHomeForCleanup) {
     await strict(() => cleanCodexModelAvailabilityNuxIfNeeded(join(projectLocalCodexHomeForCleanup, "config.toml")));
   }
@@ -9672,12 +9688,8 @@ async function emitNativeHookEvent(
   });
 }
 
-function notifyFallbackPidPath(cwd: string): string {
-  return join(omxRoot(cwd), "state", "notify-fallback.pid");
-}
-
-function hookDerivedWatcherPidPath(cwd: string): string {
-  return join(omxRoot(cwd), "state", "hook-derived-watcher.pid");
+function notifyFallbackPidPath(binding: LaunchSessionBinding): string {
+  return join(binding.canonicalRealpath, "notify-fallback.pid");
 }
 
 export function shouldDetachBackgroundHelper(
@@ -9720,10 +9732,16 @@ export function buildWindowsMsysBackgroundHelperBootstrapScript(
   ].join("");
 }
 
+interface SpawnedWatcher {
+  pid: number;
+  startIdentity: string | null;
+  child?: ChildProcess;
+}
+
 async function launchBackgroundHelper(
   helperArgs: string[],
   options: { cwd: string; env: NodeJS.ProcessEnv },
-): Promise<number | undefined> {
+): Promise<SpawnedWatcher | undefined> {
   const launchMode = resolveBackgroundHelperLaunchMode(
     options.env,
     process.platform,
@@ -9761,9 +9779,8 @@ async function launchBackgroundHelper(
     }
 
     const helperPid = Number.parseInt((bootstrap.stdout || "").trim(), 10);
-    return Number.isFinite(helperPid) && helperPid > 0
-      ? helperPid
-      : undefined;
+    if (!Number.isSafeInteger(helperPid) || helperPid <= 0) return;
+    return { pid: helperPid, startIdentity: await readProcessStartIdentity(helperPid) };
   }
 
   const child = spawn(process.execPath, helperArgs, {
@@ -9773,32 +9790,12 @@ async function launchBackgroundHelper(
     windowsHide: true,
     env: options.env,
   });
+  await once(child, "spawn");
   child.unref();
-  return child.pid;
-}
-
-function parseWatcherPidFile(content: string): number | null {
-  const trimmed = content.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (typeof parsed === "number") {
-      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-    }
-    const pid =
-      typeof parsed === "object" && parsed !== null
-        ? (parsed as { pid?: unknown }).pid
-        : undefined;
-    return typeof pid === "number" && Number.isFinite(pid) && pid > 0 ? pid : null;
-  } catch {
-    const pid = Number.parseInt(trimmed, 10);
-    return Number.isFinite(pid) && pid > 0 ? pid : null;
-  }
-}
-
-interface WatcherPidRecord {
-  pid: number;
-  startedAt: string | null;
+  if (!child.pid) return;
+  const identity = await readProcessStartIdentity(child.pid);
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  return { pid: child.pid, startIdentity: identity, child };
 }
 
 export type NotifyFallbackReapResult =
@@ -9822,35 +9819,11 @@ function isWatcherRecordWithinReapGrace(
   nowMs = Date.now(),
   graceMs = resolveNotifyFallbackReapGraceMs(),
 ): boolean {
-  if (graceMs <= 0 || !record.startedAt) return false;
-  const startedMs = Date.parse(record.startedAt);
+  if (graceMs <= 0 || !record.started_at) return false;
+  const startedMs = Date.parse(record.started_at);
   if (!Number.isFinite(startedMs)) return false;
   const ageMs = nowMs - startedMs;
   return ageMs >= 0 && ageMs < graceMs;
-}
-
-function parseWatcherPidRecord(content: string): WatcherPidRecord | null {
-  const trimmed = content.trim();
-  if (!trimmed) return null;
-  try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    if (typeof parsed === "object" && parsed !== null) {
-      const { pid, started_at: startedAtRaw } = parsed as {
-        pid?: unknown;
-        started_at?: unknown;
-      };
-      if (typeof pid === "number" && Number.isFinite(pid) && pid > 0) {
-        return {
-          pid,
-          startedAt: typeof startedAtRaw === "string" ? startedAtRaw : null,
-        };
-      }
-    }
-  } catch {
-  }
-
-  const pid = parseWatcherPidFile(trimmed);
-  return pid ? { pid, startedAt: null } : null;
 }
 
 function isLikelyOmxWatcherProcess(
@@ -9858,18 +9831,15 @@ function isLikelyOmxWatcherProcess(
   execFileSyncFn: typeof execFileSync = execFileSync,
   platform: NodeJS.Platform = process.platform,
 ): boolean {
-  if (platform === "win32") {
-    // ps is unavailable on native Windows; fall back to unconditional reap
-    // to preserve the pre-identity-check behavior on opted-in Windows hosts.
-    return true;
-  }
+  // Native Windows uses the process birth identity for records that have it.
+  if (platform === "win32") return false;
   try {
     const cmd = execFileSyncFn("ps", ["-p", String(pid), "-o", "command="], {
       encoding: "utf-8",
       timeout: 2000,
       windowsHide: true,
     }) as string;
-    return cmd.includes("notify-fallback-watcher") || cmd.includes("hook-derived-watcher");
+    return cmd.includes("notify-fallback-watcher");
   } catch {
     return false;
   }
@@ -9884,6 +9854,8 @@ export async function reapStaleNotifyFallbackWatcher(
     hasErrnoCode?: (error: unknown, code: string) => boolean;
     warn?: (message?: unknown, ...optionalParams: unknown[]) => void;
     isWatcherProcess?: (pid: number) => boolean;
+    readStartIdentity?: typeof readProcessStartIdentity;
+    launchLineageToken?: string;
     nowMs?: () => number;
     reapGraceMs?: number;
   } = {},
@@ -9901,14 +9873,22 @@ export async function reapStaleNotifyFallbackWatcher(
   try {
     const record = parseWatcherPidRecord(await readFileImpl(pidPath, "utf-8"));
     if (!record) return "invalid";
-    if (!isWatcherProcessImpl(record.pid)) return "identity_mismatch";
-    if (isWatcherRecordWithinReapGrace(
+    const matchesProcess = await watcherProcessMatches(record, deps.readStartIdentity);
+    // A different bound token in this state root has already yielded the session pointer.
+    const supersededLaunch = Boolean(
+      deps.launchLineageToken && record.launch_lineage_token && record.launch_lineage_token !== deps.launchLineageToken,
+    );
+    const recent = !supersededLaunch && isWatcherRecordWithinReapGrace(
       record,
       deps.nowMs?.() ?? Date.now(),
       deps.reapGraceMs ?? resolveNotifyFallbackReapGraceMs(),
-    )) {
+    );
+    if (recent && (matchesProcess || (!record.process_start_identity && isWatcherProcessImpl(record.pid)))) {
       return "recent_active";
     }
+    // A PID-only record can delay a duplicate launch during the grace window.
+    // Signaling requires proof of the recorded process birth.
+    if (!matchesProcess) return "identity_mismatch";
     tryKillPidImpl(record.pid, "SIGTERM");
     return "reaped";
   } catch (error: unknown) {
@@ -9936,13 +9916,59 @@ function tryKillPid(pid: number, signal: NodeJS.Signals = "SIGTERM"): boolean {
   }
 }
 
+interface LaunchWatcherHandle {
+  name: string;
+  pidPath: string;
+  watcher: SpawnedWatcher;
+  recordBytes: string;
+}
+
+interface LaunchWatchers {
+  notify?: LaunchWatcherHandle;
+  derived?: LaunchWatcherHandle;
+}
+
+const launchWatchers = new WeakMap<LaunchSessionBinding, LaunchWatchers>();
+
+async function launchOwnedWatcher(
+  binding: LaunchSessionBinding,
+  name: string,
+  pidPath: string,
+  args: string[],
+  options: { cwd: string; env: NodeJS.ProcessEnv },
+): Promise<LaunchWatcherHandle | undefined> {
+  let watcher: SpawnedWatcher | undefined;
+  try {
+    await mkdir(dirname(pidPath), { recursive: true });
+    watcher = await launchBackgroundHelper(args, options);
+  } catch (error) {
+    console.warn(`[omx] warning: failed to launch ${name}`, { path: pidPath, error });
+    return;
+  }
+  if (!watcher) return;
+  const recordBytes = JSON.stringify({
+    pid: watcher.pid,
+    process_start_identity: watcher.startIdentity,
+    started_at: new Date().toISOString(),
+    cwd: options.cwd,
+    session_id: binding.canonicalSessionId,
+    launch_lineage_token: binding.launchLineageToken,
+  }, null, 2);
+  try {
+    publishWatcherPidFile(pidPath, recordBytes);
+  } catch (error) {
+    console.warn(`[omx] warning: failed to write ${name} pid file`, { path: pidPath, error });
+  }
+  return { name, pidPath, watcher, recordBytes };
+}
+
 async function startNotifyFallbackWatcher(
   cwd: string,
-  options: { codexHomeOverride?: string; enableAuthority?: boolean; sessionId?: string } = {},
-): Promise<void> {
-  const { mkdir, writeFile } = await import("fs/promises");
-  const pidPath = notifyFallbackPidPath(cwd);
-  const reapResult = await reapStaleNotifyFallbackWatcher(pidPath);
+  binding: LaunchSessionBinding,
+  options: { codexHomeOverride?: string; enableAuthority?: boolean; sessionId?: string },
+): Promise<LaunchWatcherHandle | undefined> {
+  const pidPath = notifyFallbackPidPath(binding);
+  const reapResult = await reapStaleNotifyFallbackWatcher(pidPath, { launchLineageToken: binding.launchLineageToken });
   if (reapResult === "recent_active") return;
 
   if (!shouldEnableNotifyFallbackWatcher(process.env, process.platform)) return;
@@ -9952,212 +9978,80 @@ async function startNotifyFallbackWatcher(
   const notifyScript = resolveNotifyHookScript(pkgRoot);
   if (!existsSync(watcherScript) || !existsSync(notifyScript)) return;
 
-  await mkdir(join(omxRoot(cwd), "state"), { recursive: true }).catch(
-    (error: unknown) => {
-      console.warn(
-        "[omx] warning: failed to create notify fallback watcher state directory",
-        {
-          cwd,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
-    },
-  );
-  const watcherEnv = buildNotifyFallbackWatcherEnv(process.env, {
+  const env = buildNotifyFallbackWatcherEnv({ ...process.env, OMX_TEAM_STATE_ROOT: binding.canonicalRealpath }, {
     codexHomeOverride: options.codexHomeOverride,
     omxRootOverride: resolveOmxRootForLaunch(cwd, process.env),
     enableAuthority: options.enableAuthority === true,
     sessionId: options.sessionId,
   });
-  let watcherPid: number | undefined;
-  try {
-    watcherPid = await launchBackgroundHelper(
-      [
-        watcherScript,
-        "--cwd",
-        cwd,
-        "--notify-script",
-        notifyScript,
-        "--pid-file",
-        pidPath,
-        "--parent-pid",
-        String(process.pid),
-        ...(process.env.OMX_NOTIFY_FALLBACK_MAX_LIFETIME_MS
-          ? [
-            "--max-lifetime-ms",
-            process.env.OMX_NOTIFY_FALLBACK_MAX_LIFETIME_MS,
-          ]
-          : []),
-      ],
-      {
-        cwd,
-        env: watcherEnv,
-      },
-    );
-  } catch (error: unknown) {
-    console.warn("[omx] warning: failed to launch notify fallback watcher", {
-      cwd,
-      error: error instanceof Error ? error.message : String(error),
-    });
-    return;
-  }
-
-  if (!watcherPid) return;
-
-  await writeFile(
+  return launchOwnedWatcher(binding, "notify fallback watcher", pidPath, [
+    watcherScript,
+    "--cwd",
+    cwd,
+    "--notify-script",
+    notifyScript,
+    "--pid-file",
     pidPath,
-    JSON.stringify(
-      { pid: watcherPid, started_at: new Date().toISOString() },
-      null,
-      2,
-    ),
-  ).catch((error: unknown) => {
-    console.warn(
-      "[omx] warning: failed to write notify fallback watcher pid file",
-      {
-        path: pidPath,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    );
-  });
+    "--launcher-managed-pid-file",
+    "--parent-pid",
+    String(process.pid),
+    ...(process.env.OMX_NOTIFY_FALLBACK_MAX_LIFETIME_MS
+      ? ["--max-lifetime-ms", process.env.OMX_NOTIFY_FALLBACK_MAX_LIFETIME_MS]
+      : []),
+  ], { cwd, env });
 }
 
-async function startHookDerivedWatcher(cwd: string): Promise<void> {
+async function startHookDerivedWatcher(cwd: string, binding: LaunchSessionBinding): Promise<LaunchWatcherHandle | undefined> {
   if (process.env.OMX_HOOK_DERIVED_SIGNALS !== "1") return;
 
-  const { mkdir, writeFile, readFile } = await import("fs/promises");
-  const pidPath = hookDerivedWatcherPidPath(cwd);
-  const pkgRoot = getPackageRoot();
-  const watcherScript = resolveHookDerivedWatcherScript(pkgRoot);
+  const pidPath = join(binding.canonicalRealpath, "hook-derived-watcher.pid");
+  const watcherScript = resolveHookDerivedWatcherScript();
   if (!existsSync(watcherScript)) return;
 
-  if (existsSync(pidPath)) {
-    try {
-      const prev = JSON.parse(await readFile(pidPath, "utf-8")) as {
-        pid?: number;
-      };
-      if (prev && typeof prev.pid === "number") {
-        process.kill(prev.pid, "SIGTERM");
-      }
-    } catch (error: unknown) {
-      console.warn("[omx] warning: failed to stop stale hook-derived watcher", {
-        path: pidPath,
-        error: error instanceof Error ? error.message : String(error),
-      });
+  try {
+    const previous = parseWatcherPidRecord(await readFile(pidPath, "utf-8"));
+    if (previous && await watcherProcessMatches(previous)) tryKillPid(previous.pid, "SIGTERM");
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      console.warn("[omx] warning: failed to stop stale hook-derived watcher", { path: pidPath, error });
     }
   }
 
-  await mkdir(join(omxRoot(cwd), "state"), { recursive: true }).catch(
-    (error: unknown) => {
-      console.warn(
-        "[omx] warning: failed to create hook-derived watcher state directory",
-        {
-          cwd,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
-    },
-  );
-  let watcherPid: number | undefined;
+  return launchOwnedWatcher(binding, "hook-derived watcher", pidPath, [watcherScript, "--cwd", cwd], {
+    cwd,
+    env: { ...process.env, OMX_TEAM_STATE_ROOT: binding.canonicalRealpath },
+  });
+}
+
+async function stopLaunchWatcher(handle: LaunchWatcherHandle | undefined): Promise<void> {
+  if (!handle) return;
+  const { name, pidPath, watcher, recordBytes } = handle;
   try {
-    watcherPid = await launchBackgroundHelper([watcherScript, "--cwd", cwd], {
-      cwd,
-      env: process.env,
-    });
-  } catch (error: unknown) {
-    console.warn("[omx] warning: failed to launch hook-derived watcher", {
-      cwd,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    const { pid, startIdentity, child } = watcher;
+    const observedBirth = await readProcessStartIdentity(pid);
+    const canCompareBirth = startIdentity !== null && observedBirth !== null;
+    // A bootstrap PID has no local child handle to fall back on.
+    if (!child && !canCompareBirth) return;
+    if (!canCompareBirth || observedBirth === startIdentity) {
+      if (child) child.kill("SIGTERM");
+      else tryKillPid(pid, "SIGTERM");
+    }
+  } catch (error) {
+    console.warn(`[omx] warning: failed to stop ${name} process`, { path: pidPath, error });
     return;
   }
-
-  if (!watcherPid) return;
-
-  await writeFile(
-    pidPath,
-    JSON.stringify(
-      { pid: watcherPid, started_at: new Date().toISOString() },
-      null,
-      2,
-    ),
-  ).catch((error: unknown) => {
-    console.warn(
-      "[omx] warning: failed to write hook-derived watcher pid file",
-      {
-        path: pidPath,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    );
-  });
-}
-
-async function stopNotifyFallbackWatcher(cwd: string): Promise<void> {
-  const { readFile, unlink } = await import("fs/promises");
-  const pidPath = notifyFallbackPidPath(cwd);
-  if (!existsSync(pidPath)) return;
-
   try {
-    const pid = parseWatcherPidFile(await readFile(pidPath, "utf-8"));
-    if (pid) {
-      tryKillPid(pid, "SIGTERM");
-    }
-  } catch (error: unknown) {
-    if (!hasErrnoCode(error, "ESRCH")) {
-      console.warn(
-        "[omx] warning: failed to stop notify fallback watcher process",
-        {
-          path: pidPath,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      );
+    removeWatcherPidFileIfUnchanged(pidPath, recordBytes);
+  } catch (error) {
+    if (!hasErrnoCode(error, "ENOENT")) {
+      console.warn(`[omx] warning: failed to remove ${name} pid file`, { path: pidPath, error });
     }
   }
-
-  await unlink(pidPath).catch((error: unknown) => {
-    console.warn(
-      "[omx] warning: failed to remove notify fallback watcher pid file",
-      {
-        path: pidPath,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    );
-  });
-}
-
-async function stopHookDerivedWatcher(cwd: string): Promise<void> {
-  const { readFile, unlink } = await import("fs/promises");
-  const pidPath = hookDerivedWatcherPidPath(cwd);
-  if (!existsSync(pidPath)) return;
-
-  try {
-    const parsed = JSON.parse(await readFile(pidPath, "utf-8")) as {
-      pid?: number;
-    };
-    if (parsed && typeof parsed.pid === "number") {
-      process.kill(parsed.pid, "SIGTERM");
-    }
-  } catch (error: unknown) {
-    console.warn("[omx] warning: failed to stop hook-derived watcher process", {
-      path: pidPath,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-
-  await unlink(pidPath).catch((error: unknown) => {
-    console.warn(
-      "[omx] warning: failed to remove hook-derived watcher pid file",
-      {
-        path: pidPath,
-        error: error instanceof Error ? error.message : String(error),
-      },
-    );
-  });
 }
 
 async function flushNotifyFallbackOnce(
   cwd: string,
-  options: { codexHomeOverride?: string; enableAuthority?: boolean; sessionId?: string } = {},
+  options: { codexHomeOverride?: string; enableAuthority?: boolean; sessionId?: string; stateDir?: string } = {},
 ): Promise<void> {
   if (!shouldEnableNotifyFallbackWatcher(process.env, process.platform)) return;
   const { spawnSync } = await import("child_process");
@@ -10173,7 +10067,10 @@ async function flushNotifyFallbackOnce(
       stdio: "ignore",
       timeout: 45_000,
       windowsHide: true,
-      env: buildNotifyFallbackWatcherEnv(process.env, {
+      env: buildNotifyFallbackWatcherEnv({
+        ...process.env,
+        ...(options.stateDir ? { OMX_TEAM_STATE_ROOT: options.stateDir } : {}),
+      }, {
         codexHomeOverride: options.codexHomeOverride,
         enableAuthority: options.enableAuthority === true,
         sessionId: options.sessionId,
@@ -10182,7 +10079,7 @@ async function flushNotifyFallbackOnce(
   );
 }
 
-async function flushHookDerivedWatcherOnce(cwd: string): Promise<void> {
+async function flushHookDerivedWatcherOnce(cwd: string, stateDir?: string): Promise<void> {
   if (process.env.OMX_HOOK_DERIVED_SIGNALS !== "1") return;
   const { spawnSync } = await import("child_process");
   const pkgRoot = getPackageRoot();
@@ -10195,6 +10092,7 @@ async function flushHookDerivedWatcherOnce(cwd: string): Promise<void> {
     windowsHide: true,
     env: {
       ...process.env,
+      ...(stateDir ? { OMX_TEAM_STATE_ROOT: stateDir } : {}),
       OMX_HOOK_DERIVED_SIGNALS: "1",
     },
   });

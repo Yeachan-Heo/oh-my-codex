@@ -20,15 +20,10 @@ describe('error-handling warning guards', () => {
     assert.ok(!source.includes("await mkdir(join(cwd, '.omx', 'state'), { recursive: true }).catch(() => {});"));
     assert.ok(!source.includes('await unlink(pidPath).catch(() => {});'));
 
-    const esrchGuardCount =
-      source.match(/if \(!hasErrnoCode\(error, ['"]ESRCH['"]\)\)/g)?.length ?? 0;
-    assert.equal(esrchGuardCount, 1);
     assert.match(source, /export async function reapStaleNotifyFallbackWatcher/);
     assert.match(source, /failed to stop stale notify fallback watcher/);
-    assert.match(source, /failed to write notify fallback watcher pid file/);
-    assert.match(source, /failed to write hook-derived watcher pid file/);
-    assert.match(source, /failed to remove notify fallback watcher pid file/);
-    assert.match(source, /failed to remove hook-derived watcher pid file/);
+    assert.match(source, /failed to write \$\{name\} pid file/);
+    assert.match(source, /failed to remove \$\{name\} pid file/);
     assert.match(source, /buildWindowsMsysBackgroundHelperBootstrapScript/);
     assert.match(source, /detached:\s*shouldDetachBackgroundHelper\(options\.env,\s*process\.platform\),\s+stdio: "ignore",\s+windowsHide: true,/);
     assert.match(source, /stdio: "ignore",\s+timeout: 3000,\s+windowsHide: true,/);
