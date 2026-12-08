@@ -10,10 +10,9 @@
  *   3. [table] sections (shell_environment_policy.set, mcp_servers, tui)
  */
 
-import { readFile, writeFile } from "fs/promises";
-import { existsSync } from "fs";
 import { join, resolve } from "path";
 import TOML from "@iarna/toml";
+import { updateCodexConfig } from "./config-file.js";
 import { analyzeTomlSource, type TomlSourceLexicalAnalysis } from "../utils/toml-source.js";
 import { canonicalizeComparablePath } from "../utils/paths.js";
 import { DEFAULT_LEADER_MODEL } from "./models.js";
@@ -306,14 +305,10 @@ export function stripCodexModelAvailabilityNux(config: string): string {
 export async function cleanCodexModelAvailabilityNuxIfNeeded(
   configPath: string,
 ): Promise<boolean> {
-  if (!existsSync(configPath)) return false;
-
-  const content = await readFile(configPath, "utf-8");
-  const cleaned = stripCodexModelAvailabilityNux(content);
-  if (cleaned === content) return false;
-
-  await writeFile(configPath, cleaned);
-  return true;
+  const { changed } = await updateCodexConfig(configPath, (current) =>
+    current === null ? null : stripCodexModelAvailabilityNux(current),
+  );
+  return changed;
 }
 
 export function hasLegacyOmxTeamRunTable(config: string): boolean {
@@ -4524,15 +4519,19 @@ export async function repairConfigIfNeeded(
   _pkgRoot: string,
   _options: MergeOptions = {},
 ): Promise<boolean> {
-  if (!existsSync(configPath)) return false;
+  const { changed } = await updateCodexConfig(configPath, (current) =>
+    current === null ? null : repairConfigText(current),
+  );
+  return changed;
+}
 
-  const content = await readFile(configPath, "utf-8");
+function repairConfigText(content: string): string {
   const tuiCount = (content.match(/^\s*\[tui\]\s*$/gm) || []).length;
   const hasLegacyTeamRunTable = hasLegacyOmxTeamRunTable(content);
   const hasLauncherTimeoutGap =
     findLauncherTimeoutRepairTargets(content).length > 0;
   if (tuiCount <= 1 && !hasLegacyTeamRunTable && !hasLauncherTimeoutGap)
-    return false;
+    return content;
 
   let repaired = content;
   if (hasLauncherTimeoutGap) {
@@ -4544,15 +4543,14 @@ export async function repairConfigIfNeeded(
   if (tuiCount > 1) {
     repaired = dedupeTuiTables(repaired);
   }
-  if (repaired === content) return false;
+  if (repaired === content) return content;
   // The surgical helpers normalize to LF internally; write back with the
   // original file's dominant line ending so a CRLF config stays CRLF.
   const newline = dominantNewline(content);
   if (newline === "\r\n") {
     repaired = repaired.replace(/\r?\n/g, "\r\n");
   }
-  await writeFile(configPath, repaired);
-  return true;
+  return repaired;
 }
 
 function dominantNewline(text: string): "\r\n" | "\n" {
@@ -4566,16 +4564,7 @@ export async function mergeConfig(
   pkgRoot: string,
   options: MergeOptions = {},
 ): Promise<void> {
-  let existing = "";
-
-  if (existsSync(configPath)) {
-    existing = await readFile(configPath, "utf-8");
-  }
-
-
-  const finalConfig = buildMergedConfig(existing, pkgRoot, options);
-
-  await writeFile(configPath, finalConfig);
+  await updateCodexConfig(configPath, (existing) => buildMergedConfig(existing ?? "", pkgRoot, options));
   if (options.verbose) {
     console.log(`  Written to ${configPath}`);
   }
