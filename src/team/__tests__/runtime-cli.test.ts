@@ -1,10 +1,16 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { existsSync } from 'fs';
-import { join } from 'path';
+import { delimiter, join } from 'path';
 import { tmpdir } from 'os';
-import { initTeamState, createTask, readTeamConfig, saveTeamConfig } from '../state.js';
+import { fileURLToPath } from 'node:url';
+import {
+  initTeamState, createTask, listTasks, readTeamConfig, readTeamPhase, saveTeamConfig, updateTask, writeWorkerStatus,
+} from '../state.js';
+import { buildInternalTeamName, resolveTeamIdentityScope } from '../team-identity.js';
 
 async function loadRuntimeCliModule() {
   process.env.OMX_RUNTIME_CLI_DISABLE_AUTO_START = '1';
@@ -410,6 +416,132 @@ describe('runtime-cli helpers', () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+});
+
+describe('runtime-cli polling', { skip: process.platform === 'win32' }, () => {
+  for (const operation of ['create-task', 'update-task'] as const) {
+    it(`keeps polling when ${operation} leaves pending work during the worker scan`, async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-runtime-cli-current-tasks-'));
+      const previousTeamStateRoot = process.env.OMX_TEAM_STATE_ROOT;
+      const stateRoot = join(cwd, '.omx', 'state');
+      process.env.OMX_TEAM_STATE_ROOT = stateRoot;
+      try {
+        const displayName = 'current-tasks';
+        const env = {
+          ...process.env,
+          PATH: `${cwd}${delimiter}${process.env.PATH ?? ''}`,
+          TMUX: undefined,
+          TMUX_PANE: undefined,
+          OMX_TEAM_WORKER: undefined,
+          OMX_TEAM_INTERNAL_WORKER: undefined,
+          OMX_TEAM_WORKER_LAUNCH_ARGS: undefined,
+          OMX_TEAM_WORKER_LAUNCH_MODE: 'prompt',
+          OMX_RUNTIME_BRIDGE: '0',
+          OMX_RUNTIME_CLI_DISABLE_AUTO_START: undefined,
+          OMX_SESSION_ID: 'poll-current-tasks',
+          OMX_JOB_ID: 'poll',
+          OMX_JOBS_DIR: cwd,
+        };
+        const teamName = buildInternalTeamName(displayName, resolveTeamIdentityScope(env));
+        const teamRoot = join(stateRoot, 'team', teamName);
+        const statusPath = join(teamRoot, 'workers', 'worker-1', 'status.json');
+        await writeFile(join(cwd, 'gemini'), '#!/usr/bin/env node\nprocess.stdin.resume();\n', { mode: 0o755 });
+        const preload = join(cwd, 'pause-poll.mjs');
+        await writeFile(preload, `
+          import fs from 'node:fs/promises';
+          import { once } from 'node:events';
+          import { syncBuiltinESMExports } from 'node:module';
+          const { readFile, rename } = fs;
+          async function pause(message) {
+            const resume = once(process, 'message');
+            process.send(message);
+            await resume;
+          }
+          let started = false;
+          fs.rename = async (from, to) => {
+            await rename(from, to);
+            if (!started && to === ${JSON.stringify(join(cwd, 'poll-panes.json'))}) {
+              started = true;
+              await pause('started');
+            }
+          };
+          let pausedStatusRead = false;
+          fs.readFile = async (...args) => {
+            const content = await readFile(...args);
+            if (started && !pausedStatusRead && args[0] === ${JSON.stringify(statusPath)}) {
+              pausedStatusRead = true;
+              await pause('worker-status-read');
+            }
+            return content;
+          };
+          syncBuiltinESMExports();
+        `);
+
+        const child = spawn(process.execPath, [
+          '--import', preload,
+          fileURLToPath(new URL('../runtime-cli.js', import.meta.url)),
+          '--input-json', JSON.stringify({
+            teamName: displayName, cwd, agentTypes: ['gemini'], pollIntervalMs: 25,
+            tasks: [{ subject: 'Initial work', description: 'Finish before the first poll' }],
+          }),
+        ], { cwd, env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], timeout: 20_000, killSignal: 'SIGKILL' });
+        const completed = operation === 'create-task' ? 1 : 0;
+        const activePoll = new RegExp(`phase=team-exec pending=1 inProgress=0 completed=${completed} failed=0`, 'g');
+        let stdout = '';
+        let stderr = '';
+        child.stdout?.on('data', (data) => { stdout += String(data); });
+        const closed = once(child, 'close');
+        const keptPolling = new Promise<void>((resolve) => {
+          child.stderr?.on('data', (data) => {
+            stderr += String(data);
+            if ((stderr.match(activePoll)?.length ?? 0) >= 2) resolve();
+          });
+        });
+        const beforeExit = <T>(event: Promise<T>, checkpoint: string) => Promise.race([
+          event,
+          closed.then(([code, signal]) => assert.fail(`runtime-cli exited (${code ?? signal}) before ${checkpoint}\n${stderr}${stdout}`)),
+        ]);
+        const expectPause = async (message: string, resume = false) => {
+          const paused = once(child, 'message');
+          if (resume) child.send('resume');
+          const [checkpoint] = await beforeExit(paused, message);
+          assert.equal(checkpoint, message);
+        };
+
+        try {
+          // The launcher publishes its pane file after startTeam and before the first poll.
+          await expectPause('started');
+          assert.ok(await updateTask(teamName, '1', { status: 'completed' }, cwd));
+          await writeWorkerStatus(teamName, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, cwd);
+          await expectPause('worker-status-read', true);
+
+          const pending = operation === 'create-task'
+            ? await createTask(teamName, { subject: 'Follow-up', description: 'New work', status: 'pending' }, cwd)
+            : await updateTask(teamName, '1', { status: 'pending' }, cwd);
+          assert.ok(pending);
+
+          child.send('resume');
+          await beforeExit(keptPolling, 'two polls reporting pending work');
+          assert.equal((await readTeamPhase(teamName, cwd))?.current_phase, 'team-exec');
+          assert.equal(child.exitCode, null);
+          assert.ok(await updateTask(teamName, pending.id, { status: 'completed' }, cwd));
+
+          assert.deepEqual(await closed, [0, null], stderr);
+          assert.match(stderr, /phase=complete pending=0/);
+          assert.equal(JSON.parse(stdout.trim().split('\n').at(-1)!).status, 'completed');
+          assert.equal((await readTeamPhase(teamName, cwd))?.current_phase, 'complete');
+          assert.deepEqual((await listTasks(teamName, cwd)).map(({ status }) => status), Array(completed + 1).fill('completed'));
+        } finally {
+          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+          await closed;
+        }
+      } finally {
+        if (previousTeamStateRoot === undefined) delete process.env.OMX_TEAM_STATE_ROOT;
+        else process.env.OMX_TEAM_STATE_ROOT = previousTeamStateRoot;
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+  }
 });
 
 

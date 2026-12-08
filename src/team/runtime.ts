@@ -8,6 +8,7 @@ import { mkdir, readdir, readFile, rm, writeFile, lstat, link, rename } from 'fs
 import { performance } from 'perf_hooks';
 import { spawn, spawnSync, type ChildProcessByStdio } from 'child_process';
 import type { Writable } from 'stream';
+import { isDeepStrictEqual } from 'node:util';
 import {
   sanitizeTeamName,
   isTmuxAvailable,
@@ -4837,6 +4838,15 @@ export async function startTeam(
   }
 }
 
+function monitorMembership(config: TeamConfig) {
+  const { created_at, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id, workers } = config;
+  return {
+    created_at, worker_launch_mode, tmux_session, tmux_session_id, tmux_pane_owner_id, hud_pane_id,
+    // Task assignment can bump the config generation without invalidating worker observations.
+    workers: workers.map(({ assigned_tasks: _assignedTasks, ...worker }) => worker),
+  };
+}
+
 /**
  * Monitor team state by polling files. Returns a snapshot.
  */
@@ -4845,9 +4855,27 @@ export async function monitorTeam(
   cwd: string,
   options: { readOnly?: boolean } = {},
 ): Promise<TeamSnapshot | null> {
-  const readOnly = options.readOnly === true;
-  const monitorStartMs = performance.now();
   const sanitized = resolveTeamNameForCurrentContext(teamName, cwd);
+  const observation = {
+    readOnly: options.readOnly === true,
+    monitorStartMs: performance.now(),
+    taskActionRecommendations: new Set<string>(),
+  };
+  while (true) {
+    const snapshot = await monitorTeamSnapshot(sanitized, cwd, observation);
+    if (snapshot !== 'rescan') return snapshot;
+  }
+}
+
+async function monitorTeamSnapshot(
+  sanitized: string,
+  cwd: string,
+  { readOnly, monitorStartMs, taskActionRecommendations }: {
+    readOnly: boolean;
+    monitorStartMs: number;
+    taskActionRecommendations: Set<string>;
+  },
+): Promise<TeamSnapshot | null | 'rescan'> {
   const config = readOnly
     ? await readTeamConfigSnapshot(sanitized, cwd)
     : await readTeamConfig(sanitized, cwd);
@@ -4863,7 +4891,7 @@ export async function monitorTeam(
   const allTasks = readOnly
     ? await listTasksSnapshot(sanitized, cwd)
     : await listTasks(sanitized, cwd);
-  const listTasksMs = performance.now() - listTasksStartMs;
+  let listTasksMs = performance.now() - listTasksStartMs;
 
   const reclaimedTaskIds: string[] = [];
   const expiredUnreclaimedTaskIds: string[] = [];
@@ -4877,10 +4905,10 @@ export async function monitorTeam(
     const reclaimed = await reclaimExpiredTaskClaim(sanitized, task.id, cwd);
     if (reclaimed.ok && reclaimed.reclaimed) reclaimedTaskIds.push(task.id);
   }
-  let taskView = !readOnly && reclaimedTaskIds.length > 0 ? await listTasks(sanitized, cwd) : allTasks;
-  const taskById = new Map(taskView.map((task) => [task.id, task] as const));
+  const scannedTasks = !readOnly && reclaimedTaskIds.length > 0 ? await listTasks(sanitized, cwd) : allTasks;
+  const taskById = new Map(scannedTasks.map((task) => [task.id, task] as const));
   const inProgressByOwner = new Map<string, TeamTask[]>();
-  for (const task of taskView) {
+  for (const task of scannedTasks) {
     if (task.status !== 'in_progress' || !task.owner) continue;
     const existing = inProgressByOwner.get(task.owner) || [];
     existing.push(task);
@@ -4946,13 +4974,13 @@ export async function monitorTeam(
   }
 
   for (const taskId of reclaimedTaskIds) {
-    recommendations.push(`Reclaimed expired claim for task-${taskId}`);
+    taskActionRecommendations.add(`Reclaimed expired claim for task-${taskId}`);
   }
   for (const taskId of expiredUnreclaimedTaskIds) {
     recommendations.push(`Expired claim remains unreclaimed for task-${taskId}`);
   }
   const rebalanceDecisions = buildRebalanceDecisions({
-    tasks: taskView,
+    tasks: scannedTasks,
     workers: workers.map((worker) => ({
       name: worker.name,
       role: config.workers.find((entry) => entry.name === worker.name)?.role,
@@ -4962,7 +4990,6 @@ export async function monitorTeam(
     reclaimedTaskIds,
   });
 
-  let assignedDuringMonitor = false;
   for (const decision of rebalanceDecisions) {
     if (decision.type === 'assign' && decision.taskId && decision.workerName) {
       if (readOnly) {
@@ -4971,48 +4998,17 @@ export async function monitorTeam(
       }
       try {
         await assignTask(sanitized, decision.workerName, decision.taskId, cwd);
-        recommendations.push(`Assigned task-${decision.taskId} to ${decision.workerName}: ${decision.reason}`);
-        assignedDuringMonitor = true;
+        taskActionRecommendations.add(`Assigned task-${decision.taskId} to ${decision.workerName}: ${decision.reason}`);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        recommendations.push(`Unable to assign task-${decision.taskId} to ${decision.workerName}: ${message}`);
+        taskActionRecommendations.add(`Unable to assign task-${decision.taskId} to ${decision.workerName}: ${message}`);
       }
     } else {
       recommendations.push(decision.reason);
     }
   }
 
-  if (assignedDuringMonitor) {
-    taskView = await listTasks(sanitized, cwd);
-  }
-
-  // Count tasks
-  const taskCounts = {
-    total: taskView.length,
-    pending: taskView.filter(t => t.status === 'pending').length,
-    blocked: taskView.filter(t => t.status === 'blocked').length,
-    in_progress: taskView.filter(t => t.status === 'in_progress').length,
-    completed: taskView.filter(t => t.status === 'completed').length,
-    failed: taskView.filter(t => t.status === 'failed').length,
-  };
-
-  const verificationPendingTasks = taskView.filter(
-    (task) => task.status === 'completed'
-      && task.requires_code_change === true
-      && !hasStructuredVerificationEvidence(task.result),
-  );
-  if (verificationPendingTasks.length > 0) {
-    for (const task of verificationPendingTasks) {
-      recommendations.push(`Verification evidence missing for task-${task.id}; require structured PASS/FAIL evidence before terminal success`);
-    }
-  }
-
-  const allTasksTerminal = taskCounts.pending === 0 && taskCounts.blocked === 0 && taskCounts.in_progress === 0;
-  const deadWorkerStall =
-    config.worker_launch_mode !== 'interactive'
-    && config.workers.length > 0
-    && deadWorkers.length >= config.workers.length
-    && !allTasksTerminal;
+  recommendations.push(...taskActionRecommendations);
 
   const integrationByWorker = readOnly
     ? (previousSnapshot?.integrationByWorker ?? {})
@@ -5023,18 +5019,19 @@ export async function monitorTeam(
         cwd,
       });
   const deliveryWorkers = config.workers.filter((worker) => worker.worktree_path && worker.worktree_repo_root);
+  const deliveryRecommendations: string[] = [];
   let integrationPending = false;
   let integrationFailed = false;
   for (const worker of deliveryWorkers) {
     const delivery = integrationByWorker[worker.name];
     if (delivery?.status === 'cherry_pick_conflict' || delivery?.status === 'integration_failed' || delivery?.status === 'rebase_conflict' || delivery?.pending_rebase_leader_head) {
       integrationFailed = true;
-      recommendations.push(`Integration unresolved for ${worker.name}; resolve delivery failure before terminal success`);
+      deliveryRecommendations.push(`Integration unresolved for ${worker.name}; resolve delivery failure before terminal success`);
       continue;
     }
     if (gitOperationError(worker.worktree_repo_root!, worker.worktree_path!)) {
       integrationFailed = true;
-      recommendations.push(`Integration unresolved for ${worker.name}; unfinished Git operation or unavailable state preserved before terminal success`);
+      deliveryRecommendations.push(`Integration unresolved for ${worker.name}; unfinished Git operation or unavailable state preserved before terminal success`);
       continue;
     }
     const workerHead = resolveWorkerHead(worker.worktree_path!);
@@ -5044,33 +5041,68 @@ export async function monitorTeam(
       && delivery.delivery_leader_commit && leaderContainsCommit(worker.worktree_repo_root!, cwd, delivery.delivery_leader_commit);
     if (!workerHead || !status.ok || status.stdout.trim() || (!contained && !delivered)) {
       integrationPending = true;
-      recommendations.push(`Integration pending for ${worker.name}; verify code delivery before terminal success`);
+      deliveryRecommendations.push(`Integration pending for ${worker.name}; verify code delivery before terminal success`);
     }
   }
 
-  const targetPhase = deadWorkerStall
-    ? 'failed'
-    : inferPhaseTargetFromTaskCounts(taskCounts, {
-      verificationPending: verificationPendingTasks.length > 0 || integrationPending,
-    });
-  const deliveryGatedTarget = targetPhase === 'complete' || targetPhase === 'team-verify'
-    ? integrationFailed ? 'team-fix' : targetPhase
-    : targetPhase;
-  const reconcileMonitorPhase = async (): Promise<TeamPhaseState> => {
+  const reconcileMonitorPhase = async (taskView: TeamTask[]) => {
+    const taskCounts = {
+      total: taskView.length,
+      pending: taskView.filter(t => t.status === 'pending').length,
+      blocked: taskView.filter(t => t.status === 'blocked').length,
+      in_progress: taskView.filter(t => t.status === 'in_progress').length,
+      completed: taskView.filter(t => t.status === 'completed').length,
+      failed: taskView.filter(t => t.status === 'failed').length,
+    };
+    const verificationPendingTasks = taskView.filter(
+      (task) => task.status === 'completed'
+        && task.requires_code_change === true
+        && !hasStructuredVerificationEvidence(task.result),
+    );
+    const allTasksTerminal = taskCounts.pending === 0 && taskCounts.blocked === 0 && taskCounts.in_progress === 0;
+    const allWorkersDead = workers.length > 0 && deadWorkers.length === workers.length;
+    const allWorkersDeadWithWork = allWorkersDead && !allTasksTerminal;
+    const deadWorkerStall = config.worker_launch_mode !== 'interactive' && allWorkersDeadWithWork;
+    const deliveryCanDecidePhase = allTasksTerminal && taskCounts.failed === 0 && deliveryWorkers.length > 0;
     const persistedPhase = await readTeamPhaseState(sanitized, cwd);
-    const next = reconcilePhaseStateForMonitor(persistedPhase, deliveryGatedTarget);
-    if (!readOnly) {
-      await writeTeamPhaseState(sanitized, next, cwd);
-      await syncRootTeamModeStateForMonitor(sanitized, next, integrationPending || integrationFailed, cwd);
+    // Liveness and Git checks can decide the outcome, including in the CLI poll.
+    if (!readOnly && !persistedPhase?.terminal_epoch && (allWorkersDeadWithWork || deliveryCanDecidePhase)
+      && !isDeepStrictEqual(scannedTasks, taskView)) {
+      return 'rescan' as const;
     }
-    return next;
+    const targetPhase = deadWorkerStall
+      ? 'failed'
+      : inferPhaseTargetFromTaskCounts(taskCounts, {
+        verificationPending: verificationPendingTasks.length > 0 || integrationPending,
+      });
+    const deliveryBlocked = integrationFailed && (targetPhase === 'complete' || targetPhase === 'team-verify');
+    const phaseState = reconcilePhaseStateForMonitor(persistedPhase, deliveryBlocked ? 'team-fix' : targetPhase);
+    if (!readOnly) {
+      await writeTeamPhaseState(sanitized, phaseState, cwd);
+      await syncRootTeamModeStateForMonitor(sanitized, phaseState, integrationPending || integrationFailed, cwd);
+    }
+    return { phaseState, taskView, taskCounts, allTasksTerminal, deadWorkerStall, verificationPendingTasks };
   };
-  // Shutdown publishes its epoch under this barrier; never reopen root from a stale phase read.
-  const phaseState = readOnly
-    ? await reconcileMonitorPhase()
-    : await withTeamTaskMembershipBarrier(sanitized, cwd, reconcileMonitorPhase);
-  const phase: TeamPhase | TerminalPhase = phaseState.current_phase;
+  // Task mutations and shutdown's terminal epoch share this barrier.
+  const phaseSnapshot = readOnly
+    ? await reconcileMonitorPhase(scannedTasks)
+    : await withTeamTaskMembershipBarrier(sanitized, cwd, async () => {
+      const current = await readTeamConfig(sanitized, cwd);
+      if (!current) return null;
+      if (!isDeepStrictEqual(monitorMembership(config), monitorMembership(current))) return 'rescan' as const;
+      const rereadStartMs = performance.now();
+      const tasks = await listTasks(sanitized, cwd);
+      listTasksMs += performance.now() - rereadStartMs;
+      return await reconcileMonitorPhase(tasks);
+    });
+  if (phaseSnapshot === null || phaseSnapshot === 'rescan') return phaseSnapshot;
+  const { phaseState, taskView, taskCounts, allTasksTerminal, deadWorkerStall, verificationPendingTasks } = phaseSnapshot;
+  const phase = phaseState.current_phase;
 
+  for (const task of verificationPendingTasks) {
+    recommendations.push(`Verification evidence missing for task-${task.id}; require structured PASS/FAIL evidence before terminal success`);
+  }
+  recommendations.push(...deliveryRecommendations);
   if (deadWorkerStall) {
     recommendations.push('All workers are dead while work remains; mark the team failed or restart with fresh workers.');
   }
