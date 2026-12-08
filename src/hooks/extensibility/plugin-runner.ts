@@ -1,4 +1,4 @@
-import { writeSync } from 'fs';
+import { readFileSync, writeSync } from 'fs';
 import { basename } from 'path';
 import { pathToFileURL } from 'url';
 import { createHookPluginSdk } from './sdk.js';
@@ -34,7 +34,9 @@ function finish(result: RunnerResult, exitCode: number): void {
 }
 
 async function main(): Promise<void> {
-  const raw = await readStdin();
+  // The dispatcher passes the request as a file; stdin is the fallback.
+  const requestPath = process.argv[2];
+  const raw = requestPath ? readFileSync(requestPath, 'utf-8').trim() : await readStdin();
   if (!raw) {
     finish({ ok: false, plugin: 'unknown', reason: 'empty_request' }, 1);
     return;

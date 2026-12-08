@@ -190,6 +190,9 @@ export function runProcessTreeWithTimeout(
       killProcessTree(child, platform, signal);
       if (signal === 'SIGKILL') {
         completeCleanup();
+        // A process outside the group may still hold the pipes; stop waiting for `close`.
+        child.stdout.destroy();
+        child.stderr.destroy();
       } else if (sigkillTimer === undefined) {
         // Keep the caller alive until the group exits or receives SIGKILL.
         sigkillTimer = setTimeout(() => terminate('SIGKILL'), sigkillGraceMs);

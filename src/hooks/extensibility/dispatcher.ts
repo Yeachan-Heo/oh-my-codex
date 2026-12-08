@@ -1,9 +1,8 @@
-import { spawn } from "child_process";
-import { once } from "events";
 import { existsSync } from "fs";
-import { appendFile, mkdir } from "fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "fs/promises";
+import { tmpdir } from "os";
 import { join } from "path";
-import { setTimeout as delay } from "timers/promises";
+import { runProcessTreeWithTimeout } from "../../runtime/process-tree.js";
 import { getPackageRoot } from "../../utils/package.js";
 import { omxRoot } from "../../utils/paths.js";
 import { getBaseStateDir } from "../../mcp/state-paths.js";
@@ -35,8 +34,6 @@ interface RunnerResult {
 
 const RESULT_PREFIX = "__OMX_PLUGIN_RESULT__ ";
 const RUNNER_SIGTERM_GRACE_MS = 250;
-const RUNNER_GROUP_EXIT_WAIT_MS = 250;
-const RUNNER_GROUP_POLL_MS = 25;
 const LIFECYCLE_CLAIM_RENEW_INTERVAL_MS = 15_000;
 const DEDUPED_NATIVE_SESSION_EVENTS = new Set(["session-start", "stop", "session-end", "keyword-detector"]);
 
@@ -65,21 +62,6 @@ function isTeamWorker(env: NodeJS.ProcessEnv): boolean {
 	return (
 		typeof env.OMX_TEAM_WORKER === "string" && env.OMX_TEAM_WORKER.trim() !== ""
 	);
-}
-
-async function waitForRunnerGroupExit(pid: number): Promise<void> {
-	const deadline = performance.now() + RUNNER_SIGTERM_GRACE_MS + RUNNER_GROUP_EXIT_WAIT_MS;
-	for (;;) {
-		try {
-			process.kill(-pid, 0);
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
-		}
-		// Unreaped group members may keep the group visible after they exit.
-		const remainingMs = deadline - performance.now();
-		if (remainingMs <= 0) return;
-		await delay(Math.min(RUNNER_GROUP_POLL_MS, remainingMs));
-	}
 }
 
 async function runPluginRunner(
@@ -115,169 +97,11 @@ async function runPluginRunner(
 		};
 	}
 
-	return await new Promise<HookPluginDispatchResult>((resolve) => {
-		const ownsProcessGroup = process.platform !== "win32";
-		const args = ownsProcessGroup
-			? [join(runnerDir, "plugin-runner-supervisor.js"), runnerPath, String(RUNNER_SIGTERM_GRACE_MS)]
-			: [runnerPath];
-		const env = { ...process.env, ...options.env };
-		const child = spawn(process.execPath, args, {
-			cwd: options.cwd,
-			detached: ownsProcessGroup,
-			stdio: ownsProcessGroup ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"],
-			windowsHide: true,
-			// The supervisor forwards NODE_OPTIONS to the runner on startup.
-			env: ownsProcessGroup ? { ...env, NODE_OPTIONS: undefined } : env,
-		});
-
-		let stdout = "";
-		let stderr = "";
-		let timedOut = false;
-
-		const onStdoutData = (chunk: string) => {
-			if (!timedOut) stdout += chunk;
-		};
-		const onStderrData = (chunk: string) => {
-			if (!timedOut) stderr += chunk;
-		};
-		const settle = (result: HookPluginDispatchResult) => {
-			clearTimeout(timer);
-			child.stdout?.off("data", onStdoutData);
-			child.stderr?.off("data", onStderrData);
-			child.off("error", onError);
-			child.off("close", onClose);
-			resolve(result);
-		};
-
-		const timer = setTimeout(async () => {
-			timedOut = true;
-			const duration = Date.now() - started;
-			if (ownsProcessGroup && child.pid !== undefined) {
-				// Signal through the supervisor, which stays in the group.
-				// A numeric PGID can be reused after the group disappears.
-				if (child.connected) child.disconnect();
-				await waitForRunnerGroupExit(child.pid);
-				child.stdin?.destroy();
-				child.stdout?.destroy();
-				child.stderr?.destroy();
-				child.unref();
-			} else {
-				// Windows signals the direct runner.
-				const killRunner = (signal: NodeJS.Signals) => {
-					try {
-						child.kill(signal);
-					} catch {
-						// Ignore if the runner already exited.
-					}
-				};
-				killRunner("SIGTERM");
-				setTimeout(() => killRunner("SIGKILL"), RUNNER_SIGTERM_GRACE_MS);
-			}
-			settle({
-				plugin: plugin.id,
-				path: plugin.path,
-				file: plugin.file,
-				plugin_id: plugin.id,
-				ok: false,
-				status: "timeout",
-				reason: "timeout",
-				durationMs: duration,
-				duration_ms: duration,
-			});
-		}, timeoutMs);
-
-		child.stdout?.setEncoding("utf8").on("data", onStdoutData);
-		child.stderr?.setEncoding("utf8").on("data", onStderrData);
-
-		const onError = (error: Error) => {
-			if (timedOut) return;
-			const duration = Date.now() - started;
-			settle({
-				plugin: plugin.id,
-				path: plugin.path,
-				file: plugin.file,
-				plugin_id: plugin.id,
-				ok: false,
-				status: "runner_error",
-				reason: "spawn_failed",
-				error: error.message,
-				durationMs: duration,
-				duration_ms: duration,
-			});
-		};
-		child.on("error", onError);
-
-		if (ownsProcessGroup && child.stdout && child.stderr) {
-			// The runner may close its stdio early, and descendants may
-			// keep it open. Check for both runner exit and drained output.
-			void Promise.all([
-				once(child, "message"),
-				once(child.stdout, "close"),
-				once(child.stderr, "close"),
-			]).then(() => {
-				if (timedOut) return;
-				clearTimeout(timer);
-				child.send("release", () => {});
-			}, () => {
-				// Keep the timeout active if an output stream errors.
-			});
-			child.send({ nodeOptions: env.NODE_OPTIONS }, () => {});
-		}
-
-		const onClose = () => {
-			if (timedOut) return;
-			const duration = Date.now() - started;
-
-			const lines = stdout
-				.split("\n")
-				.map((line) => line.trim())
-				.filter(Boolean);
-			const rawResult = [...lines]
-				.reverse()
-				.find((line) => line.startsWith(RESULT_PREFIX));
-			let parsed: RunnerResult | null = null;
-			if (rawResult) {
-				try {
-					parsed = JSON.parse(
-						rawResult.slice(RESULT_PREFIX.length),
-					) as RunnerResult;
-				} catch {
-					parsed = null;
-				}
-			}
-
-			if (parsed?.ok) {
-				settle({
-					plugin: plugin.id,
-					path: plugin.path,
-					file: plugin.file,
-					plugin_id: plugin.id,
-					ok: true,
-					status: "ok",
-					reason: parsed.reason || "ok",
-					durationMs: duration,
-					duration_ms: duration,
-				});
-				return;
-			}
-
-			const reason = parsed?.reason || "plugin_error";
-			settle({
-				plugin: plugin.id,
-				path: plugin.path,
-				file: plugin.file,
-				plugin_id: plugin.id,
-				ok: false,
-				status: reason === "invalid_export" ? "invalid_export" : "error",
-				reason,
-				error: parsed?.error || stderr.trim() || undefined,
-				durationMs: duration,
-				duration_ms: duration,
-			});
-		};
-		child.on("close", onClose);
-
-		child.stdin?.write(
+	const requestDir = await mkdtemp(join(tmpdir(), "omx-plugin-request-"));
+	const requestPath = join(requestDir, "request.json");
+	try {
+		await writeFile(
+			requestPath,
 			JSON.stringify({
 				cwd: options.cwd,
 				pluginId: plugin.id,
@@ -287,8 +111,66 @@ async function runPluginRunner(
 				stateRoot: options.stateRoot ?? getBaseStateDir(options.cwd),
 			}),
 		);
-		child.stdin?.end();
-	});
+		const run = await runProcessTreeWithTimeout(
+			process.execPath,
+			[runnerPath, requestPath],
+			{
+				cwd: options.cwd,
+				env: { ...process.env, ...options.env },
+				timeoutMs,
+				sigkillGraceMs: RUNNER_SIGTERM_GRACE_MS,
+				cleanupOnParentExit: true,
+			},
+		);
+		const duration = Date.now() - started;
+		const base = {
+			plugin: plugin.id,
+			path: plugin.path,
+			file: plugin.file,
+			plugin_id: plugin.id,
+			durationMs: duration,
+			duration_ms: duration,
+		};
+		if (run.timedOut) {
+			return { ...base, ok: false, status: "timeout", reason: "timeout" };
+		}
+		if (run.error) {
+			return {
+				...base,
+				ok: false,
+				status: "runner_error",
+				reason: "spawn_failed",
+				error: run.error.message,
+			};
+		}
+
+		const rawResult = run.stdout
+			.split("\n")
+			.map((line) => line.trim())
+			.reverse()
+			.find((line) => line.startsWith(RESULT_PREFIX));
+		let parsed: RunnerResult | null = null;
+		if (rawResult) {
+			try {
+				parsed = JSON.parse(rawResult.slice(RESULT_PREFIX.length)) as RunnerResult;
+			} catch {
+				parsed = null;
+			}
+		}
+		if (parsed?.ok) {
+			return { ...base, ok: true, status: "ok", reason: parsed.reason || "ok" };
+		}
+		const reason = parsed?.reason || "plugin_error";
+		return {
+			...base,
+			ok: false,
+			status: reason === "invalid_export" ? "invalid_export" : "error",
+			reason,
+			error: parsed?.error || run.stderr.trim() || undefined,
+		};
+	} finally {
+		await rm(requestDir, { recursive: true, force: true });
+	}
 }
 
 export function isHookPluginFeatureEnabled(
