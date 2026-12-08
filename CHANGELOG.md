@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.47] - 2026-12-08
+
+Patch release includes mission resume/rerun validation, team monitor terminal phase atomicity, and Hook Plugin SDK serialization.
+
+### Fixed
+
+- **VALIDATE INPUT PATH ON MISSION RESUME/RERUN (#4357):** The `omx mission resume` and `omx mission rerun` commands now verify the saved absolute input_path and refuse a mismatched input (previously a same-basename file could execute another mission's saved tasks and report success). Summaries without a recorded absolute input_path need a fresh plan. Contributor: @wufei-png.
+- **PUBLISH TERMINAL PHASE AFTER MEMBERSHIP UPDATE (#4358):** Team monitor re-reads tasks and worker membership under the membership barrier before publishing a terminal phase, so a follow-up task added during the worker scan no longer lets runtime-cli exit as complete with pending work. Contributor: @wufei-png.
+- **SERIALIZE HOOK PLUGIN SDK STATE OPERATIONS (#4359):** Hook Plugin SDK state.write/delete/clear are serialized across processes under the per-file lock and published by atomic rename (no lost keys; malformed data.json is rejected instead of overwritten; symlinks rejected; permissions preserved). Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.46...v0.22.47
+
 ## [Unreleased]
 
 
