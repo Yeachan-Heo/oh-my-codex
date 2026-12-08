@@ -31,6 +31,8 @@ fn interrupted_event_write_preserves_previous_history() {
     // Cross the file size limit mid-write and let the runtime report EFBIG.
     let failed = Command::new("sh")
         .env("LC_ALL", "C")
+        // The limit also applies to coverage output from this subprocess.
+        .env("LLVM_PROFILE_FILE", "/dev/null")
         .args([
             "-c",
             "ulimit -f 8 && trap '' XFSZ && exec \"$@\"",
