@@ -337,8 +337,11 @@ function isSafeIpv6(address: string): boolean {
 	const value = ipv6ToBigInt(address);
 	if (value === null) return false;
 
-	const ipv4Mapped = ipv4FromIpv6Mapped(value);
-	if (ipv4Mapped) return isSafeIpv4(ipv4Mapped);
+	// Every IPv6 form that carries an IPv4 address is screened by that IPv4
+	// address, so a wrapped loopback/private/metadata target cannot slip past the
+	// IPv4 rules below.
+	const embeddedIpv4 = ipv4FromIpv6Embedding(value);
+	if (embeddedIpv4) return isSafeIpv4(embeddedIpv4);
 
 	if (value === 0n || value === 1n) return false;
 	if (inIpv6Range(value, ipv6Prefix("64:ff9b:1::"), 48)) return false; // local-use IPv4/IPv6 translation
@@ -355,9 +358,25 @@ function isSafeIpv6(address: string): boolean {
 	return true;
 }
 
-function ipv4FromIpv6Mapped(value: bigint): string | null {
-	if (!inIpv6Range(value, 0xffffn << 32n, 96)) return null;
-	return bigIntToIpv4(value & 0xffffffffn);
+/**
+ * IPv6 prefixes whose low 32 bits are an IPv4 address:
+ * - `::a.b.c.d`        IPv4-compatible (deprecated by RFC 4291, still mapped to IPv4 by some stacks)
+ * - `::ffff:a.b.c.d`    IPv4-mapped
+ * - `64:ff9b::a.b.c.d`  RFC 6052 well-known NAT64 prefix
+ *
+ * `64:ff9b:1::/48` (local-use NAT64) is rejected wholesale before this check.
+ */
+const IPV4_EMBEDDING_PREFIXES: ReadonlyArray<{ prefix: bigint; bits: number }> = [
+	{ prefix: 0n, bits: 96 },
+	{ prefix: 0xffffn << 32n, bits: 96 },
+	{ prefix: 0x64ff9bn << 96n, bits: 96 },
+];
+
+function ipv4FromIpv6Embedding(value: bigint): string | null {
+	for (const { prefix, bits } of IPV4_EMBEDDING_PREFIXES) {
+		if (inIpv6Range(value, prefix, bits)) return bigIntToIpv4(value & 0xffffffffn);
+	}
+	return null;
 }
 
 function ipv6Prefix(address: string): bigint {
