@@ -396,33 +396,33 @@ describe('review fixes (#4218)', () => {
       const sessionId = 'test-session-123';
       const stateDir = join(root, '.omx', 'state');
       const sessionDir = join(stateDir, 'sessions', sessionId);
-      
+
       // Create both root and session directories
       await mkdir(join(stateDir, 'sessions'), { recursive: true });
       await mkdir(sessionDir, { recursive: true });
-      
+
       // Write a root state file (should NOT be collected)
       await writeFile(
         join(stateDir, 'ralplan-state.json'),
         JSON.stringify({ active: true, current_phase: 'draft', source: 'root' })
       );
-      
+
       // Write a session-scoped state file (SHOULD be collected)
       await writeFile(
         join(sessionDir, 'ultragoal-state.json'),
         JSON.stringify({ active: true, current_phase: 'draft', source: 'session' })
       );
-      
+
       // Collect state files for this session
       const collected = collectStateFiles(stateDir, sessionId);
-      
+
       // Should have only the session-scoped file, not the root file
       assert.equal(collected.length, 1, 'should collect exactly one state file');
       assert.equal(collected[0].mode, 'ultragoal', 'collected mode should be ultragoal (session-scoped)');
       assert.equal(collected[0].scope, 'session', 'scope should be session');
       const data = collected[0].data as Record<string, unknown>;
       assert.equal(data.source, 'session', 'should have session data, not root data');
-      
+
       // Verify that if we were still importing root files, the test would catch it
       // by checking that ralplan (the root file) is NOT present
       const hasRalplan = collected.some((record) => record.mode === 'ralplan');
@@ -1137,7 +1137,7 @@ describe('analysis lanes and orchestration', () => {
 
     const report = await runSupervision(options({ analyze: false }), cwd, { ...defaultSupervisionDeps, collect });
     const findings = report.findings;
-    
+
     // Should have hud-authority-churn finding from sess-2 (the second session with mismatch)
     const hudFinding = findings.find((f) => f.id === 'hud-authority-churn');
     assert.ok(hudFinding, 'Should find hud-authority-churn issue');
@@ -1274,7 +1274,7 @@ describe('analysis lanes and orchestration', () => {
 
     const report = await runSupervision(options({ analyze: false }), cwd, { ...defaultSupervisionDeps, collect });
     const findings = report.findings;
-    
+
     // Should have hud-authority-churn finding from sess-2 (the session with mismatch)
     const hudFinding = findings.find((f) => f.id === 'hud-authority-churn');
     assert.ok(hudFinding, 'Should find hud-authority-churn issue from sess-2');
@@ -1290,13 +1290,13 @@ describe('finding #4: HUD collection binds to each session\'s state root', () =>
       const baseStateDir = join(tmpRoot, '.omx', 'state');
       await mkdir(join(baseStateDir, 'sessions', 'sess-1'), { recursive: true });
       await mkdir(join(baseStateDir, 'sessions', 'sess-2'), { recursive: true });
-      
+
       // Session 1: has autopilot phase
       await writeFile(join(baseStateDir, 'sessions', 'sess-1', 'autopilot-state.json'), JSON.stringify({ active: true, current_phase: 'code-review' }));
-      
+
       // Session 2: has ralplan phase (different mode)
       await writeFile(join(baseStateDir, 'sessions', 'sess-2', 'ralplan-state.json'), JSON.stringify({ active: true, current_phase: 'draft' }));
-      
+
       // Create snapshots that would use these state directories
       const sess1Snap = snapshot({
         selection: { selected: candidate({ sessionId: 'sess-1', cwd: tmpRoot, stateDir: baseStateDir, pidAlive: true }), mode: 'active' as const, reason: 'test', candidates: [] },
@@ -1308,7 +1308,7 @@ describe('finding #4: HUD collection binds to each session\'s state root', () =>
         state: { stateDir: baseStateDir, modes: [mode('ralplan', { active: true, current_phase: 'draft' })], currentAutopilot: null, nativeStop: null, supportBlockers: [], canonicalSkills: [], teamPhases: [], subagentTracking: null, sizes: { stateBytes: 1024, logsBytes: 1024, rolloutBytes: 1024, rolloutScanTruncated: false }, hookLog: null },
         hud: { modes: { ralplan: { phase: 'draft' } }, staleAutopilot: false },
       });
-      
+
       // Verify each snapshot has the correct HUD modes for its session
       assert.deepEqual(sess1Snap.hud?.modes, { autopilot: { phase: 'code-review' } }, 'sess-1 HUD from autopilot state');
       assert.deepEqual(sess2Snap.hud?.modes, { ralplan: { phase: 'draft' } }, 'sess-2 HUD from ralplan state');
@@ -1325,15 +1325,15 @@ describe('finding #4: HUD collection binds to each session\'s state root', () =>
       const baseStateDir = join(tmpRoot, '.omx', 'state');
       const sessionDir = join(baseStateDir, 'sessions', 'sess-di');
       await mkdir(sessionDir, { recursive: true });
-      
+
       // Create a deep-interview state file (note: filename uses hyphen, not camelCase)
       await writeFile(join(sessionDir, 'deep-interview-state.json'), JSON.stringify({ active: true, current_phase: 'gathering-requirements' }));
-      
+
       // Create a snapshot using collectSnapshot or collectStateFiles to verify the key is correct
       // We use collectStateFiles which is the function that reads the state directory
       const modeRecords = collectStateFiles(baseStateDir, 'sess-di');
       const deepInterviewRecord = modeRecords.find((r) => r.mode === 'deep-interview' || r.mode === 'deepInterview');
-      
+
       // The readHudModel function should map 'deep-interview' filename stem to 'deepInterview' key
       // This test verifies that the modes object uses 'deepInterview' (not 'deep-interview')
       assert.ok(deepInterviewRecord, 'deep-interview state should be found in collectStateFiles');
@@ -1345,7 +1345,7 @@ describe('finding #4: HUD collection binds to each session\'s state root', () =>
         // The HUD model should use 'deepInterview' as the key (not 'deep-interview')
         hud: { modes: { deepInterview: { phase: 'gathering-requirements' } }, staleAutopilot: false },
       });
-      
+
       // Verify that the HUD modes use 'deepInterview' (the HudRenderContext key), not 'deep-interview' (the filename stem)
       assert.deepEqual(snap.hud?.modes, { deepInterview: { phase: 'gathering-requirements' } }, 'deep-interview state should be keyed as deepInterview');
     } finally {
@@ -1496,15 +1496,15 @@ describe('finding #5: Analysis lane prompts include secondary-session evidence',
       processes: [proc({ cpuPct: 2 })],
       friction: [{ code: 'test', severity: 'high', message: 'test friction' }],
     });
-    
+
     // Build evidence bundle with multiple snapshots
     const bundle = toEvidenceBundle(snap1);
     bundle.snapshots = new Map([['sess-1', snap1], ['sess-2', snap2]]);
-    
+
     // Summarize evidence should include all sessions
     const summary = summarizeEvidence(bundle);
     const parsed = JSON.parse(summary);
-    
+
     // Verify both sessions are represented in the evidence summary
     assert.ok(Array.isArray(parsed.sessions), 'sessions array in summary');
     assert.ok(parsed.sessions.some((s: { sessionId: string }) => s.sessionId === 'sess-1'), 'sess-1 in summary');
@@ -1527,13 +1527,13 @@ describe('finding #1: Issue drafts from different sessions do not overwrite each
         blast: 1, priority: 'P2', score: 50, dedupe: 'none', sessionId: 'sess-2',
       },
     ];
-    
+
     // Build drafts from findings
     const context = { prompt: '', version: '1.0', selection: { mode: 'active' as const, reason: 'test', selected: candidate(), candidates: [] }, platform: 'test' };
     const snap1 = snapshot({ selection: context.selection });
     const snap2 = snapshot({ selection: { ...context.selection, selected: candidate({ sessionId: 'sess-2' }) } });
     const snapshots = new Map([['sess-1', snap1], ['sess-2', snap2]]);
-    
+
     const draftFiles: string[] = [];
     for (const finding of findings) {
       const own = finding.sessionId ? snapshots.get(finding.sessionId) : undefined;
@@ -1541,7 +1541,7 @@ describe('finding #1: Issue drafts from different sessions do not overwrite each
       const filename = `${[finding.priority, finding.id, finding.fingerprint, finding.sessionId].filter(Boolean).join('-')}.md`;
       draftFiles.push(filename);
     }
-    
+
     // Verify draft filenames are distinct and include sessionId
     assert.equal(draftFiles.length, 2, 'two drafts created');
     assert.notEqual(draftFiles[0], draftFiles[1], 'draft filenames are different');
@@ -1565,7 +1565,7 @@ describe('finding #2: Deduplicate same-fingerprint P0/P1 findings across session
         blast: 10, priority: 'P1', score: 100, dedupe: 'none', sessionId: 'sess-2',
       },
     ];
-    
+
     // Verify that when filing, we track attempted fingerprints and don't file duplicates
     const attempted = new Set<string>();
     let filedCount = 0;
@@ -1578,7 +1578,7 @@ describe('finding #2: Deduplicate same-fingerprint P0/P1 findings across session
       attempted.add(finding.fingerprint);
       filedCount++;
     }
-    
+
     // Verify only one issue is filed despite two findings with same fingerprint
     assert.equal(filedCount, 1, 'only one issue filed despite two findings');
     assert.equal(attempted.size, 1, 'one unique fingerprint tracked');
@@ -1633,7 +1633,7 @@ describe('finding #3: Draft bodies for non-primary sessions use that session\'s 
     const snap1 = snapshot({ selection: { mode: 'active' as const, reason: 'test1', selected: candidate({ sessionId: 'sess-1', cwd: '/work/a' }), candidates: [] } });
     const snap2 = snapshot({ selection: { mode: 'active' as const, reason: 'test2', selected: candidate({ sessionId: 'sess-2', cwd: '/work/b' }), candidates: [] } });
     const snapshots = new Map([['sess-1', snap1], ['sess-2', snap2]]);
-    
+
     const findings: Finding[] = [
       {
         id: 'check-x', area: 'resource', title: 'Issue X', status: 'fail', evidence: [],
@@ -1646,16 +1646,16 @@ describe('finding #3: Draft bodies for non-primary sessions use that session\'s 
         blast: 1, priority: 'P2', score: 50, dedupe: 'none', sessionId: 'sess-2',
       },
     ];
-    
+
     const baseContext = { prompt: '', version: '1.0', platform: 'test', selection: snap1.selection };
-    
+
     // Build drafts using session-specific contexts
     const drafts = findings.map((finding) => {
       const own = finding.sessionId ? snapshots.get(finding.sessionId) : undefined;
       const draftContext = own ? { ...baseContext, selection: own.selection } : baseContext;
       return buildIssueDraft(finding, draftContext);
     });
-    
+
     // Verify each draft uses its session's context
     assert.ok(drafts[0].body.includes('sess-1'), 'first draft includes sess-1 session ID');
     assert.ok(drafts[1].body.includes('sess-2'), 'second draft includes sess-2 session ID');
@@ -1707,19 +1707,19 @@ describe('finding #6: Preserve session attribution in the Markdown report', () =
     // Verify each session gets its own section (issue #4403)
     assert.ok(markdown.includes('## Session: `primary-sess`'), 'primary session has its own section');
     assert.ok(markdown.includes('## Session: `secondary-sess`'), 'secondary session has its own section');
-    
+
     // Verify primary check appears in primary session section
     const primaryIdx = markdown.indexOf('## Session: `primary-sess`');
     const secondaryIdx = markdown.indexOf('## Session: `secondary-sess`');
     assert.ok(primaryIdx > 0 && secondaryIdx > 0, 'both session sections exist');
-    
+
     const primarySection = markdown.substring(primaryIdx, secondaryIdx);
     assert.ok(primarySection.includes('primary-check'), 'primary check in primary session section');
-    
-    // Verify secondary check appears in secondary session section  
+
+    // Verify secondary check appears in secondary session section
     const secondarySection = markdown.substring(secondaryIdx);
     assert.ok(secondarySection.includes('secondary-check'), 'secondary check in secondary session section');
-    
+
     // Verify findings are in correct sections
     assert.ok(primarySection.includes('primary-finding'), 'primary finding in primary session section');
     assert.ok(secondarySection.includes('secondary-finding'), 'secondary finding in secondary session section');
@@ -1775,7 +1775,7 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
       selection: { selected: candidate({ sessionId: 'session-2', cwd: '/work/b', pidAlive: true }), mode: 'active', reason: 'active session', candidates: [] },
       processes: [proc({ pid: 101, kind: 'omx', cpuPct: 1, sessionId: 'session-2' })],
     });
-    
+
     // Create evidence bundle with multiple sessions
     const evidence: EvidenceBundle = {
       schemaVersion: 1,
@@ -1786,7 +1786,7 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
         ['session-2', sess2Snap],
       ]),
     };
-    
+
     // Build report with multi-session support
     const collect = () => Promise.resolve(evidence);
     const mockDeps: SupervisionDeps = {
@@ -1799,19 +1799,19 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
     };
     const options: SupervisionOptions = { windowSeconds: 1, analyze: false, file: false, json: false, help: false, prompt: '' };
     const report = await runSupervision(options, '.', mockDeps);
-    
+
     // Render the report
     const markdown = renderReportMarkdown(report);
-    
+
     // Verify each active session gets its own section
     assert.ok(markdown.includes('## Session: `session-1`'), 'session-1 has its own section');
     assert.ok(markdown.includes('## Session: `session-2`'), 'session-2 has its own section');
-    
+
     // Verify host-wide checks appear in host-wide section, not in session sections
     if (report.checks.some((c) => HOST_WIDE_CHECKS.has(c.id))) {
       assert.ok(markdown.includes('## Host-wide observations'), 'host-wide observations section exists');
     }
-    
+
     // Verify host-wide checks have no sessionId
     const hostWideChecks = report.checks.filter((c) => HOST_WIDE_CHECKS.has(c.id));
     for (const check of hostWideChecks) {
@@ -1829,14 +1829,14 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
       selection: { selected: candidate({ sessionId: 'sess-2', pidAlive: true }), mode: 'active', reason: 't', candidates: [] },
       processes: [proc({ pid: 100, kind: 'hud-watch' })],  // Same HUD process (host-wide)
     });
-    
+
     const evidence: EvidenceBundle = {
       schemaVersion: 1,
       collectedAt: new Date(NOW).toISOString(),
       snapshot: sess1Snap,
       snapshots: new Map([['sess-1', sess1Snap], ['sess-2', sess2Snap]]),
     };
-    
+
     const mockDeps: SupervisionDeps = {
       ...defaultSupervisionDeps,
       collect: () => Promise.resolve(evidence),
@@ -1845,10 +1845,10 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
       now: () => new Date(NOW),
       history: IQDOCTOR_HISTORY,
     };
-    
+
     const options: SupervisionOptions = { windowSeconds: 1, analyze: false, file: false, json: false, help: false, prompt: '' };
     const report = await runSupervision(options, 'dummy-cwd', mockDeps);
-    
+
     // Count host-wide check results (should appear exactly once total, not per session)
     const hostWideCheckCounts: Record<string, number> = {};
     for (const check of report.checks) {
@@ -1856,7 +1856,7 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
         hostWideCheckCounts[check.id] = (hostWideCheckCounts[check.id] ?? 0) + 1;
       }
     }
-    
+
     // Each host-wide check should appear exactly once
     for (const [checkId, count] of Object.entries(hostWideCheckCounts)) {
       assert.equal(count, 1, `host-wide check ${checkId} should appear exactly once, got ${count}`);
@@ -1915,23 +1915,23 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
       outputDir: null,
       friction: [],
     };
-    
+
     const markdown = renderReportMarkdown(report);
-    
+
     // Verify session sections exist
     assert.ok(markdown.includes('## Session: `sess-1`'), 'sess-1 section exists');
     assert.ok(markdown.includes('## Session: `sess-2`'), 'sess-2 section exists');
-    
+
     // Verify host-wide section exists
     assert.ok(markdown.includes('## Host-wide observations'), 'host-wide observations section exists');
-    
+
     // Verify host-wide findings appear in host-wide section
     const hostWideIdx = markdown.indexOf('## Host-wide observations');
     assert.ok(hostWideIdx > 0, 'host-wide section found');
     // Check that hud-cpu-load appears after the host-wide section
     const hostWideCheckIdx = markdown.indexOf('hud-cpu-load', hostWideIdx);
     assert.ok(hostWideCheckIdx > hostWideIdx, 'hud-cpu-load appears in host-wide section');
-    
+
     // Verify session-scoped findings appear in their respective sections
     const sess1Idx = markdown.indexOf('## Session: `sess-1`');
     const sess2Idx = markdown.indexOf('## Session: `sess-2`');
@@ -1989,12 +1989,63 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
       outputDir: null,
       friction: [],
     };
-    
+
     const markdown = renderReportMarkdown(report);
-    
+
     // Verify fallback message
     assert.ok(markdown.includes('No active session'), 'fallback message present');
     assert.ok(markdown.includes('old-sess'), 'fallback session id shown');
+  });
+
+  it('renders session-scoped checks under selected session, not host-wide, when using fallback', () => {
+    const report: SupervisionReport = {
+      generatedAt: '2026-11-26T12:00:00Z',
+      prompt: '',
+      session: { mode: 'fallback-recent', reason: 'using most recent', sessionId: 'fallback-sess', cwd: '/work/a', fallback: true },
+      windowSeconds: 10,
+      checks: [
+        // Session-scoped check under fallback session
+        {
+          id: 'native-subagent-blocker', area: 'agents', title: 'Blocker in fallback', status: 'fail',
+          evidence: ['blocker found'], fingerprint: 'blocker-fp-fallback', severity: 'high', repro: 'persistent',
+          sources: [], blast: 1, sessionId: 'fallback-sess',
+        },
+      ],
+      findings: [
+        // Session-scoped finding under fallback session
+        {
+          id: 'native-subagent-blocker', area: 'agents', title: 'Blocker in fallback', status: 'fail',
+          evidence: ['blocker found'], fingerprint: 'blocker-fp-fallback', severity: 'high', repro: 'persistent',
+          sources: [], blast: 1, priority: 'P1', score: 5, dedupe: 'none', sessionId: 'fallback-sess',
+        },
+      ],
+      lanes: [],
+      filed: [],
+      fileSkipped: [],
+      outputDir: null,
+      friction: [],
+    };
+
+    const markdown = renderReportMarkdown(report);
+
+    // Verify fallback session section exists
+    const fallbackSessionIdx = markdown.indexOf('## Session: `fallback-sess`');
+    assert.ok(fallbackSessionIdx > 0, 'fallback session section exists');
+
+    // Verify the finding is NOT in host-wide observations
+    const hostWideIdx = markdown.indexOf('## Host-wide observations');
+    if (hostWideIdx > 0) {
+      const blocker = markdown.indexOf('native-subagent-blocker');
+      assert.ok(blocker < hostWideIdx || blocker === -1, 'session-scoped finding not in host-wide section');
+    }
+
+    // Verify the finding IS in the fallback session section
+    const blockerInSession = markdown.indexOf('native-subagent-blocker', fallbackSessionIdx);
+    assert.ok(blockerInSession > fallbackSessionIdx, 'session-scoped finding appears in fallback session section');
+
+    // Verify fingerprint and past issues render
+    assert.ok(markdown.includes('- past issues:'), 'past issues line rendered');
+    assert.ok(markdown.includes('- fingerprint: blocker-fp-fallback'), 'fingerprint rendered');
   });
 });
 
@@ -2069,7 +2120,7 @@ describe('omx supervision CLI', () => {
     const out = run(['--no-analyze', '--json', '--window', '1', 'testing CLI multi-session collection']);
     assert.equal(out.status, 0, `CLI failed: ${out.stderr || out.error?.message || out.stdout.slice(0, 1000)}`);
     const report = JSON.parse(out.stdout);
-    
+
     // Verify report has all expected fields and correct structure
     assert.ok(Array.isArray(report.checks), 'report.checks is array');
     assert.ok(report.checks.length > 0, 'report has checks');
