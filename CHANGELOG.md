@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.54] - 2026-12-09
+
+Patch release includes project trust preservation across session exits and OMX root ancestors coverage.
+
+### Fixed
+
+- **FIX(CONFIG): PRESERVE PROJECT TRUST ACROSS SESSION EXITS (#4384):** Concurrent sessions no longer lose each other's project/hook trust decisions on exit; the launch trust baseline is kept in the existing seeded-runtime-auth.json manifest and a pre-upgrade runtime without a baseline warns and skips writeback. Contributor: @wufei-png.
+
+### Testing
+
+- **TEST(CLI): COVER MISSING OMX ROOT ANCESTORS FOR RUNTIME SHIM (#4396):** Added tests for coverage of missing OMX root ancestors for runtime shim. Contributor: @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.53...v0.22.54
+
 ## [0.22.53] - 2026-12-09
 
 Patch release includes OMX_ROOT directory creation for nested missing parent directories.
