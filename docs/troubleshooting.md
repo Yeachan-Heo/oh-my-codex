@@ -33,6 +33,8 @@ Launch repair checks the selected `config.toml` for the retired `[mcp_servers.om
 
 Launch repair, setup, uninstall, and other OMX config writers use a shared lock for the same file. Under the lock, repair recalculates against the current configuration and atomically replaces the file only when a fix remains. Setup aborts if the config it planned from has changed. Rerunning setup plans against the latest file.
 
+In project scope, the runtime manifest records the starting project and hook trust state. On exit, OMX applies that session's trust edits under the config lock. If the saved value of an entry differs from its starting value, OMX keeps the saved value. When a runtime config exists without a saved baseline, cleanup warns and skips trust writeback.
+
 On POSIX systems, single-file updates use `cp -p` to carry ownership and permission metadata into the replacement. A linked config is updated at its target and keeps the link in place.
 
 On Windows, single-file updates stage replacements with the existing file's discretionary access control list (DACL) and ownership. OMX checks these before writing the staged config and again before replacement. If Windows cannot preserve these permissions, the update stops and leaves `config.toml` in place.
