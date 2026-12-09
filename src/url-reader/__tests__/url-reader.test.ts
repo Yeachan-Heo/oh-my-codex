@@ -212,6 +212,8 @@ describe("readUrl", () => {
 			"http://[::127.0.0.1]/secret",
 			"http://[64:ff9b::10.0.0.1]/secret",
 			"http://[64:ff9b::169.254.169.254]/secret",
+			"http://[::ffff:0:127.0.0.1]/secret",
+			"http://[::ffff:0:169.254.169.254]/secret",
 		];
 
 		for (const url of unsafeUrls) {

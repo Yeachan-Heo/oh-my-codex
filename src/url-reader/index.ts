@@ -363,6 +363,7 @@ function isSafeIpv6(address: string): boolean {
  * - `::a.b.c.d`        IPv4-compatible (deprecated by RFC 4291, still mapped to IPv4 by some stacks)
  * - `::ffff:a.b.c.d`    IPv4-mapped
  * - `64:ff9b::a.b.c.d`  RFC 6052 well-known NAT64 prefix
+ * - `::ffff:0:a.b.c.d`  RFC 6145 IPv4-translatable
  *
  * `64:ff9b:1::/48` (local-use NAT64) is rejected wholesale before this check.
  */
@@ -370,6 +371,7 @@ const IPV4_EMBEDDING_PREFIXES: ReadonlyArray<{ prefix: bigint; bits: number }> =
 	{ prefix: 0n, bits: 96 },
 	{ prefix: 0xffffn << 32n, bits: 96 },
 	{ prefix: 0x64ff9bn << 96n, bits: 96 },
+	{ prefix: 0xffffn << 48n, bits: 96 },
 ];
 
 function ipv4FromIpv6Embedding(value: bigint): string | null {
