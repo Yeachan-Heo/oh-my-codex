@@ -1,20 +1,17 @@
-# oh-my-codex v0.22.54
+# oh-my-codex v0.22.55
 
 ## Summary
 
-Patch release includes project trust preservation across session exits and OMX root ancestors coverage.
+Patch release includes separate host-wide and per-session supervision report sections.
 
 ## Key Improvements
 
-### Preserve Project Trust Across Session Exits
-- **FIX(CONFIG): PRESERVE PROJECT TRUST ACROSS SESSION EXITS (#4384):** Concurrent sessions no longer lose each other's project/hook trust decisions on exit; the launch trust baseline is kept in the existing seeded-runtime-auth.json manifest and a pre-upgrade runtime without a baseline warns and skips writeback.
-
-### Cover Missing OMX Root Ancestors for Runtime Shim
-- **TEST(CLI): COVER MISSING OMX ROOT ANCESTORS FOR RUNTIME SHIM (#4396):** Added tests for coverage of missing OMX root ancestors for runtime shim.
+### Supervision Report Sections
+- **FIX(SUPERVISION): SEPARATE HOST-WIDE AND PER-SESSION REPORT SECTIONS (#4404):** `omx supervision` report.md now gives each active session its own section, runs host-wide process/tmux checks once in a labelled host-wide section instead of repeating them per session, keeps finding fingerprint/dedupe/past-issue details, and keeps session-scoped checks under the selected session in the no-active-session fallback. Fixes #4403, reported by @iqdoctor.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.54`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.55`.
 
 ## Verification
 
@@ -23,9 +20,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to the contributors who made this release possible: @wufei-png, @iqdoctor, and @Yeachan-Heo.
+Thanks to the contributors who made this release possible: @iqdoctor and @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.53...v0.22.54
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.54...v0.22.55
 
 —
 *[Release brought to you by the OMX team]*
