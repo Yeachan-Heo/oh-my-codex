@@ -1353,9 +1353,25 @@ interface WorkerIntegrationParams {
   cwd: string;
 }
 
+function mergeWorkerIntegrationStates(
+  previous: TeamMonitorSnapshotState | null,
+  next: Record<string, TeamWorkerIntegrationState>,
+  latest: TeamMonitorSnapshotState | null,
+): Record<string, TeamWorkerIntegrationState> {
+  const merged = { ...latest?.integrationByWorker };
+  for (const [worker, state] of Object.entries(next)) {
+    const before = previous?.integrationByWorker?.[worker];
+    // Apply a worker's update only if its starting record is still current.
+    if (!isDeepStrictEqual(state, before) && isDeepStrictEqual(merged[worker], before)) {
+      merged[worker] = state;
+    }
+  }
+  return merged;
+}
+
 async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams): Promise<Record<string, TeamWorkerIntegrationState>> {
-  const { teamName, previous, cwd } = params;
-  const next = { ...(previous?.integrationByWorker ?? {}) };
+  const { teamName, config, previous, cwd } = params;
+  const next = structuredClone(previous?.integrationByWorker ?? {});
   const entries: TeamOperationalCommitEntry[] = [];
   let finished = false;
   try {
@@ -1364,19 +1380,37 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
       finished = true;
       return result;
     } finally {
-      if (entries.length > 0) await appendTeamCommitHygieneEntries(teamName, entries, resolveTeamCommitHygieneArtifactCwd(params.config, cwd));
+      if (entries.length > 0) await appendTeamCommitHygieneEntries(teamName, entries, resolveTeamCommitHygieneArtifactCwd(config, cwd));
     }
   } finally {
     // Commit receipts must survive failures in the rest of monitorTeam; idle polls need no extra write.
     if (!finished || entries.length > 0) {
       await withTeamTaskMembershipBarrier(teamName, cwd, async () => {
-        const latest = await readMonitorSnapshot(teamName, cwd, { forUpdate: true }) ?? previous ?? {
+        const current = await readTeamConfig(teamName, cwd);
+        if (!current || current.created_at !== config.created_at || current.team_instance_id !== config.team_instance_id) return;
+        const latest = await readMonitorSnapshot(teamName, cwd, { forUpdate: true });
+        const snapshot = latest ?? previous ?? {
           taskStatusById: {}, workerAliveByName: {}, workerStateByName: {}, workerTurnCountByName: {},
           workerTaskIdByName: {}, mailboxNotifiedByMessageId: {},
         };
-        await writeMonitorSnapshot(teamName, {
-          ...latest, integrationByWorker: { ...latest.integrationByWorker, ...next },
-        }, cwd);
+        const integrationByWorker = mergeWorkerIntegrationStates(previous, next, latest);
+        for (const entry of entries) {
+          if (entry.operation !== 'integration_cherry_pick' || entry.status !== 'applied' || !entry.operational_commit) continue;
+          const worker = entry.worker_name;
+          const before = previous?.integrationByWorker?.[worker];
+          const stored = latest?.integrationByWorker?.[worker];
+          const delivered = next[worker];
+          // A concurrent retry can report a conflict for a commit this poll already delivered.
+          if (stored?.status === 'cherry_pick_conflict' && stored.conflict_commit === entry.source_commit
+            && stored.last_seen_head === delivered.last_seen_head
+            && stored.last_integrated_head === before?.last_integrated_head
+            && stored.delivery_leader_commit === before?.delivery_leader_commit
+            && delivered.delivery_leader_commit && leaderContainsCommit(cwd, cwd, entry.operational_commit)
+            && leaderContainsCommit(cwd, cwd, delivered.delivery_leader_commit)) {
+            integrationByWorker[worker] = delivered;
+          }
+        }
+        await writeMonitorSnapshot(teamName, { ...snapshot, integrationByWorker }, cwd);
       });
     }
   }
@@ -1625,15 +1659,6 @@ async function applyWorkerIntegrations(
         state.conflict_commit = undefined;
         state.conflict_files = undefined;
         state.updated_at = new Date().toISOString();
-        await appendIntegrationEvent(teamName, 'worker_cherry_pick_applied', worker, {
-          worker_name: worker.name,
-          commit,
-          leader_head_before: leaderHead,
-          leader_head_after: newLeaderHead,
-          worktree_path: worktreePath,
-          summary: `cherry-picked ${commit.slice(0, 12)} from ${worker.name}`,
-        }, cwd);
-        await sendIntegrationMessageToLeader(teamName, worker, `INTEGRATED: cherry-picked ${commit.slice(0, 12)} from ${worker.name} into leader HEAD ${newLeaderHead.slice(0, 12)}.`, cwd);
         commitHygieneEntries.push({
           recorded_at: new Date().toISOString(),
           operation: 'integration_cherry_pick',
@@ -1647,6 +1672,15 @@ async function applyWorkerIntegrations(
           worktree_path: worktreePath,
           detail: 'Leader created a runtime cherry-pick commit while integrating diverged worker history.',
         });
+        await appendIntegrationEvent(teamName, 'worker_cherry_pick_applied', worker, {
+          worker_name: worker.name,
+          commit,
+          leader_head_before: leaderHead,
+          leader_head_after: newLeaderHead,
+          worktree_path: worktreePath,
+          summary: `cherry-picked ${commit.slice(0, 12)} from ${worker.name}`,
+        }, cwd);
+        await sendIntegrationMessageToLeader(teamName, worker, `INTEGRATED: cherry-picked ${commit.slice(0, 12)} from ${worker.name} into leader HEAD ${newLeaderHead.slice(0, 12)}.`, cwd);
       }
 
       if (allPicked) {
@@ -5152,6 +5186,7 @@ async function monitorTeamSnapshot(
     // Another poll can advance the snapshot after this poll reads the phase's tasks.
     const snapshotTasks = await listTasks(sanitized, cwd);
     await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks);
+    const latest = await readMonitorSnapshot(sanitized, cwd, { forUpdate: true });
     await writeMonitorSnapshot(
       sanitized,
       {
@@ -5161,7 +5196,7 @@ async function monitorTeamSnapshot(
         workerTurnCountByName: Object.fromEntries(workers.map((w) => [w.name, w.heartbeat?.turn_count ?? 0])),
         workerTaskIdByName: Object.fromEntries(workers.map((w) => [w.name, w.status.current_task_id ?? ''])),
         mailboxNotifiedByMessageId,
-        integrationByWorker,
+        integrationByWorker: mergeWorkerIntegrationStates(previousSnapshot, integrationByWorker, latest),
         monitorTimings: {
           list_tasks_ms: Number(listTasksMs.toFixed(2)),
           worker_scan_ms: Number(workerScanMs.toFixed(2)),

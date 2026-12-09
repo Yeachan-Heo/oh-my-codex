@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,6 +11,7 @@ import { monitorTeam } from '../runtime.js';
 import {
   initTeamState, createTask, readTeamConfig, saveTeamConfig, claimTask, transitionTaskStatus,
   readMonitorSnapshot, writeMonitorSnapshot, writeWorkerStatus, updateTask, readTask, readTeamPhase, writeTeamPhase,
+  cleanupTeamState, teamEventLogPath,
 } from '../state.js';
 
 const team = 'delivery-gate';
@@ -79,6 +80,33 @@ describe('monitorTeam code delivery success gate', () => {
     const completed = await transitionTaskStatus(team, taskId, 'in_progress', 'completed', claim.claimToken, repo, { result });
     assert.ok(completed.ok, JSON.stringify(completed));
     await writeWorkerStatus(team, 'worker-1', { state: 'done', updated_at: new Date().toISOString() }, repo);
+  }
+
+  function monitorPausedAfterCherryPick(t: TestContext) {
+    const logPath = teamEventLogPath(team, repo);
+    const appendOnDisk = fsPromises.appendFile;
+    let signalPaused!: () => void;
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { signalPaused = resolve; });
+    const resumePoll = new Promise<void>((resolve) => { resume = resolve; });
+    let didPause = false;
+    t.mock.method(fsPromises, 'appendFile', async (...args: Parameters<typeof appendOnDisk>) => {
+      const [file, data] = args;
+      if (!didPause && file === logPath && typeof data === 'string' && data.includes('"type":"worker_cherry_pick_applied"')) {
+        didPause = true;
+        signalPaused();
+        await resumePoll;
+      }
+      return await appendOnDisk(...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    const delayed = monitorTeam(team, repo);
+    const reached = Promise.race([paused, delayed.then(() => assert.fail('monitor never cherry-picked the worker'))]);
+    return { delayed, reached, resume };
   }
 
   it('keeps unverified pending delivery nonterminal on read-only monitor without mutating state', async () => {
@@ -153,10 +181,90 @@ describe('monitorTeam code delivery success gate', () => {
     await commit(repo, 'leader.txt');
     await completeTask();
     assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
-    const delivery = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    const snapshot = await readMonitorSnapshot(team, repo);
+    assert.ok(snapshot);
+    const delivery = snapshot.integrationByWorker?.['worker-1'];
     assert.equal(delivery?.last_integrated_head, workerHead);
-    assert.throws(() => git(repo, 'merge-base', '--is-ancestor', workerHead, 'HEAD'));
+    assert.equal(delivery?.delivery_leader_commit, git(repo, 'rev-parse', 'HEAD'));
+    // Cross-rebase can leave the worktree on the leader history after delivery.
+    git(worker, 'reset', '--hard', workerHead);
+    assert.throws(() => git(repo, 'merge-base', '--is-ancestor', git(worker, 'rev-parse', 'HEAD'), 'HEAD'), { status: 1 });
     assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+    await writeMonitorSnapshot(team, { ...snapshot, integrationByWorker: {} }, repo);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-verify');
+  });
+
+  it('preserves a newer receipt when an overlapping poll has already cherry-picked the worker', { timeout: 15_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const workerHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const readReceipt = async () => {
+      const delivery = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+      return [delivery?.last_integrated_head, delivery?.delivery_leader_commit];
+    };
+    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    try {
+      await reached;
+      assert.notEqual(git(repo, 'rev-parse', 'HEAD'), workerHead);
+      assert.deepEqual(await readReceipt(), [undefined, undefined]);
+      // Contain the original worker commit so the next monitor records it directly.
+      git(repo, 'merge', '--no-ff', '-m', 'Merge worker history', workerHead);
+      assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+      assert.deepEqual(await readReceipt(), [workerHead, workerHead]);
+    } finally {
+      resume();
+      await delayed;
+    }
+    assert.deepEqual(await readReceipt(), [workerHead, workerHead]);
+  });
+
+  it('keeps a successful cherry-pick receipt when an overlapping poll retries the same commit', { timeout: 15_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const workerHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    let deliveryHead: string;
+    try {
+      await reached;
+      deliveryHead = git(repo, 'rev-parse', 'HEAD');
+      assert.notEqual(deliveryHead, workerHead);
+      await monitorTeam(team, repo);
+    } finally {
+      resume();
+      await delayed;
+    }
+
+    const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    assert.equal(receipt?.last_integrated_head, workerHead);
+    assert.equal(receipt?.delivery_leader_commit, deliveryHead);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+  });
+
+  it('does not write an in-flight delivery receipt into a recreated team', { timeout: 15_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+    const original = await readTeamConfig(team, repo);
+    assert.ok(original?.team_instance_id);
+
+    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    try {
+      await reached;
+      await cleanupTeamState(team, repo);
+      const replacement = await initTeamState(team, 'Replacement team', 'executor', 1, repo);
+      assert.notEqual(replacement.team_instance_id, original.team_instance_id);
+      await monitorTeam(team, repo);
+      assert.deepEqual((await readMonitorSnapshot(team, repo))?.integrationByWorker, {});
+    } finally {
+      resume();
+      await delayed;
+    }
+    assert.deepEqual((await readMonitorSnapshot(team, repo))?.integrationByWorker, {});
   });
 
   it('invalidates rewritten-away cherry-pick delivery even after an intervening nonterminal poll', async () => {
