@@ -794,9 +794,15 @@ export function withCrossProcessFileLockSync<T>(
     sweepForeignCrossProcessLockStages(resourcePath, token);
     sweepAbandonedCrossProcessLockArtifacts(resourcePath);
     createCrossProcessLockStage(stagePath);
+    let stageReady = true;
     return operation({
       assertOwnership: () => assertCrossProcessFileLockOwnership(lockPath, token),
       publish: (contents: string) => {
+        // The next stage is created lazily so nothing can throw after the rename commits.
+        if (!stageReady) {
+          createCrossProcessLockStage(stagePath);
+          stageReady = true;
+        }
         let descriptor: number;
         try {
           descriptor = openSync(stagePath, 'r+');
@@ -829,12 +835,15 @@ export function withCrossProcessFileLockSync<T>(
           if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new CrossProcessLockLostError(lockPath);
           throw error;
         }
-        createCrossProcessLockStage(stagePath);
+        stageReady = false;
       },
     });
   } finally {
-    removeCrossProcessLockFile(stagePath);
-    releaseCrossProcessFileLock(lockPath, token);
+    try {
+      removeCrossProcessLockFile(stagePath);
+    } finally {
+      releaseCrossProcessFileLock(lockPath, token);
+    }
   }
 }
 

@@ -1904,6 +1904,40 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('creates no stage after a committed publish and republishes without duplicates', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
+    const resourcePath = join(cwd, 'lock-resource');
+    try {
+      withCrossProcessFileLockSync(resourcePath, (context) => {
+        context.publish('one');
+        assert.deepEqual(readdirSync(cwd).filter((entry) => entry.includes('.stage.')), []);
+        context.publish('two');
+      });
+      assert.equal(readFileSync(resourcePath, 'utf-8'), 'two');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('releases the lock when removing the stage fails', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
+    const resourcePath = join(cwd, 'lock-resource');
+    let stageDir = '';
+    try {
+      assert.throws(() => withCrossProcessFileLockSync(resourcePath, () => {
+        const stage = readdirSync(cwd).find((entry) => entry.includes('.stage.'));
+        assert.ok(stage);
+        stageDir = join(cwd, stage);
+        rmSync(stageDir);
+        mkdirSync(stageDir);
+        writeFileSync(join(stageDir, 'pin'), '');
+      }));
+      assert.equal(existsSync(crossProcessLockPath(resourcePath)), false);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('recovers despite an abandoned legacy recovery guard', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
     const resourcePath = join(cwd, 'lock-resource');
