@@ -119,10 +119,11 @@ describe('run-test-files diagnostics', () => {
     }
   });
 
-  it('keeps the isolated home until a force-terminated child closes', () => {
+  it('fails if the exit handler blocks before the TAP report completes and keeps the home until child close', () => {
     const wd = mkdtempSync(join(tmpdir(), 'omx-run-test-files-'));
     try {
       const recordPath = join(wd, 'child-close.json');
+      const exitMarker = join(wd, 'exit-handler.txt');
       const preloadPath = join(wd, 'observe-close.mjs');
       writeFileSync(preloadPath, [
         "import childProcess from 'node:child_process';",
@@ -143,9 +144,13 @@ describe('run-test-files diagnostics', () => {
       const testPath = join(wd, 'exit-block.test.js');
       writeFileSync(testPath, [
         "import { test } from 'node:test';",
-        "test('passes but cannot exit normally', () => {",
+        "import { writeFileSync } from 'node:fs';",
+        "test('passes before the exit handler blocks', () => {",
         "  process.on('SIGTERM', () => {});",
-        "  process.on('exit', () => { while (true) {} });",
+        "  process.on('exit', () => {",
+        `    writeFileSync(${JSON.stringify(exitMarker)}, 'entered exit handler');`,
+        '    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000);',
+        '  });',
         '});',
         '',
       ].join('\n'));
@@ -155,13 +160,18 @@ describe('run-test-files diagnostics', () => {
           ...process.env,
           OMX_NODE_TEST_FORCE_EXIT: '1',
           OMX_NODE_TEST_FORCE_EXIT_GRACE_MS: '100',
-          OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2000',
+          OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2200',
+          OMX_NODE_TEST_PRESERVE_HOME: '0',
         },
-        timeout: 5_000,
+        timeout: 6_000,
       });
 
-      assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
-      assert.match(result.stderr, /force-exit completion grace elapsed/);
+      assert.ifError(result.error);
+      assert.match(result.stdout, /^ok 1 - passes before the exit handler blocks$/m);
+      assert.equal(readFileSync(exitMarker, 'utf8'), 'entered exit handler');
+      assert.doesNotMatch(result.stdout, /^1\.\.\d+$/m);
+      assert.equal(result.status, 1, `${result.stderr}\n${result.stdout}`);
+      assert.match(result.stderr, /runner timeout 2200ms elapsed/);
       assert.equal(existsSync(recordPath), true, 'runner must observe child close before exiting');
       const record = JSON.parse(readFileSync(recordPath, 'utf8')) as { home: string; exists: boolean };
       assert.equal(record.exists, true, 'isolated home must remain available until child close');
@@ -237,71 +247,95 @@ describe('run-test-files diagnostics', () => {
   });
 
 
-  it('can force-exit Node test runner after successful CI tests to avoid leaked-handle hangs', () => {
+  it('reports a complete passing result in force-exit mode when a test leaves an interval', () => {
     const wd = mkdtempSync(join(tmpdir(), 'omx-run-test-files-'));
     try {
       const testsDir = join(wd, '__tests__');
+      const intervalMarker = join(wd, 'interval-started.txt');
       mkdirSync(testsDir, { recursive: true });
       writeFileSync(
         join(testsDir, 'leaky-pass.test.js'),
         [
           "import { test } from 'node:test';",
-          "test('passes but leaves an interval', () => { setInterval(() => {}, 1_000); });",
+          "import { writeFileSync } from 'node:fs';",
+          "test('passes but leaves an interval', () => {",
+          '  setInterval(() => {}, 1_000);',
+          `  writeFileSync(${JSON.stringify(intervalMarker)}, 'started interval');`,
+          '});',
           '',
         ].join('\n'),
       );
 
-      const withoutForceExit = runCompiledRunner(wd, { OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '750' }, 2_000);
-      assert.notEqual(withoutForceExit.status, 0);
+      const withoutForceExit = runCompiledRunner(
+        wd,
+        { OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '750', OMX_NODE_TEST_FORCE_EXIT: '0' },
+        4_000,
+      );
+      assert.ifError(withoutForceExit.error);
+      assert.equal(withoutForceExit.status, 1, withoutForceExit.stderr || withoutForceExit.stdout);
+      assert.equal(readFileSync(intervalMarker, 'utf8'), 'started interval');
       assert.match(withoutForceExit.stderr, /force exit disabled/);
       assert.match(withoutForceExit.stderr, /did not exit normally|runner timeout 750ms/);
 
       const withForceExit = runCompiledRunner(
         wd,
-        { OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '750', OMX_NODE_TEST_FORCE_EXIT: '1' },
-        2_000,
+        { OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2200', OMX_NODE_TEST_FORCE_EXIT: '1' },
+        6_000,
       );
+      assert.ifError(withForceExit.error);
       assert.equal(withForceExit.status, 0, withForceExit.stderr || withForceExit.stdout);
       assert.match(withForceExit.stderr, /force exit enabled/);
+      assert.match(withForceExit.stdout, /^ok 1 - passes but leaves an interval$/m);
+      assert.match(withForceExit.stdout, /^1\.\.1$/m);
+      assert.match(withForceExit.stdout, /^# pass 1$/m);
+      assert.match(withForceExit.stdout, /^# fail 0$/m);
+      assert.match(withForceExit.stdout, /^# todo 0$/m);
     } finally {
       rmSync(wd, { recursive: true, force: true });
     }
   });
 
-  it('script-level force exit terminates a completed test child that blocks process exit', () => {
+  it('fails on runner timeout when a second test is still pending after an initial pass', () => {
     const wd = mkdtempSync(join(tmpdir(), 'omx-run-test-files-'));
     try {
-      const testsDir = join(wd, '__tests__');
-      mkdirSync(testsDir, { recursive: true });
-      const testPath = join(testsDir, 'exit-block.test.js');
+      const pendingMarker = join(wd, 'pending-test.txt');
+      const testPath = join(wd, 'pending.test.js');
       writeFileSync(
         testPath,
         [
           "import { test } from 'node:test';",
-          `test(${JSON.stringify(testPath)}, () => { process.on('exit', () => { while (true) {} }); });`,
+          "import { writeFileSync } from 'node:fs';",
+          "test('passes before a pending test', () => {});",
+          "test('remains pending until runner timeout', async () => {",
+          `  writeFileSync(${JSON.stringify(pendingMarker)}, 'started pending test');`,
+          '  await new Promise((resolve) => setTimeout(resolve, 10_000));',
+          '});',
           '',
         ].join('\n'),
       );
 
       const result = runCompiledRunner(
-        wd,
+        testPath,
         {
           OMX_NODE_TEST_FORCE_EXIT: '1',
-          OMX_NODE_TEST_FORCE_EXIT_GRACE_MS: '100',
-          OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2000',
+          OMX_NODE_TEST_TIMEOUT_MS: '0',
+          OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2200',
         },
-        4_000,
+        6_000,
       );
 
-      assert.equal(result.status, 0, result.stderr || result.stdout);
-      assert.match(result.stdout, /ok 1 - .*exit-block\.test\.js/);
-      assert.match(result.stderr, /TAP ok 1 with no later failures/);
+      assert.ifError(result.error);
+      assert.match(result.stdout, /^ok 1 - passes before a pending test$/m);
+      assert.equal(readFileSync(pendingMarker, 'utf8'), 'started pending test');
+      assert.doesNotMatch(result.stdout, /^1\.\.\d+$/m);
+      assert.equal(result.status, 1, `${result.stderr}\n${result.stdout}`);
+      assert.match(result.stderr, /runner timeout 2200ms elapsed/);
     } finally {
       rmSync(wd, { recursive: true, force: true });
     }
   });
 
-  it('cancels script-level force exit when a later TAP failure appears', () => {
+  it('reports a later assertion failure beyond the old completion grace', () => {
     const wd = mkdtempSync(join(tmpdir(), 'omx-run-test-files-'));
     try {
       const testsDir = join(wd, '__tests__');
@@ -311,11 +345,11 @@ describe('run-test-files diagnostics', () => {
         [
           "import { test } from 'node:test';",
           "import assert from 'node:assert/strict';",
-          "test('passes first', () => {});",
-          "test('fails shortly after the first ok line', async () => {",
-          "  await new Promise((resolve) => setTimeout(resolve, 25));",
-          "  assert.equal(1, 2);",
-          "});",
+          "test('passes first', () => assert.equal(1, 1));",
+          "test('fails after the old completion grace', async () => {",
+          '  await new Promise((resolve) => setTimeout(resolve, 350));',
+          '  assert.equal(1, 2);',
+          '});',
           '',
         ].join('\n'),
       );
@@ -324,20 +358,27 @@ describe('run-test-files diagnostics', () => {
         wd,
         {
           OMX_NODE_TEST_FORCE_EXIT: '1',
-          OMX_NODE_TEST_FORCE_EXIT_GRACE_MS: '200',
-          OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2000',
+          // Reproduce the old early-success path when this test runs against the baseline.
+          OMX_NODE_TEST_FORCE_EXIT_GRACE_MS: '100',
+          OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2200',
         },
-        4_000,
+        6_000,
       );
 
-      assert.notEqual(result.status, 0);
-      assert.match(result.stdout, /not ok|# fail [1-9]/);
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, `${result.stderr}\n${result.stdout}`);
+      assert.match(result.stdout, /^ok 1 - passes first$/m);
+      assert.match(result.stdout, /^not ok 2 - fails after the old completion grace$/m);
+      assert.match(result.stdout, /^1\.\.2$/m);
+      assert.match(result.stdout, /^# fail 1$/m);
+      assert.match(result.stdout, /^# todo 0$/m);
+      assert.doesNotMatch(result.stderr, /runner timeout \d+ms elapsed/);
     } finally {
       rmSync(wd, { recursive: true, force: true });
     }
   });
 
-  it('preserves failing test status when script-level force exit is enabled', () => {
+  it('preserves an ordinary assertion failure in force-exit mode', () => {
     const wd = mkdtempSync(join(tmpdir(), 'omx-run-test-files-'));
     try {
       const testsDir = join(wd, '__tests__');
@@ -356,14 +397,15 @@ describe('run-test-files diagnostics', () => {
         wd,
         {
           OMX_NODE_TEST_FORCE_EXIT: '1',
-          OMX_NODE_TEST_FORCE_EXIT_GRACE_MS: '100',
-          OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2000',
+          OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2200',
         },
-        4_000,
+        6_000,
       );
 
-      assert.notEqual(result.status, 0);
-      assert.match(result.stdout, /not ok|# fail [1-9]/);
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, `${result.stderr}\n${result.stdout}`);
+      assert.match(result.stdout, /^not ok 1 - fails$/m);
+      assert.match(result.stdout, /^# fail 1$/m);
     } finally {
       rmSync(wd, { recursive: true, force: true });
     }

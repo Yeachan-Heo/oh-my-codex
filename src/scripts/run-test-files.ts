@@ -5,7 +5,6 @@ import { join, resolve } from 'node:path';
 
 const DEFAULT_TEST_TIMEOUT_MS = 0;
 const DEFAULT_RUNNER_TIMEOUT_MS = 30 * 60 * 1_000;
-const DEFAULT_FORCE_EXIT_GRACE_MS = 30_000;
 const DEFAULT_CI_TEST_CONCURRENCY = 1;
 const DEFAULT_LOCAL_TEST_CONCURRENCY = 1;
 const PRESERVED_TEST_ENV_KEYS = new Set([
@@ -13,7 +12,6 @@ const PRESERVED_TEST_ENV_KEYS = new Set([
   'OMX_RUNTIME_BINARY',
   'OMX_NODE_TEST_CONCURRENCY',
   'OMX_NODE_TEST_FORCE_EXIT',
-  'OMX_NODE_TEST_FORCE_EXIT_GRACE_MS',
   'OMX_NODE_TEST_PRESERVE_HOME',
   'OMX_NODE_TEST_PRESERVE_RUNTIME_ENV',
   'OMX_NODE_TEST_RUNNER_TIMEOUT_MS',
@@ -122,7 +120,6 @@ if (files.length === 0) {
 
 const testTimeoutMs = parseTimeoutMs(process.env.OMX_NODE_TEST_TIMEOUT_MS, DEFAULT_TEST_TIMEOUT_MS);
 const runnerTimeoutMs = parseTimeoutMs(process.env.OMX_NODE_TEST_RUNNER_TIMEOUT_MS, DEFAULT_RUNNER_TIMEOUT_MS);
-const forceExitGraceMs = parseTimeoutMs(process.env.OMX_NODE_TEST_FORCE_EXIT_GRACE_MS, DEFAULT_FORCE_EXIT_GRACE_MS);
 const testConcurrency = parseTestConcurrency(process.env);
 const forceExit = parseBooleanEnv(process.env.OMX_NODE_TEST_FORCE_EXIT);
 const preserveHome = parseBooleanEnv(process.env.OMX_NODE_TEST_PRESERVE_HOME);
@@ -141,7 +138,7 @@ console.error(
   `[run-test-files] running ${files.length} test file(s) from ${targets.join(', ')}${
     testTimeoutMs > 0 ? ` with per-test timeout ${testTimeoutMs}ms` : ' with per-test timeout disabled'
   }${testConcurrency ? `, test concurrency ${testConcurrency}` : ', default test concurrency'}${
-    forceExit ? `, force exit enabled with ${forceExitGraceMs}ms completion grace` : ', force exit disabled'
+    forceExit ? ', force exit enabled' : ', force exit disabled'
   }${runnerTimeoutMs > 0 ? `, and runner timeout ${runnerTimeoutMs}ms` : ', and runner timeout disabled'}, with per-file process isolation and ${preserveHome ? 'caller home preserved' : 'isolated homes'}`,
 );
 
@@ -180,153 +177,49 @@ function signalChild(child: ChildProcess, signal: NodeJS.Signals): void {
 function terminateChild(child: ChildProcess): void {
   signalChild(child, 'SIGTERM');
   signalChild(child, 'SIGKILL');
+  child.stdout?.destroy();
+  child.stderr?.destroy();
 }
 
-function runFileWithCompletionForceExit(file: string, env: NodeJS.ProcessEnv): Promise<TestRunResult> {
+function runFileWithForceExit(file: string, env: NodeJS.ProcessEnv): Promise<TestRunResult> {
   return new Promise((resolveRun) => {
-    let finished = false;
-    let sawFailure = false;
-    let lastTapOk = 0;
-    let tapTests: number | undefined;
-    let tapPass: number | undefined;
-    let tapFail = 0;
-    let tapCancelled = 0;
-    let completedFromSummary = false;
-    let completionTimer: NodeJS.Timeout | undefined;
-    let runnerTimer: NodeJS.Timeout | undefined;
-    let stdoutRemainder = '';
-    let stderrRemainder = '';
+    let childError: Error | undefined;
+    let timedOut = false;
 
     const child = spawn(process.execPath, [...sharedTestArgs, file], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env,
       detached: !isWindows(),
     });
+    child.stdout?.pipe(process.stdout, { end: false });
+    child.stderr?.pipe(process.stderr, { end: false });
 
-    function finish(status: number | null, signal: NodeJS.Signals | null, reason: string, terminate: boolean): void {
-      if (finished) return;
-      finished = true;
-      if (completionTimer) clearTimeout(completionTimer);
-      if (runnerTimer) clearTimeout(runnerTimer);
-      console.error(`[run-test-files] ${file}: ${reason}; status ${status ?? 'unknown'}`);
-      // Signals start termination; close confirms this child and its stdio are
-      // finished before main removes the file's isolated home.
-      child.once('close', () => {
-        child.unref();
-        resolveRun({
-          status,
-          signal,
-          timedOut: reason.startsWith('runner timeout'),
-          abnormal: status === null || signal !== null || reason.startsWith('node --test failed to spawn'),
-        });
-      });
-      if (terminate) {
-        terminateChild(child);
-      }
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-    }
-
-    function markFailure(): void {
-      sawFailure = true;
-      if (completionTimer) {
-        clearTimeout(completionTimer);
-        completionTimer = undefined;
-      }
-    }
-
-    function armCompletionTimer(reason: string): void {
-      if (sawFailure) return;
-      if (completionTimer) clearTimeout(completionTimer);
-      completionTimer = setTimeout(() => {
-        if (sawFailure) return;
-        finish(0, null, reason, true);
-      }, forceExitGraceMs);
-    }
-
-    function sawCleanTapSummary(): boolean {
-      if (tapTests === undefined || tapPass === undefined) return false;
-      return tapTests === tapPass && tapFail === 0 && tapCancelled === 0;
-    }
-
-    function parseTapLine(line: string): void {
-      if (/^(?:not ok|Bail out!)/.test(line)) {
-        markFailure();
-        return;
-      }
-
-      const summary = line.match(/^# (tests|pass|fail|cancelled) (\d+)$/);
-      if (summary) {
-        const count = Number(summary[2]);
-        if (summary[1] === 'tests') tapTests = count;
-        if (summary[1] === 'pass') tapPass = count;
-        if (summary[1] === 'fail') tapFail = count;
-        if (summary[1] === 'cancelled') tapCancelled = count;
-        if ((summary[1] === 'fail' || summary[1] === 'cancelled') && count > 0) markFailure();
-        return;
-      }
-
-      const ok = line.match(/^ok (\d+)\b/);
-      if (ok) {
-        lastTapOk = Number(ok[1]);
-        if (lastTapOk >= files.length) {
-          armCompletionTimer(`force-exit completion grace elapsed after TAP ok ${lastTapOk} with no later failures`);
-        }
-        return;
-      }
-
-      const plan = line.match(/^1\.\.(\d+)$/);
-      if (plan && Number(plan[1]) === lastTapOk && !sawFailure) {
-        armCompletionTimer(`force-exit completion grace elapsed after TAP plan ${line}`);
-        return;
-      }
-
-      if (/^# duration_ms /.test(line) && sawCleanTapSummary()) {
-        completedFromSummary = true;
-        armCompletionTimer('force-exit completion grace elapsed after clean TAP summary');
-      }
-    }
-
-    function handleOutput(chunk: Buffer, stream: NodeJS.WriteStream, isStdout: boolean): void {
-      stream.write(chunk);
-      const text = chunk.toString('utf8');
-      let combined = (isStdout ? stdoutRemainder : stderrRemainder) + text;
-      const lines = combined.split(/\r?\n/);
-      combined = lines.pop() ?? '';
-      if (isStdout) {
-        stdoutRemainder = combined;
-      } else {
-        stderrRemainder = combined;
-      }
-      for (const line of lines) parseTapLine(line);
-    }
-
-    child.stdout?.on('data', (chunk: Buffer) => handleOutput(chunk, process.stdout, true));
-    child.stderr?.on('data', (chunk: Buffer) => handleOutput(chunk, process.stderr, false));
-
-    child.on('error', (error) => {
-      reportAbnormalExit(file, null, error.message);
-      finish(null, null, 'node --test failed to spawn', true);
+    child.once('error', (error) => {
+      childError = error;
+      terminateChild(child);
     });
 
-    child.on('exit', (status, signal) => {
-      if (finished) return;
-      if (stdoutRemainder) parseTapLine(stdoutRemainder);
-      if (stderrRemainder) parseTapLine(stderrRemainder);
-      if (typeof status === 'number') {
-        finish(status, null, `node --test exited normally${completedFromSummary ? ' after clean TAP summary' : ''}`, false);
-        return;
-      }
-      reportAbnormalExit(file, signal);
-      finish(null, signal, 'node --test exited without a numeric status', true);
+    const runnerTimer = runnerTimeoutMs > 0 ? setTimeout(() => {
+      timedOut = true;
+      terminateChild(child);
+    }, runnerTimeoutMs) : undefined;
+
+    child.once('exit', (status) => {
+      // A slow log consumer can delay stdio close after Node finishes executing.
+      clearTimeout(runnerTimer);
+      if (status === null && !timedOut) terminateChild(child);
     });
 
-    if (runnerTimeoutMs > 0) {
-      runnerTimer = setTimeout(() => {
-        reportAbnormalExit(file, null);
-        finish(1, null, `runner timeout ${runnerTimeoutMs}ms elapsed`, true);
-      }, runnerTimeoutMs);
-    }
+    // Wait for Node's result and its stdio to close before removing the test home.
+    child.once('close', (status, signal) => {
+      clearTimeout(runnerTimer);
+      const abnormal = !timedOut && (status === null || childError !== undefined);
+      if (timedOut || abnormal) {
+        const errorMessage = timedOut ? `runner timeout ${runnerTimeoutMs}ms elapsed` : childError?.message;
+        reportAbnormalExit(file, signal, errorMessage);
+      }
+      resolveRun({ status: timedOut || abnormal ? 1 : status, signal, timedOut, abnormal });
+    });
   });
 }
 
@@ -365,7 +258,7 @@ async function main(): Promise<void> {
     const env = home ? { ...childEnv, HOME: home, USERPROFILE: home } : childEnv;
     let result: TestRunResult;
     try {
-      result = forceExit ? await runFileWithCompletionForceExit(file, env) : runFileSync(file, env);
+      result = forceExit ? await runFileWithForceExit(file, env) : runFileSync(file, env);
     } finally {
       if (home) rmSync(home, { recursive: true, force: true });
     }
@@ -389,10 +282,9 @@ async function main(): Promise<void> {
     for (const file of failedFiles) {
       console.error(`[run-test-files]   ${file}`);
     }
-    process.exit(1);
+    // Let the forwarded test output flush before the wrapper exits.
+    process.exitCode = 1;
   }
-
-  process.exit(0);
 }
 
 await main();
