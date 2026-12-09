@@ -208,6 +208,12 @@ describe("readUrl", () => {
 			"http://[::ffff:10.0.0.5]/secret",
 			"http://[::ffff:127.0.0.1]/secret",
 			"http://[::ffff:169.254.169.254]/secret",
+			"http://[::10.0.0.1]/secret",
+			"http://[::127.0.0.1]/secret",
+			"http://[64:ff9b::10.0.0.1]/secret",
+			"http://[64:ff9b::169.254.169.254]/secret",
+			"http://[::ffff:0:127.0.0.1]/secret",
+			"http://[::ffff:0:169.254.169.254]/secret",
 		];
 
 		for (const url of unsafeUrls) {
@@ -222,6 +228,22 @@ describe("readUrl", () => {
 			assert.equal(result.verdict, "blocked", url);
 			assert.ok(result.signals.includes("unsafe-address"), url);
 			assert.equal(fetched, false, url);
+		}
+	});
+
+	it("allows IPv4-embedding IPv6 literals that carry a public address", async () => {
+		const publicUrls = [
+			"http://[::808:808]/",
+			"http://[::ffff:8.8.8.8]/",
+			"http://[64:ff9b::808:808]/",
+		];
+
+		for (const url of publicUrls) {
+			const result = await readUrl(url, {
+				fetch: async (requested) => response({ url: requested }),
+			});
+
+			assert.equal(result.verdict, "ok", url);
 		}
 	});
 
