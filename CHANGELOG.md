@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.58] - 2026-12-09
+
+Patch release includes team awaiter cursor preservation and Node test force-exit fixes.
+
+### Fixed
+
+- **FIX(TEAM): PRESERVE THE EMPTY CURSOR WHEN AWAITING THE FIRST EVENT (#4415):** `omx team await` on an empty event log no longer skips the first wakeable event and times out with that event's id as the cursor. Contributor: @wufei-png.
+- **FIX(TEST): WAIT FOR COMPLETED NODE TEST RESULTS BEFORE REPORTING SUCCESS (#4416):** The force-exit test runner now uses Node's --test-force-exit and the real exit status instead of TAP heuristics, so a later failing assertion can no longer be reported as success. OMX_NODE_TEST_FORCE_EXIT_GRACE_MS is removed. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.57...v0.22.58
+
 ## [0.22.57] - 2026-12-09
 
 Patch release includes ultragoal steer target goal ID support.
