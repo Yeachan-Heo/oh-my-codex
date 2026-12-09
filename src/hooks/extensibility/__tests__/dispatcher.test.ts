@@ -527,6 +527,7 @@ export function onHookEvent() { appendFileSync(${JSON.stringify(runsPath)}, 'ran
       `], { stdio: ['ignore', 'pipe', 'inherit'] });
       await new Promise<void>((resolve, reject) => {
         holder.once('error', reject);
+        holder.once('exit', (code, signal) => reject(new Error(`lock holder exited before ready: ${code ?? signal}`)));
         holder.stdout.once('data', () => resolve());
       });
       let replay;
