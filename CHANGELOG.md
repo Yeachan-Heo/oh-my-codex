@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.22.57] - 2026-12-10
+## [0.22.57] - 2026-12-09
 
 Patch release includes ultragoal steer target goal ID support.
 
