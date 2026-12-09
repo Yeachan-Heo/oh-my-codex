@@ -1543,6 +1543,15 @@ export interface SupervisionReport {
   friction: SupervisionSnapshot['friction'];
 }
 
+function renderFindingLines(finding: Finding): string[] {
+  return [
+    `- ${finding.priority} \`${finding.id}\` (${finding.status}, score ${finding.score}): ${finding.title}`,
+    ...finding.evidence.map((line) => `  - ${line}`),
+    `  - past issues: ${finding.sources.map((s) => `#${s}`).join(', ')}`,
+    `  - fingerprint: ${finding.fingerprint} (${finding.dedupe}${finding.duplicate ? `: ${finding.duplicate.url}` : ''})`,
+  ];
+}
+
 export function renderReportMarkdown(report: SupervisionReport): string {
   const lines = [
     `# omx supervision report — ${report.generatedAt}`,
@@ -1612,10 +1621,7 @@ export function renderReportMarkdown(report: SupervisionReport): string {
     const sessionFindings = findingsBySession.get(sessionId) ?? [];
     if (sessionFindings.length > 0) {
       lines.push('### Findings');
-      for (const finding of sessionFindings) {
-        lines.push(`- ${finding.priority} \`${finding.id}\` (${finding.status}, score ${finding.score}): ${finding.title}`);
-        for (const line of finding.evidence) lines.push(`  - ${line}`);
-      }
+      for (const finding of sessionFindings) lines.push(...renderFindingLines(finding));
       lines.push('');
     } else if (sessionChecks.length === 0) {
       lines.push('No checks or findings for this session.');
@@ -1641,10 +1647,7 @@ export function renderReportMarkdown(report: SupervisionReport): string {
     
     if (hostWideFindings.length > 0) {
       lines.push('### Findings');
-      for (const finding of hostWideFindings) {
-        lines.push(`- ${finding.priority} \`${finding.id}\` (${finding.status}, score ${finding.score}): ${finding.title}`);
-        for (const line of finding.evidence) lines.push(`  - ${line}`);
-      }
+      for (const finding of hostWideFindings) lines.push(...renderFindingLines(finding));
       lines.push('');
     }
   }

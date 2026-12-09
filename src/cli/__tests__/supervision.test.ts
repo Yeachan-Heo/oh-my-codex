@@ -1938,6 +1938,43 @@ describe('issue #4403: Separate host-wide and per-session supervision results', 
     assert.ok(sess1Idx > 0 && sess2Idx > 0, 'both session sections found');
   });
 
+  it('keeps fingerprint, dedupe status and duplicate issue URL in grouped findings', () => {
+    const report: SupervisionReport = {
+      generatedAt: '2026-11-26T12:00:00Z',
+      prompt: '',
+      session: { mode: 'active', reason: 'active sessions', sessionId: 'sess-1', cwd: '/work/a', fallback: false },
+      windowSeconds: 10,
+      checks: [],
+      findings: [
+        {
+          id: 'hud-cpu-load', area: 'resource', title: 'HUD CPU', status: 'fail',
+          evidence: ['pid 100: 3.5% of a core'], fingerprint: 'hud-cpu-fp', severity: 'high', repro: 'persistent',
+          sources: [4215], blast: 1, priority: 'P1', score: 5, dedupe: 'duplicate',
+          duplicate: { number: 4227, url: 'https://github.com/Yeachan-Heo/oh-my-codex/issues/4227' },
+        },
+        {
+          id: 'native-subagent-blocker', area: 'agents', title: 'Blocker in session 1', status: 'fail',
+          evidence: ['blocker found'], fingerprint: 'blocker-fp-1', severity: 'high', repro: 'persistent',
+          sources: [4100], blast: 1, priority: 'P1', score: 5, dedupe: 'none', sessionId: 'sess-1',
+        },
+      ],
+      lanes: [],
+      filed: [],
+      fileSkipped: [],
+      outputDir: null,
+      friction: [],
+    };
+
+    const markdown = renderReportMarkdown(report);
+    const sessionSection = markdown.slice(markdown.indexOf('## Session: `sess-1`'), markdown.indexOf('## Host-wide observations'));
+    const hostWideSection = markdown.slice(markdown.indexOf('## Host-wide observations'));
+
+    assert.match(hostWideSection, /fingerprint: hud-cpu-fp \(duplicate: https:\/\/github\.com\/Yeachan-Heo\/oh-my-codex\/issues\/4227\)/);
+    assert.match(hostWideSection, /past issues: #4215/);
+    assert.match(sessionSection, /fingerprint: blocker-fp-1 \(none\)/);
+    assert.match(sessionSection, /past issues: #4100/);
+  });
+
   it('shows fallback message and fallback session when no active sessions exist', () => {
     const report: SupervisionReport = {
       generatedAt: '2026-11-26T12:00:00Z',
