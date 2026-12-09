@@ -1,20 +1,17 @@
-# oh-my-codex v0.22.56
+# oh-my-codex v0.22.57
 
 ## Summary
 
-Patch release includes IPv4-in-IPv6 loopback screening and TOML surrogate escape preservation.
+Patch release includes ultragoal steer target goal ID support.
 
 ## Key Improvements
 
-### URL Reader IPv6 Screening
-- **FIX(URL-READER): SCREEN EVERY IPV4-EMBEDDING IPV6 FORM BY ITS IPV4 ADDRESS (#4408):** `omx url read` now blocks loopback/private/metadata targets wrapped as IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::a.b.c.d) and RFC 6145 IPv4-translatable (::ffff:0:a.b.c.d) IPv6 addresses. Contributor: @doufuchuan.
-
-### TOML Surrogate Escape Handling
-- **FIX(UTILS): KEEP SURROGATE ESCAPES VERBATIM WHEN READING TOP-LEVEL TOML STRINGS (#4407):** \\uD800-\\uDFFF escapes are no longer decoded into lone surrogates that would silently become U+FFFD on write. Contributor: @doufuchuan.
+### Ultragoal Steer Target Goal IDs
+- **FIX(ULTRAGOAL): ACCEPT --TARGET-GOAL-IDS IN STEER (#4411):** `omx ultragoal steer --target-goal-ids a,b` now works as advertised in its usage, behaving like directive JSON targetGoalIds; every id is kept and an unknown id rejects the whole mutation by id. Contributor: @imssurya (first contribution).
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.56`.
+No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.57`.
 
 ## Verification
 
@@ -23,9 +20,9 @@ No breaking changes. Release-coupled metadata (`package.json`, `package-lock.jso
 
 ## Contributors
 
-Thanks to the contributors who made this release possible: @doufuchuan and @Yeachan-Heo.
+Thanks to the contributors who made this release possible: @imssurya and @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.55...v0.22.56
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.56...v0.22.57
 
 —
 *[Release brought to you by the OMX team]*

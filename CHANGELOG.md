@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.57] - 2026-12-10
+
+Patch release includes ultragoal steer target goal ID support.
+
+### Fixed
+
+- **FIX(ULTRAGOAL): ACCEPT --TARGET-GOAL-IDS IN STEER (#4411):** `omx ultragoal steer --target-goal-ids a,b` now works as advertised in its usage, behaving like directive JSON targetGoalIds; every id is kept and an unknown id rejects the whole mutation by id. Contributor: @imssurya (first contribution).
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.56...v0.22.57
+
 ## [0.22.56] - 2026-12-09
 
 Patch release includes IPv4-in-IPv6 loopback screening and TOML surrogate escape preservation.
