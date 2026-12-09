@@ -99,13 +99,23 @@ const BASIC_STRING_ESCAPE_BY_CHAR: Record<string, string> = {
 };
 
 /**
+ * TOML basic strings forbid surrogate code points: `\uXXXX` and `\UXXXXXXXX` must
+ * name a scalar value, so `\uD800`-`\uDFFF` (and a UTF-16 surrogate pair spelled as
+ * two `\u` escapes) are invalid instead of a character. `@iarna/toml` rejects them.
+ */
+function isTomlSurrogateCodePoint(codePoint: number): boolean {
+  return codePoint >= 0xd800 && codePoint <= 0xdfff;
+}
+
+/**
  * Decode the body of a TOML basic string.
  *
  * `upsertTopLevelTomlString` writes values with `escapeTomlString`, so reading has
  * to decode the same escapes; otherwise the reader hands back the raw TOML text and
  * every read/upsert cycle re-escapes it (`C:\Users` -> `C:\\Users` -> `C:\\\\Users`).
  * Unknown escape sequences are kept verbatim instead of throwing, matching this
- * helper's tolerant read behavior.
+ * helper's tolerant read behavior, and surrogate escapes are kept verbatim because
+ * decoding them would put an unpaired surrogate into the returned string.
  */
 function decodeTomlBasicString(raw: string): string {
   let out = "";
@@ -134,7 +144,7 @@ function decodeTomlBasicString(raw: string): string {
       const hex = raw.slice(index + 2, index + 2 + hexLength);
       if (hex.length === hexLength && /^[0-9A-Fa-f]+$/.test(hex)) {
         const codePoint = Number.parseInt(hex, 16);
-        if (codePoint <= 0x10ffff) {
+        if (codePoint <= 0x10ffff && !isTomlSurrogateCodePoint(codePoint)) {
           out += String.fromCodePoint(codePoint);
           index += 1 + hexLength;
           continue;

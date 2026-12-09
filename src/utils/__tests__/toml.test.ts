@@ -85,3 +85,38 @@ describe("basic string escape handling", () => {
     assert.equal(readTopLevelTomlString(written, "model"), value);
   });
 });
+
+describe("surrogate escape handling", () => {
+  // TOML basic strings must escape scalar values, so surrogate code points are
+  // invalid input rather than a character. Decoding them would put an unpaired
+  // surrogate into the value, which a later UTF-8 write silently replaces with
+  // U+FFFD.
+  const surrogateEscapes = [
+    String.raw`\uD800`,
+    String.raw`\uDFFF`,
+    String.raw`\U0000D800`,
+    String.raw`\uD83D\uDE00`,
+  ];
+
+  for (const escape of surrogateEscapes) {
+    it(`keeps the invalid ${escape} escape verbatim instead of decoding a surrogate`, () => {
+      const source = `model = "before ${escape} after"\n`;
+      const read = readTopLevelTomlString(source, "model");
+      assert.equal(read, `before ${escape} after`);
+      assert.equal(/\p{Surrogate}/u.test(read as string), false);
+    });
+  }
+
+  it("matches a TOML parser rejecting surrogate escapes", () => {
+    for (const escape of surrogateEscapes) {
+      const source = `model = "before ${escape} after"\n`;
+      // Documents why the reader keeps the escape: the reference parser refuses it.
+      assert.throws(() => TOML.parse(source), /reserved|surrogate/i);
+    }
+  });
+
+  it("still decodes the non-surrogate emoji spelling", () => {
+    const source = String.raw`model = "emoji \U0001F600"` + "\n";
+    assert.equal(readTopLevelTomlString(source, "model"), TOML.parse(source).model);
+  });
+});
