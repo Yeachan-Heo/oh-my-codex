@@ -61,9 +61,10 @@ single-PR review and follows the normal flow below.
    prompt with a single-quoted here-document (`<<'EOF'`): double quotes expand `$oh` in
    `$oh-my-codex:code-review`. Do not remove the lane or worktree after publication while
    the PR remains open; keep it available for follow-up until merge or explicit user stop.
-   After merge, close only that lane and remove only its worktree. Do not start the next PR
-   until the current one has completed its lanes, gates, and publication; then park its
-   follow-up monitor while proceeding to the next review.
+   After merge or closure without merge, close only that lane and remove only its worktree;
+   report an unmerged closure as terminal but not successful. Do not start the next PR until
+   the current one has completed its lanes, gates, and publication; then park its follow-up
+   monitor while proceeding to the next review.
 2. Start each reviewer in explicit `batch-child` mode. Include the PR URL and verified
    head SHA in the task prompt, along with this instruction: "This is a batch-child
    review. Return the source-bound receipt, lane and gate verdicts, and findings to the
@@ -90,7 +91,8 @@ SHA, do not publish and re-review. Publish via GitHub PR publication below;
 ### Post-publication follow-through
 
 Publishing completes the current review, not the PR follow-through. By default, keep the
-review lane and worktree available until the PR is merged or the user stops the watch.
+review lane and worktree available until the PR is merged, closed without merging, or the
+user stops the watch. A close without merge is terminal but not a successful merge.
 Follow author replies, thread dispositions, head changes, and merge state; do not resolve
 the author's findings on their behalf. A resolved thread alone does not establish that its
 finding is fixed; verify the current source. A changed head requires a fresh worktree, a
@@ -98,7 +100,8 @@ new full review bound to that SHA, and automatic publication of the follow-up re
 not repeat the same comment when nothing changed, and do not merge the PR. Use the user's
 requested check cadence; if none is given, use a low-frequency backoff starting at 5
 minutes and doubling after empty checks up to 2 hours 40 minutes, resetting to 5 minutes
-after a relevant update. Stop and clean up only after merge or explicit user stop.
+after a relevant update. Stop and clean up only after merge, closure without merge, or
+explicit user stop.
 
 ## Inputs
 
