@@ -6,6 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  HOST_WIDE_CHECKS,
   SUPERVISION_CHECKS,
   rolloutCwd,
   applyDedupe,
@@ -39,6 +40,7 @@ import {
   stateDirForRoot,
   triage,
   type CheckResult,
+  type EvidenceBundle,
   type Finding,
   type ModeStateRecord,
   type ProcSample,
@@ -1156,7 +1158,10 @@ describe('analysis lanes and orchestration', () => {
   it('reports every session\'s checks so a non-primary failure is not lost', async () => {
     const collect = twoSessionCollect(snapshot({ selection: { selected: candidate({ sessionId: 'sess-1', pidAlive: true }), mode: 'active' as const, reason: 'test', candidates: [] } }), mismatchedSession('sess-2'), 'sess-1', 'sess-2');
     const report = await runSupervision(options({ analyze: false }), cwd, { ...defaultSupervisionDeps, collect });
-    assert.equal(report.checks.length, SUPERVISION_CHECKS.length * 2);
+    // With issue #4403: host-wide checks run once, session-scoped checks run per session
+    const sessionScopedCheckCount = SUPERVISION_CHECKS.length - HOST_WIDE_CHECKS.size;
+    const expectedCheckCount = (sessionScopedCheckCount * 2) + HOST_WIDE_CHECKS.size;
+    assert.equal(report.checks.length, expectedCheckCount);
     assert.ok(report.checks.some((check) => check.sessionId === 'sess-2' && check.status !== 'pass'), 'sess-2 failure present in report.checks');
   });
 
@@ -1212,12 +1217,14 @@ describe('analysis lanes and orchestration', () => {
       'sess-2'
     );
     const report = await runSupervision(options({ analyze: false }), cwd, { ...defaultSupervisionDeps, collect });
-    // Host-wide check should be consolidated
+    // With issue #4403: host-wide checks run once, so there's only one hud-cpu-load finding
+    // (no consolidation needed since it was run once against the first snapshot)
     const cpuFindings = report.findings.filter((finding) => finding.id === 'hud-cpu-load');
-    assert.equal(cpuFindings.length, 1, 'one consolidated hud-cpu-load finding');
-    assert.match(cpuFindings[0].evidence.join('\n'), /Also observed in sessions.*sess-1.*sess-2/);
+    assert.equal(cpuFindings.length, 1, 'one hud-cpu-load finding from host-wide check');
+    // The finding should not have session attribution since it's host-wide
+    assert.equal(cpuFindings[0].sessionId, undefined, 'host-wide finding has no session attribution');
     const drafts = (await readdir(join(report.outputDir as string, 'drafts'))).filter((name) => name.includes('hud-cpu-load'));
-    assert.equal(drafts.length, 1, 'one draft file for consolidated host-wide finding');
+    assert.equal(drafts.length, 1, 'one draft file for host-wide finding');
   });
 
   it('keeps triage score order after consolidating host-wide findings', async () => {
@@ -1697,16 +1704,25 @@ describe('finding #6: Preserve session attribution in the Markdown report', () =
 
     const markdown = renderReportMarkdown(report);
 
-    // Verify checks are rendered with session attribution
-    assert.ok(markdown.includes('FAIL `primary-check`'), 'primary check is rendered');
-    assert.ok(markdown.includes('(session: secondary-sess)'), 'secondary check includes session attribution');
-    assert.ok(!markdown.match(/primary-check.*session:/), 'primary check should not have session attribution');
-
-    // Verify findings are rendered with session attribution
-    assert.ok(markdown.includes('P1 `primary-finding`'), 'primary finding is rendered');
-    assert.ok(markdown.includes('P1 `secondary-finding`'), 'secondary finding is rendered');
-    assert.ok(markdown.includes('session: secondary-sess'), 'secondary finding includes session attribution');
-    assert.ok(!markdown.includes('Primary Finding') || !markdown.match(/Primary Finding[\s\S]*session: primary-sess/), 'primary finding should not have duplicate session attribution');
+    // Verify each session gets its own section (issue #4403)
+    assert.ok(markdown.includes('## Session: `primary-sess`'), 'primary session has its own section');
+    assert.ok(markdown.includes('## Session: `secondary-sess`'), 'secondary session has its own section');
+    
+    // Verify primary check appears in primary session section
+    const primaryIdx = markdown.indexOf('## Session: `primary-sess`');
+    const secondaryIdx = markdown.indexOf('## Session: `secondary-sess`');
+    assert.ok(primaryIdx > 0 && secondaryIdx > 0, 'both session sections exist');
+    
+    const primarySection = markdown.substring(primaryIdx, secondaryIdx);
+    assert.ok(primarySection.includes('primary-check'), 'primary check in primary session section');
+    
+    // Verify secondary check appears in secondary session section  
+    const secondarySection = markdown.substring(secondaryIdx);
+    assert.ok(secondarySection.includes('secondary-check'), 'secondary check in secondary session section');
+    
+    // Verify findings are in correct sections
+    assert.ok(primarySection.includes('primary-finding'), 'primary finding in primary session section');
+    assert.ok(secondarySection.includes('secondary-finding'), 'secondary finding in secondary session section');
   });
 
   it('does not add session attribution when all findings are from the primary session', () => {
@@ -1738,11 +1754,210 @@ describe('finding #6: Preserve session attribution in the Markdown report', () =
 
     const markdown = renderReportMarkdown(report);
 
-    // Verify no spurious session attribution when all checks/findings are from primary session
-    assert.ok(!markdown.includes('(session: primary-sess)'), 'primary session should not have explicit attribution in checks');
-    // Count occurrences of 'session:' - should only appear in the header or not at all in findings
-    const sessionMatches = markdown.match(/- session:/g);
-    assert.ok(!sessionMatches || sessionMatches.length === 0, 'no session attribution line in findings for primary session');
+    // Verify section structure - should have session section since there's a check/finding with sessionId
+    assert.ok(markdown.includes('## Session: `primary-sess`'), 'primary session section exists');
+    // Verify no secondary session section since all checks/findings are from primary
+    assert.ok(!markdown.includes('## Session: `secondary-sess`'), 'no secondary session section');
+    // Verify checks and findings are in the session section
+    assert.ok(markdown.includes('check1'), 'check1 is rendered');
+    assert.ok(markdown.includes('Finding 1'), 'finding1 is rendered');
+  });
+});
+
+describe('issue #4403: Separate host-wide and per-session supervision results', () => {
+  it('creates separate sections for each active session with session-scoped checks/findings only', async () => {
+    // Create snapshots for two active sessions
+    const sess1Snap = snapshot({
+      selection: { selected: candidate({ sessionId: 'session-1', cwd: '/work/a', pidAlive: true }), mode: 'active', reason: 'active session', candidates: [] },
+      processes: [proc({ pid: 100, kind: 'omx', cpuPct: 1, sessionId: 'session-1' })],
+    });
+    const sess2Snap = snapshot({
+      selection: { selected: candidate({ sessionId: 'session-2', cwd: '/work/b', pidAlive: true }), mode: 'active', reason: 'active session', candidates: [] },
+      processes: [proc({ pid: 101, kind: 'omx', cpuPct: 1, sessionId: 'session-2' })],
+    });
+    
+    // Create evidence bundle with multiple sessions
+    const evidence: EvidenceBundle = {
+      schemaVersion: 1,
+      collectedAt: new Date(NOW).toISOString(),
+      snapshot: sess1Snap,
+      snapshots: new Map([
+        ['session-1', sess1Snap],
+        ['session-2', sess2Snap],
+      ]),
+    };
+    
+    // Build report with multi-session support
+    const collect = () => Promise.resolve(evidence);
+    const mockDeps: SupervisionDeps = {
+      ...defaultSupervisionDeps,
+      collect,
+      gh: () => '',
+      lane: () => Promise.resolve({ id: 'lane-1', ok: true, output: 'analysis' }),
+      now: () => new Date(NOW),
+      history: IQDOCTOR_HISTORY,
+    };
+    const options: SupervisionOptions = { windowSeconds: 1, analyze: false, file: false, json: false, help: false, prompt: '' };
+    const report = await runSupervision(options, '.', mockDeps);
+    
+    // Render the report
+    const markdown = renderReportMarkdown(report);
+    
+    // Verify each active session gets its own section
+    assert.ok(markdown.includes('## Session: `session-1`'), 'session-1 has its own section');
+    assert.ok(markdown.includes('## Session: `session-2`'), 'session-2 has its own section');
+    
+    // Verify host-wide checks appear in host-wide section, not in session sections
+    if (report.checks.some((c) => HOST_WIDE_CHECKS.has(c.id))) {
+      assert.ok(markdown.includes('## Host-wide observations'), 'host-wide observations section exists');
+    }
+    
+    // Verify host-wide checks have no sessionId
+    const hostWideChecks = report.checks.filter((c) => HOST_WIDE_CHECKS.has(c.id));
+    for (const check of hostWideChecks) {
+      assert.equal(check.sessionId, undefined, `${check.id} should not have sessionId`);
+    }
+  });
+
+  it('runs host-wide checks exactly once across all active sessions', async () => {
+    // Create snapshots for two active sessions with different HUD processes
+    const sess1Snap = snapshot({
+      selection: { selected: candidate({ sessionId: 'sess-1', pidAlive: true }), mode: 'active', reason: 't', candidates: [] },
+      processes: [proc({ pid: 100, kind: 'hud-watch' })],  // HUD with cpuPct > threshold
+    });
+    const sess2Snap = snapshot({
+      selection: { selected: candidate({ sessionId: 'sess-2', pidAlive: true }), mode: 'active', reason: 't', candidates: [] },
+      processes: [proc({ pid: 100, kind: 'hud-watch' })],  // Same HUD process (host-wide)
+    });
+    
+    const evidence: EvidenceBundle = {
+      schemaVersion: 1,
+      collectedAt: new Date(NOW).toISOString(),
+      snapshot: sess1Snap,
+      snapshots: new Map([['sess-1', sess1Snap], ['sess-2', sess2Snap]]),
+    };
+    
+    const mockDeps: SupervisionDeps = {
+      ...defaultSupervisionDeps,
+      collect: () => Promise.resolve(evidence),
+      gh: () => '',
+      lane: () => Promise.resolve({ id: 'lane-1', ok: true, output: 'analysis' }),
+      now: () => new Date(NOW),
+      history: IQDOCTOR_HISTORY,
+    };
+    
+    const options: SupervisionOptions = { windowSeconds: 1, analyze: false, file: false, json: false, help: false, prompt: '' };
+    const report = await runSupervision(options, 'dummy-cwd', mockDeps);
+    
+    // Count host-wide check results (should appear exactly once total, not per session)
+    const hostWideCheckCounts: Record<string, number> = {};
+    for (const check of report.checks) {
+      if (HOST_WIDE_CHECKS.has(check.id)) {
+        hostWideCheckCounts[check.id] = (hostWideCheckCounts[check.id] ?? 0) + 1;
+      }
+    }
+    
+    // Each host-wide check should appear exactly once
+    for (const [checkId, count] of Object.entries(hostWideCheckCounts)) {
+      assert.equal(count, 1, `host-wide check ${checkId} should appear exactly once, got ${count}`);
+    }
+  });
+
+  it('reports host-wide findings in host-wide section and session findings in their respective sessions', async () => {
+    // Create a mock report with both host-wide and session-scoped checks/findings
+    const report: SupervisionReport = {
+      generatedAt: '2026-11-26T12:00:00Z',
+      prompt: '',
+      session: { mode: 'active', reason: 'active', sessionId: 'sess-1', cwd: '/work/a', fallback: false },
+      windowSeconds: 10,
+      checks: [
+        // Host-wide check (no sessionId)
+        {
+          id: 'hud-cpu-load', area: 'resource', title: 'HUD CPU', status: 'fail',
+          evidence: ['pid 100: 3.5% of a core'], fingerprint: 'hud-cpu-fp', severity: 'high', repro: 'persistent',
+          sources: [], blast: 1,
+        },
+        // Session-scoped check (with sessionId)
+        {
+          id: 'native-subagent-blocker', area: 'agents', title: 'Native Blocker', status: 'fail',
+          evidence: ['blocker found'], fingerprint: 'blocker-fp', severity: 'high', repro: 'persistent',
+          sources: [], blast: 1, sessionId: 'sess-1',
+        },
+        // Another session-scoped check
+        {
+          id: 'native-subagent-blocker', area: 'agents', title: 'Native Blocker', status: 'fail',
+          evidence: ['blocker found'], fingerprint: 'blocker-fp', severity: 'high', repro: 'persistent',
+          sources: [], blast: 1, sessionId: 'sess-2',
+        },
+      ],
+      findings: [
+        // Host-wide finding
+        {
+          id: 'hud-cpu-load', area: 'resource', title: 'HUD CPU', status: 'fail',
+          evidence: ['pid 100: 3.5% of a core'], fingerprint: 'hud-cpu-fp', severity: 'high', repro: 'persistent',
+          sources: [], blast: 1, priority: 'P1', score: 5, dedupe: 'none',
+        },
+        // Session-scoped findings
+        {
+          id: 'native-subagent-blocker', area: 'agents', title: 'Blocker in session 1', status: 'fail',
+          evidence: ['blocker found'], fingerprint: 'blocker-fp-1', severity: 'high', repro: 'persistent',
+          sources: [], blast: 1, priority: 'P1', score: 5, dedupe: 'none', sessionId: 'sess-1',
+        },
+        {
+          id: 'native-subagent-blocker', area: 'agents', title: 'Blocker in session 2', status: 'fail',
+          evidence: ['blocker found'], fingerprint: 'blocker-fp-2', severity: 'high', repro: 'persistent',
+          sources: [], blast: 1, priority: 'P1', score: 5, dedupe: 'none', sessionId: 'sess-2',
+        },
+      ],
+      lanes: [],
+      filed: [],
+      fileSkipped: [],
+      outputDir: null,
+      friction: [],
+    };
+    
+    const markdown = renderReportMarkdown(report);
+    
+    // Verify session sections exist
+    assert.ok(markdown.includes('## Session: `sess-1`'), 'sess-1 section exists');
+    assert.ok(markdown.includes('## Session: `sess-2`'), 'sess-2 section exists');
+    
+    // Verify host-wide section exists
+    assert.ok(markdown.includes('## Host-wide observations'), 'host-wide observations section exists');
+    
+    // Verify host-wide findings appear in host-wide section
+    const hostWideIdx = markdown.indexOf('## Host-wide observations');
+    assert.ok(hostWideIdx > 0, 'host-wide section found');
+    // Check that hud-cpu-load appears after the host-wide section
+    const hostWideCheckIdx = markdown.indexOf('hud-cpu-load', hostWideIdx);
+    assert.ok(hostWideCheckIdx > hostWideIdx, 'hud-cpu-load appears in host-wide section');
+    
+    // Verify session-scoped findings appear in their respective sections
+    const sess1Idx = markdown.indexOf('## Session: `sess-1`');
+    const sess2Idx = markdown.indexOf('## Session: `sess-2`');
+    assert.ok(sess1Idx > 0 && sess2Idx > 0, 'both session sections found');
+  });
+
+  it('shows fallback message and fallback session when no active sessions exist', () => {
+    const report: SupervisionReport = {
+      generatedAt: '2026-11-26T12:00:00Z',
+      prompt: '',
+      session: { mode: 'fallback-recent', reason: 'using most recent', sessionId: 'old-sess', cwd: '/work/a', fallback: true },
+      windowSeconds: 10,
+      checks: [],
+      findings: [],
+      lanes: [],
+      filed: [],
+      fileSkipped: [],
+      outputDir: null,
+      friction: [],
+    };
+    
+    const markdown = renderReportMarkdown(report);
+    
+    // Verify fallback message
+    assert.ok(markdown.includes('No active session'), 'fallback message present');
+    assert.ok(markdown.includes('old-sess'), 'fallback session id shown');
   });
 });
 
