@@ -680,6 +680,20 @@ describe('cli/ultragoal', () => {
       const rejectedParsed = JSON.parse(rejected.stdout.join('\n')) as { accepted: boolean; rejectedReasons: string[] };
       assert.equal(rejectedParsed.accepted, false);
       assert.match(rejectedParsed.rejectedReasons.join('\n'), /G999-missing/);
+
+      // Every listed id is checked, not only the first.
+      const mixed = await capture(() => ultragoalCommand([
+        'steer',
+        '--kind', 'annotate_ledger',
+        '--target-goal-ids', `${pendingId},G999-missing`,
+        '--evidence', `.omx/ultragoal ${pendingId} and G999-missing ledger note.`,
+        '--rationale', 'A missing second target must reject the whole mutation.',
+        '--json',
+      ]));
+      assert.equal(mixed.exitCode, 1, mixed.stdout.join('\n'));
+      const mixedParsed = JSON.parse(mixed.stdout.join('\n')) as { accepted: boolean; rejectedReasons: string[] };
+      assert.equal(mixedParsed.accepted, false);
+      assert.match(mixedParsed.rejectedReasons.join('\n'), /G999-missing/);
     });
   });
 

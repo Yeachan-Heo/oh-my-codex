@@ -260,6 +260,12 @@ function normalizeTargetGoalId(raw: Record<string, unknown>): string | undefined
   return undefined;
 }
 
+function normalizeTargetGoalIds(raw: Record<string, unknown>): string[] | undefined {
+  if (!Array.isArray(raw.targetGoalIds)) return undefined;
+  const ids = raw.targetGoalIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).map((id) => id.trim());
+  return ids.length > 0 ? ids : undefined;
+}
+
 function normalizeSteeringProposal(raw: Record<string, unknown>, _fallbackDirectiveText?: string): UltragoalSteeringProposal {
   const kind = parseSteeringKind(typeof raw.kind === 'string' ? raw.kind : undefined);
   const source = parseSteeringSource(typeof raw.source === 'string' ? raw.source : undefined);
@@ -272,6 +278,7 @@ function normalizeSteeringProposal(raw: Record<string, unknown>, _fallbackDirect
     evidence: typeof raw.evidence === 'string' ? raw.evidence : '',
     rationale: typeof raw.rationale === 'string' ? raw.rationale : '',
     targetGoalId: normalizeTargetGoalId(raw),
+    targetGoalIds: normalizeTargetGoalIds(raw),
     title: typeof raw.title === 'string' ? raw.title : undefined,
     objective: typeof raw.objective === 'string' ? raw.objective : undefined,
     after,
