@@ -1690,7 +1690,8 @@ export async function teamCommand(args: string[], _options: TeamCliOptions = {})
               : { status: 'timeout' as const, cursor: baselineCursor };
           })
           : await waitForTeamEvent(resolvedName, cwd, {
-            afterEventId: baselineCursor || undefined,
+            // The captured empty cursor marks the start of the log.
+            afterEventId: baselineCursor,
             timeoutMs,
             pollMs: 100,
             wakeableOnly: true,
