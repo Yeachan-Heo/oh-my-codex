@@ -8,6 +8,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "@iarna/toml";
 import { prepareRuntimeCodexHomeForProjectLaunch, persistProjectLaunchRuntimeProjectTrustState } from "../../cli/index.js";
+import { seedCredentialIntoRuntimeHome, SEEDED_RUNTIME_AUTH_MANIFEST_NAME } from "../../cli/launch-credential-provenance.js";
 import { resolveWindowsPowerShellPath } from "../codex-hooks.js";
 import { mergeConfig, repairConfigIfNeeded } from "../generator.js";
 
@@ -511,11 +512,19 @@ test("a one-file writer leaves a parked config for setup recovery", { timeout: 3
 });
 
 test("a later unchanged runtime leaves an earlier session's saved trust intact", async (t) => {
-  const { codexHome, config, prepareRuntime } = await isolatedTrustConfig(t);
+  const { home, codexHome, config, prepareRuntime } = await isolatedTrustConfig(t);
   const baseline = 'model = "custom-model"\n';
   await fs.writeFile(config, baseline);
+  await fs.writeFile(join(home, "auth.json"), "{}\n");
+  const projectManifestPath = join(codexHome, SEEDED_RUNTIME_AUTH_MANIFEST_NAME);
+  const projectManifest = '{"files":[]}\n';
+  await fs.writeFile(projectManifestPath, projectManifest);
   const first = await prepareRuntime("first");
   const later = await prepareRuntime("later");
+  assert.equal((await seedCredentialIntoRuntimeHome(first, { CODEX_HOME: home })).outcome, "seeded");
+  const manifest = JSON.parse(await fs.readFile(join(first, SEEDED_RUNTIME_AUTH_MANIFEST_NAME), "utf8"));
+  assert.deepEqual(manifest.files, ["auth.json"]);
+  assert.equal(typeof manifest.projectTrustBaseline, "string");
   await fs.appendFile(join(first, "config.toml"), '\n[projects."/tmp/newly-trusted"]\ntrust_level = "trusted"\n');
 
   await persistProjectLaunchRuntimeProjectTrustState(first, codexHome);
@@ -524,6 +533,7 @@ test("a later unchanged runtime leaves an earlier session's saved trust intact",
 
   await persistProjectLaunchRuntimeProjectTrustState(later, codexHome);
   assert.equal(await fs.readFile(config, "utf8"), saved);
+  assert.equal(await fs.readFile(projectManifestPath, "utf8"), projectManifest);
 });
 
 test("concurrent runtimes merge independent trust edits after acquiring the config lock", { timeout: 30_000 }, async (t) => {
@@ -588,14 +598,21 @@ test("runtime trust writeback keeps newer decisions and applies independent remo
   assert.deepEqual(persisted.hooks, { state: { [hook]: { trusted_hash: "sha256:newer" } } });
 });
 
-test("trust writeback skips a pre-upgrade runtime with no launch baseline", async (t) => {
+test("trust writeback warns and skips a pre-upgrade runtime with no launch baseline", async (t) => {
   const { project, codexHome, config } = await isolatedConfig(t);
   const before = 'model = "custom-model"\n';
   await fs.writeFile(config, before);
   const runtime = join(project, "legacy-runtime");
   await fs.mkdir(runtime);
-  await fs.writeFile(join(runtime, "config.toml"), before + '\n[projects."/tmp/old"]\ntrust_level = "trusted"\n');
+  const warn = t.mock.method(console, "warn", () => {});
+  await persistProjectLaunchRuntimeProjectTrustState(runtime, codexHome);
+  assert.equal(warn.mock.callCount(), 0);
 
+  await fs.writeFile(join(runtime, "config.toml"), before + '\n[projects."/tmp/old"]\ntrust_level = "trusted"\n');
   await persistProjectLaunchRuntimeProjectTrustState(runtime, codexHome);
   assert.equal(await fs.readFile(config, "utf8"), before);
+  assert.equal(warn.mock.callCount(), 1);
+  const message = warn.mock.calls[0]!.arguments[0];
+  assert.match(message, /no launch baseline/);
+  assert.ok(message.includes(runtime));
 });

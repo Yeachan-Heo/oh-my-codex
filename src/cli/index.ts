@@ -102,7 +102,12 @@ import {
   resolveProjectLocalCodexHomeForLaunch,
 } from "./codex-home.js";
 import { discoverProjectRuntimeCodexHomes } from "./project-runtime-codex-homes.js";
-import { seedCredentialIntoRuntimeHome } from "./launch-credential-provenance.js";
+import {
+  readRuntimeProjectTrustBaseline,
+  seedCredentialIntoRuntimeHome,
+  SEEDED_RUNTIME_AUTH_MANIFEST_NAME,
+  writeRuntimeCodexHomeManifest,
+} from "./launch-credential-provenance.js";
 import {
   discoverOmxPluginCacheDirs,
   hasLocalOmxPluginEnablement,
@@ -1170,9 +1175,9 @@ const USER_GLOBAL_AGENTS_FILE_NAMES = ["AGENTS.override.md", "AGENTS.md"] as con
 // source separately below.
 const PROJECT_LAUNCH_RUNTIME_SKIPPED_ENTRY_NAMES = new Set([
   "hooks.json",
+  SEEDED_RUNTIME_AUTH_MANIFEST_NAME,
   ...USER_GLOBAL_AGENTS_FILE_NAMES,
 ]);
-const PROJECT_TRUST_BASELINE_FILE = ".omx-config-project-trust-baseline.toml";
 
 function shouldMirrorProjectLaunchRuntimeEntry(entryName: string, includeHistoryArtifacts: boolean): boolean {
   if (PROJECT_LAUNCH_DURABLE_HISTORY_ENTRY_NAMES.has(entryName)) return true;
@@ -2223,7 +2228,7 @@ export async function prepareRuntimeCodexHomeForProjectLaunch(
   }
   const trustBaseline = captureProjectScopeTrustBaseline(launchConfig, projectHooksPath);
   if (trustBaseline !== undefined) {
-    await writeFile(join(runtimeCodexHome, PROJECT_TRUST_BASELINE_FILE), trustBaseline, { mode: 0o600, flag: "wx" });
+    await writeRuntimeCodexHomeManifest(runtimeCodexHome, { files: [], projectTrustBaseline: trustBaseline });
   }
 
   let skippedHistoryEntryNames = new Set<string>();
@@ -2544,16 +2549,18 @@ export async function persistProjectLaunchRuntimeProjectTrustState(
   projectCodexHome: string | undefined,
 ): Promise<void> {
   if (!runtimeCodexHome || !projectCodexHome) return;
-  const projectConfigPath = join(projectCodexHome, "config.toml");
-  const baseline = await readCodexConfig(join(runtimeCodexHome, PROJECT_TRUST_BASELINE_FILE));
-  if (baseline === null) return;
   const runtime = await readCodexConfig(join(runtimeCodexHome, "config.toml"));
   if (runtime === null) return;
+  const baseline = await readRuntimeProjectTrustBaseline(runtimeCodexHome);
+  if (baseline === undefined) {
+    console.warn(`[omx] Skipping project trust write-back because there is no launch baseline in ${join(runtimeCodexHome, SEEDED_RUNTIME_AUTH_MANIFEST_NAME)}`);
+    return;
+  }
   const applyTrust = planProjectScopeTrustWriteback(baseline, runtime, join(projectCodexHome, "hooks.json"));
   if (!applyTrust) return;
 
   await mkdir(projectCodexHome, { recursive: true });
-  await updateCodexConfig(projectConfigPath, (current) => {
+  await updateCodexConfig(join(projectCodexHome, "config.toml"), (current) => {
     const next = applyTrust(current ?? "");
     return next === (current ?? "") ? current : next;
   });

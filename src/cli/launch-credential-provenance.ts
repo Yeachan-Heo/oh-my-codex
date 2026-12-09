@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chmod, copyFile, lstat, mkdir, open, rename, rm, unlink } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, open, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { codexHome } from "../utils/paths.js";
@@ -16,9 +17,8 @@ import { codexHome } from "../utils/paths.js";
  * opaque byte stream, into the ephemeral runtime home. Safety rules:
  * - The credential is NEVER copied into the durable project .codex directory
  *   or any repository-tracked location; the runtime home lives under the
- *   gitignored .omx/ tree and is removed after each session. Cleanup knows
- *   which files were seeded (seeded-runtime-auth.json manifest) and never
- *   lets them reach the project persistence path.
+ *   gitignored .omx/ tree and is removed after each session. The runtime
+ *   manifest records which files were seeded.
  * - Contents are never read, parsed, logged, or transformed.
  * - The destination is created exclusive (O_CREAT|O_EXCL|O_NOFOLLOW) at mode
  *   0600, so a pre-existing symlink or hard link at the destination can never
@@ -33,6 +33,38 @@ import { codexHome } from "../utils/paths.js";
 
 const CODEX_AUTH_FILE_NAME = "auth.json";
 export const SEEDED_RUNTIME_AUTH_MANIFEST_NAME = "seeded-runtime-auth.json";
+
+interface RuntimeCodexHomeManifest {
+	files: string[];
+	projectTrustBaseline?: string;
+}
+
+export async function writeRuntimeCodexHomeManifest(
+	runtimeCodexHome: string,
+	manifest: RuntimeCodexHomeManifest,
+): Promise<void> {
+	const path = join(runtimeCodexHome, SEEDED_RUNTIME_AUTH_MANIFEST_NAME);
+	const stage = `${path}.tmp-${randomUUID()}`;
+	try {
+		await writeFile(stage, JSON.stringify(manifest), { mode: 0o600, flag: "wx" });
+		await rename(stage, path);
+	} catch (error) {
+		await rm(stage, { force: true }).catch(() => undefined);
+		throw error;
+	}
+}
+
+export async function readRuntimeProjectTrustBaseline(runtimeCodexHome: string): Promise<string | undefined> {
+	try {
+		const path = join(runtimeCodexHome, SEEDED_RUNTIME_AUTH_MANIFEST_NAME);
+		if (!(await lstat(path)).isFile()) return undefined;
+		const manifest = JSON.parse(await readFile(path, "utf8")) as Partial<RuntimeCodexHomeManifest> | null;
+		return typeof manifest?.projectTrustBaseline === "string" ? manifest.projectTrustBaseline : undefined;
+	} catch (error) {
+		if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+}
 
 export type CredentialProvenanceOutcome =
 	| "seeded"
@@ -114,22 +146,13 @@ function noFollowFlag(): number {
 	return process.platform === "win32" ? 0 : (constants.O_NOFOLLOW ?? 0);
 }
 
-/**
- * Record seeded-credential provenance for a runtime home. Cleanup reads this
- * manifest to guarantee seeded copies are deleted (or at minimum never
- * persisted) even when history artifacts are retained for recovery.
- */
+/** Record the seeded credential alongside any existing launch trust baseline. */
 export async function recordSeededRuntimeAuth(
 	runtimeCodexHome: string,
 ): Promise<void> {
-	const manifestPath = join(runtimeCodexHome, SEEDED_RUNTIME_AUTH_MANIFEST_NAME);
 	try {
-		const handle = await open(manifestPath, "w");
-		try {
-			await handle.writeFile(JSON.stringify({ files: [CODEX_AUTH_FILE_NAME] }));
-		} finally {
-			await handle.close();
-		}
+		const projectTrustBaseline = await readRuntimeProjectTrustBaseline(runtimeCodexHome);
+		await writeRuntimeCodexHomeManifest(runtimeCodexHome, { files: [CODEX_AUTH_FILE_NAME], projectTrustBaseline });
 	} catch {
 		// Manifest failure must not break the launch; cleanup still removes the
 		// whole runtime home in the normal path.
