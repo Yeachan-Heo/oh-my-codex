@@ -1357,6 +1357,18 @@ function workerIntegrationProgress(state: TeamWorkerIntegrationState | undefined
   return state && { ...state, last_leader_head: undefined, rebase_error: undefined, updated_at: undefined };
 }
 
+function isWorkerOperationObservation(
+  state: TeamWorkerIntegrationState | undefined,
+  before: TeamWorkerIntegrationState | undefined,
+): boolean {
+  if (state?.status !== 'rebase_conflict' || state.pending_rebase_leader_head) return false;
+  const observed = workerIntegrationProgress(state);
+  const starting = workerIntegrationProgress(before);
+  return (Object.keys(state) as Array<keyof TeamWorkerIntegrationState>).every((field) =>
+    field === 'status' || isDeepStrictEqual(observed?.[field], starting?.[field]),
+  );
+}
+
 function mergeWorkerIntegrationStates(
   previous: TeamMonitorSnapshotState | null,
   next: Record<string, TeamWorkerIntegrationState>,
@@ -1367,12 +1379,14 @@ function mergeWorkerIntegrationStates(
     const before = previous?.integrationByWorker?.[worker];
     const current = merged[worker];
     const startingProgress = workerIntegrationProgress(before);
-    if (!isDeepStrictEqual(workerIntegrationProgress(current), startingProgress)) continue;
-
     const progressChanged = !isDeepStrictEqual(workerIntegrationProgress(state), startingProgress);
     // A diagnostic-only write also requires its starting message to be current.
     const diagnosticChanged = state.rebase_error !== before?.rebase_error && current?.rebase_error === before?.rebase_error;
-    if (progressChanged || diagnosticChanged) {
+    if (!progressChanged && !diagnosticChanged) continue;
+
+    // The live Git check handles an operation observation while progress stays mergeable.
+    if (isDeepStrictEqual(workerIntegrationProgress(current), startingProgress)
+      || (progressChanged && isWorkerOperationObservation(current, before) && !isWorkerOperationObservation(state, before))) {
       merged[worker] = state;
     }
   }
@@ -1435,40 +1449,34 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
           workerTaskIdByName: {}, mailboxNotifiedByMessageId: {},
         };
         const integrationByWorker = mergeWorkerIntegrationStates(previous, next, latest);
-        const appliedPicks = entries.filter((entry) => entry.operation === 'integration_cherry_pick' && entry.status === 'applied');
-        for (const worker of new Set(appliedPicks.map((entry) => entry.worker_name))) {
+        const appliedDeliveries = entries.filter((entry) => entry.status === 'applied'
+          && (entry.operation === 'integration_cherry_pick' || entry.operation === 'integration_merge'));
+        for (const worker of new Set(appliedDeliveries.map((entry) => entry.worker_name))) {
           const before = previous?.integrationByWorker?.[worker];
           const stored = latest?.integrationByWorker?.[worker];
           const delivered = next[worker];
           const sourceCommit = delivered.last_integrated_head;
           const leaderCommit = delivered.delivery_leader_commit;
-          const workerPicks = appliedPicks.filter((entry) => entry.worker_name === worker);
+          const workerDeliveries = appliedDeliveries.filter((entry) => entry.worker_name === worker);
           if (!stored || !sourceCommit || !leaderCommit
-            || !workerPicks.some((entry) => entry.source_commit === sourceCommit && entry.operational_commit === leaderCommit)
+            || !workerDeliveries.some((entry) => entry.source_commit === sourceCommit && entry.operational_commit === leaderCommit)
             || !canSaveConfirmedDelivery(before, stored, sourceCommit, leaderCommit, cwd)
             || !leaderContainsCommit(cwd, cwd, leaderCommit)) continue;
 
           const observedHead = stored.last_seen_head;
           // A retry can conflict on an already delivered prefix after the worker advances.
-          const redundantPick = stored.status === 'cherry_pick_conflict' && observedHead
-            && workerPicks.some((entry) => entry.source_commit === stored.conflict_commit
+          const redundantConflict = stored.status === 'cherry_pick_conflict' && observedHead
+            && workerDeliveries.some((entry) => entry.source_commit === stored.conflict_commit
               && entry.operational_commit && leaderContainsCommit(cwd, cwd, entry.operational_commit))
             && runGitCommand(cwd, ['merge-base', '--is-ancestor', sourceCommit, observedHead]).ok;
-          // A poll that only observed an operation has no new delivery state. The live Git check still blocks completion.
-          const beforeProgress = workerIntegrationProgress(before);
-          const storedProgress = workerIntegrationProgress(stored);
-          const operationObserved = stored.status === 'rebase_conflict' && !stored.pending_rebase_leader_head
-            && (Object.keys(stored) as Array<keyof TeamWorkerIntegrationState>).every((field) =>
-              field === 'status' || isDeepStrictEqual(storedProgress?.[field], beforeProgress?.[field]),
-            );
           // Persist Git evidence independently of unresolved concurrent blockers.
           const merged = integrationByWorker[worker];
-          const details = hasWorkerIntegrationBlocker(merged) && !redundantPick && !operationObserved ? merged : delivered;
+          const details = hasWorkerIntegrationBlocker(merged) && !redundantConflict ? merged : delivered;
           integrationByWorker[worker] = {
             ...details,
             last_integrated_head: sourceCommit,
             delivery_leader_commit: leaderCommit,
-            last_seen_head: redundantPick ? observedHead : details.last_seen_head,
+            last_seen_head: redundantConflict ? observedHead : details.last_seen_head,
           };
         }
         await writeMonitorSnapshot(teamName, { ...snapshot, integrationByWorker }, cwd);
