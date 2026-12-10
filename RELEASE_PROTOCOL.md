@@ -76,7 +76,9 @@ Before merging to `main` or tagging:
 1. Merge the verified candidate to `main`.
 2. Wait for `main` CI green.
 3. Create/push the annotated tag only after release collateral is complete.
-4. Wait for the tag-triggered release workflow to pass.
+4. Wait for the tag-triggered release workflow to pass. It verifies the native
+   asset bundle and packed install before publishing the GitHub Release, then
+   checks runtime hydration from the public release URL.
 5. Verify:
    - GitHub release exists and is non-draft/non-prerelease.
    - Native assets and manifest are attached.
