@@ -18,7 +18,7 @@ export function readTopLevelTomlString(
       continue;
     }
     if (!inTopLevel) continue;
-    const keyMatch = line.match(/^\s*([A-Za-z0-9_.-]+)\s*=\s*(.*)$/);
+    const keyMatch = line.match(/^\s*([A-Za-z0-9_.-]+)\s*=\s*([\s\S]*)$/);
     if (!keyMatch || keyMatch[1] !== key) continue;
     const rawValue = keyMatch[2];
     if (rawValue.startsWith('"""') || rawValue.startsWith("'''")) {

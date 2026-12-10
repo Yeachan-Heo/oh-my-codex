@@ -226,6 +226,17 @@ describe("multiline top-level TOML strings", () => {
     assert.equal(readTopLevelTomlString('model = """ok""" trailing\n', "model"), null);
   });
 
+  it("reads and round-trips single-line values containing U+2028 or U+2029", () => {
+    for (const separator of ["\u2028", "\u2029"]) {
+      for (const source of [`model = "a${separator}b"\n`, `model = 'a${separator}b'\n`]) {
+        assert.equal(readTopLevelTomlString(source, "model"), `a${separator}b`);
+      }
+      const updated = upsertTopLevelTomlString("model = \"old\"\n", "model", `a${separator}b`);
+      assert.equal(readTopLevelTomlString(updated, "model"), `a${separator}b`);
+      assert.equal(TOML.parse(updated).model, `a${separator}b`);
+    }
+  });
+
   it("round-trips a multiline top-level value through read and upsert", () => {
     const source = 'developer_instructions = """\nline 1\nline 2\n"""\n[features]\nfoo = true\n';
     const original = readTopLevelTomlString(source, "developer_instructions");
