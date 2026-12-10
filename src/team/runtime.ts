@@ -1353,19 +1353,26 @@ interface WorkerIntegrationParams {
   cwd: string;
 }
 
+function workerIntegrationProgress(state: TeamWorkerIntegrationState | undefined): TeamWorkerIntegrationState | undefined {
+  return state && { ...state, last_leader_head: undefined, rebase_error: undefined, updated_at: undefined };
+}
+
 function mergeWorkerIntegrationStates(
   previous: TeamMonitorSnapshotState | null,
   next: Record<string, TeamWorkerIntegrationState>,
   latest: TeamMonitorSnapshotState | null,
 ): Record<string, TeamWorkerIntegrationState> {
-  // Compare integration state independently of the leader HEAD and time observed by a poll.
-  const withoutPollObservations = (state: TeamWorkerIntegrationState | undefined) =>
-    state && { ...state, last_leader_head: undefined, updated_at: undefined };
   const merged = { ...latest?.integrationByWorker };
   for (const [worker, state] of Object.entries(next)) {
-    const before = withoutPollObservations(previous?.integrationByWorker?.[worker]);
-    if (!isDeepStrictEqual(withoutPollObservations(state), before)
-      && isDeepStrictEqual(withoutPollObservations(merged[worker]), before)) {
+    const before = previous?.integrationByWorker?.[worker];
+    const current = merged[worker];
+    const startingProgress = workerIntegrationProgress(before);
+    if (!isDeepStrictEqual(workerIntegrationProgress(current), startingProgress)) continue;
+
+    const progressChanged = !isDeepStrictEqual(workerIntegrationProgress(state), startingProgress);
+    // A diagnostic-only write also requires its starting message to be current.
+    const diagnosticChanged = state.rebase_error !== before?.rebase_error && current?.rebase_error === before?.rebase_error;
+    if (progressChanged || diagnosticChanged) {
       merged[worker] = state;
     }
   }
@@ -1448,9 +1455,11 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
               && entry.operational_commit && leaderContainsCommit(cwd, cwd, entry.operational_commit))
             && runGitCommand(cwd, ['merge-base', '--is-ancestor', sourceCommit, observedHead]).ok;
           // A poll that only observed an operation has no new delivery state. The live Git check still blocks completion.
+          const beforeProgress = workerIntegrationProgress(before);
+          const storedProgress = workerIntegrationProgress(stored);
           const operationObserved = stored.status === 'rebase_conflict' && !stored.pending_rebase_leader_head
             && (Object.keys(stored) as Array<keyof TeamWorkerIntegrationState>).every((field) =>
-              field === 'status' || field === 'rebase_error' || isDeepStrictEqual(stored[field], before?.[field]),
+              field === 'status' || isDeepStrictEqual(storedProgress?.[field], beforeProgress?.[field]),
             );
           // Persist Git evidence independently of unresolved concurrent blockers.
           const merged = integrationByWorker[worker];

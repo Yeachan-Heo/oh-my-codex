@@ -705,31 +705,61 @@ git(args);
     }
   });
 
-  it('vetoes terminal success on cross-rebase index.lock failure and retries on a quiet second poll', async () => {
-    await commit(worker, 'feature.txt');
-    await commit(repo, 'leader.txt');
-    await completeTask();
-    const lock = git(worker, 'rev-parse', '--git-path', 'index.lock');
-    await writeFile(lock, 'held by regression test');
-    const first = await monitorTeam(team, repo);
-    assert.equal(first?.phase, 'team-fix');
-    const failed = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
-    assert.equal(failed.status, 'rebase_conflict');
-    assert.ok(failed.pending_rebase_leader_head);
-    assert.match(failed.rebase_error!, /index.lock/);
-    assert.equal((await rootState()).active, true);
-    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
-    const leaderHead = git(repo, 'rev-parse', 'HEAD');
-    await rm(lock);
-    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
-    assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderHead, 'retry does not require fresh leader advancement');
-    const resolved = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
-    assert.equal(resolved.pending_rebase_leader_head, undefined);
-    assert.equal(resolved.rebase_error, undefined);
-    assert.equal(resolved.last_rebased_leader_head, leaderHead);
-    assert.equal(resolved.delivery_leader_commit, leaderHead);
-    assert.equal((await rootState()).active, false);
-  });
+  for (const observeRebase of [false, true]) {
+    const name = observeRebase
+      ? 'keeps a completed cross-rebase across concurrent rebase diagnostics'
+      : 'vetoes terminal success on cross-rebase index.lock failure and retries on a quiet second poll';
+    it(name, { timeout: 15_000 }, async (t) => {
+      await commit(worker, 'feature.txt');
+      const sourceHead = git(worker, 'rev-parse', 'HEAD');
+      await commit(repo, 'leader.txt');
+      await completeTask();
+      const lock = git(worker, 'rev-parse', '--git-path', 'index.lock');
+      await writeFile(lock, 'held by regression test');
+      const first = await monitorTeam(team, repo);
+      assert.equal(first?.phase, 'team-fix');
+      const failed = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
+      assert.equal(failed.status, 'rebase_conflict');
+      assert.ok(failed.pending_rebase_leader_head);
+      assert.match(failed.rebase_error!, /index.lock/);
+      assert.equal((await rootState()).active, true);
+      assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
+      const leaderHead = git(repo, 'rev-parse', 'HEAD');
+      await rm(lock);
+
+      if (observeRebase) {
+        const retry = pauseMonitorsAtEvents(t).start('worker_cross_rebase_applied');
+        try {
+          await retry.reached;
+          assert.equal(git(worker, 'rev-parse', 'HEAD'), leaderHead);
+          assert.notEqual(leaderHead, sourceHead);
+          assert.throws(() => git(worker, 'rebase', '--exec', 'false', 'HEAD^'), { status: 1 });
+          const metadataPath = git(worker, 'rev-parse', '--git-path', 'rebase-merge');
+          const metadata = await rebaseMetadata(metadataPath);
+          assert.equal((await monitorTeam(team, repo))?.phase, 'team-fix');
+          const observed = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
+          assert.match(observed.rebase_error!, /Finish or abort it manually/);
+          assert.deepEqual({ ...observed, rebase_error: failed.rebase_error }, failed);
+          assert.deepEqual(await rebaseMetadata(metadataPath), metadata);
+          git(worker, 'rebase', '--abort');
+          assert.equal(git(worker, 'rev-parse', 'HEAD'), leaderHead);
+        } finally {
+          retry.resume();
+          await retry.delayed;
+        }
+      }
+
+      assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+      assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderHead, 'retry does not require fresh leader advancement');
+      const resolved = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
+      assert.equal(resolved.pending_rebase_leader_head, undefined);
+      assert.equal(resolved.rebase_error, undefined);
+      assert.equal(resolved.last_rebased_leader_head, leaderHead);
+      assert.equal(resolved.last_integrated_head, sourceHead);
+      assert.equal(resolved.delivery_leader_commit, leaderHead);
+      assert.equal((await rootState()).active, false);
+    });
+  }
 
   for (const lateChange of ['committed', 'hidden-untracked'] as const) {
     it(`does not cross-rebase ${lateChange} undelivered work on a pending retry with a live receipt`, async () => {
