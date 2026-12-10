@@ -68,8 +68,6 @@ import {
   acquireHistoryPersistenceLock,
   releaseHistoryPersistenceLock,
   captureMadmaxWorktreeRuntimeContext,
-  persistProjectLaunchRuntimeAuthState,
-  persistProjectLaunchRuntimeProjectTrustState,
   cleanupRuntimeCodexHome,
   runtimeCodexHomePath,
   buildDetachedSessionBootstrapSteps,
@@ -3595,7 +3593,7 @@ describe("project launch scope helpers", () => {
     }
   });
 
-  it("copies non-symlink runtime Codex transcript artifacts before cleanup", async () => {
+  it("persists runtime history and keeps credentials out of the project during cleanup", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-copyback-"));
     try {
       const projectCodexHome = join(wd, ".codex");
@@ -3605,6 +3603,12 @@ describe("project launch scope helpers", () => {
         join(wd, ".omx", "setup-scope.json"),
         JSON.stringify({ scope: "project" }),
       );
+
+      const projectConfig = 'model = "gpt-5.6-sol"\n';
+      const projectHistory = '{"session_id":"existing"}\n';
+      const runtimeHistory = '{"session_id":"session-2835"}\n';
+      await writeFile(join(projectCodexHome, "config.toml"), projectConfig);
+      await writeFile(join(projectCodexHome, "history.jsonl"), projectHistory);
 
       const prepared = await prepareCodexHomeForLaunch(wd, "session-history-copyback", {});
       const runtimeCodexHome = runtimeCodexHomePath(wd, "session-history-copyback");
@@ -3616,9 +3620,13 @@ describe("project launch scope helpers", () => {
         join(runtimeCodexHome, "sessions", "2026", "06", "16", "rollout-session-2835.jsonl"),
         '{"type":"session_meta","payload":{"id":"session-2835"}}\n',
       );
-      await writeFile(join(runtimeCodexHome, "history.jsonl"), '{"session_id":"session-2835"}\n');
+      await writeFile(join(runtimeCodexHome, "history.jsonl"), runtimeHistory);
       await writeFile(join(runtimeCodexHome, "session_index.jsonl"), '{"id":"session-2835"}\n');
-      await writeFile(join(runtimeCodexHome, "auth.json"), '{"token":"opaque"}\n');
+      await writeFile(join(runtimeCodexHome, "auth.json"), '{"token":"synthetic-runtime-token"}\n');
+      await writeFile(
+        join(runtimeCodexHome, "config.toml"),
+        projectConfig + '\n[tui.model_availability_nux]\n"gpt-5.6-sol" = 1\n',
+      );
 
       await cleanupRuntimeCodexHome(
         prepared.runtimeCodexHomeForCleanup,
@@ -3629,10 +3637,43 @@ describe("project launch scope helpers", () => {
         await readFile(join(projectCodexHome, "sessions", "2026", "06", "16", "rollout-session-2835.jsonl"), "utf-8"),
         '{"type":"session_meta","payload":{"id":"session-2835"}}\n',
       );
-      assert.equal(await readFile(join(projectCodexHome, "history.jsonl"), "utf-8"), '{"session_id":"session-2835"}\n');
+      assert.equal(await readFile(join(projectCodexHome, "history.jsonl"), "utf-8"), projectHistory + runtimeHistory);
       assert.equal(await readFile(join(projectCodexHome, "session_index.jsonl"), "utf-8"), '{"id":"session-2835"}\n');
-      // Issue #3629: runtime auth.json is never persisted into the project.
-      assert.equal(existsSync(join(projectCodexHome, "auth.json")), false);
+      assert.equal(await readFile(join(projectCodexHome, "config.toml"), "utf-8"), projectConfig);
+      await assert.rejects(lstat(join(projectCodexHome, "auth.json")), { code: "ENOENT" });
+      assert.equal(existsSync(runtimeCodexHome), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("retains the runtime home until incomplete history writeback can be retried", async () => {
+    const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-retry-"));
+    try {
+      const projectCodexHome = join(wd, ".codex");
+      const runtimeCodexHome = runtimeCodexHomePath(wd, "session-history-retry");
+      const projectHistoryPath = join(projectCodexHome, "history.jsonl");
+      const runtimeHistoryPath = join(runtimeCodexHome, "history.jsonl");
+      const runtimeAuthPath = join(runtimeCodexHome, "auth.json");
+      const history = '{"session_id":"recoverable"}\n';
+      const auth = '{"token":"synthetic-runtime-token"}\n';
+      await mkdir(projectCodexHome, { recursive: true });
+      await mkdir(runtimeCodexHome, { recursive: true });
+      await symlink(join(projectCodexHome, "missing-history.jsonl"), projectHistoryPath, "file");
+      await writeFile(runtimeHistoryPath, history);
+      await writeFile(runtimeAuthPath, auth);
+
+      await cleanupRuntimeCodexHome(runtimeCodexHome, projectCodexHome);
+
+      assert.equal(await readFile(runtimeHistoryPath, "utf-8"), history);
+      assert.equal(await readFile(runtimeAuthPath, "utf-8"), auth);
+      await assert.rejects(lstat(join(projectCodexHome, "auth.json")), { code: "ENOENT" });
+
+      await rm(projectHistoryPath);
+      await cleanupRuntimeCodexHome(runtimeCodexHome, projectCodexHome);
+
+      assert.equal(await readFile(projectHistoryPath, "utf-8"), history);
+      await assert.rejects(lstat(join(projectCodexHome, "auth.json")), { code: "ENOENT" });
       assert.equal(existsSync(runtimeCodexHome), false);
     } finally {
       await rm(wd, { recursive: true, force: true });
@@ -3905,38 +3946,6 @@ describe("project launch scope helpers", () => {
     }
   });
 
-  it("never persists runtime CODEX_HOME auth into the project (issue #3629)", async () => {
-    const wd = await mkdtemp(join(tmpdir(), "omx-launch-runtime-auth-home-"));
-    try {
-      const projectCodexHome = join(wd, ".codex");
-      await mkdir(join(wd, ".omx"), { recursive: true });
-      await mkdir(projectCodexHome, { recursive: true });
-      await writeFile(
-        join(wd, ".omx", "setup-scope.json"),
-        JSON.stringify({ scope: "project" }),
-      );
-      await writeFile(join(projectCodexHome, "config.toml"), 'model = "gpt-5.6-sol"\n');
-
-      const prepared = await prepareCodexHomeForLaunch(wd, "session-auth", {});
-      const runtimeCodexHome = runtimeCodexHomePath(wd, "session-auth");
-      const opaqueAuthState = JSON.stringify({ token: "opaque-test-token" });
-      await writeFile(join(runtimeCodexHome, "auth.json"), opaqueAuthState);
-      await writeFile(join(runtimeCodexHome, "config.toml"), 'model = "gpt-5.6-sol"\n[tui.model_availability_nux]\n"gpt-5.6-sol" = 1\n');
-
-      await persistProjectLaunchRuntimeAuthState(
-        prepared.runtimeCodexHomeForCleanup,
-        prepared.projectLocalCodexHomeForCleanup,
-      );
-
-      // Credentials never reach the durable project directory.
-      assert.equal(existsSync(join(projectCodexHome, "auth.json")), false);
-      // Non-secret config persistence is unchanged.
-      assert.equal(await readFile(join(projectCodexHome, "config.toml"), "utf-8"), 'model = "gpt-5.6-sol"\n');
-    } finally {
-      await rm(wd, { recursive: true, force: true });
-    }
-  });
-
   it("seeds the caller's auth.json into the ephemeral runtime home without touching the project (issue #3629)", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-issue-3629-"));
     try {
@@ -4029,14 +4038,12 @@ describe("project launch scope helpers", () => {
       const prepared = await prepareCodexHomeForLaunch(wd, "session-2470", {});
       const runtimeCodexHome = runtimeCodexHomePath(wd, "session-2470");
 
-      // 1. Hooks register exactly once: runtime CODEX_HOME holds no hooks.json
-      //    mirror, so Codex only sees the canonical project .codex/hooks.json.
+      // The runtime mirror omits hooks.json to avoid loading project hooks twice.
       assert.equal(prepared.codexHomeOverride, runtimeCodexHome);
       assert.equal(existsSync(join(runtimeCodexHome, "hooks.json")), false);
       assert.equal(existsSync(join(projectCodexHome, "hooks.json")), true);
 
-      // Simulate Codex writing workspace trust + a new hook trust ledger
-      // entry into the runtime config.toml during the session.
+      // Simulate Codex recording workspace trust and model availability counters.
       const runtimeConfigPath = join(runtimeCodexHome, "config.toml");
       const runtimeConfigBefore = await readFile(runtimeConfigPath, "utf-8");
       await writeFile(
@@ -4053,13 +4060,11 @@ describe("project launch scope helpers", () => {
         ].join("\n"),
       );
 
-      // 2. Workspace trust + ephemeral runtime state are persisted to the
-      //    project config.toml in a marker-fenced block; NUX counters and
-      //    other runtime-only writes are NOT leaked back to the project.
-      await persistProjectLaunchRuntimeProjectTrustState(
+      await cleanupRuntimeCodexHome(
         prepared.runtimeCodexHomeForCleanup,
         prepared.projectLocalCodexHomeForCleanup,
       );
+      assert.equal(existsSync(runtimeCodexHome), false);
 
       const persistedProjectConfig = await readFile(
         join(projectCodexHome, "config.toml"),
@@ -4100,10 +4105,7 @@ describe("project launch scope helpers", () => {
       );
       assert.doesNotThrow(() => TOML.parse(persistedProjectConfig));
 
-      // 3. On a subsequent launch, the runtime mirror carries the persisted
-      //    project trust state forward — so Codex finds the workspace as
-      //    already-trusted and never re-prompts.
-      await rm(runtimeCodexHome, { recursive: true, force: true });
+      // The next launch reads the saved trust state into its runtime config.
       await prepareCodexHomeForLaunch(wd, "session-2470-repeat", {});
       const nextRuntimeCodexHome = runtimeCodexHomePath(wd, "session-2470-repeat");
       const nextRuntimeConfig = await readFile(
