@@ -7,7 +7,7 @@ Patch release includes preserve newer delivery receipts across monitor polls.
 ## Key Improvements
 
 ### Team Monitor Receipt Preservation
-- **FIX(TEAM): PRESERVE NEWER DELIVERY RECEIPTS ACROSS MONITOR POLLS (#4417):** `omx team monitor` now preserves newer delivery receipts when polling for event updates instead of allowing the cursor to regress.
+- **FIX(TEAM): PRESERVE NEWER DELIVERY RECEIPTS ACROSS MONITOR POLLS (#4417):** `omx team monitor` no longer loses a worker's delivery receipt when overlapping monitor polls integrate the same worker, so delivered commits are not retried and the team does not stall in `team-fix`.
 
 ## Compatibility
 
