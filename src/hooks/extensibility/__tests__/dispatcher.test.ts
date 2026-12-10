@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir as osTmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { describe, it } from 'node:test';
-import { withCrossProcessFileLock } from '../../../subagents/tracker.js';
+import { spawn } from 'node:child_process';
 import { isHookPluginFeatureEnabled, dispatchHookEvent } from '../dispatcher.js';
 import { buildHookEvent } from '../events.js';
 
@@ -516,7 +516,28 @@ export function onHookEvent() { appendFileSync(${JSON.stringify(runsPath)}, 'ran
       assert.equal((await dispatchHookEvent(event, options)).results[0]?.ok, true);
 
       const receiptPath = join(stateRoot, 'sessions', 'contended-session', 'lifecycle-notif-state.json');
-      const replay = await withCrossProcessFileLock(receiptPath, () => dispatchHookEvent(event, options));
+      // The sync lock cannot span an await, so hold it from a child process.
+      const trackerUrl = new URL('../../../subagents/tracker.js', import.meta.url).href;
+      const holder = spawn(process.execPath, ['--input-type=module', '-e', `
+        import { withCrossProcessFileLockSync } from ${JSON.stringify(trackerUrl)};
+        withCrossProcessFileLockSync(${JSON.stringify(receiptPath)}, () => {
+          process.stdout.write('locked\\n');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
+        });
+      `], { stdio: ['ignore', 'pipe', 'inherit'] });
+      await new Promise<void>((resolve, reject) => {
+        holder.once('error', reject);
+        holder.once('exit', (code, signal) => reject(new Error(`lock holder exited before ready: ${code ?? signal}`)));
+        holder.stdout.once('data', () => resolve());
+      });
+      let replay;
+      try {
+        replay = await dispatchHookEvent(event, options);
+      } finally {
+        const exited = new Promise((resolve) => holder.once('exit', resolve));
+        holder.kill();
+        await exited;
+      }
       assert.equal(replay.reason, 'dedupe_unavailable');
       assert.deepEqual(replay.results, []);
       assert.equal(await readFile(runsPath, 'utf8'), 'ran\n');

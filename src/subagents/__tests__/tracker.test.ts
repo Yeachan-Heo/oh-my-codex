@@ -1865,6 +1865,24 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('rejects publication when the claim is replaced but the stage is not yet swept', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
+    const resourcePath = join(cwd, 'lock-resource');
+    try {
+      __setCrossProcessPublishBarrierForTest(() => {
+        writeFileSync(crossProcessLockPath(resourcePath), crossProcessLockClaim('successor-token', process.pid, Date.now(), 'remote-test-host'));
+      });
+      assert.throws(
+        () => withCrossProcessFileLockSync(resourcePath, (context) => context.publish('S_A')),
+        CrossProcessLockLostError,
+      );
+      assert.equal(existsSync(resourcePath), false);
+    } finally {
+      __setCrossProcessPublishBarrierForTest(null);
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('reports lock loss when a successor sweeps a staged slot before publication opens it', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
     const resourcePath = join(cwd, 'lock-resource');
@@ -1881,6 +1899,40 @@ describe('subagents/tracker', () => {
         assert.throws(() => context.publish('S_A'), CrossProcessLockLostError);
       });
       assert.equal(readFileSync(resourcePath, 'utf-8'), 'S_B');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('creates no stage after a committed publish and republishes without duplicates', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
+    const resourcePath = join(cwd, 'lock-resource');
+    try {
+      withCrossProcessFileLockSync(resourcePath, (context) => {
+        context.publish('one');
+        assert.deepEqual(readdirSync(cwd).filter((entry) => entry.includes('.stage.')), []);
+        context.publish('two');
+      });
+      assert.equal(readFileSync(resourcePath, 'utf-8'), 'two');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('releases the lock when removing the stage fails', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-subagent-tracker-'));
+    const resourcePath = join(cwd, 'lock-resource');
+    let stageDir = '';
+    try {
+      assert.throws(() => withCrossProcessFileLockSync(resourcePath, () => {
+        const stage = readdirSync(cwd).find((entry) => entry.includes('.stage.'));
+        assert.ok(stage);
+        stageDir = join(cwd, stage);
+        rmSync(stageDir);
+        mkdirSync(stageDir);
+        writeFileSync(join(stageDir, 'pin'), '');
+      }));
+      assert.equal(existsSync(crossProcessLockPath(resourcePath)), false);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
