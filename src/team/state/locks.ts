@@ -127,19 +127,16 @@ export async function withScalingLock<T>(
   }
 }
 
-export async function withTeamLock<T>(
-  teamName: string,
-  cwd: string,
+async function withLeasedDirectoryLock<T>(
+  lockDir: string,
   lockStaleMs: number,
-  deps: TeamPathDeps,
+  timeoutMs: number,
+  timeoutMessage: string,
   fn: () => Promise<T>,
 ): Promise<T> {
-  const stateRoot = dirname(dirname(deps.teamDir(teamName, cwd)));
-  const lockDir = join(stateRoot, '.team-locks', `${teamName}.membership`);
   const ownerPath = join(lockDir, 'owner');
   const ownerToken = lockOwnerToken();
-  const deadline = Date.now() + 5000;
-  await mkdir(dirname(lockDir), { recursive: true });
+  const deadline = Date.now() + timeoutMs;
   while (true) {
     try {
       await mkdir(lockDir);
@@ -156,7 +153,7 @@ export async function withTeamLock<T>(
       if (err.code !== 'EEXIST') throw error;
       await assertTeamLockNotStale(lockDir, lockStaleMs);
       if (Date.now() > deadline) {
-        throw new Error(`Timed out acquiring team task lock for ${teamName}`);
+        throw new Error(timeoutMessage);
       }
       await sleep(LOCK_OWNER_RETRY_MS);
     }
@@ -175,6 +172,28 @@ export async function withTeamLock<T>(
     } catch {
     }
   }
+}
+
+export async function withTeamLock<T>(
+  teamName: string,
+  cwd: string,
+  lockStaleMs: number,
+  deps: TeamPathDeps,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const stateRoot = dirname(dirname(deps.teamDir(teamName, cwd)));
+  const lockDir = join(stateRoot, '.team-locks', `${teamName}.membership`);
+  await mkdir(dirname(lockDir), { recursive: true });
+  return await withLeasedDirectoryLock(
+    lockDir, lockStaleMs, 5_000, `Timed out acquiring team task lock for ${teamName}`, fn,
+  );
+}
+
+export async function withTeamIntegrationLock<T>(gitDir: string, fn: () => Promise<T>): Promise<T> {
+  const lockDir = join(gitDir, 'omx-team-integration.lock');
+  return await withLeasedDirectoryLock(
+    lockDir, 5 * 60_000, 10_000, `Timed out acquiring team integration lock at ${lockDir}`, fn,
+  );
 }
 
 export async function withTaskClaimLock<T>(

@@ -10,7 +10,7 @@ import { emitTeamNudgeEvent } from '../../scripts/notify-hook/team-leader-nudge.
 import {
   appendTeamEvent, claimTask, cleanupTeamState, createTask, initTeamState,
   readMonitorSnapshot, readTask, teamEventLogPath, transitionTaskStatus, updateTask,
-  writeMonitorSnapshot, writeWorkerStatus, type TeamEvent,
+  withTeamTaskBarrier, writeMonitorSnapshot, writeWorkerStatus, type TeamEvent,
 } from '../state.js';
 import { readTeamEvents, waitForTeamEvent } from '../state/events.js';
 
@@ -87,6 +87,26 @@ async function logRows(cwd: string): Promise<TeamEvent[]> {
 
 async function cursorEvent(cwd: string) {
   return await appendTeamEvent(team, { type: 'worker_state_changed', worker, state: 'working' }, cwd);
+}
+
+function pauseAtWorkerStateEvent(cwd: string) {
+  // Worker events are emitted after the phase read, outside the task barrier.
+  const path = teamEventLogPath(team, cwd);
+  let signalPaused!: () => void;
+  let resume!: () => void;
+  const paused = new Promise<void>((resolve) => { signalPaused = resolve; });
+  const resumePoll = new Promise<void>((resolve) => { resume = resolve; });
+  let didPause = false;
+  fs.appendFile = async (file, data, options) => {
+    if (!didPause && file === path && typeof data === 'string' && data.includes('"type":"worker_state_changed"')) {
+      didPause = true;
+      signalPaused();
+      await resumePoll;
+    }
+    await append(file, data, options);
+  };
+  syncBuiltinESMExports();
+  return { paused, resume };
 }
 
 test('failed task append failure is repaired once by concurrent monitors without a snapshot', async (t) => {
@@ -458,22 +478,7 @@ test('monitor preserves a marked legacy completion across overlapping polls', { 
   assert.equal(snapshot?.taskStatusById[task.id], 'in_progress');
   await writeWorkerStatus(team, worker, { state: 'done', updated_at: new Date().toISOString() }, cwd);
 
-  // Worker events are emitted after the phase read, outside the task barrier.
-  const path = teamEventLogPath(team, cwd);
-  let signalPaused!: () => void;
-  let resume!: () => void;
-  const paused = new Promise<void>((resolve) => { signalPaused = resolve; });
-  const resumePoll = new Promise<void>((resolve) => { resume = resolve; });
-  let didPause = false;
-  fs.appendFile = async (file, data, options) => {
-    if (!didPause && file === path && typeof data === 'string' && data.includes('"type":"worker_state_changed"')) {
-      didPause = true;
-      signalPaused();
-      await resumePoll;
-    }
-    await append(file, data, options);
-  };
-  syncBuiltinESMExports();
+  const { paused, resume } = pauseAtWorkerStateEvent(cwd);
   const delayed = monitorTeam(team, cwd);
   const completions = () => readTeamEvents(team, cwd, { type: 'task_completed', taskId: task.id });
   let legacyId: string;
@@ -495,6 +500,42 @@ test('monitor preserves a marked legacy completion across overlapping polls', { 
   assert.equal((await delayed)?.tasks.completed, 0);
   await monitorTeam(team, cwd);
   assert.deepEqual((await completions()).map((event) => event.event_id), [legacyId]);
+});
+
+test('monitor preserves a delivery receipt written after its phase read', { timeout: 15_000 }, async (t) => {
+  const cwd = await setup(t);
+  await writeWorkerStatus(team, worker, { state: 'working', updated_at: new Date().toISOString() }, cwd);
+  await monitorTeam(team, cwd);
+  await writeWorkerStatus(team, worker, { state: 'done', updated_at: new Date().toISOString() }, cwd);
+
+  const sourceSha = 'a'.repeat(40);
+  const deliverySha = 'b'.repeat(40);
+  const readReceipt = async () => {
+    const delivery = (await readMonitorSnapshot(team, cwd))?.integrationByWorker?.[worker];
+    return [delivery?.last_integrated_head, delivery?.delivery_leader_commit];
+  };
+  const { paused, resume } = pauseAtWorkerStateEvent(cwd);
+  const delayed = monitorTeam(team, cwd);
+  try {
+    await Promise.race([paused, delayed.then(() => assert.fail('monitor never reached the worker event append'))]);
+    await withTeamTaskBarrier(team, cwd, async () => {
+      const snapshot = await readMonitorSnapshot(team, cwd, { forUpdate: true });
+      assert.ok(snapshot);
+      assert.equal(snapshot.integrationByWorker?.[worker], undefined);
+      await writeMonitorSnapshot(team, {
+        ...snapshot,
+        integrationByWorker: {
+          [worker]: { status: 'integrated', last_integrated_head: sourceSha, delivery_leader_commit: deliverySha },
+        },
+      }, cwd);
+    });
+    assert.deepEqual(await readReceipt(), [sourceSha, deliverySha], 'receipt is readable while monitor is paused');
+  } finally {
+    resume();
+    await delayed;
+  }
+
+  assert.deepEqual(await readReceipt(), [sourceSha, deliverySha], 'receipt survives the resumed monitor');
 });
 
 for (const partial of ['truncated', 'without-newline'] as const) {
