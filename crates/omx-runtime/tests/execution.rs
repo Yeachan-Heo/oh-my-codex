@@ -279,6 +279,85 @@ fn capture_snapshot_returns_event_authoritative_dispatch_records() {
 }
 
 #[test]
+fn capture_snapshot_repairs_projections_after_partial_publication() {
+    let dir = std::env::temp_dir().join(format!("omx-capture-partial-{}", std::process::id()));
+    let state_arg = format!("--state-dir={}", dir.display());
+    let run = |command: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_omx-runtime"))
+            .args(["exec-scoped", command, &state_arg])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+    let read_json = |name: &str| serde_json::from_slice::<serde_json::Value>(&read(name)).unwrap();
+
+    run(
+        r#"{"command":"CreateMailboxMessage","team_name":"beta","message_id":"shared-id","from_worker":"leader","to_worker":"worker-1","body":"other team"}"#,
+    );
+    let projections = ["dispatch.json", "mailbox.json", "backlog.json"];
+    let stale = projections.map(read);
+    run(
+        r#"{"command":"QueueDispatch","request_id":"committed","target":"worker-1","metadata":{"team_name":"alpha"}}"#,
+    );
+    run(
+        r#"{"command":"CreateMailboxMessage","team_name":"alpha","message_id":"shared-id","from_worker":"leader","to_worker":"worker-1","body":"committed message"}"#,
+    );
+    let committed = read("events.json");
+    let ledger = read("dispatch-seen.json");
+    // Snapshot, ledger and events publish before the following projections.
+    for (name, bytes) in projections.into_iter().zip(stale) {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+
+    let response = run(r#"{"command":"CaptureSnapshot"}"#);
+    let records = response["dispatch_records"].as_array().unwrap();
+    assert_eq!(response["event"], "SnapshotCaptured");
+    assert_eq!(
+        response["dispatch_records"],
+        read_json("dispatch.json")["records"]
+    );
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["request_id"], "committed");
+    assert_eq!(records[0]["status"], "pending");
+    assert_eq!(records[0]["metadata"]["team_name"], "alpha");
+    assert_eq!(read_json("backlog.json")["pending"], 1);
+    assert_eq!(read("events.json"), committed);
+    assert_eq!(read("dispatch-seen.json"), ledger);
+
+    let mailbox = read_json("mailbox.json");
+    let records = mailbox["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["team_name"], "beta");
+    assert_eq!(records[0]["body"], "other team");
+    assert_eq!(records[1]["team_name"], "alpha");
+    assert_eq!(records[1]["body"], "committed message");
+
+    let ack =
+        run(r#"{"command":"MarkMailboxDelivered","team_name":"alpha","message_id":"shared-id"}"#);
+    assert_eq!(
+        ack,
+        serde_json::json!({"event":"MailboxDelivered","team_name":"alpha","message_id":"shared-id"})
+    );
+    let mailbox = read_json("mailbox.json");
+    assert!(mailbox["records"][0]["delivered_at"].is_null());
+    assert!(mailbox["records"][1]["delivered_at"].is_string());
+    let dispatch = run(r#"{"command":"MarkNotified","request_id":"committed","channel":"tmux"}"#);
+    assert_eq!(dispatch["event"], "DispatchNotified");
+    assert_eq!(
+        read_json("dispatch.json")["records"][0]["status"],
+        "notified"
+    );
+
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn exec_scoped_checks_and_persists_team_scope_in_the_mutating_process() {
     let dir = std::env::temp_dir().join("omx-runtime-test-exec-scoped");
     let _ = std::fs::remove_dir_all(&dir);

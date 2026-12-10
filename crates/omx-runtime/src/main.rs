@@ -2,7 +2,7 @@ mod lease_mutex;
 
 use fs2::FileExt;
 use omx_mux::{canonical_contract_summary, MuxAdapter, MuxOperation, MuxTarget, TmuxAdapter};
-use omx_runtime_core::{runtime_contract_summary, RuntimeCommand, RuntimeEngine};
+use omx_runtime_core::{runtime_contract_summary, RuntimeCommand, RuntimeEngine, RuntimeEvent};
 use std::env;
 use std::process;
 
@@ -116,17 +116,21 @@ fn run() -> Result<(), String> {
                 engine.compact();
             }
 
+            let captured_snapshot = matches!(event, RuntimeEvent::SnapshotCaptured);
             if state_dir.is_some() {
-                engine
-                    .persist()
-                    .map_err(|e| format!("persist failed: {e}"))?;
+                let persisted = if captured_snapshot && !compact {
+                    engine.persist_snapshot_refresh()
+                } else {
+                    engine.persist()
+                };
+                persisted.map_err(|e| format!("persist failed: {e}"))?;
                 engine
                     .write_snapshot_sections()
                     .map_err(|e| format!("compatibility view failed: {e}"))?;
             }
 
             let mut response = serde_json::to_value(&event).map_err(|e| e.to_string())?;
-            if matches!(event, omx_runtime_core::RuntimeEvent::SnapshotCaptured) {
+            if captured_snapshot {
                 response["dispatch_records"] =
                     serde_json::to_value(engine.dispatch_records()).map_err(|e| e.to_string())?;
             }

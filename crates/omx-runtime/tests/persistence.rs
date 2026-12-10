@@ -2,6 +2,63 @@
 
 use std::process::Command;
 
+#[test]
+fn capture_snapshot_reuses_unchanged_state_files() {
+    use std::fs::{self, File};
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = std::env::temp_dir().join(format!("omx-runtime-capture-{}", std::process::id()));
+    let state_arg = format!("--state-dir={}", dir.display());
+    let run = |command: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_omx-runtime"))
+            .args(["exec-scoped", command, &state_arg])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    run(
+        r#"{"command":"QueueDispatch","request_id":"pending","target":"worker-1","metadata":{"team_name":"alpha"}}"#,
+    );
+
+    // Hold the original inodes open so a replacement cannot reuse their numbers.
+    let unchanged = [
+        "snapshot.json",
+        "dispatch-seen.json",
+        "events.json",
+        "mailbox.json",
+    ]
+    .map(|name| {
+        let path = dir.join(name);
+        (File::open(&path).unwrap(), fs::read(&path).unwrap(), path)
+    });
+    let response = run(r#"{"command":"CaptureSnapshot"}"#);
+    let projected: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("dispatch.json")).unwrap()).unwrap();
+    assert_eq!(response["event"], "SnapshotCaptured");
+    assert_eq!(response["dispatch_records"], projected["records"]);
+    let records = response["dispatch_records"].as_array().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["request_id"], "pending");
+    assert_eq!(records[0]["status"], "pending");
+    assert_eq!(records[0]["metadata"]["team_name"], "alpha");
+    for (original, bytes, path) in unchanged {
+        assert_eq!(fs::read(&path).unwrap(), bytes, "{}", path.display());
+        assert_eq!(
+            fs::metadata(&path).unwrap().ino(),
+            original.metadata().unwrap().ino(),
+            "replaced {}",
+            path.display()
+        );
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn interrupted_event_write_preserves_previous_history() {
@@ -100,7 +157,7 @@ fn replacing_state_preserves_existing_unix_modes() {
             "state-modes",
             runtime,
             "exec-scoped",
-            r#"{"command":"CaptureSnapshot"}"#,
+            r#"{"command":"QueueDispatch","request_id":"preserve-modes","target":"worker-1"}"#,
             &format!("--state-dir={}", dir.display()),
         ])
         .output()
