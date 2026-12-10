@@ -1400,9 +1400,17 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
           const before = previous?.integrationByWorker?.[worker];
           const stored = latest?.integrationByWorker?.[worker];
           const delivered = next[worker];
-          if (!stored || !delivered.last_integrated_head || !delivered.delivery_leader_commit
-            || stored.last_integrated_head !== before?.last_integrated_head
-            || stored.delivery_leader_commit !== before?.delivery_leader_commit) continue;
+          if (!stored || !delivered.last_integrated_head || !delivered.delivery_leader_commit) continue;
+
+          const priorDelivery = before?.delivery_leader_commit;
+          const receiptChanged = stored.last_integrated_head !== before?.last_integrated_head
+            || stored.delivery_leader_commit !== priorDelivery;
+          if (receiptChanged) {
+            // Only replace a cleared receipt once Git confirms its former delivery is unreachable.
+            const receiptCleared = stored.last_integrated_head === undefined && stored.delivery_leader_commit === undefined;
+            if (!receiptCleared || !priorDelivery
+              || runGitCommand(cwd, ['merge-base', '--is-ancestor', priorDelivery, 'HEAD']).exitCode !== 1) continue;
+          }
 
           const observedHead = stored.last_seen_head;
           // A retry can conflict on an already delivered prefix after the worker advances.
