@@ -4253,7 +4253,11 @@ exit 1
       const sends = Array.from({ length: 25 }, (_, idx) =>
         sendDirectMessage('team-msg-concurrent', 'worker-1', 'worker-2', `hello-${idx}`, cwd),
       );
-      const delivered = await Promise.all(sends);
+      const delivered = await Promise.all(sends).catch(async (error: unknown) => {
+        // Drain the remaining sends before the fixture directory is removed.
+        await Promise.allSettled(sends);
+        throw error;
+      });
       const expectedIds = new Set(delivered.map((m) => m.message_id));
       assert.equal(expectedIds.size, 25);
 

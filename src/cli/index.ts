@@ -1151,12 +1151,6 @@ function isCodexSqliteArtifact(entryName: string): boolean {
   return /^(?:state|logs)_\d+\.sqlite(?:-(?:shm|wal))?$/.test(entryName);
 }
 
-// Issue #3629: no runtime entry is persisted back into the project .codex
-// directory. Runtime auth.json is either a seeded copy of the caller's
-// credential or in-session login state; both belong to the caller's own
-// home (or the ephemeral home), never to a repository-local directory.
-const PROJECT_LAUNCH_PERSISTED_RUNTIME_ENTRY_NAMES = new Set<string>([]);
-
 const PROJECT_LAUNCH_DURABLE_HISTORY_ENTRY_NAMES = new Set([
   "sessions",
   "history.jsonl",
@@ -1183,10 +1177,6 @@ function shouldMirrorProjectLaunchRuntimeEntry(entryName: string, includeHistory
   if (PROJECT_LAUNCH_DURABLE_HISTORY_ENTRY_NAMES.has(entryName)) return true;
   if (isCodexSqliteArtifact(entryName)) return includeHistoryArtifacts;
   return true;
-}
-
-function shouldPersistProjectLaunchRuntimeEntry(entryName: string): boolean {
-  return PROJECT_LAUNCH_PERSISTED_RUNTIME_ENTRY_NAMES.has(entryName);
 }
 
 function isRegularHistoryTarget(sourceStat: { isDirectory(): boolean; isFile(): boolean }): boolean {
@@ -2094,20 +2084,6 @@ async function mergeProjectLaunchRuntimeHistoryEntries(
   }
 }
 
-export async function persistProjectLaunchRuntimeAuthState(
-  runtimeCodexHome: string | undefined,
-  projectCodexHome: string | undefined,
-): Promise<void> {
-  if (!runtimeCodexHome || !projectCodexHome) return;
-  if (!existsSync(runtimeCodexHome)) return;
-  await mkdir(projectCodexHome, { recursive: true });
-
-  for (const entry of await readdir(runtimeCodexHome, { withFileTypes: true })) {
-    if (!shouldPersistProjectLaunchRuntimeEntry(entry.name) || !entry.isFile()) continue;
-    await copyFile(join(runtimeCodexHome, entry.name), join(projectCodexHome, entry.name));
-  }
-}
-
 /**
  * Project-scope setup keeps durable Codex config under <repo>/.codex, but the
  * Codex TUI also stores model-availability NUX counters in CODEX_HOME/config.toml.
@@ -2193,12 +2169,7 @@ export async function prepareRuntimeCodexHomeForProjectLaunch(
     if (isCodexConfigSidecar(entry.name)) continue;
     if (!shouldMirrorProjectLaunchRuntimeEntry(entry.name, options.includeHistoryArtifacts === true)) continue;
     if (PROJECT_LAUNCH_RUNTIME_SKIPPED_ENTRY_NAMES.has(entry.name)) continue;
-    // Issue #3629: never mirror project auth into the runtime home. The
-    // runtime home gets credential provenance from the caller's own auth
-    // (seedCredentialIntoRuntimeHome); mirroring the project's copy could
-    // turn the runtime entry into a symlink into the durable project file
-    // (or vice versa through later persistence), routing real credentials
-    // through repository-local state.
+    // Keep the runtime credential path independent of project auth.json.
     if (entry.name === "auth.json") continue;
     const source = join(projectCodexHome, entry.name);
     const destination = join(runtimeCodexHome, entry.name);
@@ -2303,12 +2274,7 @@ export async function prepareCodexHomeForLaunch(
         userCodexHome: resolveUserCodexHomeForLaunch(env),
       },
     );
-    // Issue #3629: the runtime home replaces CODEX_HOME for this session, and
-    // Codex only resolves credentials from CODEX_HOME/auth.json. Copy the
-    // caller's credential into the ephemeral home (opaque copy, never into the
-    // durable project .codex) so the child is authenticated. Explicit
-    // CODEX_HOME authority is preserved: this project branch only runs when
-    // CODEX_HOME is unset.
+    // The child reads file-backed credentials from the runtime CODEX_HOME.
     await seedCredentialIntoRuntimeHome(runtimeCodexHome, env);
     return {
       codexHomeOverride: runtimeCodexHome,
@@ -2506,8 +2472,7 @@ async function prepareResumeCodexHomeForLaunch(
         resolveUserCodexHomeForLaunch(env),
       );
       await preflightResumeOmxPluginState(emptyRuntimeCodexHome, getPackageRoot(), { projectRoot: cwd });
-      // Issue #3629: the empty project-only runtime home still replaces
-      // CODEX_HOME, so it needs the same credential provenance.
+      // The child still needs its file-backed credentials with no project history.
       await seedCredentialIntoRuntimeHome(emptyRuntimeCodexHome, env);
       return {
         args: selection.args,
@@ -2523,8 +2488,6 @@ async function prepareResumeCodexHomeForLaunch(
       userCodexHome: resolveUserCodexHomeForLaunch(env),
     });
     await preflightResumeOmxPluginState(runtimeCodexHome, getPackageRoot(), { projectRoot: cwd });
-    // Issue #3629: same credential provenance as prepareCodexHomeForLaunch —
-    // a project runtime home needs the caller's auth.json to avoid 401s.
     await seedCredentialIntoRuntimeHome(runtimeCodexHome, env);
     return {
       args: selection.args,
@@ -2582,15 +2545,12 @@ export async function cleanupRuntimeCodexHome(
   } catch {
     return;
   }
-  await persistProjectLaunchRuntimeAuthState(
-    runtimeCodexHomeForCleanup,
-    projectCodexHomeForPersistence,
-  );
   const historyPersisted = await persistProjectLaunchRuntimeHistoryArtifacts(
     runtimeCodexHomeForCleanup,
     projectCodexHomeForPersistence,
     { dev: initialRuntimeStat.dev, ino: initialRuntimeStat.ino },
   );
+  // Incomplete history writeback keeps the runtime home available for recovery.
   if (!historyPersisted) return;
   await persistProjectLaunchRuntimeProjectTrustState(
     runtimeCodexHomeForCleanup,

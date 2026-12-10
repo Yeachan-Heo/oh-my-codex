@@ -250,4 +250,7 @@ caching. This skips repeated idle persistence without
 missing event-only queues or changes between Teams. CaptureSnapshot still
 refreshes compatibility files and returns SnapshotCaptured, but does not append
 that no-op event to replay history; historical SnapshotCaptured events remain
-readable.
+readable. A capture without compaction syncs and reuses byte-identical snapshot,
+dispatch ID ledger, events, and mailbox files. It atomically publishes changed
+files in persistence order, followed by the replayed dispatch records, and
+refreshes the snapshot sections.
