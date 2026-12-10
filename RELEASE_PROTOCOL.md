@@ -86,6 +86,15 @@ Before merging to `main` or tagging:
 6. Fast-forward `dev` to the shipped `main` commit and wait for final shipped-commit `dev` CI green.
 7. Immediately bump `dev` package/plugin/Cargo metadata to the next development base version (for example, after publishing `v0.18.17`, commit `0.18.18` on `dev`) so dev installs display as `v<next>-dev-<revision>` instead of sharing the just-published stable base.
 
+For npm trusted publishing, dispatch the `CI` workflow on `main` with the
+immutable `release_tag` and its full peeled `release_sha`. The publish job waits
+for candidate CI evidence: when the dispatch SHA is the candidate, its own
+`CI Status` must pass and its CI jobs must not have failed or been cancelled;
+for a historical tag, a completed successful `CI` main push run and its
+`CI Status` must both belong to that exact SHA. If the evidence is absent or
+unavailable, publishing stops. The tag, checked-out commit, and provided SHA
+must still match, and the tag must remain an ancestor of `main`.
+
 ## 6. Post-publish corrections
 
 If release notes are found incomplete after npm publish:
