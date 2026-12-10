@@ -245,6 +245,46 @@ describe('monitorTeam code delivery success gate', () => {
     assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
   });
 
+  it('keeps the delivered prefix when an overlapping poll sees a verified follow-up', { timeout: 15_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const firstSource = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    let firstDelivery: string;
+    let followupSource: string;
+    try {
+      await reached;
+      firstDelivery = git(repo, 'rev-parse', 'HEAD');
+      assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8'), 'feature.txt\n');
+      const followup = await createTask(team, {
+        subject: 'Follow-up output', description: 'Verify the next worker commit', status: 'pending',
+      }, repo);
+      await commit(worker, 'followup.txt');
+      followupSource = git(worker, 'rev-parse', 'HEAD');
+      await completeTask(followup.id);
+
+      assert.equal((await monitorTeam(team, repo))?.phase, 'team-fix');
+      const retry = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+      assert.equal(retry?.status, 'cherry_pick_conflict');
+      assert.equal(retry.conflict_commit, firstSource);
+      assert.equal(retry.last_seen_head, followupSource);
+      assert.equal(retry.delivery_leader_commit, undefined);
+      assert.equal(git(repo, 'rev-parse', 'HEAD'), firstDelivery);
+    } finally {
+      resume();
+      await delayed;
+    }
+
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    assert.equal(git(repo, 'rev-parse', 'HEAD^'), firstDelivery);
+    assert.equal(await readFile(join(repo, 'followup.txt'), 'utf8'), 'followup.txt\n');
+    const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    assert.equal(receipt?.last_integrated_head, followupSource);
+    assert.equal(receipt?.delivery_leader_commit, git(repo, 'rev-parse', 'HEAD'));
+  });
+
   it('does not write an in-flight delivery receipt into a recreated team', { timeout: 15_000 }, async (t) => {
     await commit(worker, 'feature.txt');
     await commit(repo, 'leader.txt');

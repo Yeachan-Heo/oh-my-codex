@@ -1400,14 +1400,16 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
           const before = previous?.integrationByWorker?.[worker];
           const stored = latest?.integrationByWorker?.[worker];
           const delivered = next[worker];
-          // A concurrent retry can report a conflict for a commit this poll already delivered.
+          const observedHead = stored?.last_seen_head;
+          // A retry can conflict on an already delivered prefix after the worker advances.
           if (stored?.status === 'cherry_pick_conflict' && stored.conflict_commit === entry.source_commit
-            && stored.last_seen_head === delivered.last_seen_head
             && stored.last_integrated_head === before?.last_integrated_head
             && stored.delivery_leader_commit === before?.delivery_leader_commit
+            && delivered.last_integrated_head && observedHead
+            && runGitCommand(cwd, ['merge-base', '--is-ancestor', delivered.last_integrated_head, observedHead]).ok
             && delivered.delivery_leader_commit && leaderContainsCommit(cwd, cwd, entry.operational_commit)
             && leaderContainsCommit(cwd, cwd, delivered.delivery_leader_commit)) {
-            integrationByWorker[worker] = delivered;
+            integrationByWorker[worker] = { ...delivered, last_seen_head: observedHead };
           }
         }
         await writeMonitorSnapshot(teamName, { ...snapshot, integrationByWorker }, cwd);
