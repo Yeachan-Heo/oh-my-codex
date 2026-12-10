@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.63] - 2026-12-10
+
+Patch release includes runtime performance improvements, CLI cleanup, and test portability fixes.
+
+### Changed
+
+- **PERF(RUNTIME): AVOID REDUNDANT PERSISTENCE FOR DISPATCH RECORD READS (#4430):** `omx team monitor` avoids redundant persistence store accesses when reading dispatch records for the same session. Contributor: @wufei-png.
+- **REFACTOR(CLI): REMOVE UNUSED PROJECT RUNTIME AUTH WRITEBACK (#4432):** Project launch cleanup no longer creates the project `.codex` directory or scans the runtime home for an empty auth allowlist; credentials still never reach the project. Contributor: @wufei-png.
+
+### Fixed
+
+- **TEST(CLI): MAKE THE STOP HOOK EXIT FIXTURE PORTABLE (#4433):** Stop hook exit fixtures now work correctly on systems with non-standard shell configurations. Contributor: @wufei-png.
+- **TEST(TEAM): AWAIT CONCURRENT MAILBOX SENDS BEFORE CLEANUP (#4434):** Team tests now await all concurrent mailbox sends before cleanup to prevent test flakiness. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.62...v0.22.63
+
 ## [0.22.62] - 2026-12-10
 
 Patch release includes multiline value handling in top-level TOML string helpers.
