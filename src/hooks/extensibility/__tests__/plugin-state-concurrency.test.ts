@@ -15,7 +15,6 @@ const pluginName = 'state-test';
 const seed = '{"seed":true}';
 const runnerPlugin = `
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -33,12 +32,12 @@ export async function onHookEvent({ context }, sdk) {
     fs.writeFileSync(path + '.tmp', JSON.stringify(value));
     fs.renameSync(path + '.tmp', path);
   }
-  const readFile = fsp.readFile;
-  fsp.readFile = async function (path, ...args) {
-    const bytes = await readFile(path, ...args);
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = function (path, ...args) {
+    const bytes = readFileSync(path, ...args);
     if (path === dataPath) {
       signal('read', { pid: process.pid, state: JSON.parse(bytes) });
-      while (!fs.existsSync(marker('release'))) await delay(5);
+      while (!fs.existsSync(marker('release'))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     }
     return bytes;
   };
