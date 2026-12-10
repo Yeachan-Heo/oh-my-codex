@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -322,20 +322,36 @@ impl RuntimeEngine {
     }
 
     pub fn persist(&self) -> Result<(), EngineError> {
+        self.persist_state(false)
+    }
+
+    /// Refresh projections after a CaptureSnapshot command without compaction.
+    pub fn persist_snapshot_refresh(&self) -> Result<(), EngineError> {
+        self.persist_state(true)
+    }
+
+    fn persist_state(&self, reuse_current: bool) -> Result<(), EngineError> {
         let dir = self.state_dir()?;
         std::fs::create_dir_all(dir)?;
         let _lock = lock_engine_for_write(dir)?;
+        let snapshot = self.snapshot();
+        let ledger = DispatchSeenLedgerV2 {
+            schema_version: DISPATCH_SEEN_LEDGER_SCHEMA_VERSION,
+            ledger_epoch: DISPATCH_SEEN_LEDGER_EPOCH,
+            request_ids: self.seen_dispatch_ids.iter().cloned().collect(),
+        };
 
-        publish_json(dir, "snapshot.json", &self.snapshot())?;
+        publish_json(dir, "snapshot.json", &snapshot, reuse_current)?;
 
-        // Publish the permanent dispatch identity ledger before any compaction/removal
-        // can make its corresponding events unavailable. A crash can conservatively
-        // retain extra IDs, but can never make an accepted ID reusable.
-        persist_dispatch_seen_ledger(dir, &self.seen_dispatch_ids)?;
+        // Commit permanent dispatch IDs before events can be removed.
+        // Interrupted writes may retain extra IDs and must prevent their reuse.
+        publish_json(dir, DISPATCH_SEEN_LEDGER_FILE, &ledger, reuse_current)?;
 
-        publish_json(dir, "events.json", &self.event_log)?;
-        publish_json(dir, "mailbox.json", &self.mailbox)?;
-        publish_json(dir, "dispatch.json", &self.dispatch)
+        publish_json(dir, "events.json", &self.event_log, reuse_current)?;
+        publish_json(dir, "mailbox.json", &self.mailbox, reuse_current)?;
+        // Publish replayed dispatch timestamps and sync the directory even when
+        // a previous rename is visible after a directory sync error.
+        publish_json(dir, "dispatch.json", &self.dispatch, false)
     }
 
     /// Write compatibility view files for legacy TS readers (team/doctor/HUD).
@@ -343,8 +359,8 @@ impl RuntimeEngine {
         self.write_snapshot_sections()?;
         let dir = self.state_dir()?;
         let _lock = lock_engine_for_write(dir)?;
-        publish_json(dir, "dispatch.json", &self.dispatch)?;
-        publish_json(dir, "mailbox.json", &self.mailbox)
+        publish_json(dir, "dispatch.json", &self.dispatch, false)?;
+        publish_json(dir, "mailbox.json", &self.mailbox, false)
     }
 
     /// Write individual snapshot sections. `persist` publishes mailbox and dispatch.
@@ -458,10 +474,22 @@ fn lock_engine_for_write(dir: &Path) -> io::Result<File> {
     Ok(lock)
 }
 
-fn publish_json(dir: &Path, filename: &str, value: &impl Serialize) -> Result<(), EngineError> {
+fn publish_json(
+    dir: &Path,
+    filename: &str,
+    value: &impl Serialize,
+    reuse_current: bool,
+) -> Result<(), EngineError> {
     static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
     let json = serde_json::to_vec_pretty(value)?;
     let destination = dir.join(filename);
+    if reuse_current {
+        if let Some(file) = open_matching_file(&destination, &json) {
+            // Older runtimes wrote in place. Matching bytes still need a file sync.
+            file.sync_all()?;
+            return Ok(());
+        }
+    }
     let pid = std::process::id();
     let mut options = File::options();
     options.write(true).create_new(true);
@@ -505,16 +533,16 @@ fn publish_json(dir: &Path, filename: &str, value: &impl Serialize) -> Result<()
     sync_directory(dir)
 }
 
-fn persist_dispatch_seen_ledger(
-    dir: &Path,
-    seen_dispatch_ids: &BTreeSet<String>,
-) -> Result<(), EngineError> {
-    let ledger = DispatchSeenLedgerV2 {
-        schema_version: DISPATCH_SEEN_LEDGER_SCHEMA_VERSION,
-        ledger_epoch: DISPATCH_SEEN_LEDGER_EPOCH,
-        request_ids: seen_dispatch_ids.iter().cloned().collect(),
-    };
-    publish_json(dir, DISPATCH_SEEN_LEDGER_FILE, &ledger)
+fn open_matching_file(path: &Path, expected: &[u8]) -> Option<File> {
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() != expected.len() as u64 {
+        return None;
+    }
+    // Open for writing as well so the matched handle can be synced on Windows.
+    let mut file = File::options().read(true).write(true).open(path).ok()?;
+    let mut bytes = Vec::with_capacity(expected.len());
+    file.read_to_end(&mut bytes).ok()?;
+    (bytes == expected).then_some(file)
 }
 
 fn parse_dispatch_seen_ledger(json: &str) -> Result<BTreeSet<String>, EngineError> {
