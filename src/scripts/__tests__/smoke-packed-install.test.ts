@@ -187,9 +187,18 @@ test('packed launch cwd assertion accepts filesystem aliases and rejects distinc
   }
 });
 
-test('packed smoke arguments expose a probe-only mode and reject unknown flags', () => {
+test('packed smoke arguments select artifact-backed install or a runtime-absent probe', () => {
   assert.deepEqual(parseArgs([]), { failClosedProbe: false });
   assert.deepEqual(parseArgs(['--fail-closed-probe']), { failClosedProbe: true });
+  assert.deepEqual(parseArgs(['--release-assets-dir', 'release-assets']), {
+    failClosedProbe: false,
+    releaseAssetsDir: 'release-assets',
+  });
+  assert.throws(() => parseArgs(['--release-assets-dir']), /Missing directory/);
+  assert.throws(
+    () => parseArgs(['--release-assets-dir', 'release-assets', '--fail-closed-probe']),
+    /cannot be combined/,
+  );
   assert.throws(() => parseArgs(['--unknown']), /Unknown argument/);
 });
 
