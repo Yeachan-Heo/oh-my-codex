@@ -323,10 +323,11 @@ describe('monitorTeam code delivery success gate', () => {
     });
   }
 
-  for (const advanceLeader of [false, true]) {
-    const name = advanceLeader
-      ? 'keeps a follow-up receipt across an overlapping leader HEAD observation'
-      : 'keeps a follow-up receipt across an overlapping timestamp-only poll';
+  for (const [observationCase, name] of [
+    ['timestamp', 'keeps a follow-up receipt across an overlapping timestamp-only poll'],
+    ['leader HEAD', 'keeps a follow-up receipt across an overlapping leader HEAD observation'],
+    ['contained prefix', 'advances a concurrently recorded contained delivery prefix'],
+  ] as const) {
     it(name, { timeout: 15_000 }, async (t) => {
       await commit(worker, 'initial.txt');
       const initialSource = git(worker, 'rev-parse', 'HEAD');
@@ -336,16 +337,21 @@ describe('monitorTeam code delivery success gate', () => {
       const followup = await createTask(team, {
         subject: 'Follow-up output', description: 'Verify the next worker commit', status: 'pending',
       }, repo);
+      if (observationCase === 'contained prefix') {
+        await writeWorkerStatus(team, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, repo);
+      }
       await monitorTeam(team, repo);
       const snapshot = await readMonitorSnapshot(team, repo);
       const original = snapshot?.integrationByWorker?.['worker-1'];
-      assert.ok(snapshot && original);
-      assert.equal(original.status, 'idle');
-      assert.equal(original.last_integrated_head, initialSource);
-      assert.equal(original.delivery_leader_commit, initialSource);
-      const starting = { ...original, updated_at: '2000-01-01T00:00:00.000Z' };
-      await writeMonitorSnapshot(team, { ...snapshot, integrationByWorker: { 'worker-1': starting } }, repo);
-      if (advanceLeader) await commit(repo, 'leader-advanced.txt');
+      assert.ok(snapshot);
+      const starting = original && { ...original, updated_at: '2000-01-01T00:00:00.000Z' };
+      if (observationCase === 'contained prefix') {
+        assert.equal(starting, undefined);
+      } else {
+        assert.ok(starting);
+        await writeMonitorSnapshot(team, { ...snapshot, integrationByWorker: { 'worker-1': starting } }, repo);
+      }
+      if (observationCase === 'leader HEAD') await commit(repo, 'leader-advanced.txt');
       await writeWorkerStatus(team, 'worker-1', { state: 'idle', updated_at: new Date().toISOString() }, repo);
 
       const monitors = pauseMonitorsAtEvents(t);
@@ -368,14 +374,16 @@ describe('monitorTeam code delivery success gate', () => {
         await observation.delayed;
         const observed = await readMonitorSnapshot(team, repo);
         assert.equal(observed?.workerStateByName['worker-1'], 'idle');
-        assert.deepEqual(
-          {
-            ...observed.integrationByWorker?.['worker-1'],
-            last_leader_head: starting.last_leader_head,
-            updated_at: starting.updated_at,
-          },
-          starting,
-        );
+        const prefix = observed.integrationByWorker?.['worker-1'];
+        assert.equal(prefix?.status, 'idle');
+        assert.equal(prefix.last_integrated_head, initialSource);
+        assert.equal(prefix.delivery_leader_commit, initialSource);
+        if (starting) {
+          assert.deepEqual(
+            { ...prefix, last_leader_head: starting.last_leader_head, updated_at: starting.updated_at },
+            starting,
+          );
+        }
         await writeWorkerStatus(team, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, repo);
       } finally {
         observation.resume();

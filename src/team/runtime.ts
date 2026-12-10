@@ -1372,6 +1372,37 @@ function mergeWorkerIntegrationStates(
   return merged;
 }
 
+function hasWorkerIntegrationBlocker(state: TeamWorkerIntegrationState | undefined): boolean {
+  return state?.status === 'cherry_pick_conflict'
+    || state?.status === 'integration_failed'
+    || state?.status === 'rebase_conflict'
+    || Boolean(state?.pending_rebase_leader_head);
+}
+
+function canSaveConfirmedDelivery(
+  before: TeamWorkerIntegrationState | undefined,
+  stored: TeamWorkerIntegrationState,
+  sourceCommit: string,
+  leaderCommit: string,
+  cwd: string,
+): boolean {
+  const storedSource = stored.last_integrated_head;
+  const storedDelivery = stored.delivery_leader_commit;
+  const priorDelivery = before?.delivery_leader_commit;
+  if (storedSource === before?.last_integrated_head && storedDelivery === priorDelivery) return true;
+
+  if (storedSource === undefined && storedDelivery === undefined) {
+    // A cleared pair can be replaced after Git confirms the starting delivery is unreachable.
+    return Boolean(priorDelivery
+      && runGitCommand(cwd, ['merge-base', '--is-ancestor', priorDelivery, 'HEAD']).exitCode === 1);
+  }
+
+  // A confirmed descendant can advance a prefix on both sides of the receipt.
+  return Boolean(storedSource && storedDelivery && storedSource !== sourceCommit
+    && runGitCommand(cwd, ['merge-base', '--is-ancestor', storedSource, sourceCommit]).ok
+    && runGitCommand(cwd, ['merge-base', '--is-ancestor', storedDelivery, leaderCommit]).ok);
+}
+
 async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams): Promise<Record<string, TeamWorkerIntegrationState>> {
   const { teamName, config, previous, cwd } = params;
   const next = structuredClone(previous?.integrationByWorker ?? {});
@@ -1397,38 +1428,39 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
           workerTaskIdByName: {}, mailboxNotifiedByMessageId: {},
         };
         const integrationByWorker = mergeWorkerIntegrationStates(previous, next, latest);
-        for (const entry of entries) {
-          if (entry.operation !== 'integration_cherry_pick' || entry.status !== 'applied' || !entry.operational_commit) continue;
-          const worker = entry.worker_name;
+        const appliedPicks = entries.filter((entry) => entry.operation === 'integration_cherry_pick' && entry.status === 'applied');
+        for (const worker of new Set(appliedPicks.map((entry) => entry.worker_name))) {
           const before = previous?.integrationByWorker?.[worker];
           const stored = latest?.integrationByWorker?.[worker];
           const delivered = next[worker];
-          if (!stored || !delivered.last_integrated_head || !delivered.delivery_leader_commit) continue;
-
-          const priorDelivery = before?.delivery_leader_commit;
-          const receiptChanged = stored.last_integrated_head !== before?.last_integrated_head
-            || stored.delivery_leader_commit !== priorDelivery;
-          if (receiptChanged) {
-            // Only replace a cleared receipt once Git confirms its former delivery is unreachable.
-            const receiptCleared = stored.last_integrated_head === undefined && stored.delivery_leader_commit === undefined;
-            if (!receiptCleared || !priorDelivery
-              || runGitCommand(cwd, ['merge-base', '--is-ancestor', priorDelivery, 'HEAD']).exitCode !== 1) continue;
-          }
+          const sourceCommit = delivered.last_integrated_head;
+          const leaderCommit = delivered.delivery_leader_commit;
+          const workerPicks = appliedPicks.filter((entry) => entry.worker_name === worker);
+          if (!stored || !sourceCommit || !leaderCommit
+            || !workerPicks.some((entry) => entry.source_commit === sourceCommit && entry.operational_commit === leaderCommit)
+            || !canSaveConfirmedDelivery(before, stored, sourceCommit, leaderCommit, cwd)
+            || !leaderContainsCommit(cwd, cwd, leaderCommit)) continue;
 
           const observedHead = stored.last_seen_head;
           // A retry can conflict on an already delivered prefix after the worker advances.
-          const redundantPick = stored.status === 'cherry_pick_conflict' && stored.conflict_commit === entry.source_commit
-            && observedHead && runGitCommand(cwd, ['merge-base', '--is-ancestor', delivered.last_integrated_head, observedHead]).ok;
+          const redundantPick = stored.status === 'cherry_pick_conflict' && observedHead
+            && workerPicks.some((entry) => entry.source_commit === stored.conflict_commit
+              && entry.operational_commit && leaderContainsCommit(cwd, cwd, entry.operational_commit))
+            && runGitCommand(cwd, ['merge-base', '--is-ancestor', sourceCommit, observedHead]).ok;
           // A poll that only observed an operation has no new delivery state. The live Git check still blocks completion.
           const operationObserved = stored.status === 'rebase_conflict' && !stored.pending_rebase_leader_head
             && (Object.keys(stored) as Array<keyof TeamWorkerIntegrationState>).every((field) =>
               field === 'status' || field === 'rebase_error' || isDeepStrictEqual(stored[field], before?.[field]),
             );
-          if ((redundantPick || operationObserved)
-            && leaderContainsCommit(cwd, cwd, entry.operational_commit)
-            && leaderContainsCommit(cwd, cwd, delivered.delivery_leader_commit)) {
-            integrationByWorker[worker] = redundantPick ? { ...delivered, last_seen_head: observedHead } : delivered;
-          }
+          // Persist Git evidence independently of unresolved concurrent blockers.
+          const merged = integrationByWorker[worker];
+          const details = hasWorkerIntegrationBlocker(merged) && !redundantPick && !operationObserved ? merged : delivered;
+          integrationByWorker[worker] = {
+            ...details,
+            last_integrated_head: sourceCommit,
+            delivery_leader_commit: leaderCommit,
+            last_seen_head: redundantPick ? observedHead : details.last_seen_head,
+          };
         }
         await writeMonitorSnapshot(teamName, { ...snapshot, integrationByWorker }, cwd);
       });
@@ -5079,7 +5111,7 @@ async function monitorTeamSnapshot(
   let integrationFailed = false;
   for (const worker of deliveryWorkers) {
     const delivery = integrationByWorker[worker.name];
-    if (delivery?.status === 'cherry_pick_conflict' || delivery?.status === 'integration_failed' || delivery?.status === 'rebase_conflict' || delivery?.pending_rebase_leader_head) {
+    if (hasWorkerIntegrationBlocker(delivery)) {
       integrationFailed = true;
       deliveryRecommendations.push(`Integration unresolved for ${worker.name}; resolve delivery failure before terminal success`);
       continue;
