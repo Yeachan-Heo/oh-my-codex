@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.61] - 2026-12-10
+
+Patch release includes terminal reconciliation in monitor timings, packed install verification before GitHub release publication, and Node bridge regressions on Rust runtime changes.
+
+### Fixed
+
+- **FIX(TEAM): INCLUDE TERMINAL RECONCILIATION IN MONITOR TIMINGS (#4423):** `omx team monitor` total_ms and list_tasks_ms now include the final task/membership barrier, terminal event reconciliation and receipt read. Contributor: @wufei-png.
+
+### Changed
+
+- **CI(RELEASE): VERIFY PACKED INSTALL BEFORE PUBLISHING GITHUB RELEASES (#4426):** The release workflow now runs the packed global install smoke against the verified asset bundle before the GitHub Release becomes public; publish is the only job with contents: write. Contributor: @wufei-png.
+- **CI: RUN NODE BRIDGE REGRESSIONS ON RUST RUNTIME CHANGES (#4424):** CI now includes Node bridge regression tests when runtime components change. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.60...v0.22.61
+
 ## [0.22.60] - 2026-12-10
 
 Patch release includes preserve newer delivery receipts across monitor polls.
