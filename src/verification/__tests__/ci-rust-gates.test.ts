@@ -1,9 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 
 function readCiWorkflow(): string {
   const workflowPath = join(process.cwd(), '.github', 'workflows', 'ci.yml');
@@ -26,6 +26,18 @@ function assertJobIf(workflow: string, jobName: string, expected: RegExp): void 
   assert.match(jobBlock(workflow, jobName), expected, `${jobName} should have the expected lane predicate`);
 }
 
+function jobIsActive(workflow: string, jobName: string, outputs: Record<string, string>): boolean {
+  const condition = jobBlock(workflow, jobName).match(/^    if: \$\{\{ (.+) \}\}$/m)?.[1];
+  assert.ok(condition, `${jobName} must have a lane predicate`);
+  const flags = condition.split(' || ').map((term) => {
+    const match = term.match(/^needs\.changes\.outputs\.(\w+) == 'true'$/);
+    assert.ok(match, `Unsupported lane predicate: ${term}`);
+    assert.ok(match[1] in outputs, `No classifier output for ${match[1]}`);
+    return outputs[match[1]];
+  });
+  return flags.includes('true');
+}
+
 function compiledTestFiles(directory: string): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = `${directory}/${entry.name}`;
@@ -33,13 +45,6 @@ function compiledTestFiles(directory: string): string[] {
     return entry.isFile() && entry.name.endsWith('.test.js') ? [path] : [];
   });
 }
-
-type GitHubJobResult = 'success' | 'failure' | 'cancelled' | 'skipped';
-
-function satisfiesCiStatusContract(result: GitHubJobResult, active: boolean): boolean {
-  return active ? result === 'success' : result === 'success' || result === 'skipped';
-}
-
 
 function classifyChangedPaths(paths: string[]): Record<string, string> {
   const workflow = readCiWorkflow();
@@ -106,6 +111,7 @@ describe('CI Rust gates', () => {
       'rust_changed',
       'native_changed',
       'shared_config_changed',
+      'runtime_bridge_only',
       'reason',
     ]) {
       assert.equal(changesJob.includes(`${outputName}: $` + `{{ steps.classify.outputs.${outputName} }}`), true);
@@ -222,6 +228,26 @@ describe('CI Rust gates', () => {
     assertJobIf(workflow, 'build', /full_suite == 'true'.*rust_changed == 'true'.*native_changed == 'true'.*shared_config_changed == 'true'/s);
   });
 
+  it('routes runtime-only changes to the focused Node bridge job and preserves existing filters', () => {
+    const workflow = readCiWorkflow();
+    const jobs = ['build-dist', 'test-runtime-bridge', 'test', 'docs-check'];
+    const cases = [
+      { paths: ['crates/omx-runtime-core/src/engine.rs'], active: ['build-dist', 'test-runtime-bridge'] },
+      { paths: ['crates/omx-runtime/src/main.rs'], active: ['build-dist', 'test-runtime-bridge'] },
+      { paths: ['src/runtime/bridge.ts'], active: ['build-dist', 'test'] },
+      { paths: ['docs/getting-started.html'], active: ['docs-check'] },
+      { paths: ['crates/omx-explore/src/main.rs'], active: ['build-dist'] },
+      { paths: ['.github/workflows/ci.yml'], active: ['build-dist', 'test', 'docs-check'], fullSuite: 'true' },
+      { paths: ['crates/omx-runtime/src/main.rs', 'src/runtime/bridge.ts'], active: ['build-dist', 'test'] },
+    ];
+
+    for (const { paths, active, fullSuite = 'false' } of cases) {
+      const outputs = classifyChangedPaths(paths);
+      assert.equal(outputs.full_suite, fullSuite, paths.join(', '));
+      assert.deepEqual(jobs.filter((job) => jobIsActive(workflow, job, outputs)), active, paths.join(', '));
+    }
+  });
+
   it('assigns every compiled Node test to exactly one full-suite lane', () => {
     const testJob = jobBlock(readCiWorkflow(), 'test');
     const rows = testJob.split('\n    steps:')[0].split(/^ {10}- /m).slice(1);
@@ -245,6 +271,43 @@ describe('CI Rust gates', () => {
     }
 
     assert.deepEqual(problems, [], 'Each compiled Node test must appear in exactly one full-suite lane');
+  });
+
+  it('fails the focused workflow step if the required Node case fails, is skipped, or is missing', {
+    skip: process.platform !== 'linux',
+  }, () => {
+    const bridgeJob = jobBlock(readCiWorkflow(), 'test-runtime-bridge');
+    const script = bridgeJob.split('\n        run: |\n')[1];
+    assert.ok(script, 'Missing focused bridge test script');
+    assert.match(bridgeJob, /^        shell: bash$/m);
+
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-ci-bridge-test-'));
+    try {
+      const file = join(cwd, 'dist/runtime/__tests__/bridge.test.js');
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `
+        const { test } = require('node:test');
+        const outcome = process.env.BRIDGE_TEST_OUTCOME;
+        const name = 'captures real runtime dispatch records larger than the pipe buffer limit';
+        test(outcome === 'missing' ? 'unrelated case' : name, { skip: outcome === 'skipped' }, () => {
+          if (outcome === 'failure') throw new Error('fixture failure');
+        });
+      `);
+
+      const env: NodeJS.ProcessEnv = { ...process.env, RUNNER_TEMP: cwd };
+      delete env.NODE_TEST_CONTEXT;
+      env.PATH = `${dirname(process.execPath)}:${env.PATH ?? ''}`;
+      for (const outcome of ['success', 'failure', 'skipped', 'missing']) {
+        env.BRIDGE_TEST_OUTCOME = outcome;
+        const completed = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+          cwd, env, encoding: 'utf8',
+        });
+        assert.ifError(completed.error);
+        assert.equal(completed.status, outcome === 'success' ? 0 : 1, `${outcome}\n${completed.stdout}${completed.stderr}`);
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 
   it('requires rustfmt, clippy, and Rust test coverage gates plus an explicit Rust toolchain setup for the final native build lane', () => {
@@ -284,28 +347,23 @@ describe('CI Rust gates', () => {
     assert.match(workflow, /name:\s*ci-dist-node20/);
     assert.match(jobBlock(workflow, 'build-dist'), /rust_changed == 'true'/);
     assert.match(jobBlock(workflow, 'build-dist'), /native_changed == 'true'/);
-    assert.match(workflow, /^  coverage-team-critical:\s*\n(?:.*\n)*?^\s+needs:\s*\[changes, build-dist\]/m);
-    assert.match(workflow, /^  ralph-persistence-gate:\s*\n(?:.*\n)*?^\s+needs:\s*\[changes, build-dist\]/m);
-    assert.match(workflow, /^  build:\s*\n(?:.*\n)*?^\s+needs:\s*\[changes, build-dist\]/m);
-
-    for (const jobName of ['test', 'coverage-team-critical', 'ralph-persistence-gate', 'build']) {
+    for (const jobName of ['test', 'test-runtime-bridge', 'coverage-team-critical', 'ralph-persistence-gate', 'build']) {
+      const job = jobBlock(workflow, jobName);
+      assert.match(job, /^    needs: \[changes, build-dist\]$/m, `${jobName} must wait for dist`);
       assert.match(
-        workflow,
-        new RegExp(`^  ${jobName}:\\s*\\n(?:.*\\n)*?^\\s+- name:\\s*Download prebuilt dist artifact\\s*\\n\\s+uses:\\s*actions/download-artifact@v8`, 'm'),
+        job,
+        /name:\s*Download prebuilt dist artifact\s*\n\s+uses:\s*actions\/download-artifact@v8\s*\n\s+with:\s*\n\s+name:\s*ci-dist-node20\s*\n\s+path:\s*dist/,
+        `${jobName} must download the shared dist artifact`,
       );
     }
 
-    assert.match(
-      testJob,
-      /^\s+- name:\s*Download prebuilt dist artifact\s*\n\s+uses:\s*actions\/download-artifact@v8(?:.*\n)*?\s+path:\s*dist/m,
-    );
     assert.match(testJob, /^\s+- name:\s*Run grouped full-suite lane\s*\n(?:.*\n)*?^\s+run:\s*\|\n\s+node dist\/scripts\/run-test-files\.js/m);
     assert.doesNotMatch(testJob, /^\s+npm run build$/m);
   });
 
   it('provisions the current Rust runtime explicitly for Linux and Darwin state-mutating Node lanes', () => {
     const workflow = readCiWorkflow();
-    for (const jobName of ['ralplan-preflight-macos', 'test', 'coverage-team-critical', 'ralph-persistence-gate']) {
+    for (const jobName of ['ralplan-preflight-macos', 'test', 'test-runtime-bridge', 'coverage-team-critical', 'ralph-persistence-gate']) {
       const job = jobBlock(workflow, jobName);
       assert.match(job, /OMX_RUNTIME_BINARY:\s*\$\{\{ github\.workspace \}\}\/target\/debug\/omx-runtime/);
       assert.match(job, /uses:\s*dtolnay\/rust-toolchain@v1/);
@@ -332,33 +390,52 @@ describe('CI Rust gates', () => {
     assert.match(nativeCacheJob, /node --test\s*\\\n\s+dist\/cli\/__tests__\/native-assets\.test\.js\s*\\\n\s+dist\/cli\/__tests__\/sparkshell-cli\.test\.js\s*\\\n\s+dist\/cli\/__tests__\/api\.test\.js\s*\\\n\s+dist\/scripts\/__tests__\/verify-native-release-assets\.test\.js\s*\\\n\s+dist\/verification\/__tests__\/native-release-manifest\.test\.js\s*\\\n\s+dist\/verification\/__tests__\/explore-harness-release-workflow\.test\.js\s*\\\n\s+dist\/verification\/__tests__\/ci-rust-gates\.test\.js/);
 
     assert.match(ciStatusJob, /^    if: always\(\)$/m);
-    assert.match(ciStatusJob, /^    needs:\s*\[changes, docs-check, rustfmt, clippy, rust-tests, native-rust-darwin, native-rust-windows, lint, typecheck, build-dist, ralplan-preflight-macos, test, test-windows-js, coverage-team-critical, ralph-persistence-gate, native-cache-integrity, build\]$/m);
     assert.match(ciStatusJob, /NATIVE_CACHE_INTEGRITY_RESULT: \$\{\{ needs\.native-cache-integrity\.result \}\}/);
     assert.match(ciStatusJob, /if \[\[ "\$FULL_SUITE" == "true" \]\] \|\| bool_any "\$TS_CHANGED" "\$NATIVE_CHANGED" "\$SHARED_CONFIG_CHANGED"; then native_cache_integrity_active=true; fi/);
     assert.match(ciStatusJob, /check_job native-cache-integrity "\$NATIVE_CACHE_INTEGRITY_RESULT" "\$native_cache_integrity_active"/);
   });
 
-  it('models CI-status active and inactive result semantics deterministically', () => {
-    const cases: Array<{ active: boolean; result: GitHubJobResult; accepted: boolean }> = [
-      { active: true, result: 'success', accepted: true },
-      { active: true, result: 'failure', accepted: false },
-      { active: true, result: 'cancelled', accepted: false },
-      { active: true, result: 'skipped', accepted: false },
-      { active: false, result: 'skipped', accepted: true },
-      { active: false, result: 'success', accepted: true },
-      { active: false, result: 'failure', accepted: false },
-      { active: false, result: 'cancelled', accepted: false },
-    ];
+  it('requires the bridge result in CI Status when the workflow selects the focused job', {
+    skip: process.platform !== 'linux',
+  }, () => {
+    const workflow = readCiWorkflow();
+    const statusJob = jobBlock(workflow, 'ci-status');
+    const script = statusJob.split('\n        run: |\n')[1];
+    assert.ok(script, 'Missing CI Status script');
 
-    for (const { active, result, accepted } of cases) {
-      assert.equal(satisfiesCiStatusContract(result, active), accepted, `active=${active} result=${result}`);
+    const cases = [
+      { path: 'crates/omx-runtime-core/src/engine.rs', bridgeRequired: true },
+      { path: 'docs/getting-started.html', bridgeRequired: false },
+    ];
+    for (const { path, bridgeRequired } of cases) {
+      const outputs = classifyChangedPaths([path]);
+      const env: NodeJS.ProcessEnv = { ...process.env };
+      const bindings = statusJob.matchAll(/^ {10}([A-Z_]+): \$\{\{ needs\.([\w-]+)\.(?:outputs\.(\w+)|result) \}\}$/gm);
+      for (const [, name, job, output] of bindings) {
+        if (output) {
+          env[name] = outputs[output];
+        } else {
+          env[name] = job === 'changes' || jobIsActive(workflow, job, outputs) ? 'success' : 'skipped';
+        }
+      }
+
+      for (const result of ['success', 'skipped', 'failure', 'cancelled']) {
+        env.TEST_RUNTIME_BRIDGE_RESULT = result;
+        const completed = spawnSync('bash', ['-c', script], { env, encoding: 'utf8' });
+        assert.ifError(completed.error);
+        const accepted = result === 'success' || (!bridgeRequired && result === 'skipped');
+        assert.equal(completed.status, accepted ? 0 : 1, `${path} / ${result}\n${completed.stdout}${completed.stderr}`);
+        if (bridgeRequired && !accepted) {
+          assert.ok(completed.stdout.includes(`test-runtime-bridge must succeed when active, got ${result}`));
+        }
+      }
     }
   });
 
   it('uses npm package caching without skipping clean dependency installs', () => {
     const workflow = readCiWorkflow();
 
-    for (const jobName of ['lint', 'typecheck', 'build-dist', 'test', 'test-windows-js', 'coverage-team-critical', 'ralph-persistence-gate', 'native-cache-integrity', 'build']) {
+    for (const jobName of ['lint', 'typecheck', 'build-dist', 'test', 'test-runtime-bridge', 'test-windows-js', 'coverage-team-critical', 'ralph-persistence-gate', 'native-cache-integrity', 'build']) {
       const job = jobBlock(workflow, jobName);
 
       assert.match(job, /uses:\s*actions\/setup-node@v7/);
@@ -381,11 +458,6 @@ describe('CI Rust gates', () => {
     assert.match(windowsHistoryJob, /node --test/);
     assert.match(windowsHistoryJob, /serializes concurrent JSONL cleanup appends/);
     assert.match(windowsHistoryJob, /runs project resume integration on Windows/);
-
-    assert.match(
-      workflow,
-      /needs:\s*\[changes, docs-check, rustfmt, clippy, rust-tests, native-rust-darwin, native-rust-windows, lint, typecheck, build-dist, ralplan-preflight-macos, test, test-windows-js, coverage-team-critical, ralph-persistence-gate, native-cache-integrity, build\]/,
-    );
   });
 
   it('avoids path-filtered CI triggers so required checks cannot be skipped into a pending state', () => {
@@ -412,6 +484,7 @@ describe('CI Rust gates', () => {
       'build-dist',
       'ralplan-preflight-macos',
       'test',
+      'test-runtime-bridge',
       'test-windows-js',
       'coverage-team-critical',
       'ralph-persistence-gate',
@@ -419,10 +492,7 @@ describe('CI Rust gates', () => {
       'build',
     ];
 
-    assert.match(
-      ciStatusJob,
-      /needs:\s*\[changes, docs-check, rustfmt, clippy, rust-tests, native-rust-darwin, native-rust-windows, lint, typecheck, build-dist, ralplan-preflight-macos, test, test-windows-js, coverage-team-critical, ralph-persistence-gate, native-cache-integrity, build\]/,
-    );
+    assert.equal(ciStatusJob.match(/^    needs: (.+)$/m)?.[1], `[${requiredJobs.join(', ')}]`);
 
     for (const jobName of requiredJobs) {
       const envName = jobName.toUpperCase().replaceAll('-', '_');
@@ -473,6 +543,7 @@ describe('CI Rust gates', () => {
       'typecheck',
       'build-dist',
       'test',
+      'test-runtime-bridge',
       'coverage-team-critical',
       'ralph-persistence-gate',
       'native-cache-integrity',

@@ -16,10 +16,11 @@ import { readTeamEvents, waitForTeamEvent } from '../state/events.js';
 
 const team = 'terminal-events';
 const worker = 'worker-1';
-const { appendFile: append, readFile: read, writeFile: write } = fs;
+const { appendFile: append, readdir, readFile: read, writeFile: write } = fs;
 
 afterEach(() => {
   fs.appendFile = append;
+  fs.readdir = readdir;
   fs.readFile = read;
   fs.writeFile = write;
   syncBuiltinESMExports();
@@ -108,6 +109,49 @@ function pauseAtWorkerStateEvent(cwd: string) {
   syncBuiltinESMExports();
   return { paused, resume };
 }
+
+test('monitor timings include final reconciliation and stop before the snapshot write', async (t) => {
+  const cwd = await setup(t);
+  const { task, claimToken } = await startTask(cwd);
+  assert.ok((await transitionTaskStatus(team, task.id, 'in_progress', 'failed', claimToken, cwd)).ok);
+
+  const eventPath = teamEventLogPath(team, cwd);
+  const teamRoot = dirname(dirname(eventPath));
+  const tasksDir = join(teamRoot, 'tasks');
+  const snapshotTempPrefix = `${join(teamRoot, 'monitor-snapshot.json')}.tmp.`;
+  const taskScanMs = 10;
+  const eventReadMs = 100;
+  const snapshotWriteMs = 1_000;
+  let nowMs = 0;
+  t.mock.method(performance, 'now', () => nowMs);
+  fs.readdir = (async (...args: Parameters<typeof readdir>) => {
+    if (args[0] === tasksDir) nowMs += taskScanMs;
+    return await readdir(...args);
+  }) as typeof fs.readdir;
+  fs.readFile = (async (...args: Parameters<typeof read>) => {
+    if (args[0] === eventPath) nowMs += eventReadMs;
+    return await read(...args);
+  }) as typeof fs.readFile;
+  fs.writeFile = async (file, data, options) => {
+    if (typeof file === 'string' && file.startsWith(snapshotTempPrefix)) nowMs += snapshotWriteMs;
+    await write(file, data, options);
+  };
+  syncBuiltinESMExports();
+
+  const writable = await monitorTeam(team, cwd);
+  const persisted = await readMonitorSnapshot(team, cwd);
+  assert.equal(writable?.performance?.list_tasks_ms, 3 * taskScanMs);
+  assert.equal(writable?.performance?.total_ms, 3 * taskScanMs + eventReadMs);
+  assert.deepEqual(persisted?.monitorTimings, writable?.performance);
+  assert.equal(nowMs, 3 * taskScanMs + eventReadMs + snapshotWriteMs);
+
+  const readOnlyStartMs = nowMs;
+  const readOnly = await monitorTeam(team, cwd, { readOnly: true });
+  assert.equal(readOnly?.performance?.list_tasks_ms, taskScanMs);
+  assert.equal(readOnly?.performance?.total_ms, taskScanMs);
+  assert.equal(nowMs - readOnlyStartMs, taskScanMs);
+  assert.deepEqual(await readMonitorSnapshot(team, cwd), persisted);
+});
 
 test('failed task append failure is repaired once by concurrent monitors without a snapshot', async (t) => {
   const cwd = await setup(t);

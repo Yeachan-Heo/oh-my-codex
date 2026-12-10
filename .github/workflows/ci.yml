@@ -33,6 +33,7 @@ jobs:
       rust_changed: ${{ steps.classify.outputs.rust_changed }}
       native_changed: ${{ steps.classify.outputs.native_changed }}
       shared_config_changed: ${{ steps.classify.outputs.shared_config_changed }}
+      runtime_bridge_only: ${{ steps.classify.outputs.runtime_bridge_only }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@v7
@@ -205,6 +206,10 @@ jobs:
               : `unclassified path(s): ${unknown.join(', ')}`;
           }
 
+          // The grouped Node lane already runs the bridge test for TS and full-suite changes.
+          out.runtime_bridge_only = !out.full_suite && !out.ts_changed
+            && paths.some((path) => /^crates\/omx-runtime(?:-core)?\//.test(path));
+
           for (const [key, value] of Object.entries(out)) addOutput(key, value);
           NODE
       - name: Summarize lane decision
@@ -219,6 +224,7 @@ jobs:
             echo '- rust_changed: `${{ steps.classify.outputs.rust_changed }}`'
             echo '- native_changed: `${{ steps.classify.outputs.native_changed }}`'
             echo '- shared_config_changed: `${{ steps.classify.outputs.shared_config_changed }}`'
+            echo '- runtime_bridge_only: `${{ steps.classify.outputs.runtime_bridge_only }}`'
             echo '- reason: `${{ steps.classify.outputs.reason }}`'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -577,6 +583,41 @@ jobs:
             dist/verification/__tests__/explore-harness-release-workflow.test.js \
             dist/compat/__tests__/*.test.js
 
+  test-runtime-bridge:
+    name: Runtime Bridge (Node 20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [changes, build-dist]
+    if: ${{ needs.changes.outputs.runtime_bridge_only == 'true' }}
+    env:
+      OMX_RUNTIME_BINARY: ${{ github.workspace }}/target/debug/omx-runtime
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Build current omx-runtime for state-mutating Node tests
+        run: npm run build:runtime -- --locked
+      - name: Download prebuilt dist artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-dist-node20
+          path: dist
+      - name: Verify large dispatch responses from the current runtime
+        shell: bash
+        run: |
+          test_name='captures real runtime dispatch records larger than the pipe buffer limit'
+          node --test --test-reporter=tap --test-name-pattern="^$test_name$" \
+            dist/runtime/__tests__/bridge.test.js | tee "$RUNNER_TEMP/runtime-bridge.tap"
+          # Node exits successfully when the selected test is missing or skipped.
+          grep -Eq "^[[:blank:]]*ok [0-9]+ - $test_name$" "$RUNNER_TEMP/runtime-bridge.tap"
+
   test-windows-js:
     name: Test (Windows${{ matrix.arch == 'arm64' && ' ARM64' || '' }} / history materialization)
     runs-on: ${{ matrix.os }}
@@ -772,7 +813,7 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [changes, docs-check, rustfmt, clippy, rust-tests, native-rust-darwin, native-rust-windows, lint, typecheck, build-dist, ralplan-preflight-macos, test, test-windows-js, coverage-team-critical, ralph-persistence-gate, native-cache-integrity, build]
+    needs: [changes, docs-check, rustfmt, clippy, rust-tests, native-rust-darwin, native-rust-windows, lint, typecheck, build-dist, ralplan-preflight-macos, test, test-runtime-bridge, test-windows-js, coverage-team-critical, ralph-persistence-gate, native-cache-integrity, build]
     steps:
       - name: Check required job results
         shell: bash
@@ -783,6 +824,7 @@ jobs:
           RUST_CHANGED: ${{ needs.changes.outputs.rust_changed }}
           NATIVE_CHANGED: ${{ needs.changes.outputs.native_changed }}
           SHARED_CONFIG_CHANGED: ${{ needs.changes.outputs.shared_config_changed }}
+          RUNTIME_BRIDGE_ONLY: ${{ needs.changes.outputs.runtime_bridge_only }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_CHECK_RESULT: ${{ needs.docs-check.result }}
           RUSTFMT_RESULT: ${{ needs.rustfmt.result }}
@@ -795,6 +837,7 @@ jobs:
           BUILD_DIST_RESULT: ${{ needs.build-dist.result }}
           RALPLAN_PREFLIGHT_MACOS_RESULT: ${{ needs.ralplan-preflight-macos.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          TEST_RUNTIME_BRIDGE_RESULT: ${{ needs.test-runtime-bridge.result }}
           TEST_WINDOWS_JS_RESULT: ${{ needs.test-windows-js.result }}
           COVERAGE_TEAM_CRITICAL_RESULT: ${{ needs.coverage-team-critical.result }}
           RALPH_PERSISTENCE_GATE_RESULT: ${{ needs.ralph-persistence-gate.result }}
@@ -840,6 +883,7 @@ jobs:
           echo "  rust_changed: $RUST_CHANGED"
           echo "  native_changed: $NATIVE_CHANGED"
           echo "  shared_config_changed: $SHARED_CONFIG_CHANGED"
+          echo "  runtime_bridge_only: $RUNTIME_BRIDGE_ONLY"
           echo "  changes: $CHANGES_RESULT"
           echo "  docs-check: $DOCS_CHECK_RESULT"
           echo "  rustfmt: $RUSTFMT_RESULT"
@@ -852,6 +896,7 @@ jobs:
           echo "  build-dist: $BUILD_DIST_RESULT"
           echo "  ralplan-preflight-macos: $RALPLAN_PREFLIGHT_MACOS_RESULT"
           echo "  test: $TEST_RESULT"
+          echo "  test-runtime-bridge: $TEST_RUNTIME_BRIDGE_RESULT"
           echo "  test-windows-js: $TEST_WINDOWS_JS_RESULT"
           echo "  coverage-team-critical: $COVERAGE_TEAM_CRITICAL_RESULT"
           echo "  ralph-persistence-gate: $RALPH_PERSISTENCE_GATE_RESULT"
@@ -884,6 +929,7 @@ jobs:
           check_job build-dist "$BUILD_DIST_RESULT" "$dist_active"
           check_job ralplan-preflight-macos "$RALPLAN_PREFLIGHT_MACOS_RESULT" "$ts_active"
           check_job test "$TEST_RESULT" "$ts_active"
+          check_job test-runtime-bridge "$TEST_RUNTIME_BRIDGE_RESULT" "$RUNTIME_BRIDGE_ONLY"
           check_job test-windows-js "$TEST_WINDOWS_JS_RESULT" "$ts_active"
           check_job coverage-team-critical "$COVERAGE_TEAM_CRITICAL_RESULT" "$ts_active"
           check_job ralph-persistence-gate "$RALPH_PERSISTENCE_GATE_RESULT" "$ts_active"
