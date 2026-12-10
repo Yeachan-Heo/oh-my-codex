@@ -1400,16 +1400,23 @@ async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams)
           const before = previous?.integrationByWorker?.[worker];
           const stored = latest?.integrationByWorker?.[worker];
           const delivered = next[worker];
-          const observedHead = stored?.last_seen_head;
+          if (!stored || !delivered.last_integrated_head || !delivered.delivery_leader_commit
+            || stored.last_integrated_head !== before?.last_integrated_head
+            || stored.delivery_leader_commit !== before?.delivery_leader_commit) continue;
+
+          const observedHead = stored.last_seen_head;
           // A retry can conflict on an already delivered prefix after the worker advances.
-          if (stored?.status === 'cherry_pick_conflict' && stored.conflict_commit === entry.source_commit
-            && stored.last_integrated_head === before?.last_integrated_head
-            && stored.delivery_leader_commit === before?.delivery_leader_commit
-            && delivered.last_integrated_head && observedHead
-            && runGitCommand(cwd, ['merge-base', '--is-ancestor', delivered.last_integrated_head, observedHead]).ok
-            && delivered.delivery_leader_commit && leaderContainsCommit(cwd, cwd, entry.operational_commit)
+          const redundantPick = stored.status === 'cherry_pick_conflict' && stored.conflict_commit === entry.source_commit
+            && observedHead && runGitCommand(cwd, ['merge-base', '--is-ancestor', delivered.last_integrated_head, observedHead]).ok;
+          // A poll that only observed an operation has no new delivery state. The live Git check still blocks completion.
+          const operationObserved = stored.status === 'rebase_conflict' && !stored.pending_rebase_leader_head
+            && (Object.keys(stored) as Array<keyof TeamWorkerIntegrationState>).every((field) =>
+              field === 'status' || field === 'rebase_error' || isDeepStrictEqual(stored[field], before?.[field]),
+            );
+          if ((redundantPick || operationObserved)
+            && leaderContainsCommit(cwd, cwd, entry.operational_commit)
             && leaderContainsCommit(cwd, cwd, delivered.delivery_leader_commit)) {
-            integrationByWorker[worker] = { ...delivered, last_seen_head: observedHead };
+            integrationByWorker[worker] = redundantPick ? { ...delivered, last_seen_head: observedHead } : delivered;
           }
         }
         await writeMonitorSnapshot(teamName, { ...snapshot, integrationByWorker }, cwd);

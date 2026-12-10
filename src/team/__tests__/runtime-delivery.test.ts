@@ -285,6 +285,48 @@ describe('monitorTeam code delivery success gate', () => {
     assert.equal(receipt?.delivery_leader_commit, git(repo, 'rev-parse', 'HEAD'));
   });
 
+  it('keeps a cherry-pick receipt when an overlapping poll observes a manual rebase', { timeout: 15_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const sourceHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    let deliveryHead: string;
+    let metadataPath: string;
+    let metadata: string[][];
+    try {
+      await reached;
+      deliveryHead = git(repo, 'rev-parse', 'HEAD');
+      assert.notEqual(deliveryHead, sourceHead);
+      assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8'), 'feature.txt\n');
+      assert.throws(() => git(worker, 'rebase', '--reapply-cherry-picks', '--empty=keep', '--exec', 'false', deliveryHead), { status: 1 });
+      metadataPath = git(worker, 'rev-parse', '--git-path', 'rebase-merge');
+      assert.equal(await readFile(join(metadataPath, 'orig-head'), 'utf8'), `${sourceHead}\n`);
+      metadata = await rebaseMetadata(metadataPath);
+
+      assert.equal((await monitorTeam(team, repo))?.phase, 'team-fix');
+      const blocker = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+      assert.equal(blocker?.status, 'rebase_conflict');
+      assert.equal(blocker.pending_rebase_leader_head, undefined);
+      assert.equal(blocker.delivery_leader_commit, undefined);
+    } finally {
+      resume();
+      await delayed;
+    }
+
+    const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
+    assert.deepEqual(await rebaseMetadata(metadataPath), metadata);
+    git(worker, 'rebase', '--abort');
+    assert.equal(git(worker, 'rev-parse', 'HEAD'), sourceHead);
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    assert.equal(receipt?.last_integrated_head, sourceHead);
+    assert.equal(receipt?.delivery_leader_commit, deliveryHead);
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), deliveryHead);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+  });
+
   it('does not write an in-flight delivery receipt into a recreated team', { timeout: 15_000 }, async (t) => {
     await commit(worker, 'feature.txt');
     await commit(repo, 'leader.txt');
