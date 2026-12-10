@@ -1358,11 +1358,14 @@ function mergeWorkerIntegrationStates(
   next: Record<string, TeamWorkerIntegrationState>,
   latest: TeamMonitorSnapshotState | null,
 ): Record<string, TeamWorkerIntegrationState> {
+  // Compare integration state independently of the leader HEAD and time observed by a poll.
+  const withoutPollObservations = (state: TeamWorkerIntegrationState | undefined) =>
+    state && { ...state, last_leader_head: undefined, updated_at: undefined };
   const merged = { ...latest?.integrationByWorker };
   for (const [worker, state] of Object.entries(next)) {
-    const before = previous?.integrationByWorker?.[worker];
-    // Apply a worker's update only if its starting record is still current.
-    if (!isDeepStrictEqual(state, before) && isDeepStrictEqual(merged[worker], before)) {
+    const before = withoutPollObservations(previous?.integrationByWorker?.[worker]);
+    if (!isDeepStrictEqual(withoutPollObservations(state), before)
+      && isDeepStrictEqual(withoutPollObservations(merged[worker]), before)) {
       merged[worker] = state;
     }
   }

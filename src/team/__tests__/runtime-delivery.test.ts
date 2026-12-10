@@ -82,20 +82,19 @@ describe('monitorTeam code delivery success gate', () => {
     await writeWorkerStatus(team, 'worker-1', { state: 'done', updated_at: new Date().toISOString() }, repo);
   }
 
-  function monitorPausedAfterCherryPick(t: TestContext) {
+  function pauseMonitorsAtEvents(t: TestContext) {
     const logPath = teamEventLogPath(team, repo);
     const appendOnDisk = fsPromises.appendFile;
-    let signalPaused!: () => void;
-    let resume!: () => void;
-    const paused = new Promise<void>((resolve) => { signalPaused = resolve; });
-    const resumePoll = new Promise<void>((resolve) => { resume = resolve; });
-    let didPause = false;
+    const pauses = new Map<string, () => Promise<void>>();
     t.mock.method(fsPromises, 'appendFile', async (...args: Parameters<typeof appendOnDisk>) => {
       const [file, data] = args;
-      if (!didPause && file === logPath && typeof data === 'string' && data.includes('"type":"worker_cherry_pick_applied"')) {
-        didPause = true;
-        signalPaused();
-        await resumePoll;
+      if (file === logPath && typeof data === 'string') {
+        for (const [eventType, pause] of pauses) {
+          if (!data.includes(`"type":"${eventType}"`)) continue;
+          pauses.delete(eventType);
+          await pause();
+          break;
+        }
       }
       return await appendOnDisk(...args);
     });
@@ -104,9 +103,22 @@ describe('monitorTeam code delivery success gate', () => {
       t.mock.restoreAll();
       syncBuiltinESMExports();
     });
-    const delayed = monitorTeam(team, repo);
-    const reached = Promise.race([paused, delayed.then(() => assert.fail('monitor never cherry-picked the worker'))]);
-    return { delayed, reached, resume };
+
+    return {
+      start(eventType: string) {
+        let signalPaused!: () => void;
+        let resume!: () => void;
+        const paused = new Promise<void>((resolve) => { signalPaused = resolve; });
+        const resumePoll = new Promise<void>((resolve) => { resume = resolve; });
+        pauses.set(eventType, async () => {
+          signalPaused();
+          await resumePoll;
+        });
+        const delayed = monitorTeam(team, repo);
+        const reached = Promise.race([paused, delayed.then(() => assert.fail(`monitor never emitted ${eventType}`))]);
+        return { delayed, reached, resume };
+      },
+    };
   }
 
   it('keeps unverified pending delivery nonterminal on read-only monitor without mutating state', async () => {
@@ -204,7 +216,7 @@ describe('monitorTeam code delivery success gate', () => {
       const delivery = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
       return [delivery?.last_integrated_head, delivery?.delivery_leader_commit];
     };
-    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
     try {
       await reached;
       assert.notEqual(git(repo, 'rev-parse', 'HEAD'), workerHead);
@@ -226,7 +238,7 @@ describe('monitorTeam code delivery success gate', () => {
     await commit(repo, 'leader.txt');
     await completeTask();
 
-    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
     let deliveryHead: string;
     try {
       await reached;
@@ -275,7 +287,7 @@ describe('monitorTeam code delivery success gate', () => {
         invalidatedDelivery = oldDelivery;
       }
 
-      const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+      const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
       let firstDelivery: string;
       let followupSource: string;
       try {
@@ -311,13 +323,84 @@ describe('monitorTeam code delivery success gate', () => {
     });
   }
 
+  for (const advanceLeader of [false, true]) {
+    const name = advanceLeader
+      ? 'keeps a follow-up receipt across an overlapping leader HEAD observation'
+      : 'keeps a follow-up receipt across an overlapping timestamp-only poll';
+    it(name, { timeout: 15_000 }, async (t) => {
+      await commit(worker, 'initial.txt');
+      const initialSource = git(worker, 'rev-parse', 'HEAD');
+      git(repo, 'merge', '--ff-only', initialSource);
+      await commit(repo, 'leader.txt');
+      await completeTask();
+      const followup = await createTask(team, {
+        subject: 'Follow-up output', description: 'Verify the next worker commit', status: 'pending',
+      }, repo);
+      await monitorTeam(team, repo);
+      const snapshot = await readMonitorSnapshot(team, repo);
+      const original = snapshot?.integrationByWorker?.['worker-1'];
+      assert.ok(snapshot && original);
+      assert.equal(original.status, 'idle');
+      assert.equal(original.last_integrated_head, initialSource);
+      assert.equal(original.delivery_leader_commit, initialSource);
+      const starting = { ...original, updated_at: '2000-01-01T00:00:00.000Z' };
+      await writeMonitorSnapshot(team, { ...snapshot, integrationByWorker: { 'worker-1': starting } }, repo);
+      if (advanceLeader) await commit(repo, 'leader-advanced.txt');
+      await writeWorkerStatus(team, 'worker-1', { state: 'idle', updated_at: new Date().toISOString() }, repo);
+
+      const monitors = pauseMonitorsAtEvents(t);
+      const observation = monitors.start('worker_state_changed');
+      let delivery: typeof observation | undefined;
+      let source: string;
+      let leaderDelivery: string;
+      try {
+        await observation.reached;
+        await commit(worker, 'followup.txt');
+        source = git(worker, 'rev-parse', 'HEAD');
+        await completeTask(followup.id);
+        delivery = monitors.start('worker_cherry_pick_applied');
+        await delivery.reached;
+        leaderDelivery = git(repo, 'rev-parse', 'HEAD');
+        assert.notEqual(leaderDelivery, source);
+        assert.equal(await readFile(join(repo, 'followup.txt'), 'utf8'), 'followup.txt\n');
+
+        observation.resume();
+        await observation.delayed;
+        const observed = await readMonitorSnapshot(team, repo);
+        assert.equal(observed?.workerStateByName['worker-1'], 'idle');
+        assert.deepEqual(
+          {
+            ...observed.integrationByWorker?.['worker-1'],
+            last_leader_head: starting.last_leader_head,
+            updated_at: starting.updated_at,
+          },
+          starting,
+        );
+        await writeWorkerStatus(team, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, repo);
+      } finally {
+        observation.resume();
+        delivery?.resume();
+        await Promise.all([observation.delayed, delivery?.delayed]);
+      }
+
+      assert.equal(git(worker, 'rev-parse', 'HEAD'), source);
+      assert.throws(() => git(repo, 'merge-base', '--is-ancestor', source, 'HEAD'), { status: 1 });
+      const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+      await writeWorkerStatus(team, 'worker-1', { state: 'done', updated_at: new Date().toISOString() }, repo);
+      assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+      assert.equal(receipt?.last_integrated_head, source);
+      assert.equal(receipt?.delivery_leader_commit, leaderDelivery);
+      assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderDelivery);
+    });
+  }
+
   it('keeps a cherry-pick receipt when an overlapping poll observes a manual rebase', { timeout: 15_000 }, async (t) => {
     await commit(worker, 'feature.txt');
     const sourceHead = git(worker, 'rev-parse', 'HEAD');
     await commit(repo, 'leader.txt');
     await completeTask();
 
-    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
     let deliveryHead: string;
     let metadataPath: string;
     let metadata: string[][];
@@ -360,7 +443,7 @@ describe('monitorTeam code delivery success gate', () => {
     const original = await readTeamConfig(team, repo);
     assert.ok(original?.team_instance_id);
 
-    const { delayed, reached, resume } = monitorPausedAfterCherryPick(t);
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
     try {
       await reached;
       await cleanupTeamState(team, repo);
