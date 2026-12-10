@@ -138,7 +138,9 @@ describe('native release workflow', () => {
     assert.match(stepBlock(publish, 'Generate release body'), /node dist\/scripts\/generate-release-body\.js --template RELEASE_BODY\.md --out RELEASE_BODY\.generated\.md/);
     assert.ok(publish.indexOf(tagCheck) < publish.indexOf(release));
     assert.match(stepBlock(publish, tagCheck), /test "\$\(git rev-parse 'FETCH_HEAD\^\{\}'\)" = "\$\(git rev-parse 'HEAD\^\{\}'\)"/);
-    assert.match(stepBlock(publish, release), /uses: softprops\/action-gh-release@v3[\s\S]*target_commitish: \$\{\{ github\.sha \}\}[\s\S]*body_path: RELEASE_BODY\.generated\.md\n\s*files: release-assets\/\*\n\s*fail_on_unmatched_files: true/);
+    const releaseStep = stepBlock(publish, release);
+    assert.match(releaseStep, /uses: softprops\/action-gh-release@v3[\s\S]*tag_name: \$\{\{ github\.ref_name \}\}[\s\S]*body_path: RELEASE_BODY\.generated\.md\n\s*files: release-assets\/\*\n\s*fail_on_unmatched_files: true/);
+    assert.doesNotMatch(releaseStep, /^\s*target_commitish:/m);
     assert.equal((workflow.match(/uses: softprops\/action-gh-release@v3/g) ?? []).length, 1);
 
     assert.match(publicSmoke, /^    needs: \[publish-native-assets\]$/m);

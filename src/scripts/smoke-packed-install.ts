@@ -23,7 +23,7 @@ import { pathToFileURL } from 'node:url';
 import { TextDecoder } from 'node:util';
 
 import TOML, { parse as parseToml } from '@iarna/toml';
-import { getPackageVersion, inspectManagedNativeBinary, resolveCachedNativeBinaryCandidatePaths } from '../cli/native-assets.js';
+import { getPackageVersion, inspectManagedNativeBinary } from '../cli/native-assets.js';
 import { MANAGED_HOOK_EVENTS, isManagedCodexHookCommand, planManagedCodexHooksRemoval } from '../config/codex-hooks.js';
 import { validateNativeReleaseManifest, type NativeReleaseManifestPolicyInput } from '../native-assets/policy.js';
 import {
@@ -2160,7 +2160,7 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
 }
 function usage(): string {
   return [
-    'Usage: node scripts/smoke-packed-install.mjs',
+    'Usage: node dist/scripts/smoke-packed-install.js',
     '',
     '  --fail-closed-probe  install the package, assert the runtime-absent fail-closed denial, and exit',
     '  --release-assets-dir <dir>  hydrate the runtime from a release asset bundle during installation',
@@ -5789,11 +5789,13 @@ async function assertPostinstallRuntime(packageRoot: string, codexHome: string, 
   const version = await getPackageVersion(packageRoot);
   const stamp = await readUserInstallStamp(omxUserInstallStampPath(codexHome));
   assert.equal(stamp?.installed_version, version, 'packed postinstall did not record the installed version');
-  for (const candidate of resolveCachedNativeBinaryCandidatePaths('omx-runtime', version, process.platform, process.arch, env)) {
-    const runtime = await inspectManagedNativeBinary(candidate, env);
-    if (runtime.path) return runtime.path;
-  }
-  throw new Error('packed postinstall did not hydrate a verified omx-runtime from the candidate bundle');
+  const result = run(process.execPath, ['--input-type=module', '-e', [
+    "import { resolveRuntimeBinaryPath } from './dist/runtime/bridge.js';",
+    'process.stdout.write(resolveRuntimeBinaryPath());',
+  ].join('\n')], { cwd: packageRoot, env });
+  const runtime = await inspectManagedNativeBinary(String(result.stdout).trim(), env);
+  assert.ok(runtime.path, 'packed postinstall did not hydrate a verified omx-runtime from the candidate bundle');
+  return runtime.path;
 }
 
 async function main(): Promise<void> {
