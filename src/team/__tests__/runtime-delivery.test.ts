@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -11,6 +11,7 @@ import { monitorTeam } from '../runtime.js';
 import {
   initTeamState, createTask, readTeamConfig, saveTeamConfig, claimTask, transitionTaskStatus,
   readMonitorSnapshot, writeMonitorSnapshot, writeWorkerStatus, updateTask, readTask, readTeamPhase, writeTeamPhase,
+  cleanupTeamState, teamEventLogPath,
 } from '../state.js';
 
 const team = 'delivery-gate';
@@ -81,6 +82,62 @@ describe('monitorTeam code delivery success gate', () => {
     await writeWorkerStatus(team, 'worker-1', { state: 'done', updated_at: new Date().toISOString() }, repo);
   }
 
+  function pauseMonitorsAtEvents(t: TestContext) {
+    const logPath = teamEventLogPath(team, repo);
+    const appendOnDisk = fsPromises.appendFile;
+    const pauses = new Map<string, () => Promise<void>>();
+    t.mock.method(fsPromises, 'appendFile', async (...args: Parameters<typeof appendOnDisk>) => {
+      const [file, data] = args;
+      if (file === logPath && typeof data === 'string') {
+        for (const [eventType, pause] of pauses) {
+          if (!data.includes(`"type":"${eventType}"`)) continue;
+          pauses.delete(eventType);
+          await pause();
+          break;
+        }
+      }
+      return await appendOnDisk(...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+
+    return {
+      start(eventType: string) {
+        let signalPaused!: () => void;
+        let resume!: () => void;
+        const paused = new Promise<void>((resolve) => { signalPaused = resolve; });
+        const resumePoll = new Promise<void>((resolve) => { resume = resolve; });
+        pauses.set(eventType, async () => {
+          signalPaused();
+          await resumePoll;
+        });
+        const delayed = monitorTeam(team, repo);
+        const reached = Promise.race([paused, delayed.then(() => assert.fail(`monitor never emitted ${eventType}`))]);
+        return { delayed, reached, resume };
+      },
+    };
+  }
+
+  function waitForIntegrationContention(t: TestContext) {
+    let signalWaiting!: () => void;
+    const waiting = new Promise<void>((resolve) => { signalWaiting = resolve; });
+    const lockDir = join(git(repo, 'rev-parse', '--absolute-git-dir'), 'omx-team-integration.lock');
+    const mkdirOnDisk = fsPromises.mkdir;
+    t.mock.method(fsPromises, 'mkdir', async (...args: Parameters<typeof mkdirOnDisk>) => {
+      try {
+        return await mkdirOnDisk(...args);
+      } catch (error) {
+        if (args[0] === lockDir && (error as NodeJS.ErrnoException).code === 'EEXIST') signalWaiting();
+        throw error;
+      }
+    });
+    syncBuiltinESMExports();
+    return waiting;
+  }
+
   it('keeps unverified pending delivery nonterminal on read-only monitor without mutating state', async () => {
     await commit(worker, 'feature.txt');
     const head = git(repo, 'rev-parse', 'HEAD');
@@ -117,6 +174,7 @@ describe('monitorTeam code delivery success gate', () => {
     const statusPath = join(stateRoot, 'team', team, 'workers', 'worker-1', 'status.json');
     const phaseLock = join(stateRoot, '.team-locks', `${team}.membership`);
     let scanned = false;
+    let membershipAcquisitionsAfterScan = 0;
     let completedBeforePublication = false;
     const readFileFromDisk = fsPromises.readFile;
     const mkdirOnDisk = fsPromises.mkdir;
@@ -126,9 +184,9 @@ describe('monitorTeam code delivery success gate', () => {
       return content;
     });
     t.mock.method(fsPromises, 'mkdir', async (...args: Parameters<typeof mkdir>) => {
-      // A working worker has no eligible Git handoff. Its next membership lock
-      // acquisition is for phase publication, after delivery was classified.
-      if (scanned && !completedBeforePublication && args[0] === phaseLock) {
+      // After refreshing membership for integration, a working worker's next
+      // membership acquisition is for phase publication.
+      if (scanned && args[0] === phaseLock && ++membershipAcquisitionsAfterScan === 2) {
         completedBeforePublication = true;
         await completeTask();
       }
@@ -153,10 +211,273 @@ describe('monitorTeam code delivery success gate', () => {
     await commit(repo, 'leader.txt');
     await completeTask();
     assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
-    const delivery = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    const snapshot = await readMonitorSnapshot(team, repo);
+    assert.ok(snapshot);
+    const delivery = snapshot.integrationByWorker?.['worker-1'];
     assert.equal(delivery?.last_integrated_head, workerHead);
-    assert.throws(() => git(repo, 'merge-base', '--is-ancestor', workerHead, 'HEAD'));
+    assert.equal(delivery?.delivery_leader_commit, git(repo, 'rev-parse', 'HEAD'));
+    // Cross-rebase can leave the worktree on the leader history after delivery.
+    git(worker, 'reset', '--hard', workerHead);
+    assert.throws(() => git(repo, 'merge-base', '--is-ancestor', git(worker, 'rev-parse', 'HEAD'), 'HEAD'), { status: 1 });
     assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+    await writeMonitorSnapshot(team, { ...snapshot, integrationByWorker: {} }, repo);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-verify');
+  });
+
+  it('preserves a newer Git receipt when an overlapping poll writes its final snapshot', { timeout: 20_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const workerHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await writeWorkerStatus(team, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, repo);
+    await monitorTeam(team, repo);
+    await completeTask();
+
+    const readReceipt = async () => {
+      const delivery = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+      return [delivery?.last_integrated_head, delivery?.delivery_leader_commit];
+    };
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_state_changed');
+    try {
+      await reached;
+      const cherryPick = git(repo, 'rev-parse', 'HEAD');
+      assert.notEqual(cherryPick, workerHead);
+      assert.deepEqual(await readReceipt(), [workerHead, cherryPick]);
+      // Contain the original worker commit so the next monitor records it directly.
+      git(repo, 'merge', '--no-ff', '-m', 'Merge worker history', workerHead);
+      git(worker, 'reset', '--hard', workerHead);
+      assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+      assert.deepEqual(await readReceipt(), [workerHead, workerHead]);
+    } finally {
+      resume();
+      await delayed;
+    }
+    assert.deepEqual(await readReceipt(), [workerHead, workerHead]);
+  });
+
+  it('reuses a published cherry-pick receipt on an overlapping poll', { timeout: 20_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const workerHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
+    const waiting = waitForIntegrationContention(t);
+    let overlapping: ReturnType<typeof monitorTeam> | undefined;
+    let deliveryHead: string;
+    try {
+      await reached;
+      deliveryHead = git(repo, 'rev-parse', 'HEAD');
+      assert.notEqual(deliveryHead, workerHead);
+      overlapping = monitorTeam(team, repo);
+      await Promise.race([waiting, overlapping]);
+    } finally {
+      resume();
+      await delayed;
+    }
+    assert.equal((await overlapping)?.phase, 'complete');
+
+    const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    assert.equal(receipt?.last_integrated_head, workerHead);
+    assert.equal(receipt?.delivery_leader_commit, deliveryHead);
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), deliveryHead);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+  });
+
+  it('publishes a completed cherry-pick even when the poll cannot finish', async (t) => {
+    await commit(worker, 'feature.txt');
+    const sourceHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const appendOnDisk = fsPromises.appendFile;
+    const logPath = teamEventLogPath(team, repo);
+    t.mock.method(fsPromises, 'appendFile', async (...args: Parameters<typeof appendOnDisk>) => {
+      if (args[0] === logPath && typeof args[1] === 'string' && args[1].includes('"type":"worker_cherry_pick_applied"')) {
+        throw new Error('integration event append failed');
+      }
+      return await appendOnDisk(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(monitorTeam(team, repo), /integration event append failed/);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+
+    const leaderHead = git(repo, 'rev-parse', 'HEAD');
+    const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    assert.equal(receipt?.last_integrated_head, sourceHead);
+    assert.equal(receipt?.delivery_leader_commit, leaderHead);
+    assert.equal(git(worker, 'rev-parse', 'HEAD'), sourceHead);
+    assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8'), 'feature.txt\n');
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderHead);
+  });
+
+  for (const rewriteDelivery of [false, true]) {
+    const name = rewriteDelivery
+      ? 'uses the replacement delivery as the starting point for a verified follow-up'
+      : 'uses the delivered prefix as the starting point for a verified follow-up';
+    it(name, { timeout: 30_000 }, async (t) => {
+      await commit(worker, 'feature.txt');
+      const firstSource = git(worker, 'rev-parse', 'HEAD');
+      await commit(repo, 'leader.txt');
+      await completeTask();
+      const followup = await createTask(team, {
+        subject: 'Follow-up output', description: 'Verify the next worker commit', status: 'pending',
+      }, repo);
+
+      let invalidatedDelivery: string | undefined;
+      if (rewriteDelivery) {
+        const beforeDelivery = git(repo, 'rev-parse', 'HEAD');
+        await monitorTeam(team, repo);
+        const oldReceipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+        assert.equal(oldReceipt?.last_integrated_head, firstSource);
+        const oldDelivery = oldReceipt.delivery_leader_commit;
+        assert.ok(oldDelivery);
+        assert.equal(oldDelivery, git(repo, 'rev-parse', 'HEAD'));
+        // Restore the verified worker source and replace the leader's delivery in real Git history.
+        git(worker, 'reset', '--hard', firstSource);
+        git(repo, 'reset', '--hard', beforeDelivery);
+        await commit(repo, 'rewritten-leader.txt');
+        assert.throws(() => git(repo, 'merge-base', '--is-ancestor', oldDelivery, 'HEAD'), { status: 1 });
+        invalidatedDelivery = oldDelivery;
+      }
+
+      const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
+      let firstDelivery: string;
+      let followupSource: string;
+      try {
+        await reached;
+        firstDelivery = git(repo, 'rev-parse', 'HEAD');
+        assert.notEqual(firstDelivery, invalidatedDelivery);
+        const beforeRetry = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+        assert.equal(beforeRetry?.delivery_leader_commit, invalidatedDelivery);
+        assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8'), 'feature.txt\n');
+        await commit(worker, 'followup.txt');
+        followupSource = git(worker, 'rev-parse', 'HEAD');
+        await completeTask(followup.id);
+
+        assert.equal(git(repo, 'rev-parse', 'HEAD'), firstDelivery);
+      } finally {
+        resume();
+        await delayed;
+      }
+
+      assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+      assert.equal(git(repo, 'rev-parse', 'HEAD^'), firstDelivery);
+      assert.equal(await readFile(join(repo, 'followup.txt'), 'utf8'), 'followup.txt\n');
+      const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+      assert.equal(receipt?.last_integrated_head, followupSource);
+      assert.equal(receipt?.delivery_leader_commit, git(repo, 'rev-parse', 'HEAD'));
+    });
+  }
+
+  it('keeps a cherry-pick receipt while a read-only poll observes a manual rebase', { timeout: 15_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const sourceHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
+    let deliveryHead: string;
+    let metadataPath: string;
+    let metadata: string[][];
+    try {
+      await reached;
+      deliveryHead = git(repo, 'rev-parse', 'HEAD');
+      assert.notEqual(deliveryHead, sourceHead);
+      assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8'), 'feature.txt\n');
+      assert.throws(() => git(worker, 'rebase', '--reapply-cherry-picks', '--empty=keep', '--exec', 'false', deliveryHead), { status: 1 });
+      metadataPath = git(worker, 'rev-parse', '--git-path', 'rebase-merge');
+      assert.equal(await readFile(join(metadataPath, 'orig-head'), 'utf8'), `${sourceHead}\n`);
+      metadata = await rebaseMetadata(metadataPath);
+
+      assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
+    } finally {
+      resume();
+      await delayed;
+    }
+
+    const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
+    assert.deepEqual(await rebaseMetadata(metadataPath), metadata);
+    git(worker, 'rebase', '--abort');
+    assert.equal(git(worker, 'rev-parse', 'HEAD'), sourceHead);
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    assert.equal(receipt?.last_integrated_head, sourceHead);
+    assert.equal(receipt?.delivery_leader_commit, deliveryHead);
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), deliveryHead);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+  });
+
+  it('keeps a completed cross-rebase when a queued poll observes a manual rebase', { timeout: 20_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const source = git(worker, 'rev-parse', 'HEAD');
+    await completeTask();
+
+    const delivery = pauseMonitorsAtEvents(t).start('worker_cross_rebase_applied');
+    const waiting = waitForIntegrationContention(t);
+    let mergeHead: string;
+    let metadataPath: string;
+    let metadata: string[][];
+    let observer: ReturnType<typeof monitorTeam> | undefined;
+    try {
+      await delivery.reached;
+      mergeHead = git(repo, 'rev-parse', 'HEAD');
+      assert.notEqual(mergeHead, source);
+      assert.equal(git(repo, 'rev-parse', 'HEAD^2'), source);
+      assert.equal(git(worker, 'rev-parse', 'HEAD'), mergeHead);
+      assert.throws(() => git(worker, 'rebase', '--exec', 'false', 'HEAD^'), { status: 1 });
+      metadataPath = git(worker, 'rev-parse', '--git-path', 'rebase-merge');
+      metadata = await rebaseMetadata(metadataPath);
+      observer = monitorTeam(team, repo);
+      await Promise.race([waiting, observer]);
+    } finally {
+      delivery.resume();
+      await delivery.delayed;
+    }
+
+    assert.equal((await observer)?.phase, 'team-fix');
+    const readDelivery = async () => (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    const observed = await readDelivery();
+    assert.match(observed?.rebase_error ?? '', /Finish or abort it manually/);
+    assert.equal(observed?.last_rebased_leader_head, mergeHead);
+    assert.deepEqual(await rebaseMetadata(metadataPath), metadata);
+    git(worker, 'rebase', '--abort');
+    assert.equal(git(worker, 'rev-parse', 'HEAD'), mergeHead);
+
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    const receipt = await readDelivery();
+    assert.equal(receipt?.rebase_error, undefined);
+    assert.equal(receipt?.last_integrated_head, source);
+    assert.equal(receipt?.delivery_leader_commit, mergeHead);
+    assert.equal(receipt?.last_rebased_leader_head, mergeHead);
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), mergeHead);
+  });
+
+  it('does not write an in-flight delivery receipt into a recreated team', { timeout: 15_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+    const original = await readTeamConfig(team, repo);
+    assert.ok(original?.team_instance_id);
+
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
+    try {
+      await reached;
+      await cleanupTeamState(team, repo);
+      const replacement = await initTeamState(team, 'Replacement team', 'executor', 1, repo);
+      assert.notEqual(replacement.team_instance_id, original.team_instance_id);
+      await monitorTeam(team, repo);
+      assert.deepEqual((await readMonitorSnapshot(team, repo))?.integrationByWorker, {});
+    } finally {
+      resume();
+      await delayed;
+    }
+    assert.deepEqual((await readMonitorSnapshot(team, repo))?.integrationByWorker, {});
   });
 
   it('invalidates rewritten-away cherry-pick delivery even after an intervening nonterminal poll', async () => {
@@ -400,6 +721,7 @@ git(args);
 
   it('vetoes terminal success on cross-rebase index.lock failure and retries on a quiet second poll', async () => {
     await commit(worker, 'feature.txt');
+    const sourceHead = git(worker, 'rev-parse', 'HEAD');
     await commit(repo, 'leader.txt');
     await completeTask();
     const lock = git(worker, 'rev-parse', '--git-path', 'index.lock');
@@ -414,14 +736,79 @@ git(args);
     assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
     const leaderHead = git(repo, 'rev-parse', 'HEAD');
     await rm(lock);
+
     assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
     assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderHead, 'retry does not require fresh leader advancement');
     const resolved = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
     assert.equal(resolved.pending_rebase_leader_head, undefined);
     assert.equal(resolved.rebase_error, undefined);
     assert.equal(resolved.last_rebased_leader_head, leaderHead);
+    assert.equal(resolved.last_integrated_head, sourceHead);
     assert.equal(resolved.delivery_leader_commit, leaderHead);
     assert.equal((await rootState()).active, false);
+  });
+
+  it('publishes a cross-rebase retry failure before another poll retries', { timeout: 30_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const sourceHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const monitors = pauseMonitorsAtEvents(t);
+    const delivery = monitors.start('worker_cherry_pick_applied');
+    try {
+      await delivery.reached;
+      // Leave a pending cross-rebase without the conflict details of an attempted rebase.
+      assert.throws(() => git(worker, 'rebase', '--exec', 'false', 'HEAD^'), { status: 1 });
+    } finally {
+      delivery.resume();
+      await delivery.delayed;
+    }
+    git(worker, 'rebase', '--abort');
+    const leaderHead = git(repo, 'rev-parse', 'HEAD');
+    const readDelivery = async () => (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    const pending = await readDelivery();
+    assert.equal(pending?.pending_rebase_leader_head, leaderHead);
+    assert.equal(pending.conflict_commit, undefined);
+    assert.equal(pending.conflict_files, undefined);
+
+    const waitingForIntegration = waitForIntegrationContention(t);
+    const indexLock = git(worker, 'rev-parse', '--git-path', 'index.lock');
+    await writeFile(indexLock, 'held by regression test');
+    const failed = monitors.start('worker_cross_rebase_conflict');
+    let retry: ReturnType<typeof monitors.start> | undefined;
+    let workerHeadBeforeRelease: string;
+    try {
+      await failed.reached;
+      await rm(indexLock);
+      retry = monitors.start('worker_cross_rebase_applied');
+      await Promise.race([waitingForIntegration, retry.reached]);
+      workerHeadBeforeRelease = git(worker, 'rev-parse', 'HEAD');
+
+      failed.resume();
+      assert.equal((await failed.delayed)?.phase, 'team-fix');
+      await retry.reached;
+      const failure = await readDelivery();
+      assert.equal(failure?.conflict_commit, sourceHead);
+      assert.deepEqual(failure.conflict_files, []);
+      assert.match(failure.rebase_error!, /index\.lock/);
+    } finally {
+      failed.resume();
+      retry?.resume();
+      await Promise.all([failed.delayed, retry?.delayed]);
+    }
+
+    assert.equal(git(worker, 'rev-parse', 'HEAD'), leaderHead);
+    const resolved = await readDelivery();
+    assert.equal(resolved?.pending_rebase_leader_head, undefined);
+    assert.equal(resolved?.rebase_error, undefined);
+    assert.equal(resolved?.conflict_commit, undefined);
+    assert.equal(resolved?.last_rebased_leader_head, leaderHead);
+    assert.equal(resolved?.last_integrated_head, sourceHead);
+    assert.equal(resolved?.delivery_leader_commit, leaderHead);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    assert.equal(workerHeadBeforeRelease, sourceHead);
   });
 
   for (const lateChange of ['committed', 'hidden-untracked'] as const) {

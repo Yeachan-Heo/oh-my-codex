@@ -108,9 +108,9 @@ Do not force-shutdown a team that may still have useful live panes or worker sta
 
 ## Team operation reports `team_lock_recovery_required`
 
-Team membership, scaling, task-claim, mailbox, and shared dispatch locks are no longer deleted automatically based on age. Concurrent recovery could otherwise delete a replacement lock and silently overwrite task data. A live owner is preserved even when its lease timestamp is old.
+Stale Team membership, scaling, task-claim, mailbox, shared dispatch, and leader worktree integration locks require manual recovery. Concurrent recovery could otherwise delete a replacement lock while another process is using it. A live owner is preserved even when its lease timestamp is old.
 
-If an operation reports `team_lock_recovery_required:<path>`, stop retries and inspect the exact lock directory and its `owner` file. Confirm the recorded process and all operations using that team/state root have stopped before manually removing only that lock directory, then retry the operation. Unknown, malformed, or partially initialized owners require the same confirmation; an old timestamp alone is not proof that an operation has stopped. Process crashes can leave locks requiring this manual recovery.
+If an operation reports `team_lock_recovery_required:<path>`, stop retries and inspect the exact lock directory and its `owner` file. Confirm the recorded process and all operations using the affected Team state root or leader worktree have stopped before manually removing only that lock directory, then retry the operation. Unknown, malformed, or partially initialized owners require the same confirmation. Process crashes can leave locks requiring this manual recovery.
 
 ## `.omx-state-locks/` and `.omx-state-locks.identity.json` persist in the workspace
 
