@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.62] - 2026-12-10
+
+Patch release includes multiline value handling in top-level TOML string helpers.
+
+### Fixed
+
+- **FIX(UTILS): HANDLE MULTILINE VALUES IN TOP-LEVEL TOML STRING HELPERS (#4428):** Replacing an existing triple-quoted top-level value (for example developer_instructions or model) in config.toml no longer leaves orphaned body lines that corrupt the file; reading such values matches TOML.parse, including U+2028/U+2029 characters. First contribution: @xiaobai-Lethe.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.61...v0.22.62
+
 ## [0.22.61] - 2026-12-10
 
 Patch release includes terminal reconciliation in monitor timings, packed install verification before GitHub release publication, and Node bridge regressions on Rust runtime changes.
