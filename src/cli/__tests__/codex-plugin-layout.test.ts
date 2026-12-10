@@ -996,13 +996,19 @@ describe('official Codex plugin layout', () => {
   });
 
   it('emits Stop JSON when the launched plugin hook command exits before producing stdout', async () => {
-    await withPluginCacheCopy(async (cachePluginRoot) => {
+    await withPluginCacheCopy(async (cachePluginRoot, cacheRoot) => {
+      const commandPath = join(cacheRoot, process.platform === 'win32' ? 'empty-failure.cmd' : 'empty-failure.sh');
+      if (process.platform === 'win32') {
+        await writeFile(commandPath, '@echo off\r\nexit /b 1\r\n', 'utf-8');
+      } else {
+        await writeFile(commandPath, '#!/bin/sh\nexit 1\n', 'utf-8');
+        await chmod(commandPath, 0o755);
+      }
+
       const result = runPluginNativeHook(
         cachePluginRoot,
         JSON.stringify({ hook_event_name: 'Stop', session_id: 'sess-plugin-false-command-stop' }),
-        {
-          OMX_NATIVE_HOOK_COMMAND: process.platform === 'win32' ? 'cmd.exe /c exit 1' : '/usr/bin/false',
-        },
+        { OMX_NATIVE_HOOK_COMMAND: commandPath },
       );
 
       assert.equal(result.status, 0, result.stderr || result.stdout);
