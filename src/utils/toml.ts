@@ -231,7 +231,7 @@ function parseTomlMultilineStringValue(
   }
 
   if (bodyEnd < 0 || closingEnd < 0) return null;
-  if (!/^[ \t]*(?:#.*)?$/.test(rawBlock.slice(closingEnd))) return null;
+  if (!/^[ \t]*(?:#[^\r\n]*)?$/.test(rawBlock.slice(closingEnd))) return null;
 
   let body = rawBlock.slice(0, bodyEnd);
   // TOML trims a single newline immediately following the opening delimiter.

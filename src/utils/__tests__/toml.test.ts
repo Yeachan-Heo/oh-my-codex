@@ -237,6 +237,31 @@ describe("multiline top-level TOML strings", () => {
     }
   });
 
+  it("reads multiline values with U+2028 or U+2029 in closing-line comments", () => {
+    for (const separator of ["\u2028", "\u2029"]) {
+      for (const [source, expected] of [
+        [`model = """\ngpt-5.4\n""" # note${separator}here\n`, "gpt-5.4\n"],
+        [`model = '''\ngpt-5.4\n''' # note${separator}here\n`, "gpt-5.4\n"],
+        [`model = """gpt-5.4""" # note${separator}here\n`, "gpt-5.4"],
+      ] as const) {
+        assert.equal(readTopLevelTomlString(source, "model"), expected);
+        assert.equal(readTopLevelTomlString(source, "model"), TOML.parse(source).model);
+      }
+    }
+  });
+
+  it("reads multiline values containing U+2028 or U+2029 inside the string", () => {
+    for (const separator of ["\u2028", "\u2029"]) {
+      for (const source of [
+        `model = """\na${separator}b\n"""\n`,
+        `model = '''\na${separator}b\n'''\n`,
+      ]) {
+        assert.equal(readTopLevelTomlString(source, "model"), `a${separator}b\n`);
+        assert.equal(readTopLevelTomlString(source, "model"), TOML.parse(source).model);
+      }
+    }
+  });
+
   it("round-trips a multiline top-level value through read and upsert", () => {
     const source = 'developer_instructions = """\nline 1\nline 2\n"""\n[features]\nfoo = true\n';
     const original = readTopLevelTomlString(source, "developer_instructions");
