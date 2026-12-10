@@ -121,6 +121,23 @@ describe('monitorTeam code delivery success gate', () => {
     };
   }
 
+  function waitForIntegrationContention(t: TestContext) {
+    let signalWaiting!: () => void;
+    const waiting = new Promise<void>((resolve) => { signalWaiting = resolve; });
+    const lockDir = join(git(repo, 'rev-parse', '--absolute-git-dir'), 'omx-team-integration.lock');
+    const mkdirOnDisk = fsPromises.mkdir;
+    t.mock.method(fsPromises, 'mkdir', async (...args: Parameters<typeof mkdirOnDisk>) => {
+      try {
+        return await mkdirOnDisk(...args);
+      } catch (error) {
+        if (args[0] === lockDir && (error as NodeJS.ErrnoException).code === 'EEXIST') signalWaiting();
+        throw error;
+      }
+    });
+    syncBuiltinESMExports();
+    return waiting;
+  }
+
   it('keeps unverified pending delivery nonterminal on read-only monitor without mutating state', async () => {
     await commit(worker, 'feature.txt');
     const head = git(repo, 'rev-parse', 'HEAD');
@@ -157,6 +174,7 @@ describe('monitorTeam code delivery success gate', () => {
     const statusPath = join(stateRoot, 'team', team, 'workers', 'worker-1', 'status.json');
     const phaseLock = join(stateRoot, '.team-locks', `${team}.membership`);
     let scanned = false;
+    let membershipAcquisitionsAfterScan = 0;
     let completedBeforePublication = false;
     const readFileFromDisk = fsPromises.readFile;
     const mkdirOnDisk = fsPromises.mkdir;
@@ -166,9 +184,9 @@ describe('monitorTeam code delivery success gate', () => {
       return content;
     });
     t.mock.method(fsPromises, 'mkdir', async (...args: Parameters<typeof mkdir>) => {
-      // A working worker has no eligible Git handoff. Its next membership lock
-      // acquisition is for phase publication, after delivery was classified.
-      if (scanned && !completedBeforePublication && args[0] === phaseLock) {
+      // After refreshing membership for integration, a working worker's next
+      // membership acquisition is for phase publication.
+      if (scanned && args[0] === phaseLock && ++membershipAcquisitionsAfterScan === 2) {
         completedBeforePublication = true;
         await completeTask();
       }
@@ -206,23 +224,27 @@ describe('monitorTeam code delivery success gate', () => {
     assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-verify');
   });
 
-  it('preserves a newer receipt when an overlapping poll has already cherry-picked the worker', { timeout: 15_000 }, async (t) => {
+  it('preserves a newer Git receipt when an overlapping poll writes its final snapshot', { timeout: 20_000 }, async (t) => {
     await commit(worker, 'feature.txt');
     const workerHead = git(worker, 'rev-parse', 'HEAD');
     await commit(repo, 'leader.txt');
+    await writeWorkerStatus(team, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, repo);
+    await monitorTeam(team, repo);
     await completeTask();
 
     const readReceipt = async () => {
       const delivery = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
       return [delivery?.last_integrated_head, delivery?.delivery_leader_commit];
     };
-    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
+    const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_state_changed');
     try {
       await reached;
-      assert.notEqual(git(repo, 'rev-parse', 'HEAD'), workerHead);
-      assert.deepEqual(await readReceipt(), [undefined, undefined]);
+      const cherryPick = git(repo, 'rev-parse', 'HEAD');
+      assert.notEqual(cherryPick, workerHead);
+      assert.deepEqual(await readReceipt(), [workerHead, cherryPick]);
       // Contain the original worker commit so the next monitor records it directly.
       git(repo, 'merge', '--no-ff', '-m', 'Merge worker history', workerHead);
+      git(worker, 'reset', '--hard', workerHead);
       assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
       assert.deepEqual(await readReceipt(), [workerHead, workerHead]);
     } finally {
@@ -232,35 +254,72 @@ describe('monitorTeam code delivery success gate', () => {
     assert.deepEqual(await readReceipt(), [workerHead, workerHead]);
   });
 
-  it('keeps a successful cherry-pick receipt when an overlapping poll retries the same commit', { timeout: 15_000 }, async (t) => {
+  it('reuses a published cherry-pick receipt on an overlapping poll', { timeout: 20_000 }, async (t) => {
     await commit(worker, 'feature.txt');
     const workerHead = git(worker, 'rev-parse', 'HEAD');
     await commit(repo, 'leader.txt');
     await completeTask();
 
     const { delayed, reached, resume } = pauseMonitorsAtEvents(t).start('worker_cherry_pick_applied');
+    const waiting = waitForIntegrationContention(t);
+    let overlapping: ReturnType<typeof monitorTeam> | undefined;
     let deliveryHead: string;
     try {
       await reached;
       deliveryHead = git(repo, 'rev-parse', 'HEAD');
       assert.notEqual(deliveryHead, workerHead);
-      await monitorTeam(team, repo);
+      overlapping = monitorTeam(team, repo);
+      await Promise.race([waiting, overlapping]);
     } finally {
       resume();
       await delayed;
     }
+    assert.equal((await overlapping)?.phase, 'complete');
 
     const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
     assert.equal(receipt?.last_integrated_head, workerHead);
     assert.equal(receipt?.delivery_leader_commit, deliveryHead);
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), deliveryHead);
     assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
     assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
   });
 
+  it('publishes a completed cherry-pick even when the poll cannot finish', async (t) => {
+    await commit(worker, 'feature.txt');
+    const sourceHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const appendOnDisk = fsPromises.appendFile;
+    const logPath = teamEventLogPath(team, repo);
+    t.mock.method(fsPromises, 'appendFile', async (...args: Parameters<typeof appendOnDisk>) => {
+      if (args[0] === logPath && typeof args[1] === 'string' && args[1].includes('"type":"worker_cherry_pick_applied"')) {
+        throw new Error('integration event append failed');
+      }
+      return await appendOnDisk(...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(monitorTeam(team, repo), /integration event append failed/);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+
+    const leaderHead = git(repo, 'rev-parse', 'HEAD');
+    const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    assert.equal(receipt?.last_integrated_head, sourceHead);
+    assert.equal(receipt?.delivery_leader_commit, leaderHead);
+    assert.equal(git(worker, 'rev-parse', 'HEAD'), sourceHead);
+    assert.equal(await readFile(join(repo, 'feature.txt'), 'utf8'), 'feature.txt\n');
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderHead);
+  });
+
   for (const rewriteDelivery of [false, true]) {
     const name = rewriteDelivery
-      ? 'keeps the replacement receipt when an overlapping poll clears an invalidated delivery'
-      : 'keeps the delivered prefix when an overlapping poll sees a verified follow-up';
+      ? 'uses the replacement delivery as the starting point for a verified follow-up'
+      : 'uses the delivered prefix as the starting point for a verified follow-up';
     it(name, { timeout: 30_000 }, async (t) => {
       await commit(worker, 'feature.txt');
       const firstSource = git(worker, 'rev-parse', 'HEAD');
@@ -301,13 +360,6 @@ describe('monitorTeam code delivery success gate', () => {
         followupSource = git(worker, 'rev-parse', 'HEAD');
         await completeTask(followup.id);
 
-        assert.equal((await monitorTeam(team, repo))?.phase, 'team-fix');
-        const retry = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
-        assert.equal(retry?.status, 'cherry_pick_conflict');
-        assert.equal(retry.conflict_commit, firstSource);
-        assert.equal(retry.last_seen_head, followupSource);
-        assert.equal(retry.last_integrated_head, undefined);
-        assert.equal(retry.delivery_leader_commit, undefined);
         assert.equal(git(repo, 'rev-parse', 'HEAD'), firstDelivery);
       } finally {
         resume();
@@ -323,86 +375,7 @@ describe('monitorTeam code delivery success gate', () => {
     });
   }
 
-  for (const [observationCase, name] of [
-    ['timestamp', 'keeps a follow-up receipt across an overlapping timestamp-only poll'],
-    ['leader HEAD', 'keeps a follow-up receipt across an overlapping leader HEAD observation'],
-    ['contained prefix', 'advances a concurrently recorded contained delivery prefix'],
-  ] as const) {
-    it(name, { timeout: 15_000 }, async (t) => {
-      await commit(worker, 'initial.txt');
-      const initialSource = git(worker, 'rev-parse', 'HEAD');
-      git(repo, 'merge', '--ff-only', initialSource);
-      await commit(repo, 'leader.txt');
-      await completeTask();
-      const followup = await createTask(team, {
-        subject: 'Follow-up output', description: 'Verify the next worker commit', status: 'pending',
-      }, repo);
-      if (observationCase === 'contained prefix') {
-        await writeWorkerStatus(team, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, repo);
-      }
-      await monitorTeam(team, repo);
-      const snapshot = await readMonitorSnapshot(team, repo);
-      const original = snapshot?.integrationByWorker?.['worker-1'];
-      assert.ok(snapshot);
-      const starting = original && { ...original, updated_at: '2000-01-01T00:00:00.000Z' };
-      if (observationCase === 'contained prefix') {
-        assert.equal(starting, undefined);
-      } else {
-        assert.ok(starting);
-        await writeMonitorSnapshot(team, { ...snapshot, integrationByWorker: { 'worker-1': starting } }, repo);
-      }
-      if (observationCase === 'leader HEAD') await commit(repo, 'leader-advanced.txt');
-      await writeWorkerStatus(team, 'worker-1', { state: 'idle', updated_at: new Date().toISOString() }, repo);
-
-      const monitors = pauseMonitorsAtEvents(t);
-      const observation = monitors.start('worker_state_changed');
-      let delivery: typeof observation | undefined;
-      let source: string;
-      let leaderDelivery: string;
-      try {
-        await observation.reached;
-        await commit(worker, 'followup.txt');
-        source = git(worker, 'rev-parse', 'HEAD');
-        await completeTask(followup.id);
-        delivery = monitors.start('worker_cherry_pick_applied');
-        await delivery.reached;
-        leaderDelivery = git(repo, 'rev-parse', 'HEAD');
-        assert.notEqual(leaderDelivery, source);
-        assert.equal(await readFile(join(repo, 'followup.txt'), 'utf8'), 'followup.txt\n');
-
-        observation.resume();
-        await observation.delayed;
-        const observed = await readMonitorSnapshot(team, repo);
-        assert.equal(observed?.workerStateByName['worker-1'], 'idle');
-        const prefix = observed.integrationByWorker?.['worker-1'];
-        assert.equal(prefix?.status, 'idle');
-        assert.equal(prefix.last_integrated_head, initialSource);
-        assert.equal(prefix.delivery_leader_commit, initialSource);
-        if (starting) {
-          assert.deepEqual(
-            { ...prefix, last_leader_head: starting.last_leader_head, updated_at: starting.updated_at },
-            starting,
-          );
-        }
-        await writeWorkerStatus(team, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, repo);
-      } finally {
-        observation.resume();
-        delivery?.resume();
-        await Promise.all([observation.delayed, delivery?.delayed]);
-      }
-
-      assert.equal(git(worker, 'rev-parse', 'HEAD'), source);
-      assert.throws(() => git(repo, 'merge-base', '--is-ancestor', source, 'HEAD'), { status: 1 });
-      const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
-      await writeWorkerStatus(team, 'worker-1', { state: 'done', updated_at: new Date().toISOString() }, repo);
-      assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
-      assert.equal(receipt?.last_integrated_head, source);
-      assert.equal(receipt?.delivery_leader_commit, leaderDelivery);
-      assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderDelivery);
-    });
-  }
-
-  it('keeps a cherry-pick receipt when an overlapping poll observes a manual rebase', { timeout: 15_000 }, async (t) => {
+  it('keeps a cherry-pick receipt while a read-only poll observes a manual rebase', { timeout: 15_000 }, async (t) => {
     await commit(worker, 'feature.txt');
     const sourceHead = git(worker, 'rev-parse', 'HEAD');
     await commit(repo, 'leader.txt');
@@ -422,11 +395,7 @@ describe('monitorTeam code delivery success gate', () => {
       assert.equal(await readFile(join(metadataPath, 'orig-head'), 'utf8'), `${sourceHead}\n`);
       metadata = await rebaseMetadata(metadataPath);
 
-      assert.equal((await monitorTeam(team, repo))?.phase, 'team-fix');
-      const blocker = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
-      assert.equal(blocker?.status, 'rebase_conflict');
-      assert.equal(blocker.pending_rebase_leader_head, undefined);
-      assert.equal(blocker.delivery_leader_commit, undefined);
+      assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
     } finally {
       resume();
       await delayed;
@@ -444,13 +413,17 @@ describe('monitorTeam code delivery success gate', () => {
     assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
   });
 
-  it('retains a first merge and cross-rebase across an overlapping manual operation', { timeout: 15_000 }, async (t) => {
+  it('keeps a completed cross-rebase when a queued poll observes a manual rebase', { timeout: 20_000 }, async (t) => {
     await commit(worker, 'feature.txt');
     const source = git(worker, 'rev-parse', 'HEAD');
     await completeTask();
 
     const delivery = pauseMonitorsAtEvents(t).start('worker_cross_rebase_applied');
+    const waiting = waitForIntegrationContention(t);
     let mergeHead: string;
+    let metadataPath: string;
+    let metadata: string[][];
+    let observer: ReturnType<typeof monitorTeam> | undefined;
     try {
       await delivery.reached;
       mergeHead = git(repo, 'rev-parse', 'HEAD');
@@ -458,25 +431,27 @@ describe('monitorTeam code delivery success gate', () => {
       assert.equal(git(repo, 'rev-parse', 'HEAD^2'), source);
       assert.equal(git(worker, 'rev-parse', 'HEAD'), mergeHead);
       assert.throws(() => git(worker, 'rebase', '--exec', 'false', 'HEAD^'), { status: 1 });
-      const metadataPath = git(worker, 'rev-parse', '--git-path', 'rebase-merge');
-      const metadata = await rebaseMetadata(metadataPath);
-
-      assert.equal((await monitorTeam(team, repo))?.phase, 'team-fix');
-      const observed = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
-      assert.equal(observed?.status, 'rebase_conflict');
-      assert.match(observed.rebase_error!, /Finish or abort it manually/);
-      assert.equal(observed.pending_rebase_leader_head, undefined);
-      assert.equal(observed.delivery_leader_commit, undefined);
-      assert.deepEqual(await rebaseMetadata(metadataPath), metadata);
-      git(worker, 'rebase', '--abort');
-      assert.equal(git(worker, 'rev-parse', 'HEAD'), mergeHead);
+      metadataPath = git(worker, 'rev-parse', '--git-path', 'rebase-merge');
+      metadata = await rebaseMetadata(metadataPath);
+      observer = monitorTeam(team, repo);
+      await Promise.race([waiting, observer]);
     } finally {
       delivery.resume();
       await delivery.delayed;
     }
 
-    const receipt = (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    assert.equal((await observer)?.phase, 'team-fix');
+    const readDelivery = async () => (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    const observed = await readDelivery();
+    assert.match(observed?.rebase_error ?? '', /Finish or abort it manually/);
+    assert.equal(observed?.last_rebased_leader_head, mergeHead);
+    assert.deepEqual(await rebaseMetadata(metadataPath), metadata);
+    git(worker, 'rebase', '--abort');
+    assert.equal(git(worker, 'rev-parse', 'HEAD'), mergeHead);
+
     assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    const receipt = await readDelivery();
+    assert.equal(receipt?.rebase_error, undefined);
     assert.equal(receipt?.last_integrated_head, source);
     assert.equal(receipt?.delivery_leader_commit, mergeHead);
     assert.equal(receipt?.last_rebased_leader_head, mergeHead);
@@ -744,61 +719,97 @@ git(args);
     }
   });
 
-  for (const observeRebase of [false, true]) {
-    const name = observeRebase
-      ? 'keeps a completed cross-rebase across concurrent rebase diagnostics'
-      : 'vetoes terminal success on cross-rebase index.lock failure and retries on a quiet second poll';
-    it(name, { timeout: 15_000 }, async (t) => {
-      await commit(worker, 'feature.txt');
-      const sourceHead = git(worker, 'rev-parse', 'HEAD');
-      await commit(repo, 'leader.txt');
-      await completeTask();
-      const lock = git(worker, 'rev-parse', '--git-path', 'index.lock');
-      await writeFile(lock, 'held by regression test');
-      const first = await monitorTeam(team, repo);
-      assert.equal(first?.phase, 'team-fix');
-      const failed = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
-      assert.equal(failed.status, 'rebase_conflict');
-      assert.ok(failed.pending_rebase_leader_head);
-      assert.match(failed.rebase_error!, /index.lock/);
-      assert.equal((await rootState()).active, true);
-      assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
-      const leaderHead = git(repo, 'rev-parse', 'HEAD');
-      await rm(lock);
+  it('vetoes terminal success on cross-rebase index.lock failure and retries on a quiet second poll', async () => {
+    await commit(worker, 'feature.txt');
+    const sourceHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+    const lock = git(worker, 'rev-parse', '--git-path', 'index.lock');
+    await writeFile(lock, 'held by regression test');
+    const first = await monitorTeam(team, repo);
+    assert.equal(first?.phase, 'team-fix');
+    const failed = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
+    assert.equal(failed.status, 'rebase_conflict');
+    assert.ok(failed.pending_rebase_leader_head);
+    assert.match(failed.rebase_error!, /index.lock/);
+    assert.equal((await rootState()).active, true);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'team-fix');
+    const leaderHead = git(repo, 'rev-parse', 'HEAD');
+    await rm(lock);
 
-      if (observeRebase) {
-        const retry = pauseMonitorsAtEvents(t).start('worker_cross_rebase_applied');
-        try {
-          await retry.reached;
-          assert.equal(git(worker, 'rev-parse', 'HEAD'), leaderHead);
-          assert.notEqual(leaderHead, sourceHead);
-          assert.throws(() => git(worker, 'rebase', '--exec', 'false', 'HEAD^'), { status: 1 });
-          const metadataPath = git(worker, 'rev-parse', '--git-path', 'rebase-merge');
-          const metadata = await rebaseMetadata(metadataPath);
-          assert.equal((await monitorTeam(team, repo))?.phase, 'team-fix');
-          const observed = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
-          assert.match(observed.rebase_error!, /Finish or abort it manually/);
-          assert.deepEqual({ ...observed, rebase_error: failed.rebase_error }, failed);
-          assert.deepEqual(await rebaseMetadata(metadataPath), metadata);
-          git(worker, 'rebase', '--abort');
-          assert.equal(git(worker, 'rev-parse', 'HEAD'), leaderHead);
-        } finally {
-          retry.resume();
-          await retry.delayed;
-        }
-      }
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderHead, 'retry does not require fresh leader advancement');
+    const resolved = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
+    assert.equal(resolved.pending_rebase_leader_head, undefined);
+    assert.equal(resolved.rebase_error, undefined);
+    assert.equal(resolved.last_rebased_leader_head, leaderHead);
+    assert.equal(resolved.last_integrated_head, sourceHead);
+    assert.equal(resolved.delivery_leader_commit, leaderHead);
+    assert.equal((await rootState()).active, false);
+  });
 
-      assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
-      assert.equal(git(repo, 'rev-parse', 'HEAD'), leaderHead, 'retry does not require fresh leader advancement');
-      const resolved = (await readMonitorSnapshot(team, repo))!.integrationByWorker!['worker-1'];
-      assert.equal(resolved.pending_rebase_leader_head, undefined);
-      assert.equal(resolved.rebase_error, undefined);
-      assert.equal(resolved.last_rebased_leader_head, leaderHead);
-      assert.equal(resolved.last_integrated_head, sourceHead);
-      assert.equal(resolved.delivery_leader_commit, leaderHead);
-      assert.equal((await rootState()).active, false);
-    });
-  }
+  it('publishes a cross-rebase retry failure before another poll retries', { timeout: 30_000 }, async (t) => {
+    await commit(worker, 'feature.txt');
+    const sourceHead = git(worker, 'rev-parse', 'HEAD');
+    await commit(repo, 'leader.txt');
+    await completeTask();
+
+    const monitors = pauseMonitorsAtEvents(t);
+    const delivery = monitors.start('worker_cherry_pick_applied');
+    try {
+      await delivery.reached;
+      // Leave a pending cross-rebase without the conflict details of an attempted rebase.
+      assert.throws(() => git(worker, 'rebase', '--exec', 'false', 'HEAD^'), { status: 1 });
+    } finally {
+      delivery.resume();
+      await delivery.delayed;
+    }
+    git(worker, 'rebase', '--abort');
+    const leaderHead = git(repo, 'rev-parse', 'HEAD');
+    const readDelivery = async () => (await readMonitorSnapshot(team, repo))?.integrationByWorker?.['worker-1'];
+    const pending = await readDelivery();
+    assert.equal(pending?.pending_rebase_leader_head, leaderHead);
+    assert.equal(pending.conflict_commit, undefined);
+    assert.equal(pending.conflict_files, undefined);
+
+    const waitingForIntegration = waitForIntegrationContention(t);
+    const indexLock = git(worker, 'rev-parse', '--git-path', 'index.lock');
+    await writeFile(indexLock, 'held by regression test');
+    const failed = monitors.start('worker_cross_rebase_conflict');
+    let retry: ReturnType<typeof monitors.start> | undefined;
+    let workerHeadBeforeRelease: string;
+    try {
+      await failed.reached;
+      await rm(indexLock);
+      retry = monitors.start('worker_cross_rebase_applied');
+      await Promise.race([waitingForIntegration, retry.reached]);
+      workerHeadBeforeRelease = git(worker, 'rev-parse', 'HEAD');
+
+      failed.resume();
+      assert.equal((await failed.delayed)?.phase, 'team-fix');
+      await retry.reached;
+      const failure = await readDelivery();
+      assert.equal(failure?.conflict_commit, sourceHead);
+      assert.deepEqual(failure.conflict_files, []);
+      assert.match(failure.rebase_error!, /index\.lock/);
+    } finally {
+      failed.resume();
+      retry?.resume();
+      await Promise.all([failed.delayed, retry?.delayed]);
+    }
+
+    assert.equal(git(worker, 'rev-parse', 'HEAD'), leaderHead);
+    const resolved = await readDelivery();
+    assert.equal(resolved?.pending_rebase_leader_head, undefined);
+    assert.equal(resolved?.rebase_error, undefined);
+    assert.equal(resolved?.conflict_commit, undefined);
+    assert.equal(resolved?.last_rebased_leader_head, leaderHead);
+    assert.equal(resolved?.last_integrated_head, sourceHead);
+    assert.equal(resolved?.delivery_leader_commit, leaderHead);
+    assert.equal((await monitorTeam(team, repo, { readOnly: true }))?.phase, 'complete');
+    assert.equal((await monitorTeam(team, repo))?.phase, 'complete');
+    assert.equal(workerHeadBeforeRelease, sourceHead);
+  });
 
   for (const lateChange of ['committed', 'hidden-untracked'] as const) {
     it(`does not cross-rebase ${lateChange} undelivered work on a pending retry with a live receipt`, async () => {

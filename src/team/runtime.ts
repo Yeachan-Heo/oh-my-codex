@@ -123,6 +123,7 @@ import {
   writeTeamManifestV2 as writeTeamManifestV2State,
 } from './state.js';
 import { publishTerminalTaskEvents } from './state/events.js';
+import { withTeamIntegrationLock } from './state/locks.js';
 import {
   queueInboxNotification,
   queueDirectMailboxMessage,
@@ -1349,48 +1350,7 @@ async function readVerifiedWorkerHandoff(teamName: string, worker: WorkerInfo, c
 interface WorkerIntegrationParams {
   teamName: string;
   config: TeamConfig;
-  previous: TeamMonitorSnapshotState | null;
   cwd: string;
-}
-
-function workerIntegrationProgress(state: TeamWorkerIntegrationState | undefined): TeamWorkerIntegrationState | undefined {
-  return state && { ...state, last_leader_head: undefined, rebase_error: undefined, updated_at: undefined };
-}
-
-function isWorkerOperationObservation(
-  state: TeamWorkerIntegrationState | undefined,
-  before: TeamWorkerIntegrationState | undefined,
-): boolean {
-  if (state?.status !== 'rebase_conflict' || state.pending_rebase_leader_head) return false;
-  const observed = workerIntegrationProgress(state);
-  const starting = workerIntegrationProgress(before);
-  return (Object.keys(state) as Array<keyof TeamWorkerIntegrationState>).every((field) =>
-    field === 'status' || isDeepStrictEqual(observed?.[field], starting?.[field]),
-  );
-}
-
-function mergeWorkerIntegrationStates(
-  previous: TeamMonitorSnapshotState | null,
-  next: Record<string, TeamWorkerIntegrationState>,
-  latest: TeamMonitorSnapshotState | null,
-): Record<string, TeamWorkerIntegrationState> {
-  const merged = { ...latest?.integrationByWorker };
-  for (const [worker, state] of Object.entries(next)) {
-    const before = previous?.integrationByWorker?.[worker];
-    const current = merged[worker];
-    const startingProgress = workerIntegrationProgress(before);
-    const progressChanged = !isDeepStrictEqual(workerIntegrationProgress(state), startingProgress);
-    // A diagnostic-only write also requires its starting message to be current.
-    const diagnosticChanged = state.rebase_error !== before?.rebase_error && current?.rebase_error === before?.rebase_error;
-    if (!progressChanged && !diagnosticChanged) continue;
-
-    // The live Git check handles an operation observation while progress stays mergeable.
-    if (isDeepStrictEqual(workerIntegrationProgress(current), startingProgress)
-      || (progressChanged && isWorkerOperationObservation(current, before) && !isWorkerOperationObservation(state, before))) {
-      merged[worker] = state;
-    }
-  }
-  return merged;
 }
 
 function hasWorkerIntegrationBlocker(state: TeamWorkerIntegrationState | undefined): boolean {
@@ -1400,96 +1360,54 @@ function hasWorkerIntegrationBlocker(state: TeamWorkerIntegrationState | undefin
     || Boolean(state?.pending_rebase_leader_head);
 }
 
-function canSaveConfirmedDelivery(
-  before: TeamWorkerIntegrationState | undefined,
-  stored: TeamWorkerIntegrationState,
-  sourceCommit: string,
-  leaderCommit: string,
-  cwd: string,
-): boolean {
-  const storedSource = stored.last_integrated_head;
-  const storedDelivery = stored.delivery_leader_commit;
-  const priorDelivery = before?.delivery_leader_commit;
-  if (storedSource === before?.last_integrated_head && storedDelivery === priorDelivery) return true;
-
-  if (storedSource === undefined && storedDelivery === undefined) {
-    // A cleared pair can be replaced after Git confirms the starting delivery is unreachable.
-    return Boolean(priorDelivery
-      && runGitCommand(cwd, ['merge-base', '--is-ancestor', priorDelivery, 'HEAD']).exitCode === 1);
-  }
-
-  // A confirmed descendant can advance a prefix on both sides of the receipt.
-  return Boolean(storedSource && storedDelivery && storedSource !== sourceCommit
-    && runGitCommand(cwd, ['merge-base', '--is-ancestor', storedSource, sourceCommit]).ok
-    && runGitCommand(cwd, ['merge-base', '--is-ancestor', storedDelivery, leaderCommit]).ok);
-}
-
 async function integrateWorkerCommitsIntoLeader(params: WorkerIntegrationParams): Promise<Record<string, TeamWorkerIntegrationState>> {
-  const { teamName, config, previous, cwd } = params;
-  const next = structuredClone(previous?.integrationByWorker ?? {});
+  const { teamName, config, cwd } = params;
+  const before = (await readMonitorSnapshot(teamName, cwd, { forUpdate: true }))?.integrationByWorker ?? {};
+  const next = structuredClone(before);
   const entries: TeamOperationalCommitEntry[] = [];
-  let finished = false;
   try {
     try {
-      const result = await applyWorkerIntegrations(params, next, entries);
-      finished = true;
-      return result;
+      await applyWorkerIntegrations(params, next, entries);
     } finally {
       if (entries.length > 0) await appendTeamCommitHygieneEntries(teamName, entries, resolveTeamCommitHygieneArtifactCwd(config, cwd));
     }
   } finally {
-    // Commit receipts must survive failures in the rest of monitorTeam; idle polls need no extra write.
-    if (!finished || entries.length > 0) {
+    const changes = Object.entries(next).filter(([worker, state]) => {
+      const prior = before[worker];
+      // Observing the same delivery again does not require an extra snapshot write.
+      return !prior || !isDeepStrictEqual(
+        { ...state, last_leader_head: prior.last_leader_head, updated_at: prior.updated_at },
+        prior,
+      );
+    });
+    // Publish partial Git progress before releasing the integration lock, even when a later step fails.
+    if (changes.length > 0) {
       await withTeamTaskMembershipBarrier(teamName, cwd, async () => {
         const current = await readTeamConfig(teamName, cwd);
         if (!current || current.created_at !== config.created_at || current.team_instance_id !== config.team_instance_id) return;
         const latest = await readMonitorSnapshot(teamName, cwd, { forUpdate: true });
-        const snapshot = latest ?? previous ?? {
+        const stored = latest?.integrationByWorker ?? {};
+        const integrationByWorker = { ...stored };
+        for (const [worker, state] of changes) {
+          if (isDeepStrictEqual(stored[worker], before[worker])) integrationByWorker[worker] = state;
+        }
+        if (isDeepStrictEqual(stored, integrationByWorker)) return;
+        const snapshot = latest ?? {
           taskStatusById: {}, workerAliveByName: {}, workerStateByName: {}, workerTurnCountByName: {},
           workerTaskIdByName: {}, mailboxNotifiedByMessageId: {},
         };
-        const integrationByWorker = mergeWorkerIntegrationStates(previous, next, latest);
-        const appliedDeliveries = entries.filter((entry) => entry.status === 'applied'
-          && (entry.operation === 'integration_cherry_pick' || entry.operation === 'integration_merge'));
-        for (const worker of new Set(appliedDeliveries.map((entry) => entry.worker_name))) {
-          const before = previous?.integrationByWorker?.[worker];
-          const stored = latest?.integrationByWorker?.[worker];
-          const delivered = next[worker];
-          const sourceCommit = delivered.last_integrated_head;
-          const leaderCommit = delivered.delivery_leader_commit;
-          const workerDeliveries = appliedDeliveries.filter((entry) => entry.worker_name === worker);
-          if (!stored || !sourceCommit || !leaderCommit
-            || !workerDeliveries.some((entry) => entry.source_commit === sourceCommit && entry.operational_commit === leaderCommit)
-            || !canSaveConfirmedDelivery(before, stored, sourceCommit, leaderCommit, cwd)
-            || !leaderContainsCommit(cwd, cwd, leaderCommit)) continue;
-
-          const observedHead = stored.last_seen_head;
-          // A retry can conflict on an already delivered prefix after the worker advances.
-          const redundantConflict = stored.status === 'cherry_pick_conflict' && observedHead
-            && workerDeliveries.some((entry) => entry.source_commit === stored.conflict_commit
-              && entry.operational_commit && leaderContainsCommit(cwd, cwd, entry.operational_commit))
-            && runGitCommand(cwd, ['merge-base', '--is-ancestor', sourceCommit, observedHead]).ok;
-          // Persist Git evidence independently of unresolved concurrent blockers.
-          const merged = integrationByWorker[worker];
-          const details = hasWorkerIntegrationBlocker(merged) && !redundantConflict ? merged : delivered;
-          integrationByWorker[worker] = {
-            ...details,
-            last_integrated_head: sourceCommit,
-            delivery_leader_commit: leaderCommit,
-            last_seen_head: redundantConflict ? observedHead : details.last_seen_head,
-          };
-        }
         await writeMonitorSnapshot(teamName, { ...snapshot, integrationByWorker }, cwd);
       });
     }
   }
+  return (await readMonitorSnapshot(teamName, cwd, { forUpdate: true }))?.integrationByWorker ?? {};
 }
 
 async function applyWorkerIntegrations(
   params: WorkerIntegrationParams,
   next: Record<string, TeamWorkerIntegrationState>,
   commitHygieneEntries: TeamOperationalCommitEntry[],
-): Promise<Record<string, TeamWorkerIntegrationState>> {
+): Promise<void> {
   const { teamName, config, cwd } = params;
   const leaderHeadAtCycleStart = resolveLeaderHead(resolve(config.workers[0]?.worktree_repo_root ?? cwd), cwd);
   const integratedWorkerNames = new Set<string>();
@@ -1503,10 +1421,17 @@ async function applyWorkerIntegrations(
     const blocker = gitOperationError(repoRoot, worktreePath);
     if (blocker) {
       next[worker.name] = {
-        ...previousState, status: 'rebase_conflict',
+        ...previousState,
+        status: hasWorkerIntegrationBlocker(previousState) ? previousState.status : 'rebase_conflict',
         rebase_error: blocker.message,
       };
       continue;
+    }
+    // An observed operation can end without changing the verified handoff or delivery receipt.
+    if (previousState.status === 'rebase_conflict' && !previousState.pending_rebase_leader_head
+      && !previousState.conflict_commit && !previousState.conflict_files?.length) {
+      previousState.status = 'idle';
+      previousState.rebase_error = undefined;
     }
     if (previousState.pending_rebase_leader_head) {
       if (previousState.delivery_leader_commit && leaderContainsCommit(repoRoot, cwd, previousState.delivery_leader_commit)) continue;
@@ -1887,8 +1812,6 @@ async function applyWorkerIntegrations(
       }
     }
   }
-
-  return next;
 }
 
 function renderWorktreeMergeReport(report: WorkerShutdownMergeReport): string {
@@ -5114,93 +5037,101 @@ async function monitorTeamSnapshot(
 
   recommendations.push(...taskActionRecommendations);
 
-  const integrationByWorker = readOnly
-    ? (previousSnapshot?.integrationByWorker ?? {})
-    : await integrateWorkerCommitsIntoLeader({
-        teamName: sanitized,
-        config,
-        previous: previousSnapshot,
-        cwd,
-      });
   const deliveryWorkers = config.workers.filter((worker) => worker.worktree_path && worker.worktree_repo_root);
-  const deliveryRecommendations: string[] = [];
-  let integrationPending = false;
-  let integrationFailed = false;
-  for (const worker of deliveryWorkers) {
-    const delivery = integrationByWorker[worker.name];
-    if (hasWorkerIntegrationBlocker(delivery)) {
-      integrationFailed = true;
-      deliveryRecommendations.push(`Integration unresolved for ${worker.name}; resolve delivery failure before terminal success`);
-      continue;
+  const resolveMonitorPhase = async (integrationByWorker: Record<string, TeamWorkerIntegrationState>) => {
+    const deliveryRecommendations: string[] = [];
+    let integrationPending = false;
+    let integrationFailed = false;
+    for (const worker of deliveryWorkers) {
+      const delivery = integrationByWorker[worker.name];
+      if (hasWorkerIntegrationBlocker(delivery)) {
+        integrationFailed = true;
+        deliveryRecommendations.push(`Integration unresolved for ${worker.name}; resolve delivery failure before terminal success`);
+        continue;
+      }
+      if (gitOperationError(worker.worktree_repo_root!, worker.worktree_path!)) {
+        integrationFailed = true;
+        deliveryRecommendations.push(`Integration unresolved for ${worker.name}; unfinished Git operation or unavailable state preserved before terminal success`);
+        continue;
+      }
+      const workerHead = resolveWorkerHead(worker.worktree_path!);
+      const status = runGitCommand(worker.worktree_repo_root!, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], worker.worktree_path!);
+      const contained = workerHead && leaderContainsCommit(worker.worktree_repo_root!, cwd, workerHead);
+      const delivered = workerHead && delivery?.last_integrated_head === workerHead
+        && delivery.delivery_leader_commit && leaderContainsCommit(worker.worktree_repo_root!, cwd, delivery.delivery_leader_commit);
+      if (!workerHead || !status.ok || status.stdout.trim() || (!contained && !delivered)) {
+        integrationPending = true;
+        deliveryRecommendations.push(`Integration pending for ${worker.name}; verify code delivery before terminal success`);
+      }
     }
-    if (gitOperationError(worker.worktree_repo_root!, worker.worktree_path!)) {
-      integrationFailed = true;
-      deliveryRecommendations.push(`Integration unresolved for ${worker.name}; unfinished Git operation or unavailable state preserved before terminal success`);
-      continue;
-    }
-    const workerHead = resolveWorkerHead(worker.worktree_path!);
-    const status = runGitCommand(worker.worktree_repo_root!, ['--no-optional-locks', 'status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none'], worker.worktree_path!);
-    const contained = workerHead && leaderContainsCommit(worker.worktree_repo_root!, cwd, workerHead);
-    const delivered = workerHead && delivery?.last_integrated_head === workerHead
-      && delivery.delivery_leader_commit && leaderContainsCommit(worker.worktree_repo_root!, cwd, delivery.delivery_leader_commit);
-    if (!workerHead || !status.ok || status.stdout.trim() || (!contained && !delivered)) {
-      integrationPending = true;
-      deliveryRecommendations.push(`Integration pending for ${worker.name}; verify code delivery before terminal success`);
-    }
-  }
 
-  const reconcileMonitorPhase = async (taskView: TeamTask[]) => {
-    const taskCounts = {
-      total: taskView.length,
-      pending: taskView.filter(t => t.status === 'pending').length,
-      blocked: taskView.filter(t => t.status === 'blocked').length,
-      in_progress: taskView.filter(t => t.status === 'in_progress').length,
-      completed: taskView.filter(t => t.status === 'completed').length,
-      failed: taskView.filter(t => t.status === 'failed').length,
+    const reconcileMonitorPhase = async (taskView: TeamTask[]) => {
+      const taskCounts = {
+        total: taskView.length,
+        pending: taskView.filter(t => t.status === 'pending').length,
+        blocked: taskView.filter(t => t.status === 'blocked').length,
+        in_progress: taskView.filter(t => t.status === 'in_progress').length,
+        completed: taskView.filter(t => t.status === 'completed').length,
+        failed: taskView.filter(t => t.status === 'failed').length,
+      };
+      const verificationPendingTasks = taskView.filter(
+        (task) => task.status === 'completed'
+          && task.requires_code_change === true
+          && !hasStructuredVerificationEvidence(task.result),
+      );
+      const allTasksTerminal = taskCounts.pending === 0 && taskCounts.blocked === 0 && taskCounts.in_progress === 0;
+      const allWorkersDead = workers.length > 0 && deadWorkers.length === workers.length;
+      const allWorkersDeadWithWork = allWorkersDead && !allTasksTerminal;
+      const deadWorkerStall = config.worker_launch_mode !== 'interactive' && allWorkersDeadWithWork;
+      const deliveryCanDecidePhase = allTasksTerminal && taskCounts.failed === 0 && deliveryWorkers.length > 0;
+      const persistedPhase = await readTeamPhaseState(sanitized, cwd);
+      // Liveness and Git checks can decide the outcome, including in the CLI poll.
+      if (!readOnly && !persistedPhase?.terminal_epoch && (allWorkersDeadWithWork || deliveryCanDecidePhase)
+        && !isDeepStrictEqual(scannedTasks, taskView)) {
+        return 'rescan' as const;
+      }
+      const targetPhase = deadWorkerStall
+        ? 'failed'
+        : inferPhaseTargetFromTaskCounts(taskCounts, {
+          verificationPending: verificationPendingTasks.length > 0 || integrationPending,
+        });
+      const deliveryBlocked = integrationFailed && (targetPhase === 'complete' || targetPhase === 'team-verify');
+      const phaseState = reconcilePhaseStateForMonitor(persistedPhase, deliveryBlocked ? 'team-fix' : targetPhase);
+      if (!readOnly) {
+        await writeTeamPhaseState(sanitized, phaseState, cwd);
+        await syncRootTeamModeStateForMonitor(sanitized, phaseState, integrationPending || integrationFailed, cwd);
+      }
+      return { phaseState, taskView, taskCounts, allTasksTerminal, deadWorkerStall, verificationPendingTasks, deliveryRecommendations };
     };
-    const verificationPendingTasks = taskView.filter(
-      (task) => task.status === 'completed'
-        && task.requires_code_change === true
-        && !hasStructuredVerificationEvidence(task.result),
-    );
-    const allTasksTerminal = taskCounts.pending === 0 && taskCounts.blocked === 0 && taskCounts.in_progress === 0;
-    const allWorkersDead = workers.length > 0 && deadWorkers.length === workers.length;
-    const allWorkersDeadWithWork = allWorkersDead && !allTasksTerminal;
-    const deadWorkerStall = config.worker_launch_mode !== 'interactive' && allWorkersDeadWithWork;
-    const deliveryCanDecidePhase = allTasksTerminal && taskCounts.failed === 0 && deliveryWorkers.length > 0;
-    const persistedPhase = await readTeamPhaseState(sanitized, cwd);
-    // Liveness and Git checks can decide the outcome, including in the CLI poll.
-    if (!readOnly && !persistedPhase?.terminal_epoch && (allWorkersDeadWithWork || deliveryCanDecidePhase)
-      && !isDeepStrictEqual(scannedTasks, taskView)) {
-      return 'rescan' as const;
-    }
-    const targetPhase = deadWorkerStall
-      ? 'failed'
-      : inferPhaseTargetFromTaskCounts(taskCounts, {
-        verificationPending: verificationPendingTasks.length > 0 || integrationPending,
+    // Task mutations and shutdown's terminal epoch share this barrier.
+    return readOnly
+      ? await reconcileMonitorPhase(scannedTasks)
+      : await withTeamTaskMembershipBarrier(sanitized, cwd, async () => {
+        const current = await readTeamConfig(sanitized, cwd);
+        if (!current) return null;
+        if (!isDeepStrictEqual(monitorMembership(config), monitorMembership(current))) return 'rescan' as const;
+        const rereadStartMs = performance.now();
+        const tasks = await listTasks(sanitized, cwd);
+        listTasksMs += performance.now() - rereadStartMs;
+        return await reconcileMonitorPhase(tasks);
       });
-    const deliveryBlocked = integrationFailed && (targetPhase === 'complete' || targetPhase === 'team-verify');
-    const phaseState = reconcilePhaseStateForMonitor(persistedPhase, deliveryBlocked ? 'team-fix' : targetPhase);
-    if (!readOnly) {
-      await writeTeamPhaseState(sanitized, phaseState, cwd);
-      await syncRootTeamModeStateForMonitor(sanitized, phaseState, integrationPending || integrationFailed, cwd);
-    }
-    return { phaseState, taskView, taskCounts, allTasksTerminal, deadWorkerStall, verificationPendingTasks };
   };
-  // Task mutations and shutdown's terminal epoch share this barrier.
-  const phaseSnapshot = readOnly
-    ? await reconcileMonitorPhase(scannedTasks)
-    : await withTeamTaskMembershipBarrier(sanitized, cwd, async () => {
-      const current = await readTeamConfig(sanitized, cwd);
-      if (!current) return null;
-      if (!isDeepStrictEqual(monitorMembership(config), monitorMembership(current))) return 'rescan' as const;
-      const rereadStartMs = performance.now();
-      const tasks = await listTasks(sanitized, cwd);
-      listTasksMs += performance.now() - rereadStartMs;
-      return await reconcileMonitorPhase(tasks);
-    });
+
+  // Polls sharing the leader index publish receipts and classify delivery in Git operation order.
+  const leaderGitDir = !readOnly && deliveryWorkers.length > 0
+    ? runGitCommand(cwd, ['rev-parse', '--absolute-git-dir'])
+    : null;
+  const phaseSnapshot = leaderGitDir?.ok && leaderGitDir.stdout
+    ? await withTeamIntegrationLock(leaderGitDir.stdout, async () => {
+        const current = await readTeamConfig(sanitized, cwd);
+        if (!current) return null;
+        if (!isDeepStrictEqual(monitorMembership(config), monitorMembership(current))) return 'rescan' as const;
+        const integrationByWorker = await integrateWorkerCommitsIntoLeader({ teamName: sanitized, config: current, cwd });
+        return await resolveMonitorPhase(integrationByWorker);
+      })
+    : await resolveMonitorPhase(previousSnapshot?.integrationByWorker ?? {});
   if (phaseSnapshot === null || phaseSnapshot === 'rescan') return phaseSnapshot;
-  const { phaseState, taskView, taskCounts, allTasksTerminal, deadWorkerStall, verificationPendingTasks } = phaseSnapshot;
+  const { phaseState, taskView, taskCounts, allTasksTerminal, deadWorkerStall, verificationPendingTasks, deliveryRecommendations } = phaseSnapshot;
   const phase = phaseState.current_phase;
 
   for (const task of verificationPendingTasks) {
@@ -5255,6 +5186,7 @@ async function monitorTeamSnapshot(
     // Another poll can advance the snapshot after this poll reads the phase's tasks.
     const snapshotTasks = await listTasks(sanitized, cwd);
     await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks);
+    // Integration was published before phase classification and may have advanced since then.
     const latest = await readMonitorSnapshot(sanitized, cwd, { forUpdate: true });
     await writeMonitorSnapshot(
       sanitized,
@@ -5265,7 +5197,7 @@ async function monitorTeamSnapshot(
         workerTurnCountByName: Object.fromEntries(workers.map((w) => [w.name, w.heartbeat?.turn_count ?? 0])),
         workerTaskIdByName: Object.fromEntries(workers.map((w) => [w.name, w.status.current_task_id ?? ''])),
         mailboxNotifiedByMessageId,
-        integrationByWorker: mergeWorkerIntegrationStates(previousSnapshot, integrationByWorker, latest),
+        integrationByWorker: latest?.integrationByWorker ?? {},
         monitorTimings: {
           list_tasks_ms: Number(listTasksMs.toFixed(2)),
           worker_scan_ms: Number(workerScanMs.toFixed(2)),
