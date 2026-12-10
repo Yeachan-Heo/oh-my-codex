@@ -5178,16 +5178,27 @@ async function monitorTeamSnapshot(
     }
   }
 
-  const updatedAt = new Date().toISOString();
-  const totalMs = performance.now() - monitorStartMs;
-  if (!readOnly) await withTeamTaskMembershipBarrier(sanitized, cwd, async () => {
+  const captureTimings = () => ({
+    list_tasks_ms: Number(listTasksMs.toFixed(2)),
+    worker_scan_ms: Number(workerScanMs.toFixed(2)),
+    mailbox_delivery_ms: Number(mailboxDeliveryMs.toFixed(2)),
+    total_ms: Number((performance.now() - monitorStartMs).toFixed(2)),
+    updated_at: new Date().toISOString(),
+  });
+  const monitorTimings = readOnly ? captureTimings() : await withTeamTaskMembershipBarrier(sanitized, cwd, async () => {
     const current = await readTeamConfig(sanitized, cwd);
-    if (!current || current.created_at !== config.created_at || current.team_instance_id !== config.team_instance_id) return;
+    if (!current || current.created_at !== config.created_at || current.team_instance_id !== config.team_instance_id) {
+      return captureTimings();
+    }
     // Another poll can advance the snapshot after this poll reads the phase's tasks.
+    const snapshotTasksStartMs = performance.now();
     const snapshotTasks = await listTasks(sanitized, cwd);
+    listTasksMs += performance.now() - snapshotTasksStartMs;
     await publishTerminalTaskEvents(sanitized, cwd, current, snapshotTasks);
     // Integration was published before phase classification and may have advanced since then.
     const latest = await readMonitorSnapshot(sanitized, cwd, { forUpdate: true });
+    // Use one sample for the returned and persisted timings, before the snapshot write and lock release.
+    const timings = captureTimings();
     await writeMonitorSnapshot(
       sanitized,
       {
@@ -5198,16 +5209,11 @@ async function monitorTeamSnapshot(
         workerTaskIdByName: Object.fromEntries(workers.map((w) => [w.name, w.status.current_task_id ?? ''])),
         mailboxNotifiedByMessageId,
         integrationByWorker: latest?.integrationByWorker ?? {},
-        monitorTimings: {
-          list_tasks_ms: Number(listTasksMs.toFixed(2)),
-          worker_scan_ms: Number(workerScanMs.toFixed(2)),
-          mailbox_delivery_ms: Number(mailboxDeliveryMs.toFixed(2)),
-          total_ms: Number(totalMs.toFixed(2)),
-          updated_at: updatedAt,
-        },
+        monitorTimings: timings,
       },
       cwd
     );
+    return timings;
   });
 
   return {
@@ -5222,13 +5228,7 @@ async function monitorTeamSnapshot(
     deadWorkers,
     nonReportingWorkers,
     recommendations,
-    performance: {
-      list_tasks_ms: Number(listTasksMs.toFixed(2)),
-      worker_scan_ms: Number(workerScanMs.toFixed(2)),
-      mailbox_delivery_ms: Number(mailboxDeliveryMs.toFixed(2)),
-      total_ms: Number(totalMs.toFixed(2)),
-      updated_at: updatedAt,
-    },
+    performance: monitorTimings,
   };
 }
 
