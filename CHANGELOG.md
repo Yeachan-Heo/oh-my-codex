@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.60] - 2026-12-10
+
+Patch release includes preserve newer delivery receipts across monitor polls.
+
+### Fixed
+
+- **FIX(TEAM): PRESERVE NEWER DELIVERY RECEIPTS ACROSS MONITOR POLLS (#4417):** `omx team monitor` no longer loses a worker's delivery receipt when overlapping monitor polls integrate the same worker, so delivered commits are not retried and the team does not stall in `team-fix`. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.59...v0.22.60
+
 ## [0.22.59] - 2026-12-10
 
 Patch release includes plugin state locking simplification.
