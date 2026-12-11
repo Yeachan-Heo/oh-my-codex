@@ -1,0 +1,90 @@
+❯ vi ~/.codex/AGENTS.md
+❯ git pull
+remote: Enumerating objects: 17, done.
+remote: Counting objects: 100% (8/8), done.
+remote: Compressing objects: 100% (7/7), done.
+remote: Total 17 (delta 1), reused 1 (delta 1), pack-reused 9 (from 1)
+Unpacking objects: 100% (17/17), 90.03 KiB | 167.00 KiB/s, done.
+From https://github.com/Yeachan-Heo/oh-my-codex
+   c8c517e1..1d78d6f2  dev        -> origin/dev
+hint: You have divergent branches and need to specify how to reconcile them.
+hint: You can do so by running one of the following commands sometime before
+hint: your next pull:
+hint:
+hint:   git config pull.rebase false  # merge
+hint:   git config pull.rebase true   # rebase
+hint:   git config pull.ff only       # fast-forward only
+hint:
+hint: You can replace "git config" with "git config --global" to set a default
+hint: preference for all repositories. You can also pass --rebase, --no-rebase,
+hint: or --ff-only on the command line to override the configured default per
+hint: invocation.
+fatal: Need to specify how to reconcile divergent branches.
+
+разберись в причинах с помощью $codex-session-scout найди какие сесси не закрнчили работу предложи план починки 
+
+$oh-my-codex:analyze
+
+---
+
+расследовавние молодец полное, теперь твои предложения что дальше
+
+---
+
+go
+
+---
+
+go
+
+---
+
+что дальше предлагается?
+
+---
+
+❯ git pull
+error: cannot pull with rebase: You have unstaged changes.
+error: please commit or stash them.
+
+---
+
+а что там за незакоммиченные изменения?
+
+---
+
+оформи эту правку как сфокусироынный PR на oh-my-codex напиши что она нужна когда у нас несколько codex dcodex или npm оружений чтобы инсталляции или обновление были предсказуему 
+
+посмотри через $codex-session-scout кто за поление 7d инетерсовался этой переменной окружения и почему
+
+---
+
+что дальше
+
+---
+
+что дальше
+
+---
+
+что дальше
+
+---
+
+что дальше
+
+---
+
+так это не наш репо owner там решает
+
+---
+
+ping
+
+---
+
+посмотри там же есть его коммент
+
+---
+
+$close-session подведи итоги что еще осталось по сессии, если это все буду запускать новую после handoff если еще что то укажи что
