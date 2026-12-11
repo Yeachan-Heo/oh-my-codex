@@ -19,7 +19,7 @@ Per-role precedence is `.omx-config.json` `agentModels[role]` > the tier environ
 
 | Model tier | Environment variable | Built-in default | Roles |
 | --- | --- | --- | --- |
-| Frontier | `OMX_DEFAULT_FRONTIER_MODEL` | `gpt-6.2-astra` | `planner`, `architect`, `critic` |
+| Frontier | `OMX_DEFAULT_FRONTIER_MODEL` | `gpt-6.3-astra` | `planner`, `architect`, `critic` |
 | Standard | `OMX_DEFAULT_STANDARD_MODEL` | `gpt-6.2-sol` | Every other non-spark role, including `researcher`, `analyst`, `security-reviewer`, `test-engineer`, `code-reviewer`, `code-simplifier`, `team-executor`, and `executor` |
 | Spark | `OMX_DEFAULT_SPARK_MODEL` | `gpt-6-luna` | `explore`, `style-reviewer`, `vision` |
 

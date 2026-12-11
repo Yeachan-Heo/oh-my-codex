@@ -253,7 +253,7 @@ describe('team model contract', () => {
   it('maps worker roles to the built-in tier defaults', () => {
     withIsolatedDefaultModelEnv(() => {
       for (const role of ['planner', 'architect', 'critic']) {
-        assert.equal(resolveAgentDefaultModel(role), 'gpt-6.2-astra', role);
+        assert.equal(resolveAgentDefaultModel(role), 'gpt-6.3-astra', role);
       }
       for (const role of ['researcher', 'analyst', 'security-reviewer', 'test-engineer', 'code-reviewer', 'code-simplifier', 'team-executor', 'executor', 'writer']) {
         assert.equal(resolveAgentDefaultModel(role), 'gpt-6.2-sol', role);
@@ -314,8 +314,8 @@ describe('team model contract', () => {
 
       assert.equal(resolveAgentDefaultModel('architect', codexHome), 'gpt-5.6-sol-architect');
       assert.equal(resolveAgentDefaultModel('explore', codexHome), 'gpt-5.6-sol-explore');
-      assert.equal(resolveAgentDefaultModel('planner', codexHome), 'gpt-6.2-astra');
-      assert.equal(resolveAgentDefaultModel('critic', codexHome), 'gpt-6.2-astra');
+      assert.equal(resolveAgentDefaultModel('planner', codexHome), 'gpt-6.3-astra');
+      assert.equal(resolveAgentDefaultModel('critic', codexHome), 'gpt-6.3-astra');
     } finally {
       await rm(codexHome, { recursive: true, force: true });
     }
@@ -344,16 +344,16 @@ describe('team model contract', () => {
           '-c',
           'model_reasoning_effort="high"',
           '--model',
-          'gpt-6.2-astra',
+          'gpt-6.3-astra',
         ],
       );
     });
   });
-  it('preserves explicit worker model overrides before role defaults', () => {
+  it('preserves an explicit GPT-6.2 Astra worker model before role defaults', () => {
     withIsolatedDefaultModelEnv(() => {
       assert.deepEqual(
         resolveTeamWorkerLaunchArgs({
-          existingRaw: '--model explicit-worker-model',
+          existingRaw: '--model gpt-6.2-astra',
           inheritedArgs: ['--dangerously-bypass-approvals-and-sandbox', '--model', 'gpt-5.6-terra'],
           fallbackModel: resolveAgentDefaultModel('planner'),
           preferredReasoning: 'high',
@@ -364,20 +364,20 @@ describe('team model contract', () => {
           '-c',
           'model_reasoning_effort="high"',
           '--model',
-          'explicit-worker-model',
+          'gpt-6.2-astra',
         ],
       );
 
       const diagnostics = resolveTeamWorkerLaunchDiagnostics({
         requestedAgentType: 'planner',
-        existingRaw: '--model explicit-worker-model',
+        existingRaw: '--model gpt-6.2-astra',
         inheritedArgs: ['--model', 'gpt-5.6-terra'],
         fallbackModel: resolveAgentDefaultModel('planner'),
         preferredReasoning: 'high',
         honorRoleModel: true,
       });
 
-      assert.equal(diagnostics.actualModel, 'explicit-worker-model');
+      assert.equal(diagnostics.actualModel, 'gpt-6.2-astra');
       assert.equal(diagnostics.modelSource, 'env');
       assert.equal(diagnostics.inheritedParentModel, false);
     });
@@ -412,14 +412,14 @@ describe('team model contract', () => {
         }),
         {
           requestedAgentType: 'architect',
-          requestedDefaultModel: 'gpt-6.2-astra',
+          requestedDefaultModel: 'gpt-6.3-astra',
           requestedDefaultReasoning: 'xhigh',
-          actualModel: 'gpt-6.2-astra',
+          actualModel: 'gpt-6.3-astra',
           actualReasoning: 'xhigh',
           modelSource: 'fallback',
           reasoningSource: 'role-default',
           inheritedParentModel: false,
-          actualLaunchArgs: ['-c', 'model_reasoning_effort="xhigh"', '--model', 'gpt-6.2-astra'],
+          actualLaunchArgs: ['-c', 'model_reasoning_effort="xhigh"', '--model', 'gpt-6.3-astra'],
         },
       );
     });

@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- GPT-6.3 Astra is the built-in frontier model for Planner, Architect, and Critic. GPT-6.2 Astra remains available as an explicit model choice. See [frontier model compatibility](./docs/reference/omx-config-schema-routing.md#frontier-model-compatibility) for older Codex clients.
+
 ## [0.22.63] - 2026-12-10
 
 Patch release includes runtime performance improvements, CLI cleanup, and test portability fixes.

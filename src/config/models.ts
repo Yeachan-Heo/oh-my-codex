@@ -143,7 +143,7 @@ function readModelsBlock(codexHomeOverride?: string): ModelsConfig | null {
 }
 
 /** Built-in agent tier defaults; the OMX_DEFAULT_*_MODEL env vars override them. */
-export const DEFAULT_FRONTIER_MODEL = "gpt-6.2-astra";
+export const DEFAULT_FRONTIER_MODEL = "gpt-6.3-astra";
 export const DEFAULT_STANDARD_MODEL = "gpt-6.2-sol";
 export const DEFAULT_SPARK_MODEL = "gpt-6-luna";
 /** Main/leader session model that setup seeds into config.toml; not an agent tier. */
@@ -165,6 +165,7 @@ export const GPT_5_6_MODEL_ALIASES = [
 export const KNOWN_CODEX_MODEL_ALIASES = [
 	"gpt-6-astra",
 	"gpt-6.2-astra",
+	"gpt-6.3-astra",
 	"gpt-6.2-sol",
 	"gpt-6-sol",
 	"gpt-6.1-sol",

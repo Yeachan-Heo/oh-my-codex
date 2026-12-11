@@ -70,7 +70,7 @@ describe('agents model table', () => {
 
     assert.deepEqual(context, {
       frontierModel: 'root-config',
-      frontierAgentModel: 'gpt-6.2-astra',
+      frontierAgentModel: 'gpt-6.3-astra',
       sparkModel: 'gpt-6-luna',
       subagentDefaultModel: 'gpt-6.2-sol',
     });
@@ -110,7 +110,7 @@ describe('agents model table', () => {
 
     assert.match(table, /\| Leader\/main session \| config\.toml root \| `root-config` \| high \|/);
     for (const role of ['planner', 'architect', 'critic']) {
-      assert.match(table, new RegExp(`\\| \`${role}\` \\| frontier \\| \`gpt-6\\.2-astra\` \\|`));
+      assert.match(table, new RegExp(`\\| \`${role}\` \\| frontier \\| \`gpt-6\\.3-astra\` \\|`));
     }
     for (const role of ['researcher', 'analyst', 'test-engineer', 'code-reviewer', 'code-simplifier', 'team-executor', 'executor']) {
       assert.match(table, new RegExp(`\\| \`${role}\` \\| standard \\| \`gpt-6\\.2-sol\` \\|`));
