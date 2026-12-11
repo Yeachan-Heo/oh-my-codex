@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "01a242e1-52e6-7f53-997e-eb85677c248c",
+  "agent_id": "01a242e1-52e6-7f53-997e-eb85677c248c",
+  "subagent_type": "git-master",
+  "token_usage": {
+    "input_tokens": 41012,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 227584,
+    "output_tokens": 2290,
+    "api_call_count": 6
+  },
+  "started_at": "2026-12-05T00:06:36.453199+03:00",
+  "completed_at": "2026-12-05T00:09:57.707418+03:00",
+  "transcript_unavailable_reason": "transcript unreadable"
+}
