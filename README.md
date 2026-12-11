@@ -154,6 +154,8 @@ omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
 
 `omx doctor` catches missing OMX files, hooks, and runtime prerequisites. The real smoke test catches auth, profile, and provider/base-URL problems that only appear when Codex performs an actual request.
 
+If another OMX session owns the state root, use the [isolated smoke test](./docs/troubleshooting.md#session-pointer-conflict-during-a-smoke-test). `-C` sets the Codex working directory. OMX selects its launch context from the shell's working directory and uses `OMX_ROOT` to select a separate state root.
+
 Launch OMX from the directory you just verified:
 
 ```bash
@@ -519,7 +521,7 @@ See [Codex native hook mapping](./docs/codex-native-hooks.md) for the current na
 
 A green `omx doctor` means the install and local runtime wiring look sane. If real execution still fails, check the environment Codex actually uses:
 
-- Run `codex login status` and `omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"` from the same shell/profile that will launch OMX.
+- Run `codex login status` and the [execution smoke test](./docs/troubleshooting.md#install-success-vs-real-execution-success) from the same shell/profile that will launch OMX.
 - In custom HOME, profile, container, or service shells, confirm the active `~/.codex` (or `CODEX_HOME`) is the one with the expected auth and config. Do not assume your normal user `~/.codex` is visible there.
 - If you depend on a local OpenAI-compatible proxy, confirm the active `~/.codex/config.toml` includes the expected `openai_base_url`; otherwise a proxy-issued key can be sent to the default endpoint and fail with `401 Unauthorized`, `Missing bearer or basic authentication in header`, or `Incorrect API key provided`.
 - If `omx doctor --team` or resume reports a stale team such as `resume_blocker` or a missing tmux session, clean the dead runtime state before retrying:

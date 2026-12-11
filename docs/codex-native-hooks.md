@@ -37,7 +37,7 @@ For project scope, `.gitignore` keeps generated `.codex/hooks.json` out of sourc
 Project launches use a session-scoped `.omx/runtime/codex-home/<session>/` mirror for Codex runtime writes; hook review/discovery tools should treat that directory as runtime mirror state and ignore its `hooks.json` surfaces rather than loading them alongside the canonical `.codex/hooks.json`.
 Project-scoped resume and search discovery include generated runtime homes under `.omx/runtime/codex-home/omx-*/sessions`: plain `omx resume` and `omx session search` in a project-scoped repo include those session sources automatically, `omx resume --project` restricts resume to generated project runtime homes, and `--codex-home <path>` is the one-shot escape hatch for both `omx resume` and `omx session search`.
 
-`omx doctor` can confirm that these files exist and are shaped correctly. It does not prove that the same shell/profile can complete an authenticated Codex request; use `codex login status` plus a real `omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"` smoke test for that boundary.
+`omx doctor` checks that these files exist and are shaped correctly. Use `codex login status` and the [execution smoke test](./troubleshooting.md#install-success-vs-real-execution-success) to check whether the same shell/profile can complete an authenticated Codex request. If another session owns the state root, use the [isolated smoke test](./troubleshooting.md#session-pointer-conflict-during-a-smoke-test).
 
 The native hook CLI retains at most 1 MiB of stdin for parsing. It still drains
 the complete stream when that limit is exceeded so Codex can finish writing the
