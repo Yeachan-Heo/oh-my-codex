@@ -31,19 +31,24 @@ Treat the boundary this way:
 
 `session_pointer_owner_conflict` means OMX refused to start a second session under the selected state root. Keep the existing session and its pointer intact. The `-C` option sets the Codex working directory. OMX selects its launch context before Codex starts, using the shell's working directory and any state root override.
 
-For a user-scope or project-scope check, stay in the intended launch directory so OMX resolves that setup and launch profile. Set `OMX_ROOT` to a fresh directory for the smoke test's session state. On macOS and Linux, run this from the launch shell:
+Open a new terminal directly, outside any active OMX session or Team worker. A subshell started from a worker can inherit its identity and update the existing Team's state. Use the intended Codex profile and launch directory so OMX resolves the setup you want to check.
+
+Use a fresh `OMX_ROOT` for the smoke test. If `OMX_MCP_WORKDIR_ROOTS` is set, choose a fresh root inside one of its allowed directories and keep the allowlist in effect. On macOS and Linux, set `TMPDIR` to an existing allowed directory if the system temp directory is outside the allowlist, then run:
 
 ```sh
 (
   smoke_root=$(mktemp -d "${TMPDIR:-/tmp}/omx-smoke.XXXXXX") || exit 1
   printf 'OMX smoke state root: %s\n' "$smoke_root"
   env -u CODEX_SESSION_ID -u CODEX_THREAD_ID -u OMX_SESSION_ID \
-    -u OMX_STATE_ROOT -u OMX_TEAM_STATE_ROOT OMX_ROOT="$smoke_root" \
+    -u OMX_STATE_ROOT -u OMX_TEAM_STATE_ROOT -u OMX_TEAM_LEADER_CWD \
+    -u OMX_TEAM_INTERNAL_WORKER -u OMX_TEAM_WORKER OMX_ROOT="$smoke_root" \
     omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
 )
 ```
 
-Check for exit status 0 and a final reply of `OMX-EXEC-OK`. On Windows, use the [PowerShell or Command Prompt syntax for `OMX_ROOT`](../README.md#concurrent-standard-conversations) in a dedicated shell, select a fresh root, and run the same smoke test from the intended launch directory.
+On Windows, clear the session and Team variables listed after `env` above in the new terminal. For each variable, replace `NAME` with its name in `Remove-Item Env:NAME -ErrorAction SilentlyContinue` (PowerShell) or `set NAME=` (Command Prompt). Use the [Windows syntax for `OMX_ROOT`](../README.md#concurrent-standard-conversations) to set the fresh root, then run `omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"` from the intended launch directory.
+
+Check for exit status 0 and a final reply of `OMX-EXEC-OK`.
 
 ## Config repair and concurrent edits
 
