@@ -27,6 +27,24 @@ Treat the boundary this way:
 - `codex login status` green: the active Codex profile can see login state.
 - `omx exec ...` returns `OMX-EXEC-OK`: real execution, auth, provider routing, and current working-directory assumptions are working together.
 
+## Session pointer conflict during a smoke test
+
+`session_pointer_owner_conflict` means OMX refused to start a second session under the selected state root. Keep the existing session and its pointer intact. The `-C` option sets the Codex working directory. OMX selects its launch context before Codex starts, using the shell's working directory and any state root override.
+
+For a user-scope or project-scope check, stay in the intended launch directory so OMX resolves that setup and launch profile. Set `OMX_ROOT` to a fresh directory for the smoke test's session state. On macOS and Linux, run this from the launch shell:
+
+```sh
+(
+  smoke_root=$(mktemp -d "${TMPDIR:-/tmp}/omx-smoke.XXXXXX") || exit 1
+  printf 'OMX smoke state root: %s\n' "$smoke_root"
+  env -u CODEX_SESSION_ID -u CODEX_THREAD_ID -u OMX_SESSION_ID \
+    -u OMX_STATE_ROOT -u OMX_TEAM_STATE_ROOT OMX_ROOT="$smoke_root" \
+    omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
+)
+```
+
+Check for exit status 0 and a final reply of `OMX-EXEC-OK`. On Windows, use the [PowerShell or Command Prompt syntax for `OMX_ROOT`](../README.md#concurrent-standard-conversations) in a dedicated shell, select a fresh root, and run the same smoke test from the intended launch directory.
+
 ## Config repair and concurrent edits
 
 Launch repair checks the selected `config.toml` for the retired `[mcp_servers.omx_team_run]` table, duplicate `[tui]` tables, and missing launcher-backed MCP startup timeouts. A healthy configuration is left in place.
