@@ -4,17 +4,17 @@ All notable changes to this project are documented in this file.
 
 ## [0.22.64] - 2026-12-12
 
-Patch release includes HUD leadership improvements, CLI deduplication fixes, and CI/docs updates.
+Patch release includes question-prompt return targeting, a single plugin-mode AGENTS.md confirmation, an npm publish CI gate, and smoke-test docs.
 
 ### Fixed
 
-- **FIX(HUD): PREFER HUD LEADER RETURN PANE (#4447):** HUD leader mode now correctly targets and updates the preferred return pane, improving session context preservation. Contributor: @wufei-png.
-- **FIX(CLI): DEDUPLICATE PLUGIN AGENTS.MD CONFIRMATION (#4448):** Plugin setup no longer shows duplicate plugin AGENTS.md confirmation prompts when multiple paths reference the same resource; fixes #4446. Contributor: @Yeachan-Heo.
+- **FIX(QUESTION): PREFER HUD LEADER RETURN PANE (#4447):** Question prompts return to and size against the HUD leader pane when no explicit return pane is set; explicit `OMX_QUESTION_RETURN_PANE` overrides still win. Contributor: @iqdoctor.
+- **FIX(CLI): DEDUPLICATE PLUGIN AGENTS.MD CONFIRMATION (#4448):** Plugin-mode `omx setup`/`omx update` asks once before replacing changed AGENTS.md defaults instead of asking twice; fixes #4446. Contributor: @iqdoctor.
 
 ### Changed
 
-- **DOCS: CODEX NATIVE HOOKS DOCUMENTATION (#4440):** Enhanced documentation for native Codex hook mapping, plugin scoping, and configuration. Contributor: @wufei-png.
-- **CI: NPM CANDIDATE GATE (#4436):** CI pipeline now gates release candidates with npm package validation before publishing to prevent malformed packages. Contributor: @wufei-png.
+- **CI(NPM): VERIFY EXACT RELEASE CANDIDATE BEFORE TRUSTED PUBLISH (#4436):** npm trusted publishing now requires passing CI evidence for the exact release tag and commit, and is skipped if that verification fails. Contributor: @wufei-png.
+- **DOCS: CLARIFY STATE ISOLATION FOR OMX EXEC SMOKE TESTS (#4440):** Troubleshooting documents an isolated `omx exec` smoke test with a fresh `OMX_ROOT`, avoiding `session_pointer_owner_conflict` when another session owns the state root. Contributor: @ev78394.
 
 **Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.63...v0.22.64
 
