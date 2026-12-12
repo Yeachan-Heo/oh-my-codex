@@ -5,6 +5,9 @@ which tools were called, when results were recorded, which calls explicitly
 failed, and where turns or context compactions occurred. It does not launch or
 resume Codex, recover session pointers, or modify the source transcript.
 
+For per-turn durations, tool outcomes, and tool time with parallel intervals
+merged, use [`omx session turns`](./session-turns.md).
+
 Find an ID with `omx session search "a phrase you remember"`, then inspect it:
 
 ```bash
