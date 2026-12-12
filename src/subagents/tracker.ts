@@ -1441,32 +1441,27 @@ function persistedReopenLegacyNotice(excludedCount: number, source: string): str
 
 /**
  * Select guidance from native continuation capability evidence. A partial
- * inventory cannot rule out deferred tools, and V1 being unavailable does
- * not rule out continuation on newer Codex agent modes.
+ * inventory cannot rule out deferred tools. Explicit support blockers are
+ * authoritative because they can represent failures in any agent mode.
  */
-type ChildContinuation = 'resume_agent' | 'followup_task' | 'legacy-unavailable' | 'unavailable' | 'unknown';
+type ChildContinuation = 'resume_agent' | 'followup_task' | 'unavailable' | 'unknown';
 
 function getChildContinuation(
   tools: readonly string[] | readonly { name?: string; tool_name?: string; toolName?: string }[] | null | undefined,
   unsupportedNativeSubagentEvidence?: unknown,
 ): ChildContinuation {
-  const unsupported = isUnsupportedNativeSubagentEvidenceForScope(unsupportedNativeSubagentEvidence);
-  const legacyUnavailable = unsupported && unsupportedNativeSubagentEvidence !== null
-    && typeof unsupportedNativeSubagentEvidence === 'object'
-    && 'reason' in unsupportedNativeSubagentEvidence
-    && unsupportedNativeSubagentEvidence.reason === 'multi_agent_v1_unavailable';
-  if (unsupported && !legacyUnavailable) return 'unavailable';
+  if (isUnsupportedNativeSubagentEvidenceForScope(unsupportedNativeSubagentEvidence)) return 'unavailable';
 
   const names = (tools ?? []).map((tool) =>
     typeof tool === 'string' ? tool : (tool.name ?? tool.tool_name ?? tool.toolName ?? ''));
   if (names.some((name) => name === 'followup_task' || name === 'collaboration.followup_task'
     || name === 'collaborationfollowup_task')) return 'followup_task';
-  if (!legacyUnavailable && names.some((name) => name === 'resume_agent'
+  if (names.some((name) => name === 'resume_agent'
     || name === 'collaborationresume_agent' || name.endsWith('.resume_agent'))) return 'resume_agent';
 
   // Both V2 and V3 can expose send_message. The tool name alone does not
   // establish that it wakes a saved child rather than queuing a message.
-  return legacyUnavailable ? 'legacy-unavailable' : 'unknown';
+  return 'unknown';
 }
 
 /**
@@ -1819,17 +1814,13 @@ export function consumeDirectChildReopenContext(
         if (continuation === 'followup_task') {
           lines.push('- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.');
         } else {
-          lines.push(continuation === 'legacy-unavailable'
-            ? '- This host does not expose the V1 resume_agent tool. Check for newer native collaboration tools.'
-            : '- Unknown: native child continuation tool availability could not be determined from this hook.');
+          lines.push('- Unknown: native child continuation tool availability could not be determined from this hook.');
         }
         lines.push('- Saved persisted subagent ids available for reopen:');
         lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
         if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
         if (continuation !== 'followup_task') {
-          if (continuation !== 'legacy-unavailable') {
-            lines.push('- If the native resume_agent tool is callable, use it to reopen the exact saved ID.');
-          }
+          lines.push('- If the native resume_agent tool is callable, use it to reopen the exact saved ID.');
           lines.push('- On newer collaboration surfaces, use followup_task with target set to the exact saved child ID and message set to its next task. Use send_message for that purpose only if its tool description says it starts a turn for an idle or restored agent, as in V3.');
           lines.push('- Send a follow-up only when there is work for that child. A queue-only send_message cannot reopen it.');
         }

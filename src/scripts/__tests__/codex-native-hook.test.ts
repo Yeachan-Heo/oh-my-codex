@@ -5727,6 +5727,24 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       );
       assert.match(contextWithPartialTools, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextWithPartialTools, /"thread-executor-unknown-tools"/);
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "PostToolUse", cwd, session_id: "codex-leader-unknown-tools",
+        thread_id: "codex-leader-unknown-tools", tool_name: "collaboration.followup_task",
+        tool_response: { error: "unknown tool: collaboration.followup_task is unavailable" },
+      }, { cwd });
+      const blocker = JSON.parse(await readFile(join(cwd, ".omx", "state", "native-subagent-support.json"), "utf-8"));
+      assert.equal(blocker.tool_name, "collaboration.followup_task");
+      for (const capabilities of [undefined, { native_subagents: false }]) {
+        const resumed = await dispatchCodexNativeHook({
+          hook_event_name: "SessionStart", cwd, session_id: "codex-leader-unknown-tools", source: "resume",
+          available_tools: ["collaboration.followup_task"], capabilities,
+        }, { cwd, sessionOwnerPid: process.pid });
+        const context = String((resumed.outputJson as { hookSpecificOutput?: { additionalContext?: string } })
+          ?.hookSpecificOutput?.additionalContext ?? "");
+        assert.match(context, /Warning: native subagent continuation is unavailable/);
+        assert.doesNotMatch(context, /followup_task|send_message|resume_agent/);
+      }
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

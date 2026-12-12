@@ -986,22 +986,15 @@ describe('subagents/tracker', () => {
       assert.match(sendMessageOnly, /only if its tool description says it starts a turn/);
       assert.match(sendMessageOnly, /A queue-only send_message cannot reopen it/);
 
-      const oldModeUnavailable = {
+      const persistedToolFailure = {
         status: 'unsupported', reason: 'multi_agent_v1_unavailable',
-        source: 'hook_payload_capability', evidenceSummary: 'V1 unavailable',
+        source: 'persisted_support_blocker', evidenceSummary: 'unknown tool: collaboration.followup_task',
       };
-      const legacyBlocked = consumeDirectChildReopenContext(cwd, {
-        ...resume, availableTools: ['resume_agent'], unsupportedNativeSubagentEvidence: oldModeUnavailable,
+      const blocked = consumeDirectChildReopenContext(cwd, {
+        ...resume, availableTools: ['collaboration.followup_task'], unsupportedNativeSubagentEvidence: persistedToolFailure,
       }) ?? '';
-      assert.match(legacyBlocked, /does not expose the V1 resume_agent tool/);
-      assert.match(legacyBlocked, /use followup_task with target set to the exact saved child ID/);
-      assert.doesNotMatch(legacyBlocked, /If the native resume_agent tool is callable/);
-
-      const newerToolWithV1Blocked = consumeDirectChildReopenContext(cwd, {
-        ...resume, availableTools: ['collaboration.followup_task'], unsupportedNativeSubagentEvidence: oldModeUnavailable,
-      }) ?? '';
-      assert.match(newerToolWithV1Blocked, /use the native collaboration followup_task tool with its exact ID as target/);
-      assert.doesNotMatch(newerToolWithV1Blocked, /Warning|Unknown|resume_agent/);
+      assert.match(blocked, /Warning: native subagent continuation is unavailable/);
+      assert.doesNotMatch(blocked, /followup_task|send_message|resume_agent/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
