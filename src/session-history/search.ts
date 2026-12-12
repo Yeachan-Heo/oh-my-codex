@@ -443,7 +443,7 @@ export async function searchSessionHistory(options: SessionSearchOptions): Promi
   const cwd = options.cwd ?? process.cwd();
   const codexHomeSources = await resolveSessionSearchCodexHomeSources(options);
   const limit = clampInteger(options.limit ?? DEFAULT_LIMIT, DEFAULT_LIMIT, MAX_LIMIT) || DEFAULT_LIMIT;
-  const context = clampInteger(options.context ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT, MAX_CONTEXT) || DEFAULT_CONTEXT;
+  const context = clampInteger(options.context ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT, MAX_CONTEXT);
   const caseSensitive = options.caseSensitive === true;
   const sinceCutoff = parseSinceSpec(options.since, options.now ?? Date.now());
   const projectFilter = normalizeProjectFilter(options.project, cwd);

@@ -95,7 +95,13 @@ describe('omx session search', () => {
       assert.equal(parsed.results.length, 1);
       assert.equal(parsed.results[0].session_id, 'session-a');
       assert.equal(parsed.results[0].cwd, cwd);
-      assert.match(parsed.results[0].snippet, /team api/i);
+      assert.match(parsed.results[0].snippet, /discussions of team api in recent runs/);
+
+      const noContext = runOmx(cwd, ['session', 'search', 'team api', '--context', '0', '--json'], {
+        CODEX_HOME: codexHomeDir,
+      });
+      assert.equal(noContext.status, 0, noContext.stderr || noContext.stdout);
+      assert.equal(JSON.parse(noContext.stdout).results[0].snippet, '…team api…');
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
