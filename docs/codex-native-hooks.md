@@ -48,10 +48,16 @@ event payload without receiving `EPIPE`.
 The trusted OMX plugin can dispatch native hooks from a local chat opened
 directly in Codex Desktop. It checks the event against Desktop transcript
 metadata under the active Codex home's `sessions/` directory and requires the
-workspace paths to agree. The normal native `SessionStart` handler establishes
-session ownership, including when a chat starts from a fork. Follow-on hooks require the matching workspace session
-pointer. A Desktop chat does not take over a different live session in the same
-workspace. OMX-launched CLI sessions continue to use the launcher route.
+workspace paths to agree. The launcher reads at most 1 MiB of the transcript
+for this Desktop routing check. The normal native `SessionStart` handler establishes
+ownership, including when a chat starts from a fork. Follow-on hooks require a
+workspace pointer bound to the same native session and Codex process.
+
+The workspace has one live pointer. A second chat in the same workspace does
+not take over that pointer while the owner process remains live, even if the
+first chat is no longer visible. Desktop also cannot claim a CLI launch whose
+native ID is still being initialized. Use a separate workspace for a
+concurrent Desktop chat. OMX-launched CLI sessions continue to use the launcher route.
 
 If you used a separate Desktop forwarding hook or child-start hook, validate
 the replacement in an isolated setup with only the stock OMX hook registration.
@@ -143,7 +149,9 @@ the active child on completion or after 30 minutes without an update.
 
 `SubagentStop` uses the child ID and selected session to record completion
 without creating reopen eligibility. Earlier child `SessionStart` events retain
-their compatibility path.
+their compatibility path. A fresh `omx resume` can assign a new OMX session ID
+to the same native root. OMX carries eligible direct-child records and their
+completion and retry history into that new session under the tracker lock.
 
 ## Lifecycle plugin dispatch
 

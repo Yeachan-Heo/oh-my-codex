@@ -22100,9 +22100,11 @@ export async function dispatchCodexNativeHook(
   const reconcileAdvisory = options.reconcileRalplanAdvisoryFn ?? reconcileRalplanAdvisory;
   const omxEventName = mapCodexHookEventToOmxEvent(hookEventName);
   let desktopPointer: Awaited<ReturnType<typeof readSessionPointer>> | undefined;
+  let desktopOwnerPid: number | undefined;
   if (options.desktopSessionId !== undefined) {
     const context = resolveSessionPointerContext(cwd);
-    if (!normalizeSessionId(options.desktopSessionId) || context.rootSource !== "cwd-default") {
+    desktopOwnerPid = options.sessionOwnerPid ?? resolveSessionOwnerPid(payload, { requireCodexAncestor: true }) ?? undefined;
+    if (!desktopOwnerPid || !normalizeSessionId(options.desktopSessionId) || context.rootSource !== "cwd-default") {
       return { hookEventName, omxEventName, skillState: null, outputJson: null };
     }
     if (hookEventName === "SessionStart") {
@@ -22112,7 +22114,8 @@ export async function dispatchCodexNativeHook(
       }
     } else {
       desktopPointer = await readSessionPointer(context);
-      if (desktopPointer.status !== "usable" || desktopPointer.state?.native_session_id !== options.desktopSessionId) {
+      if (desktopPointer.status !== "usable" || desktopPointer.state?.native_session_id !== options.desktopSessionId
+        || desktopPointer.state.pid !== desktopOwnerPid) {
         return { hookEventName, omxEventName, skillState: null, outputJson: null };
       }
     }
@@ -22132,7 +22135,7 @@ export async function dispatchCodexNativeHook(
       if (hasRawTeamWorkerDeclaration()) {
         return { hookEventName, omxEventName, skillState: null, outputJson: null };
       }
-      const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
+      const pointer = desktopPointer ?? await readSessionPointer(resolveSessionPointerContext(cwd));
       if (pointer.status === "usable" && pointer.state && !sessionPointerAliases(pointer.state).has(agentId)) {
         const summary = await readSubagentSessionSummary(cwd, pointer.state.session_id);
         if (summary?.allSubagentThreadIds.includes(agentId)) sessionId = pointer.state.session_id;
@@ -22146,7 +22149,7 @@ export async function dispatchCodexNativeHook(
         sessionId = eventSessionId;
         pluginDiscoveryCwd = authoritativeTeamWorker.canonicalLeaderCwd;
       } else {
-        const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
+        const pointer = desktopPointer ?? await readSessionPointer(resolveSessionPointerContext(cwd));
         if (pointer.status === "usable" && pointer.state && !sessionPointerAliases(pointer.state).has(agentId)) {
           const candidateSessionId = pointer.state.session_id;
           const summary = await readSubagentSessionSummary(cwd, candidateSessionId);
@@ -22445,7 +22448,7 @@ export async function dispatchCodexNativeHook(
     } else {
       let ownerState: SessionState | null = null;
       try {
-        const sessionOwnerPid = options.sessionOwnerPid ?? resolveSessionOwnerPid(payload);
+        const sessionOwnerPid = desktopOwnerPid ?? options.sessionOwnerPid ?? resolveSessionOwnerPid(payload);
         ownerState = await writeNativeSessionOwner(cwd, nativeSessionId, {
           pid: sessionOwnerPid,
         });
@@ -22453,6 +22456,7 @@ export async function dispatchCodexNativeHook(
         const sessionState = await reconcileNativeSessionStart(cwd, nativeSessionId, {
           context: pointerContext,
           pid: sessionOwnerPid,
+          requireMatchingNativeOwner: options.desktopSessionId !== undefined,
           ...options.sessionStartOptions,
           ...(ownerOmxSessionId
             ? { ownerOmxSessionId, ownerAliasVerified: true }
@@ -23458,11 +23462,12 @@ export async function runCodexNativeHookCli(): Promise<void> {
   const pluginCachePinPending = process.env.OMX_PLUGIN_CACHE_PIN_PENDING === "1";
   const pluginCachePinRequired = process.env.OMX_PLUGIN_CACHE_PIN_REQUIRED === "1";
   let pluginCachePinRegistered = false;
+  let hookOwnerPid: number | null = null;
   if (pluginRoot && sessionId && (pluginCachePinOnly || pluginCachePinPending)) {
-    const ownerPid = await resolveSessionOwnerPidForPin(payload);
-    if (ownerPid) {
+    hookOwnerPid = await resolveSessionOwnerPidForPin(payload);
+    if (hookOwnerPid) {
       try {
-        pluginCachePinRegistered = await registerOmxPluginCacheLivePin(pluginRoot, sessionId, ownerPid);
+        pluginCachePinRegistered = await registerOmxPluginCacheLivePin(pluginRoot, sessionId, hookOwnerPid);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         console.error(`[oh-my-codex] unable to record live plugin cache pin: ${detail}`);
@@ -23490,7 +23495,9 @@ export async function runCodexNativeHookCli(): Promise<void> {
     }
 
     const desktopSessionId = pluginRoot ? process.env.OMX_NATIVE_HOOK_DESKTOP_SESSION_ID?.trim() : undefined;
-    const result = await dispatchCodexNativeHook(payload, desktopSessionId ? { desktopSessionId } : undefined);
+    const result = await dispatchCodexNativeHook(payload, desktopSessionId
+      ? { desktopSessionId, sessionOwnerPid: hookOwnerPid ?? undefined }
+      : undefined);
     // This seam is after hook-owned cancellation has committed but before stdout.
     // It deliberately does not re-dispatch, so Bash cannot execute or be retried.
     if (isPostCancelCommitTestTrigger(payload, result.outputJson)) void 0;

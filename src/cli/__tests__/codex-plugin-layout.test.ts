@@ -7,7 +7,7 @@ import { delimiter, dirname, join, relative, sep } from 'node:path';
 import { buildMergedConfig } from '../../config/generator.js';
 import type { CatalogManifest } from '../../catalog/schema.js';
 import { getSetupInstallableSkillNames } from '../../catalog/installable.js';
-import { writeSessionStart } from '../../hooks/session.js';
+import { reconcileNativeSessionStart, writeSessionStart } from '../../hooks/session.js';
 import { readSubagentTrackingState, recordSubagentTurnForSession } from '../../subagents/tracker.js';
 import { materializePackagedOmxPluginCache, resolvePackagedOmxMarketplace } from '../plugin-marketplace.js';
 import {
@@ -654,6 +654,7 @@ describe('official Codex plugin layout', () => {
       const childId = 'desktop-child';
       const childTranscript = join(sessionsDir, 'child.jsonl');
       const olderChildTranscript = join(sessionsDir, 'older-child.jsonl');
+      const longTranscript = join(sessionsDir, 'long-root.jsonl');
       const childMetadata = {
         ...metadata,
         id: childId,
@@ -661,9 +662,10 @@ describe('official Codex plugin layout', () => {
       };
       await writeFile(childTranscript, sessionMeta({ ...childMetadata, session_id: rootId }));
       await writeFile(olderChildTranscript, sessionMeta(childMetadata));
+      await writeFile(longTranscript, sessionMeta({ ...metadata, base_instructions: 'x'.repeat(96 * 1024) }));
       const events = [
         { hook_event_name: 'SessionStart', source: 'startup' },
-        { hook_event_name: 'UserPromptSubmit', prompt: 'Desktop 🧪' },
+        { hook_event_name: 'UserPromptSubmit', prompt: 'Desktop 🧪', transcript_path: longTranscript },
         { hook_event_name: 'PreToolUse', tool_name: 'Read' },
         { hook_event_name: 'PostToolUse', tool_name: 'Read' },
         { hook_event_name: 'PreCompact' },
@@ -671,6 +673,8 @@ describe('official Codex plugin layout', () => {
         { hook_event_name: 'SubagentStart', agent_id: childId, transcript_path: childTranscript },
         { hook_event_name: 'SubagentStart', agent_id: childId, transcript_path: olderChildTranscript, session_id: childId },
         { hook_event_name: 'SubagentStop', agent_id: childId, agent_transcript_path: childTranscript },
+        { hook_event_name: 'SubagentStop', agent_id: childId, transcript_path: null, agent_transcript_path: childTranscript },
+        { hook_event_name: 'SubagentStop', agent_id: childId, session_id: childId, transcript_path: olderChildTranscript },
         { hook_event_name: 'Stop' },
       ];
       const expected = [];
@@ -692,7 +696,7 @@ describe('official Codex plugin layout', () => {
       await Promise.all([
         writeFile(outsideTranscript, sessionMeta(metadata)),
         writeFile(corruptTranscript, `{corrupt\n${sessionMeta(metadata)}`),
-        writeFile(oversizedTranscript, sessionMeta({ ...metadata, padding: 'x'.repeat(64 * 1024) })),
+        writeFile(oversizedTranscript, sessionMeta({ ...metadata, base_instructions: 'x'.repeat(1024 * 1024) })),
         writeFile(foreignTranscript, sessionMeta({ ...metadata, originator: 'codex_cli_rs' })),
         writeFile(wrongRootTranscript, sessionMeta({ ...metadata, session_id: 'foreign-root' })),
         writeJson(join(cwd, '.omx', 'state', 'plugin-hook-routing', 'inherited-launch.json'), {
@@ -711,6 +715,10 @@ describe('official Codex plugin layout', () => {
         ['other session ID', JSON.stringify({ ...stop, session_id: 'foreign-root' })],
         ['other working directory', JSON.stringify({ ...stop, cwd: cacheRoot })],
         ['uncorrelated CLI launch', JSON.stringify(stop), { OMX_ENTRY_PATH: omxBin, OMX_CODEX_LAUNCH_ID: 'inherited-launch' }],
+        ['wrong child fallback', JSON.stringify({
+          ...payload, hook_event_name: 'SubagentStop', agent_id: 'other-child',
+          transcript_path: null, agent_transcript_path: childTranscript,
+        })],
       ];
       if (process.platform !== 'win32') {
         const escapePath = join(sessionsDir, 'escape.jsonl');
@@ -757,18 +765,22 @@ describe('official Codex plugin layout', () => {
       const rootId = 'desktop-owner';
       const childId = 'desktop-direct-child';
       const foreignId = 'desktop-foreign-chat';
+      const cliCwd = join(cacheRoot, 'cli-launch');
       const rootPath = join(sessions, 'root.jsonl');
       const childPath = join(sessions, 'child.jsonl');
       const foreignPath = join(sessions, 'foreign.jsonl');
       const foreignChildPath = join(sessions, 'foreign-child.jsonl');
+      const contenderPath = join(sessions, 'contender.jsonl');
       await mkdir(sessions, { recursive: true });
       await mkdir(cwd);
+      await mkdir(cliCwd);
       const writeTranscript = (path: string, metadata: Record<string, unknown>) => writeFile(
         path,
         `${JSON.stringify({ type: 'session_meta', payload: { cwd, originator: 'Codex Desktop', ...metadata } })}\n`,
       );
       await writeTranscript(rootPath, { id: rootId, session_id: rootId, source: 'vscode' });
       await writeTranscript(foreignPath, { id: foreignId, session_id: foreignId, source: 'vscode' });
+      await writeTranscript(contenderPath, { id: foreignId, session_id: foreignId, source: 'vscode', cwd: cliCwd });
       await writeTranscript(childPath, {
         id: childId,
         session_id: rootId,
@@ -806,6 +818,21 @@ describe('official Codex plugin layout', () => {
       assert.equal(owner.native_session_id, rootId);
       const trackerBefore = await readSubagentTrackingState(cwd);
 
+      await writeSessionStart(cliCwd, 'cli-launch-in-progress', { pid: process.pid });
+      const cliPointer = join(cliCwd, '.omx', 'state', 'session.json');
+      const cliPointerBytes = await readFile(cliPointer);
+      invoke({
+        hook_event_name: 'SessionStart', source: 'startup', cwd: cliCwd,
+        session_id: foreignId, transcript_path: contenderPath,
+      });
+      assert.deepEqual(await readFile(cliPointer), cliPointerBytes);
+      const cliOwner = await reconcileNativeSessionStart(cliCwd, 'cli-native', { pid: process.pid });
+      assert.equal(cliOwner.session_id, 'cli-launch-in-progress');
+      assert.equal(cliOwner.native_session_id, 'cli-native');
+
+      invoke({
+        hook_event_name: 'SessionStart', source: 'startup', session_id: foreignId, transcript_path: foreignPath,
+      });
       invoke({
         hook_event_name: 'SubagentStart', session_id: foreignId, agent_id: 'foreign-child',
         transcript_path: foreignChildPath, turn_id: 'foreign-start',
@@ -823,7 +850,7 @@ describe('official Codex plugin layout', () => {
       });
       invoke({
         hook_event_name: 'SubagentStop', agent_id: childId, agent_type: 'executor',
-        agent_transcript_path: childPath, turn_id: 'child-turn',
+        transcript_path: null, agent_transcript_path: childPath, turn_id: 'child-turn',
       });
       const tracker = await readSubagentTrackingState(cwd);
       const child = tracker.sessions[owner.session_id]?.threads[childId];

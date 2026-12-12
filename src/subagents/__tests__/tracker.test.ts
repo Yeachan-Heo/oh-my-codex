@@ -785,6 +785,74 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('adopts only eligible direct children into a fresh canonical launch and preserves saved retry state', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-reopen-adoption-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      const context = { sessionId: 'new-launch', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] };
+      for (const childThreadId of ['child', 'unavailable', 'fenced', 'new-launch']) {
+        recordNativeSubagentAuthorityObservation(cwd, {
+          sessionIds: ['old-launch', 'root'], childThreadId, parentThreadId: 'root', rootNativeSessionId: 'root',
+        });
+      }
+      const retryTimestamp = '2026-07-23T00:00:00.000Z';
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'old-launch', threadId: 'unavailable', status: 'unavailable',
+        resumeRequestedAt: retryTimestamp, resumeFailedAt: retryTimestamp, resumeFailureReason: 'host refused retry',
+      });
+      assert.equal(fenceNativeSubagentAuthorities(cwd, ['fenced'], 'test fence'), true);
+      const before = await readSubagentTrackingState(cwd);
+
+      const guidance = consumeDirectChildReopenContext(cwd, context) ?? '';
+      assert.match(guidance, /resume_agent\("child"\)/);
+      assert.match(guidance, /unavailable \(status: unavailable; last failure: host refused retry\)/);
+      assert.doesNotMatch(guidance, /resume_agent\("(?:unavailable|fenced|new-launch|root)"\)/);
+      const adopted = await readSubagentTrackingState(cwd);
+      const newPartition = adopted.sessions['new-launch'];
+      assert.equal(newPartition?.leader_thread_id, 'root');
+      assert.deepEqual(Object.keys(newPartition?.threads ?? {}).sort(), ['child', 'unavailable']);
+      assert.deepEqual(newPartition?.threads.child, before.sessions.root?.threads.child);
+      assert.equal(newPartition?.threads.unavailable?.status, 'unavailable');
+      assert.equal(newPartition?.threads.unavailable?.resume_requested_at, retryTimestamp);
+      assert.equal(newPartition?.threads.unavailable?.resume_failed_at, retryTimestamp);
+      assert.equal(adopted.sessions['old-launch']?.threads['new-launch']?.reopen_authority_revoked, true);
+
+      const committed = readFileSync(path, 'utf8');
+      assert.equal(consumeDirectChildReopenContext(cwd, context), guidance);
+      assert.equal(readFileSync(path, 'utf8'), committed, 'replaying startup does not make a new resume request or rewrite adopted evidence');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('requires an exact native-root partition and excludes contradictory views during adoption', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-reopen-denied-adoption-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      const context = { sessionId: 'new-launch', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] };
+      const observation = { childThreadId: 'child', parentThreadId: 'root', rootNativeSessionId: 'root' };
+      recordNativeSubagentAuthorityObservation(cwd, { ...observation, sessionIds: ['old-launch'] });
+      const oldLaunch = readFileSync(path, 'utf8');
+      assert.match(consumeDirectChildReopenContext(cwd, { ...context, sessionId: 'old-launch' }) ?? '', /resume_agent\("child"\)/);
+      assert.equal(consumeDirectChildReopenContext(cwd, context), null, 'missing matching root partition');
+      assert.equal(readFileSync(path, 'utf8'), oldLaunch);
+
+      await recordSubagentTurnForSession(cwd, { sessionId: 'root', threadId: 'root', kind: 'leader' });
+      const noChildInRoot = readFileSync(path, 'utf8');
+      assert.equal(consumeDirectChildReopenContext(cwd, context), null, 'the matching root partition has no direct child authority');
+      assert.equal(readFileSync(path, 'utf8'), noChildInRoot);
+
+      recordNativeSubagentAuthorityObservation(cwd, { ...observation, sessionIds: ['old-launch', 'root'] });
+      await recordSubagentTurnForSession(cwd, { sessionId: 'conflicting', threadId: 'other', kind: 'subagent', leaderThreadId: 'child' });
+      const conflict = readFileSync(path, 'utf8');
+      assert.equal(consumeDirectChildReopenContext(cwd, context), null, 'a conflicting view blocks adoption');
+      assert.equal(readFileSync(path, 'utf8'), conflict);
+      assert.equal((await readSubagentTrackingState(cwd)).sessions['new-launch'], undefined);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('repairs a root inversion even when the canonical tracker partition is missing', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-native-only-repair-'));
     try {

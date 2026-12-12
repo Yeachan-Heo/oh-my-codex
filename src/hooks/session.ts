@@ -438,6 +438,8 @@ export interface SessionStaleCheckOptions {
 export interface SessionStartOptions {
   pid?: number;
   platform?: NodeJS.Platform;
+  /** A standalone Desktop start may refresh only its own live native process binding. */
+  requireMatchingNativeOwner?: boolean;
   /** @internal Scoped deterministic regular-file fsync seam. */
   regularFileSync?: (platform: NodeJS.Platform) => Promise<void>;
   nativeSessionId?: string;
@@ -3828,7 +3830,8 @@ function reconcileNativeTransition(
     }
 
     const existingNativeSessionId = normalizeSessionId(existing.native_session_id);
-    if (existingNativeSessionId && existingNativeSessionId !== nativeSessionId) {
+    if ((existingNativeSessionId && existingNativeSessionId !== nativeSessionId)
+      || (options.requireMatchingNativeOwner && (existingNativeSessionId !== nativeSessionId || existing.pid !== pid))) {
       throw ownerConflictAbort(context, nativeSessionId, existing);
     }
 

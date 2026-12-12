@@ -12,6 +12,7 @@ const OMX_PLUGIN_HOOK_LAUNCHER_CONTRACT_MARKER = 'omx-plugin-hook-launcher:v1';
 const OMX_PLUGIN_HOOK_ROUTING_ONLY_MARKER = 'omx-plugin-hook-routing-only:v1';
 const MAX_WRAPPER_STDIN_BYTES = 1024 * 1024;
 const RAW_EVENT_SCAN_BYTES = 64 * 1024;
+const MAX_DESKTOP_TRANSCRIPT_METADATA_BYTES = 1024 * 1024;
 const MAX_BUFFERED_HOOK_STDOUT_BYTES = 1024 * 1024;
 const MAX_ROUTING_RECORD_BYTES = 4 * 1024;
 const LIVE_PIN_HELPER_TIMEOUT_MS = 5_000;
@@ -308,7 +309,9 @@ function desktopHookSessionId(payload, eventName) {
   const validId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
   const sessionId = payload.session_id ?? payload.sessionId;
   const cwd = payload.cwd;
-  const transcript = payload.transcript_path ?? payload.transcriptPath;
+  const primaryTranscript = payload.transcript_path ?? payload.transcriptPath;
+  const childStopTranscript = eventName === 'SubagentStop' && primaryTranscript == null;
+  const transcript = childStopTranscript ? payload.agent_transcript_path : primaryTranscript;
   if (!validId(sessionId) || (payload.sessionId !== undefined && payload.sessionId !== sessionId)
     || typeof cwd !== 'string' || !isAbsolute(cwd)
     || typeof transcript !== 'string' || !isAbsolute(transcript)) return '';
@@ -325,7 +328,7 @@ function desktopHookSessionId(payload, eventName) {
     fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     const opened = fstatSync(fd);
     if (!opened.isFile() || !sameFileIdentity(pathStat, opened)) return '';
-    const buffer = Buffer.alloc(RAW_EVENT_SCAN_BYTES);
+    const buffer = Buffer.alloc(MAX_DESKTOP_TRANSCRIPT_METADATA_BYTES);
     const bytes = readSync(fd, buffer, 0, buffer.length, 0);
     const end = buffer.subarray(0, bytes).indexOf(0x0a);
     if (end < 0 || realpathSync(transcript) !== file
@@ -337,7 +340,7 @@ function desktopHookSessionId(payload, eventName) {
     const project = realpathSync(cwd);
     if (dirname(project) === project || realpathSync(metadata.cwd) !== project) return '';
     if (metadata.source === 'vscode') {
-      return eventName !== 'SubagentStart' && metadata.id === sessionId
+      return eventName !== 'SubagentStart' && !childStopTranscript && metadata.id === sessionId
         && (metadata.session_id === undefined || metadata.session_id === sessionId) ? sessionId : '';
     }
     const parent = metadata.source?.subagent?.thread_spawn?.parent_thread_id;
@@ -347,8 +350,11 @@ function desktopHookSessionId(payload, eventName) {
     if (eventName === 'SubagentStart') {
       return payload.agent_id === metadata.id && (sessionId === rootId || sessionId === metadata.id) ? rootId : '';
     }
+    if (eventName === 'SubagentStop' && payload.agent_id === metadata.id) {
+      return sessionId === rootId || sessionId === metadata.id ? rootId : '';
+    }
     // Codex may give a nested child's parent transcript to SubagentStop.
-    return eventName === 'SubagentStop' && sessionId === rootId && payload.agent_id !== metadata.id
+    return eventName === 'SubagentStop' && !childStopTranscript && sessionId === rootId
       && validId(payload.agent_id) ? rootId : '';
   } catch {
     return '';

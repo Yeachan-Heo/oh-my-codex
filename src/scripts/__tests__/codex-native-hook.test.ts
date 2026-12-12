@@ -5304,6 +5304,83 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
     });
   }
 
+  it("reopens the same direct child across fresh OMX resume launches and completion", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-resume-lineage-"));
+    const root = "codex-stable-root";
+    const child = "codex-saved-child";
+    const first = "omx-first-launch";
+    const second = "omx-second-launch";
+    const third = "omx-third-launch";
+    const pointerPath = join(cwd, ".omx", "state", "session.json");
+    const savedTracker = () => readSubagentTrackingState(cwd);
+    const withLaunch = async (sessionId: string, source: "startup" | "resume", check: (context: string) => Promise<void>) => {
+      const established = await establishLaunchSessionBinding(cwd, sessionId, { pid: process.pid });
+      assert.equal(established.kind, "committed-released");
+      try {
+        const result = await dispatchCodexNativeHook({
+          hook_event_name: "SessionStart", cwd, session_id: root, source,
+        }, { cwd, sessionOwnerPid: process.pid });
+        const pointer = JSON.parse(await readFile(pointerPath, "utf8"));
+        assert.equal(pointer.session_id, sessionId);
+        assert.equal(pointer.native_session_id, root);
+        assert.equal(pointer.launch_lineage_token, established.binding.launchLineageToken);
+        const output = result.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null;
+        await check(output?.hookSpecificOutput?.additionalContext ?? "");
+      } finally {
+        const cleanup = await finalizeBoundOnce(established.binding, "test-omx-resume");
+        assert.equal((await closeLaunchSessionBindingOnce(established.binding)).status, "closed");
+        assert.equal(cleanup.finalized, true);
+      }
+      assert.equal(existsSync(pointerPath), false);
+    };
+    const assertGuidance = (context: string) => {
+      assert.match(context, /saved subagent ids found: 1/);
+      assert.match(context, /resume_agent tool availability could not be determined/);
+      assert.ok(context.includes(`  - ${JSON.stringify(child)}`));
+    };
+    try {
+      await withLaunch(first, "startup", async () => {
+        const transcript = join(cwd, "child.jsonl");
+        await writeFile(transcript, `${JSON.stringify({ type: "session_meta", payload: {
+          id: child, session_id: root, source: { subagent: { thread_spawn: { parent_thread_id: root } } },
+        } })}\n`);
+        await dispatchCodexNativeHook({
+          hook_event_name: "SubagentStart", cwd, session_id: root, agent_id: child, transcript_path: transcript,
+        }, { cwd });
+        const tracking = await savedTracker();
+        assert.equal(tracking.sessions[first]?.threads[child]?.direct_child_root_id, root);
+        assert.equal(tracking.sessions[root]?.threads[child]?.direct_child_parent_id, root);
+        assert.equal(tracking.sessions[second], undefined);
+      });
+
+      await withLaunch(second, "resume", async (context) => {
+        assertGuidance(context);
+        const adopted = (await savedTracker()).sessions[second]?.threads[child];
+        assert.equal(adopted?.direct_child_root_id, root);
+        assert.equal(adopted?.resume_requested_at, undefined);
+        await dispatchCodexNativeHook({
+          hook_event_name: "SubagentStop", cwd, session_id: root, agent_id: child, turn_id: "second-child-completion",
+        }, { cwd });
+        const completed = await savedTracker();
+        for (const partition of [first, root, second]) {
+          assert.equal(completed.sessions[partition]?.threads[child]?.direct_child_root_id, root);
+          assert.equal(completed.sessions[partition]?.threads[child]?.last_completed_turn_id, "second-child-completion");
+        }
+        assert.equal(completed.sessions[third], undefined);
+      });
+
+      await withLaunch(third, "resume", async (context) => {
+        assertGuidance(context);
+        const adopted = (await savedTracker()).sessions[third]?.threads[child];
+        assert.equal(adopted?.direct_child_parent_id, root);
+        assert.equal(adopted?.last_completed_turn_id, "second-child-completion");
+        assert.equal(adopted?.resume_requested_at, undefined);
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("keeps SubagentStart scoped to the bound root, revokes contradictory child evidence, and tracks nested children for the HUD", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-start-boundary-"));
     try {

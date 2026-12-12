@@ -1676,7 +1676,27 @@ export function quarantinePersistedRootAuthority(
 
 export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
 
-/** Strict, lock-serialized authority consumption for SessionStart persisted reopen output. */
+/** Copy a verified child without dropping denial or retry evidence from its other attested views. */
+function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: TrackedSubagentSession[]): TrackedSubagentThread {
+  const copy = { ...thread };
+  for (const partition of partitions) {
+    const peer = partition.threads[thread.thread_id];
+    if (peer?.provenance_kind !== NATIVE_SUBAGENT_PROVENANCE) continue;
+    if (peer.status === 'unavailable') copy.status = 'unavailable';
+    for (const field of ['resume_requested_at', 'resume_completed_at', 'resume_failed_at'] as const) {
+      const value = peer[field];
+      if (!value || (copy[field] && compareOptionalTimestampDesc(value, copy[field]) >= 0)) continue;
+      copy[field] = value;
+      if (field === 'resume_failed_at') copy.resume_failure_reason = peer.resume_failure_reason;
+    }
+    if (!copy.resume_failure_reason && peer.resume_failure_reason && peer.resume_failed_at === copy.resume_failed_at) {
+      copy.resume_failure_reason = peer.resume_failure_reason;
+    }
+  }
+  return copy;
+}
+
+/** Consume persisted child authority under lock, adopting exact-root evidence for a fresh OMX session. */
 export function consumeDirectChildReopenContext(
   cwd: string,
   context: DirectChildReopenContext,
@@ -1704,26 +1724,23 @@ export function consumeDirectChildReopenContext(
     // Root identity repair runs before candidate eligibility so a missing
     // canonical partition cannot leave a known root inversion unrepaired.
     const changed = repairPersistedRootIdentityInState(state, sessionId, rootNativeSessionId, repairTimestamp);
-    const session = state.sessions[sessionId];
-    if (!session) {
-      if (changed) {
-        lock.assertOwnership();
-        writeSubagentTrackingStateSync(cwd, state, lock.publish);
-      }
-      return null;
-    }
-    const savedSubagents = Object.values(session.threads)
+    const canonical = Object.hasOwn(state.sessions, sessionId) ? state.sessions[sessionId] : undefined;
+    const nativeRoot = Object.hasOwn(state.sessions, rootNativeSessionId) ? state.sessions[rootNativeSessionId] : undefined;
+    const session = canonical ?? nativeRoot;
+    const partitions = Object.values(state.sessions);
+    const eligibleThreads = Object.values(session?.threads ?? {})
       .filter((thread) => {
         if (thread.kind !== 'subagent'
           || thread.thread_id === sessionId
           || thread.thread_id === rootNativeSessionId
-          || session.leader_thread_id === thread.thread_id
+          || session?.leader_thread_id === thread.thread_id
           || fence.ids.has(thread.thread_id)
           || thread.provenance_kind !== NATIVE_SUBAGENT_PROVENANCE
           || thread.direct_child_root_id !== rootNativeSessionId
           || thread.direct_child_parent_id !== rootNativeSessionId
           || thread.reopen_authority_revoked === true) return false;
-        return Object.values(state.sessions).every((correlationSession) => {
+        return partitions.every((correlationSession) => {
+          if (correlationSession.leader_thread_id === thread.thread_id) return false;
           const view = correlationSession.threads[thread.thread_id];
           if (!view) return true;
           // Recognized legacy adapted records are descriptive-only: they never
@@ -1731,37 +1748,51 @@ export function consumeDirectChildReopenContext(
           // tolerance is shape-constrained: an adapted view may only waive
           // missing attestation for a non-leader subagent view and never waives
           // leader-kind or leader_thread_id contradictions.
-          if (view.provenance_kind === DESCRIPTIVE_ADAPTED_PROVENANCE
-            && view.kind === 'subagent'
-            && correlationSession.leader_thread_id !== thread.thread_id) return true;
-          return correlationSession.leader_thread_id !== thread.thread_id
-            && view.kind === 'subagent'
+          if (view.provenance_kind === DESCRIPTIVE_ADAPTED_PROVENANCE && view.kind === 'subagent') return true;
+          return view.kind === 'subagent'
             && view.provenance_kind === NATIVE_SUBAGENT_PROVENANCE
             && view.direct_child_root_id === rootNativeSessionId
             && view.direct_child_parent_id === rootNativeSessionId
             && view.reopen_authority_revoked !== true;
         });
-      })
+      });
+
+    // An OMX resume creates a fresh canonical ID for the same native root.
+    // Copy only children that cleared every authority check. Their new view
+    // must exist before a completion hook can write under the new OMX ID.
+    const adopted = !canonical && eligibleThreads.length > 0;
+    const threads = adopted ? eligibleThreads.map((thread) => copyDirectChildForResume(thread, partitions)) : eligibleThreads;
+    if (adopted) {
+      state.sessions = { ...state.sessions, [sessionId]: {
+        session_id: sessionId,
+        leader_thread_id: rootNativeSessionId,
+        updated_at: repairTimestamp,
+        threads: Object.fromEntries(threads.map((thread) => [thread.thread_id, thread])),
+      } };
+    }
+    if (changed || adopted) {
+      if (canonical) canonical.updated_at = repairTimestamp;
+      lock.assertOwnership();
+      writeSubagentTrackingStateSync(cwd, state, lock.publish);
+    }
+
+    const savedSubagents = threads
       .map((thread) => normalizeLedgerEntry(thread, thread.status ?? 'closed'))
       .sort(compareResumeEntries);
     if (!savedSubagents.length) {
-      if (changed) {
-        session.updated_at = new Date().toISOString();
-        lock.assertOwnership();
-        writeSubagentTrackingStateSync(cwd, state, lock.publish);
-      }
+      if (!canonical) return null;
       // Surface intentional exclusion of legacy/non-authoritative records instead
       // of silently returning no context. The notice fires only when every
       // relevant view across every correlation partition is genuinely
       // descriptive/legacy: any authority-bearing, leader-kind, or
       // leader_thread_id-colliding view keeps the denial fail-closed null.
       const excludedIds = new Set(
-        Object.values(session.threads)
+        Object.values(canonical.threads)
           .filter((thread) => thread.kind === 'subagent')
           .map((thread) => thread.thread_id),
       );
       const everyRelevantViewIsLegacy = excludedIds.size > 0
-        && Object.values(state.sessions).every((correlationSession) => {
+        && partitions.every((correlationSession) => {
           if (correlationSession.leader_thread_id && excludedIds.has(correlationSession.leader_thread_id)) return false;
           return [...excludedIds].every((threadId) => {
             const view = correlationSession.threads[threadId];
@@ -1781,13 +1812,7 @@ export function consumeDirectChildReopenContext(
     const reopenTargets = savedSubagents.filter((entry) => entry.status !== 'unavailable');
     const unavailableTargets = savedSubagents.filter((entry) => entry.status === 'unavailable');
     const failedTargets = savedSubagents.filter((entry) => entry.resumeFailedAt || entry.resumeFailureReason);
-    const now = new Date().toISOString();
     const resumeAgentAvailability = getResumeAgentAvailability(context.availableTools, context.unsupportedNativeSubagentEvidence);
-    if (changed) {
-      session.updated_at = now;
-      lock.assertOwnership();
-      writeSubagentTrackingStateSync(cwd, state, lock.publish);
-    }
     const lines = [
       '[Persisted subagent reopen]',
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
