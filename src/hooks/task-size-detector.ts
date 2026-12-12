@@ -105,10 +105,37 @@ const LARGE_TASK_SIGNALS = [
 ];
 
 /**
- * Count words in a prompt (splits on whitespace).
+ * Count words in a prompt with proper CJK word segmentation.
+ * Uses whitespace splitting with CJK character-by-character counting to preserve
+ * compatibility with existing tests while properly counting Asian text.
  */
 export function countWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+
+  // Split by whitespace, then for each part:
+  // - Count Han/Hiragana/Katakana/Hangul characters individually
+  // - Count other parts (Latin, etc.) as 1 word each
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  let total = 0;
+
+  for (const part of parts) {
+    // Count CJK characters (Han, Hiragana, Katakana, Hangul)
+    const cjkCount =
+      (part.match(/\p{Script=Han}/gu) || []).length +
+      (part.match(/\p{Script=Hiragana}/gu) || []).length +
+      (part.match(/\p{Script=Katakana}/gu) || []).length +
+      (part.match(/\p{Script=Hangul}/gu) || []).length;
+
+    if (cjkCount > 0) {
+      total += cjkCount;
+    } else {
+      // Non-CJK part counts as 1 word
+      total += 1;
+    }
+  }
+
+  return total;
 }
 
 /**

@@ -1125,7 +1125,32 @@ const CODE_SYMBOL_PATTERN = /[`'][A-Za-z_][A-Za-z0-9_.-]*[`']/g;
 const PARALLELIZATION_SIGNAL = /\b(?:acceptance criteria|cross[\s-]cutting|independent|in parallel|separately|verification|verify|tests?|docs?|documentation|benchmarks?|migration|rollout)\b/i;
 
 function countWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+
+  // Split by whitespace, then for each part:
+  // - Count Han/Hiragana/Katakana/Hangul characters individually
+  // - Count other parts (Latin, etc.) as 1 word each
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  let total = 0;
+
+  for (const part of parts) {
+    // Count CJK characters (Han, Hiragana, Katakana, Hangul)
+    const cjkCount =
+      (part.match(/\p{Script=Han}/gu) || []).length +
+      (part.match(/\p{Script=Hiragana}/gu) || []).length +
+      (part.match(/\p{Script=Katakana}/gu) || []).length +
+      (part.match(/\p{Script=Hangul}/gu) || []).length;
+
+    if (cjkCount > 0) {
+      total += cjkCount;
+    } else {
+      // Non-CJK part counts as 1 word
+      total += 1;
+    }
+  }
+
+  return total;
 }
 
 function countDistinctMatches(text: string, pattern: RegExp): number {
