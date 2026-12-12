@@ -219,6 +219,12 @@ function normalizeSubagentStatus(value: unknown): SubagentAvailabilityStatus | u
   return undefined;
 }
 
+function isSubagentThreadActive(thread: TrackedSubagentThread, nowMs: number, activeWindowMs: number): boolean {
+  if (thread.completed_at || thread.status === 'closed' || thread.status === 'unavailable') return false;
+  const seenAt = Date.parse(thread.last_seen_at);
+  return Number.isFinite(seenAt) && nowMs - seenAt <= activeWindowMs;
+}
+
 function readOptionalTrimmedString(value: unknown): string | undefined {
   const normalized = typeof value === 'string' ? value.trim() : '';
   return normalized ? normalized : undefined;
@@ -1660,12 +1666,16 @@ export function quarantinePersistedRootAuthority(
 
 export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
 
-/** Copy a verified child without dropping denial or retry evidence from its other attested views. */
+/** Copy a verified child with its latest lifecycle and any denial or retry evidence from its attested views. */
 function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: TrackedSubagentSession[]): TrackedSubagentThread {
   const copy = { ...thread };
+  let latestLifecycle = thread;
   for (const partition of partitions) {
     const peer = partition.threads[thread.thread_id];
     if (peer?.provenance_kind !== NATIVE_SUBAGENT_PROVENANCE) continue;
+    const lifecycleOrder = compareOptionalTimestampDesc(peer.last_seen_at, latestLifecycle.last_seen_at)
+      || compareOptionalTimestampDesc(peer.completed_at, latestLifecycle.completed_at);
+    if (lifecycleOrder < 0) latestLifecycle = peer;
     if (peer.status === 'unavailable') copy.status = 'unavailable';
     for (const field of ['resume_requested_at', 'resume_completed_at', 'resume_failed_at'] as const) {
       const value = peer[field];
@@ -1677,7 +1687,17 @@ function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: Tra
       copy.resume_failure_reason = peer.resume_failure_reason;
     }
   }
-  return copy;
+  return {
+    ...copy,
+    last_seen_at: latestLifecycle.last_seen_at,
+    native_started_at: latestLifecycle.native_started_at,
+    last_turn_id: latestLifecycle.last_turn_id,
+    turn_count: latestLifecycle.turn_count,
+    completed_at: latestLifecycle.completed_at,
+    last_completed_turn_id: latestLifecycle.last_completed_turn_id,
+    completion_source: latestLifecycle.completion_source,
+    status: copy.status === 'unavailable' ? copy.status : latestLifecycle.status,
+  };
 }
 
 /** Consume persisted child authority under lock, adopting exact-root evidence for a fresh OMX session. */
@@ -1704,7 +1724,8 @@ export function consumeDirectChildReopenContext(
     // so a failed negative observation can never leave old authority usable.
     const fence = readAuthorityFence(cwd);
     if (!fence.ok) return persistedReopenAuthorityWarning('unreadable_authority_fence');
-    const repairTimestamp = new Date().toISOString();
+    const nowMs = Date.now();
+    const repairTimestamp = new Date(nowMs).toISOString();
     // Root identity repair runs before candidate eligibility so a missing
     // canonical partition cannot leave a known root inversion unrepaired.
     const changed = repairPersistedRootIdentityInState(state, sessionId, rootNativeSessionId, repairTimestamp);
@@ -1761,7 +1782,10 @@ export function consumeDirectChildReopenContext(
     }
 
     const savedSubagents = threads
-      .map((thread) => normalizeLedgerEntry(thread, thread.status ?? 'closed'))
+      .map((thread) => {
+        const active = isSubagentThreadActive(thread, nowMs, DEFAULT_SUBAGENT_ACTIVE_WINDOW_MS);
+        return normalizeLedgerEntry(thread, thread.status ?? (active ? 'available' : 'closed'));
+      })
       .sort(compareResumeEntries);
     if (!savedSubagents.length) {
       if (!canonical) return null;
@@ -1859,13 +1883,7 @@ export function summarizeSubagentSession(
   const allSubagentThreadIds = allThreadIds.filter((threadId) => isTrustedSubagentThread(session, threadId));
   const activeSubagentThreadIds = allSubagentThreadIds.filter((threadId) => {
     const thread = session.threads[threadId];
-    if (!thread) return false;
-    if (thread.completed_at) return false;
-    const status = normalizeSubagentStatus(thread.status);
-    if (status === 'closed' || status === 'unavailable') return false;
-    const seenAt = Date.parse(thread.last_seen_at);
-    if (!Number.isFinite(seenAt)) return false;
-    return nowMs - seenAt <= activeWindowMs;
+    return thread ? isSubagentThreadActive(thread, nowMs, activeWindowMs) : false;
   });
   const activeSubagentThreadIdSet = new Set(activeSubagentThreadIds);
   const savedSubagents = allSubagentThreadIds.map((threadId): SubagentResumeEntry => {

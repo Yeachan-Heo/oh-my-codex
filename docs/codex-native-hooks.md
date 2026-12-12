@@ -46,7 +46,8 @@ event payload without receiving `EPIPE`.
 ### Standalone Codex Desktop
 
 The trusted OMX plugin can dispatch native hooks from a local chat opened
-directly in Codex Desktop. It checks the event against Desktop transcript
+directly in Codex Desktop. It reads the event name from the complete hook
+payload when it is at most 1 MiB. It checks the event against Desktop transcript
 metadata under the active Codex home's `sessions/` directory and requires the
 workspace paths to agree. The launcher reads at most 1 MiB of the transcript
 for this Desktop routing check. The normal native `SessionStart` handler establishes
@@ -150,8 +151,9 @@ the active child on completion or after 30 minutes without an update.
 `SubagentStop` uses the child ID and selected session to record completion
 without creating reopen eligibility. Earlier child `SessionStart` events retain
 their compatibility path. A fresh `omx resume` can assign a new OMX session ID
-to the same native root. OMX carries eligible direct-child records and their
-completion and retry history into that new session under the tracker lock.
+to the same native root. Under the tracker lock, OMX carries eligible direct
+children into the new session with the latest lifecycle state across their
+verified records, along with any saved denial or retry evidence.
 Use the continuation tool that Codex exposes for that session. Older sessions
 can use `resume_agent`. With newer agent modes, send the next task to the exact
 saved child ID through `followup_task`, or through `send_message` when that tool

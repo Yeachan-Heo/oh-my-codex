@@ -666,8 +666,10 @@ describe('official Codex plugin layout', () => {
       const events = [
         { hook_event_name: 'SessionStart', source: 'startup' },
         { hook_event_name: 'UserPromptSubmit', prompt: 'Desktop 🧪', transcript_path: longTranscript },
+        { prompt: 'x'.repeat(96 * 1024), hook_event_name: 'UserPromptSubmit' },
         { hook_event_name: 'PreToolUse', tool_name: 'Read' },
         { hook_event_name: 'PostToolUse', tool_name: 'Read' },
+        { tool_response: 'x'.repeat(96 * 1024), hook_event_name: 'PostToolUse', tool_name: 'Read' },
         { hook_event_name: 'PreCompact' },
         { hook_event_name: 'PostCompact' },
         { hook_event_name: 'SubagentStart', agent_id: childId, transcript_path: childTranscript },
@@ -682,7 +684,7 @@ describe('official Codex plugin layout', () => {
         const input = `${JSON.stringify({ ...payload, ...event }, null, 2)}\n`;
         const result = runPluginNativeHook(cachePluginRoot, input, hookEnv);
         assert.equal(result.status, 0, `${event.hook_event_name}: ${result.stderr || result.stdout}`);
-        assert.equal(result.stdout, event.hook_event_name.endsWith('Compact') ? '' : '{"systemMessage":"recorded"}\n');
+        assert.equal(result.stdout, event.hook_event_name.endsWith('Compact') ? '' : '{"systemMessage":"recorded"}\n', event.hook_event_name);
         expected.push({ args: ['codex-native-hook'], sessionId: rootId, input: Buffer.from(input).toString('base64') });
       }
       const recorded = await readFile(callsPath, 'utf8');
@@ -1690,6 +1692,28 @@ head -c 1100000 /dev/zero | tr '\0' x
 
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.deepEqual(parseSingleJsonStdout(result.stdout), {});
+    });
+  });
+
+  it('preserves Stop output when trailing whitespace makes plugin stdin oversized', async () => {
+    await withPluginCacheCopy(async (cachePluginRoot) => {
+      const payload = JSON.stringify({
+        cwd: cachePluginRoot,
+        session_id: 'framed-stop',
+        padding: 'x'.repeat(96 * 1024),
+        hook_event_name: 'Stop',
+      });
+      const input = payload + ' '.repeat(1024 * 1024 + 1 - Buffer.byteLength(payload));
+      for (const launchId of ['framed-stop-launch', '']) {
+        const result = runPluginNativeHook(cachePluginRoot, input, {
+          OMX_ENTRY_PATH: launchId ? omxBin : '',
+          OMX_CODEX_LAUNCH_ID: launchId,
+          OMX_NATIVE_HOOK_COMMAND: join(cachePluginRoot, 'unexpected-delegate'),
+        });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.deepEqual(parseSingleJsonStdout(result.stdout), {});
+        assert.equal(result.stderr, '');
+      }
     });
   });
 

@@ -121,35 +121,12 @@ function extractTopLevelHookEventName(rawInput) {
   return CODEX_HOOK_EVENT_NAMES.has(eventName) ? eventName : null;
 }
 
-function detectStopHookInput(input) {
-  const text = input.toString('utf8');
-  try {
-    const parsed = JSON.parse(text);
-    const eventName = parsed?.hook_event_name ?? parsed?.hookEventName ?? parsed?.event ?? parsed?.name;
-    return eventName === 'Stop';
-  } catch {
-    return extractTopLevelHookEventName(text) === 'Stop';
-  }
-}
-
-function detectCompactHookInput(input) {
-  const text = input.toString('utf8');
-  try {
-    const parsed = JSON.parse(text);
-    const eventName = parsed?.hook_event_name ?? parsed?.hookEventName ?? parsed?.event ?? parsed?.name;
-    return eventName === 'PreCompact' || eventName === 'PostCompact';
-  } catch {
-    const eventName = extractTopLevelHookEventName(text);
-    return eventName === 'PreCompact' || eventName === 'PostCompact';
-  }
-}
-
 function parseHookPayload(input) {
   try {
     const parsed = JSON.parse(input.toString('utf8'));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -1899,19 +1876,23 @@ async function main() {
   }
 
   const { input, oversized, totalBytes } = await readBoundedStdin({ drainOversized: true });
-  const payload = parseHookPayload(input);
-  const eventName = extractTopLevelHookEventName(input.toString('utf8'));
+  const parsedPayload = parseHookPayload(input);
+  const payload = parsedPayload ?? {};
+  // A complete object can fit in the retained prefix even when its trailing
+  // whitespace exceeds the cap. Keep its event type for local fallback output.
+  const eventName = parsedPayload
+    ? payload.hook_event_name ?? payload.hookEventName ?? payload.event ?? payload.name
+    : extractTopLevelHookEventName(input.toString('utf8'));
   const routedByLaunchCorrelation = isPluginHookRoutingSession(input, payload);
   // A trusted plugin may dispatch Desktop hooks without launcher correlation.
   // The transcript selects a route only; session ownership stays in the native handler.
-  const desktopSessionId = !routedByLaunchCorrelation && !oversized && !doctorSmoke
+  const desktopSessionId = !routedByLaunchCorrelation && parsedPayload && !oversized && !doctorSmoke
     ? desktopHookSessionId(payload, eventName)
     : '';
-  const isStop = detectStopHookInput(input);
+  const isStop = eventName === 'Stop';
   const isSubagentStop = eventName === 'SubagentStop';
-  const isCompact = detectCompactHookInput(input);
+  const isCompact = eventName === 'PreCompact' || eventName === 'PostCompact';
   const sessionId = payload?.session_id ?? payload?.sessionId;
-  const sessionStart = (payload?.hook_event_name ?? payload?.hookEventName ?? payload?.event ?? payload?.name) === 'SessionStart';
   const validSessionId = !doctorSmoke
     && !oversized
     && typeof sessionId === 'string'

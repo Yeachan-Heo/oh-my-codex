@@ -825,6 +825,50 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('adopts the latest lifecycle for direct children with divergent attested views', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-reopen-lifecycle-'));
+    try {
+      const now = Date.now();
+      const startedAt = new Date(now - 3_000).toISOString();
+      const completedAt = new Date(now - 2_000).toISOString();
+      const activeAt = new Date(now - 1_000).toISOString();
+      const closedAt = new Date(now).toISOString();
+      for (const childThreadId of ['closed-child', 'active-child']) {
+        recordNativeSubagentAuthorityObservation(cwd, {
+          sessionIds: ['old-launch', 'root'], childThreadId, parentThreadId: 'root', rootNativeSessionId: 'root',
+          authorityEvidence: 'valid', nativeStart: { turnId: 'first-turn' }, timestamp: startedAt,
+        });
+        await recordSubagentTurnForSession(cwd, {
+          sessionId: 'old-launch', threadId: childThreadId, turnId: 'first-turn',
+          timestamp: childThreadId === 'closed-child' ? closedAt : completedAt,
+          completed: true, completionSource: 'native_stop_event',
+        });
+      }
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'root', threadId: 'active-child', turnId: 'first-turn', timestamp: completedAt,
+        completed: true, completionSource: 'native_stop_event',
+      });
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'old-launch', threadId: 'active-child', turnId: 'later-turn', timestamp: activeAt,
+      });
+      const before = await readSubagentTrackingState(cwd);
+      assert.deepEqual(summarizeSubagentSession(before, 'root', { now: activeAt })?.activeSubagentThreadIds, ['closed-child']);
+
+      const guidance = consumeDirectChildReopenContext(cwd, {
+        sessionId: 'new-launch', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'],
+      }) ?? '';
+      assert.match(guidance, /resume_agent\("active-child"\) \(status: available\)\n  - resume_agent\("closed-child"\) \(status: closed\)/);
+
+      const adopted = await readSubagentTrackingState(cwd);
+      const newThreads = adopted.sessions['new-launch']?.threads;
+      assert.deepEqual(newThreads?.['closed-child'], before.sessions['old-launch']?.threads['closed-child']);
+      assert.deepEqual(newThreads?.['active-child'], before.sessions['old-launch']?.threads['active-child']);
+      assert.deepEqual(summarizeSubagentSession(adopted, 'new-launch', { now: activeAt })?.activeSubagentThreadIds, ['active-child']);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('requires an exact native-root partition and excludes contradictory views during adoption', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-reopen-denied-adoption-'));
     try {
