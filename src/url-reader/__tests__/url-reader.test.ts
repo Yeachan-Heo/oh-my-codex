@@ -50,6 +50,22 @@ describe("readUrl", () => {
 		assert.doesNotMatch(result.snippet ?? "", /ignore/);
 	});
 
+	it("decodes HTML entities only once", async () => {
+		const result = await readUrl("http://example.test/escaped", {
+			resolveHostname: publicResolver,
+			fetch: async () =>
+				response({
+					url: "http://example.test/escaped",
+					bodyText:
+						"<html><head><title>Use &amp;lt;div&amp;gt; tags</title></head><body><p>Escaped &amp;quot;quotes&amp;quot;</p></body></html>",
+				}),
+		});
+
+		assert.equal(result.verdict, "ok");
+		assert.equal(result.title, "Use &lt;div&gt; tags");
+		assert.match(result.snippet ?? "", /Escaped &quot;quotes&quot;/);
+	});
+
 	it("classifies challenge-like responses as blocked", async () => {
 		const result = await readUrl("http://example.test/protected", {
 			resolveHostname: publicResolver,
