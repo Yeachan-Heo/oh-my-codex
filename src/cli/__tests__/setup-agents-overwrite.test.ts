@@ -658,10 +658,11 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
-  it('discloses conditional replacement and backup in the production plugin prompt and keeps Enter=yes', async () => {
+  it('discloses replacement, keeps Enter=yes, and rejects malformed plugin-default answers', async () => {
     for (const { answer, accepted } of [
       { answer: '\n', accepted: true },
       { answer: 'n\n', accepted: false },
+      { answer: 'maybe\n', accepted: false },
     ]) {
       const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-default-prompt-contract-'));
       const home = join(wd, 'home');
