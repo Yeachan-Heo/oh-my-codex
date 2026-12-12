@@ -3162,6 +3162,9 @@ async function promptForPluginAgentsMdDefault(
 	if (!process.stdin.isTTY || !process.stdout.isTTY) {
 		return !existsSync(destinationPath);
 	}
+	const replacementNotice = existsSync(destinationPath)
+		? " If generated content differs, the existing AGENTS.md will be backed up and replaced."
+		: "";
 	const rl = createInterface({
 		input: process.stdin,
 		output: process.stdout,
@@ -3169,7 +3172,7 @@ async function promptForPluginAgentsMdDefault(
 	try {
 		const answer = (
 			await rl.question(
-				`Plugin mode: install/update OMX AGENTS.md defaults at "${destinationPath}"? [Y/n]: `,
+				`Plugin mode: install/update OMX AGENTS.md defaults at "${destinationPath}"?${replacementNotice} [Y/n]: `,
 			)
 		)
 			.trim()
@@ -4736,15 +4739,20 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 		pluginAgentsMdPathExists = false;
 		pluginAgentsMdIsSymlink = false;
 	}
-	const usePluginAgentsMdDefault = isPluginInstallMode
-		? effectiveMergeAgents || pluginAgentsMdIsSymlink
-			? false
-			: force
-				? true
-				: pluginAgentsMdPrompt
-					? await pluginAgentsMdPrompt(pluginAgentsMdDst)
-					: await promptForPluginAgentsMdDefault(pluginAgentsMdDst)
-		: false;
+	let pluginAgentsMdOverwriteAuthorized = false;
+	let usePluginAgentsMdDefault = false;
+	if (isPluginInstallMode && !effectiveMergeAgents && !pluginAgentsMdIsSymlink) {
+		if (force) {
+			usePluginAgentsMdDefault = true;
+		} else {
+			const acceptedPluginAgentsMdDefaults = pluginAgentsMdPrompt
+				? await pluginAgentsMdPrompt(pluginAgentsMdDst)
+				: await promptForPluginAgentsMdDefault(pluginAgentsMdDst);
+			usePluginAgentsMdDefault = acceptedPluginAgentsMdDefaults;
+			pluginAgentsMdOverwriteAuthorized =
+				pluginAgentsMdPathExists && acceptedPluginAgentsMdDefaults;
+		}
+	}
 	const codexHookFeatureSupport = resolveCodexHookFeatureSupportForCli({
 		codexFeaturesProbe: options.codexFeaturesProbe,
 		codexVersionProbe: options.codexVersionProbe,
@@ -5395,6 +5403,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						backupContext,
 						{
 							agentsOverwritePrompt: options.agentsOverwritePrompt,
+							pluginAgentsMdOverwriteAuthorized,
 							dryRun,
 							force,
 							verbose,
@@ -6185,7 +6194,7 @@ async function syncManagedAgentsContent(
 	options: Pick<
 		SetupOptions,
 		"agentsOverwritePrompt" | "dryRun" | "force" | "verbose"
-	>,
+	> & { pluginAgentsMdOverwriteAuthorized?: boolean },
 ): Promise<"updated" | "unchanged" | "skipped"> {
 	const destinationExists = existsSync(dstPath);
 	let existing = "";
@@ -6211,22 +6220,25 @@ async function syncManagedAgentsContent(
 			return "skipped";
 		}
 
-		const shouldOverwrite = options.agentsOverwritePrompt
-			? await options.agentsOverwritePrompt(dstPath)
-			: await promptForAgentsOverwrite(dstPath);
+		if (options.pluginAgentsMdOverwriteAuthorized) {
+			acceptedInteractiveOverwrite = true;
+		} else {
+			const shouldOverwrite = options.agentsOverwritePrompt
+				? await options.agentsOverwritePrompt(dstPath)
+				: await promptForAgentsOverwrite(dstPath);
 
-		if (!shouldOverwrite) {
-			summary.skipped += 1;
-			if (options.verbose) {
-				const managedLabel = isOmxGeneratedAgentsMd(existing)
-					? "managed"
-					: "unmanaged";
-				console.log(`  skipped ${managedLabel} AGENTS.md at ${dstPath}`);
+			if (!shouldOverwrite) {
+				summary.skipped += 1;
+				if (options.verbose) {
+					const managedLabel = isOmxGeneratedAgentsMd(existing)
+						? "managed"
+						: "unmanaged";
+					console.log(`  skipped ${managedLabel} AGENTS.md at ${dstPath}`);
+				}
+				return "skipped";
 			}
-			return "skipped";
+			acceptedInteractiveOverwrite = true;
 		}
-
-		acceptedInteractiveOverwrite = true;
 	}
 
 	if (

@@ -1,9 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readlink, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { PassThrough } from 'node:stream';
 import { setup } from '../setup.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import {
@@ -28,6 +29,49 @@ function setMockTty(value: boolean): () => void {
     delete (process.stdin as unknown as { isTTY?: boolean }).isTTY;
     delete (process.stdout as unknown as { isTTY?: boolean }).isTTY;
   };
+}
+
+function setMockTerminal(): {
+  input: PassThrough;
+  output: PassThrough;
+  restore: () => void;
+} {
+  const previousStdin = Object.getOwnPropertyDescriptor(process, 'stdin');
+  const previousStdout = Object.getOwnPropertyDescriptor(process, 'stdout');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  Object.defineProperty(input, 'isTTY', { value: true, configurable: true });
+  Object.defineProperty(output, 'isTTY', { value: true, configurable: true });
+  Object.defineProperty(process, 'stdin', { value: input, configurable: true, writable: true });
+  Object.defineProperty(process, 'stdout', { value: output, configurable: true, writable: true });
+  return {
+    input,
+    output,
+    restore: () => {
+      if (previousStdin) Object.defineProperty(process, 'stdin', previousStdin);
+      if (previousStdout) Object.defineProperty(process, 'stdout', previousStdout);
+      input.destroy();
+      output.destroy();
+    },
+  };
+}
+
+function waitForStreamText(stream: PassThrough, needle: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let text = '';
+    const timer = setTimeout(() => {
+      stream.off('data', onData);
+      reject(new Error(`Timed out waiting for terminal prompt text: ${needle}`));
+    }, 5000);
+    const onData = (chunk: Buffer | string) => {
+      text += chunk.toString();
+      if (!text.includes(needle)) return;
+      clearTimeout(timer);
+      stream.off('data', onData);
+      resolve(text);
+    };
+    stream.on('data', onData);
+  });
 }
 
 function setMockHome(home: string): () => void {
@@ -478,6 +522,235 @@ describe('omx setup AGENTS refresh behavior', () => {
       });
 
       assert.equal(promptCalls, 0);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the plugin-defaults answer as the sole confirmation for a changed existing AGENTS.md', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-default-overwrite-'));
+    const restoreTty = setMockTty(true);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const codexAgentsPath = join(home, '.codex', 'AGENTS.md');
+    const existing = '# Local AGENTS instructions\n\nKeep this before replacement.\n';
+    let defaultsPromptCalls = 0;
+    let overwritePromptCalls = 0;
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await mkdir(join(home, '.codex'), { recursive: true });
+      await writeFile(codexAgentsPath, existing);
+
+      const output = await runSetupWithCapturedLogs(wd, {
+        scope: 'user',
+        installMode: 'plugin',
+        persistedSetupReviewPrompt: async () => 'keep',
+        pluginDeveloperInstructionsPrompt: async () => false,
+        pluginAgentsMdPrompt: async () => {
+          defaultsPromptCalls += 1;
+          return true;
+        },
+        agentsOverwritePrompt: async () => {
+          overwritePromptCalls += 1;
+          return false;
+        },
+      });
+
+      const updated = await readFile(codexAgentsPath, 'utf-8');
+      const backupPath = join(home, '.codex', '.AGENTS.md.bkup');
+      assert.equal(defaultsPromptCalls, 1);
+      assert.equal(overwritePromptCalls, 0);
+      assert.match(updated, /# oh-my-codex - Intelligent Multi-Agent Orchestration/);
+      assert.doesNotMatch(updated, /Keep this before replacement\./);
+      assert.equal(await readFile(backupPath, 'utf-8'), existing);
+      assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
+      assert.equal(existsSync(join(home, '.omx', 'backups', 'setup')), false);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves changed plugin-mode AGENTS.md untouched when defaults are declined', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-default-decline-'));
+    const restoreTty = setMockTty(true);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const codexAgentsPath = join(home, '.codex', 'AGENTS.md');
+    const existing = '# Local AGENTS instructions\n\nKeep this when declined.\n';
+    let defaultsPromptCalls = 0;
+    let overwritePromptCalls = 0;
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await mkdir(join(home, '.codex'), { recursive: true });
+      await writeFile(codexAgentsPath, existing);
+
+      const output = await runSetupWithCapturedLogs(wd, {
+        scope: 'user',
+        installMode: 'plugin',
+        persistedSetupReviewPrompt: async () => 'keep',
+        pluginDeveloperInstructionsPrompt: async () => false,
+        pluginAgentsMdPrompt: async () => {
+          defaultsPromptCalls += 1;
+          return false;
+        },
+        agentsOverwritePrompt: async () => {
+          overwritePromptCalls += 1;
+          return true;
+        },
+      });
+
+      assert.equal(defaultsPromptCalls, 1);
+      assert.equal(overwritePromptCalls, 0);
+      assert.equal(await readFile(codexAgentsPath, 'utf-8'), existing);
+      assert.equal(existsSync(join(home, '.codex', '.AGENTS.md.bkup')), false);
+      assert.equal(existsSync(join(home, '.omx', 'backups', 'setup')), false);
+      assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps new and unchanged plugin AGENTS defaults to one existing prompt each', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-default-new-unchanged-'));
+    const restoreTty = setMockTty(true);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const codexAgentsPath = join(home, '.codex', 'AGENTS.md');
+    let defaultsPromptCalls = 0;
+    let overwritePromptCalls = 0;
+    const options = {
+      scope: 'user' as const,
+      installMode: 'plugin' as const,
+      persistedSetupReviewPrompt: async () => 'keep' as const,
+      pluginDeveloperInstructionsPrompt: async () => false,
+      pluginAgentsMdPrompt: async () => {
+        defaultsPromptCalls += 1;
+        return true;
+      },
+      agentsOverwritePrompt: async () => {
+        overwritePromptCalls += 1;
+        return false;
+      },
+    };
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+
+      const newOutput = await runSetupWithCapturedLogs(wd, options);
+      const firstContent = await readFile(codexAgentsPath, 'utf-8');
+      const unchangedOutput = await runSetupWithCapturedLogs(wd, options);
+
+      assert.equal(defaultsPromptCalls, 2);
+      assert.equal(overwritePromptCalls, 0);
+      assert.match(newOutput, /agents_md: updated=1, unchanged=0, backed_up=0, skipped=0, removed=0/);
+      assert.match(unchangedOutput, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
+      assert.equal(await readFile(codexAgentsPath, 'utf-8'), firstContent);
+      assert.equal(existsSync(join(home, '.codex', '.AGENTS.md.bkup')), false);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('discloses conditional replacement and backup in the production plugin prompt and keeps Enter=yes', async () => {
+    for (const { answer, accepted } of [
+      { answer: '\n', accepted: true },
+      { answer: 'n\n', accepted: false },
+    ]) {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-default-prompt-contract-'));
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      const terminal = setMockTerminal();
+      const codexAgentsPath = join(home, '.codex', 'AGENTS.md');
+      const existing = '# Prompt contract fixture\n\nPrior content.\n';
+      let overwritePromptCalls = 0;
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        await mkdir(join(home, '.codex'), { recursive: true });
+        await writeFile(codexAgentsPath, existing);
+
+        const promptTextPromise = waitForStreamText(
+          terminal.output,
+          'Plugin mode: install/update OMX AGENTS.md defaults at',
+        );
+        const setupPromise = runSetupWithCapturedLogs(wd, {
+          scope: 'user',
+          installMode: 'plugin',
+          persistedSetupReviewPrompt: async () => 'keep',
+          pluginDeveloperInstructionsPrompt: async () => false,
+          agentsOverwritePrompt: async () => {
+            overwritePromptCalls += 1;
+            return false;
+          },
+        });
+        const promptText = await promptTextPromise;
+        terminal.input.write(answer);
+        const output = await setupPromise;
+
+        assert.match(promptText, /If generated content differs, the existing AGENTS\.md will be backed up and replaced\./);
+        assert.match(promptText, /\[Y\/n\]/);
+        assert.equal(overwritePromptCalls, 0);
+        if (accepted) {
+          assert.match(await readFile(codexAgentsPath, 'utf-8'), /# oh-my-codex - Intelligent Multi-Agent Orchestration/);
+          assert.equal(await readFile(join(home, '.codex', '.AGENTS.md.bkup'), 'utf-8'), existing);
+          assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
+        } else {
+          assert.equal(await readFile(codexAgentsPath, 'utf-8'), existing);
+          assert.equal(existsSync(join(home, '.codex', '.AGENTS.md.bkup')), false);
+          assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+        }
+      } finally {
+        terminal.restore();
+        restoreHome();
+        await rm(wd, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('keeps forced plugin defaults on the setup backup path without prompting', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-default-force-'));
+    const restoreTty = setMockTty(true);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const codexAgentsPath = join(home, '.codex', 'AGENTS.md');
+    const existing = '# Existing force-path AGENTS.md\n\nPrior content.\n';
+    let defaultsPromptCalls = 0;
+    let overwritePromptCalls = 0;
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await mkdir(join(home, '.codex'), { recursive: true });
+      await writeFile(codexAgentsPath, existing);
+
+      const output = await runSetupWithCapturedLogs(wd, {
+        scope: 'user',
+        installMode: 'plugin',
+        force: true,
+        persistedSetupReviewPrompt: async () => 'keep',
+        pluginDeveloperInstructionsPrompt: async () => false,
+        pluginAgentsMdPrompt: async () => {
+          defaultsPromptCalls += 1;
+          return true;
+        },
+        agentsOverwritePrompt: async () => {
+          overwritePromptCalls += 1;
+          return true;
+        },
+      });
+
+      const backupRoot = join(home, '.omx', 'backups', 'setup');
+      const backupTimestamps = await readdir(backupRoot);
+      const backupPath = join(backupRoot, backupTimestamps[0], '.codex', 'AGENTS.md');
+      assert.equal(defaultsPromptCalls, 0);
+      assert.equal(overwritePromptCalls, 0);
+      assert.equal(await readFile(backupPath, 'utf-8'), existing);
+      assert.equal(existsSync(join(home, '.codex', '.AGENTS.md.bkup')), false);
+      assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
     } finally {
       restoreHome();
       restoreTty();
