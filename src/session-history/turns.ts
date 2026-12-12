@@ -161,6 +161,13 @@ export async function buildSessionTurns(options: SessionTurnsOptions): Promise<S
   const byId = new Map<string, Set<TurnState>>();
   for (const event of timeline.events) {
     if (event.kind === 'turn_start') {
+      // Retire any still-active turns: a Codex thread runs one turn at a time.
+      // Keep them in states and byId for late ends, but mark incomplete with ambiguous boundary.
+      for (const state of active) {
+        state.row.status = 'incomplete';
+        state.ambiguousBoundary = true;
+      }
+      active.clear();
       const state: TurnState = {
         calls: [], ambiguousBoundary: false,
         row: {

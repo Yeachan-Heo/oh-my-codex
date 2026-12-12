@@ -198,11 +198,14 @@ describe('buildSessionTurns', () => {
       end('one', 1000), call('owned-two', 1100), result('owned-two', 1200), end('two', 1500),
     ]);
     const data = await report();
-    assert.deepEqual(data.turns.map((turn) => turn.tool_calls), [1, 1]);
-    assert.deepEqual(data.turns.map((turn) => turn.ambiguous_events), [2, 2]);
-    assert.ok(data.turns.every((turn) => !turn.tool_time_complete));
-    assert.equal(data.diagnostics.unassigned_tool_calls, 1);
-    assert.equal(data.diagnostics.unassigned_compactions, 1);
+    // A new turn retires the prior active turn. Events between turn boundaries now belong to the active turn.
+    assert.deepEqual(data.turns.map((turn) => turn.tool_calls), [1, 2]);
+    assert.deepEqual(data.turns.map((turn) => turn.ambiguous_events), [0, 0]);
+    // Turn one has ambiguousBoundary set by retirement, so tool_time_complete is false.
+    assert.equal(data.turns[0].tool_time_complete, false);
+    assert.equal(data.turns[1].tool_time_complete, true);
+    assert.equal(data.diagnostics.unassigned_tool_calls, 0);
+    assert.equal(data.diagnostics.unassigned_compactions, 0);
     assert.equal(data.summary.assigned_tool_calls + data.diagnostics.unassigned_tool_calls, data.summary.tool_calls);
   });
 
@@ -219,10 +222,14 @@ describe('buildSessionTurns', () => {
   it('does not arbitrarily pair duplicate active ids or idless overlapping ends', async () => {
     await fixture([start('same'), start('same', 100), end('same', 200), end(null, 300)]);
     const data = await report();
-    assert.equal(data.summary.incomplete, 2);
+    // A new turn_start retires the prior turn, leaving only the second as active.
+    // The idless end(null, 300) then closes the second turn unambiguously.
+    assert.equal(data.summary.incomplete, 1);
+    assert.equal(data.summary.completed, 1);
     assert.equal(data.diagnostics.duplicate_turn_starts, 1);
-    assert.equal(data.diagnostics.ambiguous_turn_ends, 2);
-    assert.ok(data.turns.every((turn) => turn.ended_at === null));
+    assert.equal(data.diagnostics.ambiguous_turn_ends, 1);
+    assert.equal(data.turns[0].ended_at, null);
+    assert.notEqual(data.turns[1].ended_at, null);
   });
 
   it('allows sequential reuse of a turn id and selects every occurrence', async () => {
@@ -310,6 +317,30 @@ describe('buildSessionTurns', () => {
     await fixture([], 'archive-two');
     await assert.rejects(report({ session: 'archive' }), /Multiple transcripts match/);
     await assert.rejects(report({ session: 'absent' }), /No local session matches/);
+  });
+
+  it('keeps per-turn tool stats when an earlier unended turn is retired', async () => {
+    await fixture([
+      start('one'), call('a', 1000), result('a', 5100),
+      start('two', 5000), call('b', 5100), result('b', 5600), end('two', 6000),
+      start('three', 7000), call('c', 7100), result('c', 7400), end('three', 8000),
+    ]);
+    const data = await report();
+    assert.equal(data.summary.turns, 3);
+    assert.equal(data.turns[0].turn_id, 'one');
+    assert.equal(data.turns[0].status, 'incomplete');
+    assert.equal(data.turns[0].tool_calls, 1);
+    assert.equal(data.turns[0].ambiguous_events, 0);
+    assert.equal(data.turns[1].turn_id, 'two');
+    assert.equal(data.turns[1].status, 'completed');
+    assert.equal(data.turns[1].tool_calls, 1);
+    assert.equal(data.turns[1].tool_time_ms, 500);
+    assert.equal(data.turns[1].ambiguous_events, 0);
+    assert.equal(data.turns[2].turn_id, 'three');
+    assert.equal(data.turns[2].status, 'completed');
+    assert.equal(data.turns[2].tool_calls, 1);
+    assert.equal(data.turns[2].tool_time_ms, 300);
+    assert.equal(data.turns[2].ambiguous_events, 0);
   });
 
   for (const options of [
