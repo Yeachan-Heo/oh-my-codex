@@ -48,7 +48,7 @@ describe('autopilot planner routing', () => {
     assert.deepEqual(resolveAutopilotPlannerRouting(tempDir), {
       owner: 'main',
       mainModel: 'gpt-6.2-sol',
-      plannerModel: 'gpt-6.2-astra',
+      plannerModel: 'gpt-6.3-astra',
       reason: 'main_not_cheap_or_mini',
       explicitPlannerOverride: false,
     });
@@ -60,7 +60,7 @@ describe('autopilot planner routing', () => {
     assert.deepEqual(resolveAutopilotPlannerRouting(tempDir), {
       owner: 'main',
       mainModel: 'gpt-5.6-sol',
-      plannerModel: 'gpt-6.2-astra',
+      plannerModel: 'gpt-6.3-astra',
       reason: 'main_not_cheap_or_mini',
       explicitPlannerOverride: false,
     });
@@ -72,7 +72,7 @@ describe('autopilot planner routing', () => {
     assert.deepEqual(resolveAutopilotPlannerRouting(tempDir), {
       owner: 'planner',
       mainModel: 'o4-mini',
-      plannerModel: 'gpt-6.2-astra',
+      plannerModel: 'gpt-6.3-astra',
       reason: 'main_is_cheap_or_mini',
       explicitPlannerOverride: false,
     });

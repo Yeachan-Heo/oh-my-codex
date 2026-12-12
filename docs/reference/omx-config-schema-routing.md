@@ -57,7 +57,7 @@ The model-routing reader supports `env`, `models`, and the per-role override map
 ```json
 {
   "env": {
-    "OMX_DEFAULT_FRONTIER_MODEL": "gpt-6.2-astra",
+    "OMX_DEFAULT_FRONTIER_MODEL": "gpt-6.3-astra",
     "OMX_DEFAULT_STANDARD_MODEL": "gpt-6.2-sol",
     "OMX_DEFAULT_SPARK_MODEL": "gpt-6-luna"
   },
@@ -73,7 +73,7 @@ Supported model-related keys:
 
 | Key | Purpose |
 | --- | --- |
-| `OMX_DEFAULT_FRONTIER_MODEL` | Frontier-agent model override; built-in default is `gpt-6.2-astra`. The root `config.toml` model is not used for agent tiers. |
+| `OMX_DEFAULT_FRONTIER_MODEL` | Frontier-agent model override; built-in default is `gpt-6.3-astra`. The root `config.toml` model is not used for agent tiers. |
 | `OMX_DEFAULT_STANDARD_MODEL` | Standard-agent model override; built-in default is `gpt-6.2-sol`. Standard agents never inherit the frontier or leader model. |
 | `OMX_DEFAULT_SPARK_MODEL` | Spark-agent model override; built-in default is `gpt-6-luna`. Spark agents never inherit the leader model. |
 | `OMX_SPARK_MODEL` | Legacy fallback used only within the spark model chain; prefer `OMX_DEFAULT_SPARK_MODEL` for new config. |
@@ -97,7 +97,7 @@ Both Sparkshell summary model defaults are `gpt-6-astra` (independent of the age
 
 `models` maps mode names to explicit model overrides. Values must be non-empty strings.
 
-Model names configured under `models` are mode-specific and do not change agent tiers. The built-in frontier-agent default is `gpt-6.2-astra`, the standard-agent default is `gpt-6.2-sol`, and the spark-agent default is `gpt-6-luna`. The known-alias list contains `gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.2-sol`, `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, and `gpt-6-luna`, plus the configurable GPT-5.6 alternatives `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna`. Legacy prior-generation names (for example `gpt-5.5`, `gpt-5.4-mini`, `gpt-5.3-codex-spark`) are not aliases and carry no special routing meaning; like any provider-specific model name, they pass through only as opaque override strings. The known-alias list is used for display and contract tests, not as a closed allow-list.
+Model names configured under `models` are mode-specific and do not change agent tiers. The built-in frontier-agent default is `gpt-6.3-astra`, the standard-agent default is `gpt-6.2-sol`, and the spark-agent default is `gpt-6-luna`. The known-alias list contains `gpt-6-astra`, `gpt-6.2-astra`, `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6.1-terra`, and `gpt-6-luna`, plus the configurable GPT-5.6 alternatives `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna`. Legacy prior-generation names (for example `gpt-5.5`, `gpt-5.4-mini`, `gpt-5.3-codex-spark`) are not aliases and carry no special routing meaning; like any provider-specific model name, they pass through only as opaque override strings. The known-alias list is used for display and contract tests, not as a closed allow-list.
 
 Supported model-routing keys:
 
@@ -144,7 +144,7 @@ For every role, model precedence is `.omx-config.json` `agentModels[role]` > the
 
 | Tier | Environment variable | Built-in default | Roles |
 | --- | --- | --- | --- |
-| Frontier | `OMX_DEFAULT_FRONTIER_MODEL` | `gpt-6.2-astra` | `planner`, `architect`, `critic` |
+| Frontier | `OMX_DEFAULT_FRONTIER_MODEL` | `gpt-6.3-astra` | `planner`, `architect`, `critic` |
 | Standard | `OMX_DEFAULT_STANDARD_MODEL` | `gpt-6.2-sol` | Every other non-spark role, including `researcher`, `analyst`, `security-reviewer`, `test-engineer`, `code-reviewer`, `code-simplifier`, `team-executor`, and `executor` |
 | Spark | `OMX_DEFAULT_SPARK_MODEL` | `gpt-6-luna` | `explore`, `style-reviewer`, `vision` |
 
@@ -157,6 +157,14 @@ Native agent TOML behavior depends on the provider. With a built-in or implicit 
 The example under “Supported model/env keys” is sufficient for agent tiers: it uses only tier environment values and leaves `agentModels` empty.
 
 The spark chain may also use the legacy `OMX_SPARK_MODEL` environment setting and low-complexity `models` aliases; these apply only to spark roles.
+
+### Frontier model compatibility
+
+GPT-6.3 Astra is the built-in frontier default. Use it with a Codex client and account that offer `gpt-6.3-astra`. GPT-6.2 Astra remains a supported model choice for OMX routing.
+
+If your Codex client or account offers GPT-6.2 Astra and does not offer GPT-6.3 Astra, set `env.OMX_DEFAULT_FRONTIER_MODEL` to `gpt-6.2-astra` in the [active `.omx-config.json`](#where-the-file-is-read). Use `agentModels` for a pin on an individual role. Explicit role pins keep precedence over the tier setting.
+
+Rerun setup in the same scope to refresh setup-managed native agent TOMLs. New Team launches use the configured model when they resolve worker launch arguments.
 
 ### Mode-specific model lookup
 

@@ -98,11 +98,11 @@ describe("env tier vars as the single source of truth", () => {
     }
   });
 
-  it("falls back to gpt-6.2-astra / gpt-6.2-sol / gpt-6-luna with no env set", () => {
+  it("falls back to gpt-6.3-astra / gpt-6.2-sol / gpt-6-luna with no env set", () => {
     for (const role of ALL_ROLES) {
       assert.equal(
         nativeModel(role),
-        expectedFor(role, { frontier: "gpt-6.2-astra", standard: "gpt-6.2-sol", spark: "gpt-6-luna" }),
+        expectedFor(role, { frontier: "gpt-6.3-astra", standard: "gpt-6.2-sol", spark: "gpt-6-luna" }),
         role,
       );
     }
