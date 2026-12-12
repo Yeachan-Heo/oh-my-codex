@@ -92,7 +92,7 @@ describe('buildSessionFrictionReport', () => {
 
   it('defaults to current-project recent sessions and safe source labels', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-session-friction-current-'));
-    const otherCwd = await mkdtemp(join(tmpdir(), 'omx-session-friction-other-'));
+    const otherCwd = await mkdtemp(cwd + '-');
     const codexHomeDir = join(cwd, '.codex-home');
     try {
       await writeRollout(codexHomeDir, '2026-06-24T09:00:00.000Z', 'rollout-current.jsonl', [
