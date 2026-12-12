@@ -103,6 +103,7 @@ export interface NativeSubagentAuthorityObservation {
   mode?: string;
   agentNickname?: string;
   timestamp?: string;
+  nativeStart?: { turnId?: string };
 }
 
 
@@ -216,6 +217,12 @@ function normalizeSubagentStatus(value: unknown): SubagentAvailabilityStatus | u
     return normalized;
   }
   return undefined;
+}
+
+function isSubagentThreadActive(thread: TrackedSubagentThread, nowMs: number, activeWindowMs: number): boolean {
+  if (thread.completed_at || thread.status === 'closed' || thread.status === 'unavailable') return false;
+  const seenAt = Date.parse(thread.last_seen_at);
+  return Number.isFinite(seenAt) && nowMs - seenAt <= activeWindowMs;
 }
 
 function readOptionalTrimmedString(value: unknown): string | undefined {
@@ -975,6 +982,9 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   const requestedKind = input.kind === 'leader' || input.kind === 'subagent' ? input.kind : undefined;
   const requestedLeaderThreadId = input.leaderThreadId?.trim();
   const existingThread = existingSession.threads[threadId];
+  // A child receives SubagentStart only on its first startup or fork. A replay
+  // must not refresh the HUD lifetime or erase a later completion.
+  if (input.nativeStarted && (existingThread?.native_started_at || existingThread?.completed_at)) return normalized;
   // Native Stop and SubagentStop can describe the same child turn.
   const completedTurnId = input.turnId?.trim();
   if (input.completed && completedTurnId && input.completionSource === 'native_stop_event'
@@ -1142,10 +1152,11 @@ export async function recordSubagentTurnForSessionPartitions(
   });
 }
 
+/** Records native child evidence under the authority lock. Returns false for a replay. */
 export function recordNativeSubagentAuthorityObservation(
   cwd: string,
   observation: NativeSubagentAuthorityObservation,
-): SubagentTrackingState {
+): boolean {
   const requestedSessionIds = [...new Set(observation.sessionIds.map((value) => value.trim()).filter(Boolean))];
   const childThreadId = observation.childThreadId.trim();
   const parentThreadId = observation.parentThreadId.trim();
@@ -1170,6 +1181,18 @@ export function recordNativeSubagentAuthorityObservation(
       || authorityEvidence === 'valid' && existingBindings.some((thread) =>
         thread.direct_child_root_id !== rootNativeSessionId || thread.direct_child_parent_id !== parentThreadId,
       );
+    if (observation.nativeStart && authorityEvidence === 'valid' && !globalConflict) {
+      // The same startup/fork is not fresh evidence after a revocation. Keep
+      // this check under the lock so concurrent hook registrations agree.
+      if (existingBindings.some((thread) => thread.reopen_authority_revoked)) return false;
+      const alreadyRecorded = requestedSessionIds.every((sessionId) => {
+        const thread = next.sessions[sessionId]?.threads[childThreadId];
+        return thread?.direct_child_root_id === rootNativeSessionId
+          && thread.direct_child_parent_id === parentThreadId
+          && (thread.native_started_at || thread.completed_at);
+      });
+      if (alreadyRecorded) return false;
+    }
     const timestamp = observation.timestamp ?? new Date().toISOString();
     if (authorityEvidence === 'untrusted') {
       for (const session of Object.values(next.sessions)) {
@@ -1193,6 +1216,7 @@ export function recordNativeSubagentAuthorityObservation(
         ...(parentThreadId && parentThreadId !== childThreadId ? { leaderThreadId: parentThreadId } : {}),
         mode: observation.mode,
         agentNickname: observation.agentNickname,
+        ...(observation.nativeStart ? { nativeStarted: true, turnId: observation.nativeStart.turnId } : {}),
         timestamp,
       });
       const thread = next.sessions[sessionId]?.threads[childThreadId];
@@ -1216,7 +1240,7 @@ export function recordNativeSubagentAuthorityObservation(
     }
     context.assertOwnership();
     writeSubagentTrackingStateSync(cwd, next, context.publish);
-    return next;
+    return true;
   });
 }
 
@@ -1422,43 +1446,27 @@ function persistedReopenLegacyNotice(excludedCount: number, source: string): str
 }
 
 /**
- * Tri-state availability of resume_agent tool:
- * - 'available': explicitly advertised in tool inventory
- * - 'unavailable': explicit negative capability evidence from hook payload or persisted support blockers
- * - 'unknown': tool inventory missing or incomplete (resume_agent absent from partial list)
- *
- * Per src/leader/contract.ts availableToolsEvidence: "A present-but-incomplete tool inventory
- * is NOT explicit negative evidence: collaboration/deferred tools can be absent from this hook
- * payload while a spawn surface remains callable. Report `unknown` rather than persisting an
- * `unsupported` false negative."
+ * Select guidance from native continuation capability evidence. A partial
+ * inventory cannot rule out deferred tools. Explicit support blockers are
+ * authoritative because they can represent failures in any agent mode.
  */
-type ResumeAgentAvailability = 'available' | 'unavailable' | 'unknown';
+type ChildContinuation = 'resume_agent' | 'followup_task' | 'unavailable' | 'unknown';
 
-function getResumeAgentAvailability(
+function getChildContinuation(
   tools: readonly string[] | readonly { name?: string; tool_name?: string; toolName?: string }[] | null | undefined,
   unsupportedNativeSubagentEvidence?: unknown,
-): ResumeAgentAvailability {
-  // Explicit negative evidence (e.g., native_subagents_unsupported or multi_agent_v1_unavailable)
-  // makes resume_agent unavailable since it's part of the native subagent infrastructure.
-  if (isUnsupportedNativeSubagentEvidenceForScope(unsupportedNativeSubagentEvidence)) {
-    return 'unavailable';
-  }
+): ChildContinuation {
+  if (isUnsupportedNativeSubagentEvidenceForScope(unsupportedNativeSubagentEvidence)) return 'unavailable';
 
-  // When tools list is not provided, we have no inventory: unknown.
-  if (!tools) return 'unknown';
-  
-  // Check if resume_agent is explicitly advertised in the inventory
-  const found = tools.some((tool) => {
-    const name = typeof tool === 'string' ? tool : (tool.name ?? tool.tool_name ?? tool.toolName ?? '');
-    // Match both fully qualified and flattened forms
-    return name === 'resume_agent' || name === 'collaborationresume_agent' || name.endsWith('.resume_agent');
-  });
-  
-  if (found) return 'available';
-  
-  // Tool not found in inventory. However, a present-but-incomplete inventory is not
-  // negative evidence. Only explicit negative capability evidence (from a capabilities
-  // block or support blocker) would make it unavailable. Absent from a partial list is unknown.
+  const names = (tools ?? []).map((tool) =>
+    typeof tool === 'string' ? tool : (tool.name ?? tool.tool_name ?? tool.toolName ?? ''));
+  if (names.some((name) => name === 'followup_task' || name === 'collaboration.followup_task'
+    || name === 'collaborationfollowup_task')) return 'followup_task';
+  if (names.some((name) => name === 'resume_agent'
+    || name === 'collaborationresume_agent' || name.endsWith('.resume_agent'))) return 'resume_agent';
+
+  // Both V2 and V3 can expose send_message. The tool name alone does not
+  // establish that it wakes a saved child rather than queuing a message.
   return 'unknown';
 }
 
@@ -1658,7 +1666,41 @@ export function quarantinePersistedRootAuthority(
 
 export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
 
-/** Strict, lock-serialized authority consumption for SessionStart persisted reopen output. */
+/** Copy a verified child with its latest lifecycle and any denial or retry evidence from its attested views. */
+function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: TrackedSubagentSession[]): TrackedSubagentThread {
+  const copy = { ...thread };
+  let latestLifecycle = thread;
+  for (const partition of partitions) {
+    const peer = partition.threads[thread.thread_id];
+    if (peer?.provenance_kind !== NATIVE_SUBAGENT_PROVENANCE) continue;
+    const lifecycleOrder = compareOptionalTimestampDesc(peer.last_seen_at, latestLifecycle.last_seen_at)
+      || compareOptionalTimestampDesc(peer.completed_at, latestLifecycle.completed_at);
+    if (lifecycleOrder < 0) latestLifecycle = peer;
+    if (peer.status === 'unavailable') copy.status = 'unavailable';
+    for (const field of ['resume_requested_at', 'resume_completed_at', 'resume_failed_at'] as const) {
+      const value = peer[field];
+      if (!value || (copy[field] && compareOptionalTimestampDesc(value, copy[field]) >= 0)) continue;
+      copy[field] = value;
+      if (field === 'resume_failed_at') copy.resume_failure_reason = peer.resume_failure_reason;
+    }
+    if (!copy.resume_failure_reason && peer.resume_failure_reason && peer.resume_failed_at === copy.resume_failed_at) {
+      copy.resume_failure_reason = peer.resume_failure_reason;
+    }
+  }
+  return {
+    ...copy,
+    last_seen_at: latestLifecycle.last_seen_at,
+    native_started_at: latestLifecycle.native_started_at,
+    last_turn_id: latestLifecycle.last_turn_id,
+    turn_count: latestLifecycle.turn_count,
+    completed_at: latestLifecycle.completed_at,
+    last_completed_turn_id: latestLifecycle.last_completed_turn_id,
+    completion_source: latestLifecycle.completion_source,
+    status: copy.status === 'unavailable' ? copy.status : latestLifecycle.status,
+  };
+}
+
+/** Consume persisted child authority under lock, adopting exact-root evidence for a fresh OMX session. */
 export function consumeDirectChildReopenContext(
   cwd: string,
   context: DirectChildReopenContext,
@@ -1682,30 +1724,28 @@ export function consumeDirectChildReopenContext(
     // so a failed negative observation can never leave old authority usable.
     const fence = readAuthorityFence(cwd);
     if (!fence.ok) return persistedReopenAuthorityWarning('unreadable_authority_fence');
-    const repairTimestamp = new Date().toISOString();
+    const nowMs = Date.now();
+    const repairTimestamp = new Date(nowMs).toISOString();
     // Root identity repair runs before candidate eligibility so a missing
     // canonical partition cannot leave a known root inversion unrepaired.
     const changed = repairPersistedRootIdentityInState(state, sessionId, rootNativeSessionId, repairTimestamp);
-    const session = state.sessions[sessionId];
-    if (!session) {
-      if (changed) {
-        lock.assertOwnership();
-        writeSubagentTrackingStateSync(cwd, state, lock.publish);
-      }
-      return null;
-    }
-    const savedSubagents = Object.values(session.threads)
+    const canonical = Object.hasOwn(state.sessions, sessionId) ? state.sessions[sessionId] : undefined;
+    const nativeRoot = Object.hasOwn(state.sessions, rootNativeSessionId) ? state.sessions[rootNativeSessionId] : undefined;
+    const session = canonical ?? nativeRoot;
+    const partitions = Object.values(state.sessions);
+    const eligibleThreads = Object.values(session?.threads ?? {})
       .filter((thread) => {
         if (thread.kind !== 'subagent'
           || thread.thread_id === sessionId
           || thread.thread_id === rootNativeSessionId
-          || session.leader_thread_id === thread.thread_id
+          || session?.leader_thread_id === thread.thread_id
           || fence.ids.has(thread.thread_id)
           || thread.provenance_kind !== NATIVE_SUBAGENT_PROVENANCE
           || thread.direct_child_root_id !== rootNativeSessionId
           || thread.direct_child_parent_id !== rootNativeSessionId
           || thread.reopen_authority_revoked === true) return false;
-        return Object.values(state.sessions).every((correlationSession) => {
+        return partitions.every((correlationSession) => {
+          if (correlationSession.leader_thread_id === thread.thread_id) return false;
           const view = correlationSession.threads[thread.thread_id];
           if (!view) return true;
           // Recognized legacy adapted records are descriptive-only: they never
@@ -1713,37 +1753,54 @@ export function consumeDirectChildReopenContext(
           // tolerance is shape-constrained: an adapted view may only waive
           // missing attestation for a non-leader subagent view and never waives
           // leader-kind or leader_thread_id contradictions.
-          if (view.provenance_kind === DESCRIPTIVE_ADAPTED_PROVENANCE
-            && view.kind === 'subagent'
-            && correlationSession.leader_thread_id !== thread.thread_id) return true;
-          return correlationSession.leader_thread_id !== thread.thread_id
-            && view.kind === 'subagent'
+          if (view.provenance_kind === DESCRIPTIVE_ADAPTED_PROVENANCE && view.kind === 'subagent') return true;
+          return view.kind === 'subagent'
             && view.provenance_kind === NATIVE_SUBAGENT_PROVENANCE
             && view.direct_child_root_id === rootNativeSessionId
             && view.direct_child_parent_id === rootNativeSessionId
             && view.reopen_authority_revoked !== true;
         });
+      });
+
+    // An OMX resume creates a fresh canonical ID for the same native root.
+    // Copy only children that cleared every authority check. Their new view
+    // must exist before a completion hook can write under the new OMX ID.
+    const adopted = !canonical && eligibleThreads.length > 0;
+    const threads = adopted ? eligibleThreads.map((thread) => copyDirectChildForResume(thread, partitions)) : eligibleThreads;
+    if (adopted) {
+      state.sessions = { ...state.sessions, [sessionId]: {
+        session_id: sessionId,
+        leader_thread_id: rootNativeSessionId,
+        updated_at: repairTimestamp,
+        threads: Object.fromEntries(threads.map((thread) => [thread.thread_id, thread])),
+      } };
+    }
+    if (changed || adopted) {
+      if (canonical) canonical.updated_at = repairTimestamp;
+      lock.assertOwnership();
+      writeSubagentTrackingStateSync(cwd, state, lock.publish);
+    }
+
+    const savedSubagents = threads
+      .map((thread) => {
+        const active = isSubagentThreadActive(thread, nowMs, DEFAULT_SUBAGENT_ACTIVE_WINDOW_MS);
+        return normalizeLedgerEntry(thread, thread.status ?? (active ? 'available' : 'closed'));
       })
-      .map((thread) => normalizeLedgerEntry(thread, thread.status ?? 'closed'))
       .sort(compareResumeEntries);
     if (!savedSubagents.length) {
-      if (changed) {
-        session.updated_at = new Date().toISOString();
-        lock.assertOwnership();
-        writeSubagentTrackingStateSync(cwd, state, lock.publish);
-      }
+      if (!canonical) return null;
       // Surface intentional exclusion of legacy/non-authoritative records instead
       // of silently returning no context. The notice fires only when every
       // relevant view across every correlation partition is genuinely
       // descriptive/legacy: any authority-bearing, leader-kind, or
       // leader_thread_id-colliding view keeps the denial fail-closed null.
       const excludedIds = new Set(
-        Object.values(session.threads)
+        Object.values(canonical.threads)
           .filter((thread) => thread.kind === 'subagent')
           .map((thread) => thread.thread_id),
       );
       const everyRelevantViewIsLegacy = excludedIds.size > 0
-        && Object.values(state.sessions).every((correlationSession) => {
+        && partitions.every((correlationSession) => {
           if (correlationSession.leader_thread_id && excludedIds.has(correlationSession.leader_thread_id)) return false;
           return [...excludedIds].every((threadId) => {
             const view = correlationSession.threads[threadId];
@@ -1763,41 +1820,42 @@ export function consumeDirectChildReopenContext(
     const reopenTargets = savedSubagents.filter((entry) => entry.status !== 'unavailable');
     const unavailableTargets = savedSubagents.filter((entry) => entry.status === 'unavailable');
     const failedTargets = savedSubagents.filter((entry) => entry.resumeFailedAt || entry.resumeFailureReason);
-    const now = new Date().toISOString();
-    const resumeAgentAvailability = getResumeAgentAvailability(context.availableTools, context.unsupportedNativeSubagentEvidence);
-    if (changed) {
-      session.updated_at = now;
-      lock.assertOwnership();
-      writeSubagentTrackingStateSync(cwd, state, lock.publish);
-    }
+    const continuation = getChildContinuation(context.availableTools, context.unsupportedNativeSubagentEvidence);
     const lines = [
       '[Persisted subagent reopen]',
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
     ];
     if (reopenTargets.length) {
-      if (resumeAgentAvailability === 'available') {
+      if (continuation === 'resume_agent') {
         lines.push('- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:');
         lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
         if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json before spawning replacements.`);
-      } else if (resumeAgentAvailability === 'unavailable') {
-        lines.push('- Warning: resume_agent tool is not available on this host; persisted reopen is unavailable.');
+      } else if (continuation === 'unavailable') {
+        lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
         lines.push('- Do not spawn a same-role/same-lane replacement solely because persisted reopen was unavailable; continue in the root or another compatible existing lane.');
       } else {
-        // unknown: guidance explicitly checks availability before requiring invocation
-        lines.push('- Unknown: resume_agent tool availability could not be determined from this host.');
+        if (continuation === 'followup_task') {
+          lines.push('- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.');
+        } else {
+          lines.push('- Unknown: native child continuation tool availability could not be determined from this hook.');
+        }
         lines.push('- Saved persisted subagent ids available for reopen:');
         lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
         if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
-        lines.push('- If resume_agent is callable, use resume_agent(<id>) to reopen by id before continuing work or spawning replacements.');
-        lines.push('- If resume_agent is not callable, continue in the root or another compatible existing lane; do not spawn a same-role/same-lane replacement solely because reopen was unavailable.');
+        if (continuation !== 'followup_task') {
+          lines.push('- If the native resume_agent tool is callable, use it to reopen the exact saved ID.');
+          lines.push('- On newer collaboration surfaces, use followup_task with target set to the exact saved child ID and message set to its next task. Use send_message for that purpose only if its tool description says it starts a turn for an idle or restored agent, as in V3.');
+          lines.push('- Send a follow-up only when there is work for that child. A queue-only send_message cannot reopen it.');
+        }
+        lines.push('- If no native continuation tool is callable, continue in the root or another compatible existing lane. Do not spawn a same-role/same-lane replacement solely because reopen was unavailable.');
       }
     } else {
       lines.push('- No compatible saved subagent id is currently marked reopenable; do not spawn a replacement merely because reopen was unavailable.');
     }
     lines.push(SILVER_RULE_GUIDANCE);
-    if (resumeAgentAvailability === 'available') {
-      lines.push('- If resume_agent fails, surface a clear warning with the id and reason, then continue in the root or another compatible existing lane; do not spawn a new agent solely because reopen failed.');
+    if (reopenTargets.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
+      lines.push('- If native continuation fails, report the ID and reason, then continue in the root or another compatible existing lane. Do not spawn a replacement solely because continuation failed.');
     }
     const warnings = [...new Map([...unavailableTargets, ...failedTargets].map((entry) => [entry.agentId, entry])).values()];
     if (warnings.length) {
@@ -1825,13 +1883,7 @@ export function summarizeSubagentSession(
   const allSubagentThreadIds = allThreadIds.filter((threadId) => isTrustedSubagentThread(session, threadId));
   const activeSubagentThreadIds = allSubagentThreadIds.filter((threadId) => {
     const thread = session.threads[threadId];
-    if (!thread) return false;
-    if (thread.completed_at) return false;
-    const status = normalizeSubagentStatus(thread.status);
-    if (status === 'closed' || status === 'unavailable') return false;
-    const seenAt = Date.parse(thread.last_seen_at);
-    if (!Number.isFinite(seenAt)) return false;
-    return nowMs - seenAt <= activeWindowMs;
+    return thread ? isSubagentThreadActive(thread, nowMs, activeWindowMs) : false;
   });
   const activeSubagentThreadIdSet = new Set(activeSubagentThreadIds);
   const savedSubagents = allSubagentThreadIds.map((threadId): SubagentResumeEntry => {

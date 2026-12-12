@@ -43,6 +43,32 @@ The native hook CLI retains at most 1 MiB of stdin for parsing. It still drains
 the complete stream when that limit is exceeded so Codex can finish writing the
 event payload without receiving `EPIPE`.
 
+### Standalone Codex Desktop
+
+The trusted OMX plugin can dispatch native hooks from a local chat opened
+directly in Codex Desktop. It reads the event name from the complete hook
+payload when it is at most 1 MiB. It checks the event against Desktop transcript
+metadata under the active Codex home's `sessions/` directory and requires the
+workspace paths to agree. The launcher reads at most 1 MiB of the transcript
+for this Desktop routing check. The normal native `SessionStart` handler establishes
+ownership, including when a chat starts from a fork. Follow-on hooks require a
+workspace pointer bound to the same native session and Codex process.
+
+The workspace has one live pointer. A second chat in the same workspace does
+not take over that pointer while the owner process remains live, even if the
+first chat is no longer visible. Desktop also cannot claim a CLI launch whose
+native ID is still being initialized. Use a separate workspace for a
+concurrent Desktop chat. OMX-launched CLI sessions continue to use the launcher route.
+
+If you used a separate Desktop forwarding hook or child-start hook, validate
+the replacement in an isolated setup with only the stock OMX hook registration.
+Use a fresh Desktop chat and an OMX-launched CLI session. Observe one functional
+dispatch per event, including compaction and child completion, then resume the
+parent and verify that OMX can identify the same saved direct child for reopening.
+Hook registration, cache pins and a child's successful reply do not prove those
+effects. Codex can run matching hooks from both user and plugin sources, so
+remove a duplicate user registration only after verifying its replacement.
+
 ## Ownership split
 
 - **Plugin-scoped Codex hooks**: `plugins/oh-my-codex/hooks/hooks.json` for plugin installs on Codex versions with `[features].plugin_hooks`
@@ -104,13 +130,35 @@ configuration. Re-running it is safe.
 | `PostToolUseFailure` | none | runtime-only | runtime-fallback | Fold into runtime/fallback handling until native support exists |
 | non-Bash tool interception | `PreToolUse` / `PostToolUse` when provided by Codex | native hook | native-partial | OMX stays no-op for unrelated non-Bash tools, but native subagent capacity failures and close-agent cleanup requests are handled when Codex provides those tool events |
 | code simplifier stop follow-up | none | runtime-only | runtime-fallback | Cleanup follow-up stays on runtime/fallback surfaces, not native Stop |
-| Native child start | `SubagentStart` | — | native | Records a HUD-only lifecycle observation for an already bound OMX session. |
+| Native child start | `SubagentStart` | — | native | Records a lifecycle observation under the bound OMX session. A verified direct child also receives the persisted parent and root binding used for reopen. |
 | Native child completion | `SubagentStop` | `subagent-stop` | native | Records descriptive child completion under the matching session, including known nested children in plugin mode. Uses `agent_id` for the child, accepts nullable transcript/message fields, and deduplicates the same child turn against legacy `Stop`. Lifecycle hook dispatch honors `notifications.includeChildAgents` and `agent`/`verbose` verbosity; replay flags are ignored and dispatch dedupe is scoped per child/turn within the existing five-second window, with expired child keys pruned on subsequent writes. Tracker write failures are logged and return a no-op without dispatching hooks or rewriting malformed authority state. Never runs leader Stop gates or grants reopen authority. Unbound or malformed identities are ignored. |
 | `session-end` | none | `session-end` | runtime-fallback | Still emitted from runtime/notify path, not native Codex hooks |
 | wiki session capture | none | `session-end` | runtime-fallback | Wiki session-log capture runs from the existing runtime session-end cleanup path, not from a native Codex hook |
 | `session-idle` | none | `session-idle` | runtime-fallback | Still emitted from runtime/notify path, not native Codex hooks |
 
-On modern Codex (verified against v0.172.0), root `SessionStart` binds the launcher’s native identity. Forked and fresh native children instead receive `SubagentStart` with both `session_id` and `agent_id` set to the child ID. OMX requires those IDs to agree with the event’s child transcript metadata and the transcript’s parent to match that bound session or one of its already tracked threads. A missing transcript or unbound parent is ignored rather than guessed. This includes Team worker subprocesses without a native session binding; the Team HUD still displays their worker rows. The HUD lists the child until completion or 30 minutes without a tracking update, so a missed stop cannot leave a permanent row. Modern `SubagentStop` also uses the child ID for both fields; OMX completes only a child already tracked in the selected session. Older parent-ID stop payloads and child `SessionStart` evidence retain their compatibility paths. The new observation does not authorize reopening a child or modify root-session state.
+Root `SessionStart` binds the native session identity. Codex releases can send
+either the root session ID or the child thread ID in `SubagentStart.session_id`.
+`agent_id` identifies the child in both formats. OMX checks the event against
+the child transcript and the bound session. For persisted reopen, the transcript
+must explicitly agree with the bound root and identify that root as the
+immediate parent. Nested starts and older child-ID events with a missing or
+self-assigned rollout session ID can supply HUD observations when their
+ownership is established. Missing,
+foreign, or conflicting identity evidence cannot establish reopen eligibility.
+Team worker starts cannot borrow the leader's session binding. The HUD clears
+the active child on completion or after 30 minutes without an update.
+
+`SubagentStop` uses the child ID and selected session to record completion
+without creating reopen eligibility. Earlier child `SessionStart` events retain
+their compatibility path. A fresh `omx resume` can assign a new OMX session ID
+to the same native root. Under the tracker lock, OMX carries eligible direct
+children into the new session with the latest lifecycle state across their
+verified records, along with any saved denial or retry evidence.
+Use the continuation tool that Codex exposes for that session. Older sessions
+can use `resume_agent`. With newer agent modes, send the next task to the exact
+saved child ID through `followup_task`, or through `send_message` when that tool
+can start a turn for a restored agent. A queue-only message does not reopen a
+child.
 
 ## Lifecycle plugin dispatch
 

@@ -225,6 +225,8 @@ type CodexHookPayload = Record<string, unknown>;
 interface NativeHookDispatchOptions {
   cwd?: string;
   sessionOwnerPid?: number;
+  /** Desktop transport correlation. It only narrows dispatch to the owning workspace session. */
+  desktopSessionId?: string;
   /** @internal Scoped deterministic SessionStart durability seam for native-hook tests. */
   sessionStartOptions?: Pick<SessionStartOptions, 'platform' | 'regularFileSync'>;
   reconcileHudForPromptSubmitFn?: typeof reconcileHudForPromptSubmit;
@@ -407,6 +409,7 @@ function shouldSuppressParentWorkflowStopForSideConversation(payload: CodexHookP
 interface NativeSubagentSessionStartMetadata {
   parentThreadId: string;
   childSessionId?: string;
+  rolloutSessionId?: string | null;
   agentNickname?: string;
   agentRole?: string;
 }
@@ -481,6 +484,7 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
     return {
       parentThreadId,
       ...(safeString(payload.id).trim() ? { childSessionId: safeString(payload.id).trim() } : {}),
+      ...(Object.hasOwn(payload, "session_id") ? { rolloutSessionId: normalizeSessionId(payload.session_id) ?? null } : {}),
       ...(agentNickname ? { agentNickname } : {}),
       ...(agentRole ? { agentRole } : {}),
     };
@@ -501,6 +505,7 @@ async function recordNativeSubagentSessionStart(
   rootNativeSessionId = "",
   authorityEvidence: "valid" | "untrusted" | "absent" = "absent",
   implicatedChildThreadIds: string[] = [],
+  nativeStart?: { turnId?: string },
 ): Promise<void> {
   const parentThreadId = metadata.parentThreadId.trim();
   const childThreadId = childSessionId.trim();
@@ -512,7 +517,7 @@ async function recordNativeSubagentSessionStart(
   let authorityTrackingFailed = false;
   let authorityFenceFailed = false;
   try {
-    recordNativeSubagentAuthorityObservation(cwd, {
+    const recorded = recordNativeSubagentAuthorityObservation(cwd, {
       sessionIds: trackingSessionIds,
       childThreadId,
       parentThreadId,
@@ -521,7 +526,9 @@ async function recordNativeSubagentSessionStart(
       implicatedChildThreadIds,
       mode: metadata.agentRole,
       agentNickname: metadata.agentNickname,
+      nativeStart,
     });
+    if (!recorded) return;
   } catch {
     authorityTrackingFailed = true;
     // A failed observation must not leave stale authority usable. Only a
@@ -557,6 +564,34 @@ async function recordNativeSubagentSessionStart(
     ...(authorityFenceFailed ? { authority_fence_status: "failed" } : {}),
     timestamp: new Date().toISOString(),
   }).catch(() => {});
+}
+
+async function revokeObservedNativeSubagentAuthority(
+  cwd: string,
+  canonicalSessionId: string,
+  childSessionId: string,
+  implicatedChildThreadIds: string[],
+  reason: "foreign_parent" | "identity_untrusted",
+): Promise<void> {
+  if (implicatedChildThreadIds.length === 0) return;
+  try {
+    revokeNativeSubagentAuthorities(cwd, implicatedChildThreadIds, reason);
+  } catch {
+    // A negative observation must remain visible to reopen consumption even
+    // when the tracker revocation cannot be published.
+    if (!fenceNativeSubagentAuthorities(cwd, implicatedChildThreadIds, `${reason}_revocation_failed`)) {
+      const escalated = forceGlobalAuthorityDenial(cwd, `${reason}_denial_escalated`);
+      await appendToLog(cwd, {
+        event: "subagent_authority_fence_failed",
+        session_id: canonicalSessionId,
+        native_session_id: childSessionId,
+        reason: `${reason}_revocation_failed`,
+        implicated_thread_ids: implicatedChildThreadIds,
+        global_denial_escalated: escalated,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
+    }
+  }
 }
 
 async function nativeSubagentSessionStartBelongsToCanonicalSession(
@@ -21986,6 +22021,76 @@ async function preflightNativePromptTarget(
   return preflightSelectedTargetOwner(context, evidence, "native", new Date().toISOString());
 }
 
+async function recordNativeSubagentHookStart(
+  cwd: string,
+  payload: CodexHookPayload,
+  desktopSessionId?: string,
+): Promise<void> {
+  // A Team worker can share its leader's pointer without owning that root.
+  if (hasRawTeamWorkerDeclaration()) return;
+  const agentId = normalizeSessionId(payload.agent_id);
+  const transcriptPath = readStrictStopPayloadTranscriptPath(payload);
+  if (!agentId || !transcriptPath) return;
+
+  const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
+  const state = pointer.status === "usable" ? pointer.state : null;
+  const rootNativeSessionId = normalizeSessionId(state?.native_session_id);
+  if (!state || !rootNativeSessionId
+    || (desktopSessionId !== undefined && rootNativeSessionId !== desktopSessionId)) return;
+  const pointerAliases = sessionPointerAliases(state);
+  if (pointerAliases.has(agentId)) return;
+
+  // Recent Codex uses the root in session_id. Older events use the child in
+  // both fields. An event addressed to another session has no local scope.
+  const eventCandidates = readSessionStartNativeCandidates(payload);
+  if (!eventCandidates.includes(rootNativeSessionId) && !eventCandidates.includes(agentId)) return;
+  const metadata = readNativeSubagentSessionStartMetadata(transcriptPath);
+  if (!metadata) return;
+
+  const eventId = readUnambiguousSessionStartNativeId(payload);
+  const transcriptChildId = normalizeSessionId(metadata.childSessionId);
+  // Old child-shaped events may have synthesized the rollout session_id from
+  // the child thread ID. That is child evidence without proof of the root.
+  const childShaped = eventId.ok && eventId.value === agentId;
+  const rolloutRootId = childShaped && metadata.rolloutSessionId === agentId ? undefined : metadata.rolloutSessionId;
+  const implicatedChildThreadIds = [agentId, ...(transcriptChildId && !pointerAliases.has(transcriptChildId) ? [transcriptChildId] : [])];
+  if (!eventId.ok || payloadHasConflictingIdentityAliases(payload)
+    || transcriptChildId !== agentId || metadata.parentThreadId === agentId
+    || (rolloutRootId !== undefined && rolloutRootId !== rootNativeSessionId)) {
+    await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, implicatedChildThreadIds, "identity_untrusted");
+    return;
+  }
+  if (!childShaped && rolloutRootId === undefined) return;
+
+  const turnId = readPayloadTurnId(payload) || undefined;
+  const mode = metadata.agentRole ?? safeString(payload.agent_type).trim();
+  if (metadata.parentThreadId === rootNativeSessionId && rolloutRootId === rootNativeSessionId) {
+    const rootContext = resolvePersistedReopenRootContext(cwd, state.session_id,
+      childShaped ? { session_id: rolloutRootId } : payload, state);
+    if (!rootContext.ok) return;
+    await recordNativeSubagentSessionStart(cwd, rootContext.sessionId, agentId, { ...metadata, agentRole: mode },
+      transcriptPath, rootContext.rootNativeSessionId, "valid", [], { turnId });
+    return;
+  }
+
+  if (metadata.parentThreadId !== rootNativeSessionId) {
+    // A different parent invalidates any prior direct-child authority. Keep
+    // the descriptive start only if the immediate parent is already tracked.
+    const belongs = await nativeSubagentSessionStartBelongsToCanonicalSession(cwd, state.session_id, state, metadata);
+    await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, [agentId], "foreign_parent");
+    if (!belongs) return;
+  }
+  await recordSubagentTurnForSession(cwd, {
+    sessionId: state.session_id,
+    threadId: agentId,
+    turnId,
+    kind: "subagent",
+    mode,
+    agentNickname: metadata.agentNickname,
+    nativeStarted: true,
+  }).catch(() => {});
+}
+
 export async function dispatchCodexNativeHook(
   payload: CodexHookPayload,
   options: NativeHookDispatchOptions = {},
@@ -21994,35 +22099,29 @@ export async function dispatchCodexNativeHook(
   const cwd = options.cwd ?? (safeString(payload.cwd).trim() || process.cwd());
   const reconcileAdvisory = options.reconcileRalplanAdvisoryFn ?? reconcileRalplanAdvisory;
   const omxEventName = mapCodexHookEventToOmxEvent(hookEventName);
-  if (hookEventName === "SubagentStart") {
-    // Modern Codex emits the child's session and agent IDs, not the parent's ID.
-    // Correlate only the transcript named by this event with the selected OMX session.
-    // A Team worker may share the leader's pointer, but Team provenance does
-    // not bind a native root ID to that worker. Do not borrow the leader's scope.
-    if (hasRawTeamWorkerDeclaration()) {
+  let desktopPointer: Awaited<ReturnType<typeof readSessionPointer>> | undefined;
+  let desktopOwnerPid: number | undefined;
+  if (options.desktopSessionId !== undefined) {
+    const context = resolveSessionPointerContext(cwd);
+    desktopOwnerPid = options.sessionOwnerPid ?? resolveSessionOwnerPid(payload, { requireCodexAncestor: true }) ?? undefined;
+    if (!desktopOwnerPid || !normalizeSessionId(options.desktopSessionId) || context.rootSource !== "cwd-default") {
       return { hookEventName, omxEventName, skillState: null, outputJson: null };
     }
-    const eventId = readUnambiguousSessionStartNativeId(payload);
-    const agentId = normalizeSessionId(payload.agent_id);
-    const transcriptPath = readStrictStopPayloadTranscriptPath(payload);
-    if (eventId.ok && agentId && eventId.value === agentId && transcriptPath) {
-      const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
-      const metadata = readNativeSubagentSessionStartMetadata(transcriptPath);
-      const state = pointer.status === "usable" ? pointer.state : null;
-      if (state && metadata?.childSessionId === agentId
-        && metadata.parentThreadId !== agentId && !sessionPointerAliases(state).has(agentId)
-        && await nativeSubagentSessionStartBelongsToCanonicalSession(cwd, state.session_id, state, metadata)) {
-        await recordSubagentTurnForSession(cwd, {
-          sessionId: state.session_id,
-          threadId: agentId,
-          turnId: readPayloadTurnId(payload) || undefined,
-          kind: "subagent",
-          mode: metadata.agentRole ?? safeString(payload.agent_type).trim(),
-          agentNickname: metadata.agentNickname,
-          nativeStarted: true,
-        }).catch(() => {});
+    if (hookEventName === "SessionStart") {
+      // Establish ownership only through normal root SessionStart reconciliation.
+      if (readUnambiguousNormalizedPayloadSessionId(payload) !== options.desktopSessionId) {
+        return { hookEventName, omxEventName, skillState: null, outputJson: null };
+      }
+    } else {
+      desktopPointer = await readSessionPointer(context);
+      if (desktopPointer.status !== "usable" || desktopPointer.state?.native_session_id !== options.desktopSessionId
+        || desktopPointer.state.pid !== desktopOwnerPid) {
+        return { hookEventName, omxEventName, skillState: null, outputJson: null };
       }
     }
+  }
+  if (hookEventName === "SubagentStart") {
+    await recordNativeSubagentHookStart(cwd, payload, options.desktopSessionId);
     return { hookEventName, omxEventName, skillState: null, outputJson: null };
   }
   if (hookEventName === "SubagentStop") {
@@ -22036,7 +22135,7 @@ export async function dispatchCodexNativeHook(
       if (hasRawTeamWorkerDeclaration()) {
         return { hookEventName, omxEventName, skillState: null, outputJson: null };
       }
-      const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
+      const pointer = desktopPointer ?? await readSessionPointer(resolveSessionPointerContext(cwd));
       if (pointer.status === "usable" && pointer.state && !sessionPointerAliases(pointer.state).has(agentId)) {
         const summary = await readSubagentSessionSummary(cwd, pointer.state.session_id);
         if (summary?.allSubagentThreadIds.includes(agentId)) sessionId = pointer.state.session_id;
@@ -22050,7 +22149,7 @@ export async function dispatchCodexNativeHook(
         sessionId = eventSessionId;
         pluginDiscoveryCwd = authoritativeTeamWorker.canonicalLeaderCwd;
       } else {
-        const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
+        const pointer = desktopPointer ?? await readSessionPointer(resolveSessionPointerContext(cwd));
         if (pointer.status === "usable" && pointer.state && !sessionPointerAliases(pointer.state).has(agentId)) {
           const candidateSessionId = pointer.state.session_id;
           const summary = await readSubagentSessionSummary(cwd, candidateSessionId);
@@ -22177,7 +22276,7 @@ export async function dispatchCodexNativeHook(
   const explicitThreadId = readPayloadThreadId(payload);
   const threadId = explicitThreadId || safeString(rawPayloadSessionAlias).trim();
   const turnId = safeString(payload.turn_id ?? payload.turnId).trim();
-  const pointer = await readSessionPointer(pointerContext);
+  const pointer = desktopPointer ?? await readSessionPointer(pointerContext);
   const currentSessionState = pointer.status === "usable" ? pointer.state ?? null : null;
   let promptTurnContext: ResolvedPromptTurnContext | null = hookEventName === "UserPromptSubmit"
     ? evaluateResolvedPromptTurn({
@@ -22304,30 +22403,7 @@ export async function dispatchCodexNativeHook(
           skipCanonicalSessionStartContext = true;
           resolvedNativeSessionId =
             safeString(currentSessionState?.native_session_id).trim() || nativeSessionId;
-          try {
-            revokeNativeSubagentAuthorities(cwd, implicatedChildThreadIds, "foreign_parent");
-          } catch {
-            // The negative identity observation could not be published. Fence
-            // the implicated ids durably so reopen consumption keeps denying
-            // them instead of leaving the old authority usable. A fence that
-            // also fails to persist is recorded so the failure is observable
-            // rather than silently dropped.
-            if (!fenceNativeSubagentAuthorities(cwd, implicatedChildThreadIds, "foreign_parent_revocation_failed")) {
-              // Both the tracker denial and the locked fence failed. Escalate
-              // to a lock-free global denial so the old authority cannot stay
-              // usable, and record whether even that succeeded.
-              const escalated = forceGlobalAuthorityDenial(cwd, "foreign_parent_denial_escalated");
-              await appendToLog(cwd, {
-                event: "subagent_authority_fence_failed",
-                session_id: canonicalSessionId,
-                native_session_id: nativeSessionId,
-                reason: "foreign_parent_revocation_failed",
-                implicated_thread_ids: implicatedChildThreadIds,
-                global_denial_escalated: escalated,
-                timestamp: new Date().toISOString(),
-              }).catch(() => {});
-            }
-          }
+          await revokeObservedNativeSubagentAuthority(cwd, canonicalSessionId, nativeSessionId, implicatedChildThreadIds, "foreign_parent");
           await recordIgnoredNativeSubagentSessionStart(
             cwd,
             canonicalSessionId,
@@ -22372,7 +22448,7 @@ export async function dispatchCodexNativeHook(
     } else {
       let ownerState: SessionState | null = null;
       try {
-        const sessionOwnerPid = options.sessionOwnerPid ?? resolveSessionOwnerPid(payload);
+        const sessionOwnerPid = desktopOwnerPid ?? options.sessionOwnerPid ?? resolveSessionOwnerPid(payload);
         ownerState = await writeNativeSessionOwner(cwd, nativeSessionId, {
           pid: sessionOwnerPid,
         });
@@ -22380,6 +22456,7 @@ export async function dispatchCodexNativeHook(
         const sessionState = await reconcileNativeSessionStart(cwd, nativeSessionId, {
           context: pointerContext,
           pid: sessionOwnerPid,
+          requireMatchingNativeOwner: options.desktopSessionId !== undefined,
           ...options.sessionStartOptions,
           ...(ownerOmxSessionId
             ? { ownerOmxSessionId, ownerAliasVerified: true }
@@ -23385,11 +23462,12 @@ export async function runCodexNativeHookCli(): Promise<void> {
   const pluginCachePinPending = process.env.OMX_PLUGIN_CACHE_PIN_PENDING === "1";
   const pluginCachePinRequired = process.env.OMX_PLUGIN_CACHE_PIN_REQUIRED === "1";
   let pluginCachePinRegistered = false;
+  let hookOwnerPid: number | null = null;
   if (pluginRoot && sessionId && (pluginCachePinOnly || pluginCachePinPending)) {
-    const ownerPid = await resolveSessionOwnerPidForPin(payload);
-    if (ownerPid) {
+    hookOwnerPid = await resolveSessionOwnerPidForPin(payload);
+    if (hookOwnerPid) {
       try {
-        pluginCachePinRegistered = await registerOmxPluginCacheLivePin(pluginRoot, sessionId, ownerPid);
+        pluginCachePinRegistered = await registerOmxPluginCacheLivePin(pluginRoot, sessionId, hookOwnerPid);
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         console.error(`[oh-my-codex] unable to record live plugin cache pin: ${detail}`);
@@ -23416,7 +23494,10 @@ export async function runCodexNativeHookCli(): Promise<void> {
       throw new Error("test-induced dispatch failure");
     }
 
-    const result = await dispatchCodexNativeHook(payload);
+    const desktopSessionId = pluginRoot ? process.env.OMX_NATIVE_HOOK_DESKTOP_SESSION_ID?.trim() : undefined;
+    const result = await dispatchCodexNativeHook(payload, desktopSessionId
+      ? { desktopSessionId, sessionOwnerPid: hookOwnerPid ?? undefined }
+      : undefined);
     // This seam is after hook-owned cancellation has committed but before stdout.
     // It deliberately does not re-dispatch, so Bash cannot execute or be retried.
     if (isPostCancelCommitTestTrigger(payload, result.outputJson)) void 0;
