@@ -103,6 +103,7 @@ export interface NativeSubagentAuthorityObservation {
   mode?: string;
   agentNickname?: string;
   timestamp?: string;
+  nativeStart?: { turnId?: string };
 }
 
 
@@ -975,6 +976,9 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   const requestedKind = input.kind === 'leader' || input.kind === 'subagent' ? input.kind : undefined;
   const requestedLeaderThreadId = input.leaderThreadId?.trim();
   const existingThread = existingSession.threads[threadId];
+  // A child receives SubagentStart only on its first startup or fork. A replay
+  // must not refresh the HUD lifetime or erase a later completion.
+  if (input.nativeStarted && (existingThread?.native_started_at || existingThread?.completed_at)) return normalized;
   // Native Stop and SubagentStop can describe the same child turn.
   const completedTurnId = input.turnId?.trim();
   if (input.completed && completedTurnId && input.completionSource === 'native_stop_event'
@@ -1142,10 +1146,11 @@ export async function recordSubagentTurnForSessionPartitions(
   });
 }
 
+/** Records native child evidence under the authority lock. Returns false for a replay. */
 export function recordNativeSubagentAuthorityObservation(
   cwd: string,
   observation: NativeSubagentAuthorityObservation,
-): SubagentTrackingState {
+): boolean {
   const requestedSessionIds = [...new Set(observation.sessionIds.map((value) => value.trim()).filter(Boolean))];
   const childThreadId = observation.childThreadId.trim();
   const parentThreadId = observation.parentThreadId.trim();
@@ -1170,6 +1175,18 @@ export function recordNativeSubagentAuthorityObservation(
       || authorityEvidence === 'valid' && existingBindings.some((thread) =>
         thread.direct_child_root_id !== rootNativeSessionId || thread.direct_child_parent_id !== parentThreadId,
       );
+    if (observation.nativeStart && authorityEvidence === 'valid' && !globalConflict) {
+      // The same startup/fork is not fresh evidence after a revocation. Keep
+      // this check under the lock so concurrent hook registrations agree.
+      if (existingBindings.some((thread) => thread.reopen_authority_revoked)) return false;
+      const alreadyRecorded = requestedSessionIds.every((sessionId) => {
+        const thread = next.sessions[sessionId]?.threads[childThreadId];
+        return thread?.direct_child_root_id === rootNativeSessionId
+          && thread.direct_child_parent_id === parentThreadId
+          && (thread.native_started_at || thread.completed_at);
+      });
+      if (alreadyRecorded) return false;
+    }
     const timestamp = observation.timestamp ?? new Date().toISOString();
     if (authorityEvidence === 'untrusted') {
       for (const session of Object.values(next.sessions)) {
@@ -1193,6 +1210,7 @@ export function recordNativeSubagentAuthorityObservation(
         ...(parentThreadId && parentThreadId !== childThreadId ? { leaderThreadId: parentThreadId } : {}),
         mode: observation.mode,
         agentNickname: observation.agentNickname,
+        ...(observation.nativeStart ? { nativeStarted: true, turnId: observation.nativeStart.turnId } : {}),
         timestamp,
       });
       const thread = next.sessions[sessionId]?.threads[childThreadId];
@@ -1216,7 +1234,7 @@ export function recordNativeSubagentAuthorityObservation(
     }
     context.assertOwnership();
     writeSubagentTrackingStateSync(cwd, next, context.publish);
-    return next;
+    return true;
   });
 }
 

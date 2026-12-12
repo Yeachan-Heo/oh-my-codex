@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { extname } from 'node:path';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const hookDir = dirname(fileURLToPath(import.meta.url));
@@ -199,8 +198,11 @@ function isChildRoutingSessionStart(payload, ownerSessionId) {
     const spawn = metadata?.source?.subagent?.thread_spawn;
     const parentThreadId = spawn && typeof spawn === 'object' ? spawn.parent_thread_id : null;
     const metadataIds = [metadata?.id, metadata?.session_id].filter((value) => value !== undefined);
-    return metadataIds.length > 0
-      && metadataIds.every((value) => value === childSessionId)
+    const matchesChild = event === 'SubagentStart'
+      ? metadata?.id === childSessionId && (metadata.session_id === undefined
+        || metadata.session_id === childSessionId || metadata.session_id === ownerSessionId)
+      : metadataIds.length > 0 && metadataIds.every((value) => value === childSessionId);
+    return matchesChild
       && spawn && typeof spawn === 'object'
       && typeof parentThreadId === 'string'
       && (parentThreadId === ownerSessionId
@@ -294,6 +296,64 @@ function isPluginHookRoutingSession(input, payload) {
     return true;
   } catch {
     return false;
+  }
+}
+
+function desktopHookSessionId(payload, eventName) {
+  // Never reinterpret an uncorrelated CLI/Team invocation as Desktop.
+  if (!CODEX_HOOK_EVENT_NAMES.has(eventName) || [
+    'OMX_CODEX_LAUNCH_ID', 'OMX_ENTRY_PATH', 'OMX_SESSION_ID', 'OMX_ROOT',
+    'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT', 'OMX_TEAM_WORKER', 'OMX_TEAM_INTERNAL_WORKER',
+  ].some((key) => process.env[key]?.trim())) return '';
+  const validId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+  const sessionId = payload.session_id ?? payload.sessionId;
+  const cwd = payload.cwd;
+  const transcript = payload.transcript_path ?? payload.transcriptPath;
+  if (!validId(sessionId) || (payload.sessionId !== undefined && payload.sessionId !== sessionId)
+    || typeof cwd !== 'string' || !isAbsolute(cwd)
+    || typeof transcript !== 'string' || !isAbsolute(transcript)) return '';
+
+  let fd;
+  try {
+    const sessions = realpathSync(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions'));
+    const file = realpathSync(transcript);
+    const pathInSessions = relative(sessions, file);
+    if (!pathInSessions || pathInSessions === '..' || pathInSessions.startsWith(`..${sep}`)
+      || isAbsolute(pathInSessions)) return '';
+    const pathStat = lstatSync(file);
+    if (!pathStat.isFile()) return '';
+    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || !sameFileIdentity(pathStat, opened)) return '';
+    const buffer = Buffer.alloc(RAW_EVENT_SCAN_BYTES);
+    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+    const end = buffer.subarray(0, bytes).indexOf(0x0a);
+    if (end < 0 || realpathSync(transcript) !== file
+      || !sameFileIdentity(opened, lstatSync(file))) return '';
+    const record = JSON.parse(buffer.subarray(0, end).toString('utf8'));
+    const metadata = record?.payload;
+    if (record?.type !== 'session_meta' || metadata?.originator !== 'Codex Desktop'
+      || !validId(metadata.id) || typeof metadata.cwd !== 'string' || !isAbsolute(metadata.cwd)) return '';
+    const project = realpathSync(cwd);
+    if (dirname(project) === project || realpathSync(metadata.cwd) !== project) return '';
+    if (metadata.source === 'vscode') {
+      return eventName !== 'SubagentStart' && metadata.id === sessionId
+        && (metadata.session_id === undefined || metadata.session_id === sessionId) ? sessionId : '';
+    }
+    const parent = metadata.source?.subagent?.thread_spawn?.parent_thread_id;
+    if (!validId(parent) || parent === metadata.id) return '';
+    if (metadata.session_id !== undefined && !validId(metadata.session_id)) return '';
+    const rootId = metadata.session_id && metadata.session_id !== metadata.id ? metadata.session_id : parent;
+    if (eventName === 'SubagentStart') {
+      return payload.agent_id === metadata.id && (sessionId === rootId || sessionId === metadata.id) ? rootId : '';
+    }
+    // Codex may give a nested child's parent transcript to SubagentStop.
+    return eventName === 'SubagentStop' && sessionId === rootId && payload.agent_id !== metadata.id
+      && validId(payload.agent_id) ? rootId : '';
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -1836,6 +1896,11 @@ async function main() {
   const payload = parseHookPayload(input);
   const eventName = extractTopLevelHookEventName(input.toString('utf8'));
   const routedByLaunchCorrelation = isPluginHookRoutingSession(input, payload);
+  // A trusted plugin may dispatch Desktop hooks without launcher correlation.
+  // The transcript selects a route only; session ownership stays in the native handler.
+  const desktopSessionId = !routedByLaunchCorrelation && !oversized && !doctorSmoke
+    ? desktopHookSessionId(payload, eventName)
+    : '';
   const isStop = detectStopHookInput(input);
   const isSubagentStop = eventName === 'SubagentStop';
   const isCompact = detectCompactHookInput(input);
@@ -1880,7 +1945,7 @@ async function main() {
     return;
   }
 
-  if (!routedByLaunchCorrelation) {
+  if (!routedByLaunchCorrelation && !desktopSessionId) {
     const pinLauncher = configuredLauncherAtStart;
     if (pinRegistrationPending) await pinUnroutedSession(input, pinLauncher, pluginRoot, pendingPin, sessionId);
     sessionIntentLease?.preserve();
@@ -1919,7 +1984,7 @@ async function main() {
   }
 
   const { command, argsPrefix } = configuredLauncherAtStart;
-  const extraEnv = { OMX_PLUGIN_ROOT: pluginRoot };
+  const extraEnv = { OMX_PLUGIN_ROOT: pluginRoot, OMX_NATIVE_HOOK_DESKTOP_SESSION_ID: desktopSessionId };
   if (pinRegistrationPending) {
     extraEnv.OMX_PLUGIN_CACHE_PIN_PENDING = '1';
     // Temporary leases protect only this registration attempt, never a delegated hook.

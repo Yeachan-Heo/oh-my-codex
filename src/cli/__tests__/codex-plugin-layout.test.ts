@@ -9,6 +9,7 @@ import type { CatalogManifest } from '../../catalog/schema.js';
 import { getSetupInstallableSkillNames } from '../../catalog/installable.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import { readSubagentTrackingState, recordSubagentTurnForSession } from '../../subagents/tracker.js';
+import { materializePackagedOmxPluginCache, resolvePackagedOmxMarketplace } from '../plugin-marketplace.js';
 import {
   buildOmxPluginMcpManifest,
   OMX_FIRST_PARTY_MCP_ENTRYPOINTS,
@@ -461,6 +462,7 @@ describe('official Codex plugin layout', () => {
     assert.equal(pluginManifest.agents, undefined);
     assert.equal(pluginManifest.prompts, undefined);
     assert.equal(pluginManifest.hooks, './hooks/hooks.json');
+    assert.equal(hooksManifest.hooks?.SessionStart?.[0]?.matcher, 'startup|resume|clear|compact|fork');
     assert.deepEqual(appsManifest, { apps: {} });
     const hookCommands = Object.values(hooksManifest.hooks ?? {})
       .flatMap((entries) => entries)
@@ -608,6 +610,231 @@ describe('official Codex plugin layout', () => {
       assert.deepEqual(parseSingleJsonStdout(oversizedStop.stdout), {});
       await assert.rejects(readFile(calledPath, 'utf-8'), { code: 'ENOENT' });
     });
+  });
+
+  it('delegates ordinary Desktop events only for matching session transcripts', async () => {
+    await withPluginCacheCopy(async (cachePluginRoot, cacheRoot) => {
+      const codexHome = join(cacheRoot, 'codex-home');
+      const sessionsDir = join(codexHome, 'sessions', '2026', '01', '01');
+      const cwd = join(cacheRoot, 'project');
+      const transcriptPath = join(sessionsDir, 'root.jsonl');
+      const rootId = 'desktop-root';
+      const metadata = { id: rootId, cwd, originator: 'Codex Desktop', source: 'vscode' };
+      const sessionMeta = (payload: unknown) => `${JSON.stringify({ type: 'session_meta', payload })}\n`;
+      const recorderPath = join(cacheRoot, 'record-desktop-hook.mjs');
+      const callsPath = join(cacheRoot, 'desktop-hook-calls.jsonl');
+      await mkdir(sessionsDir, { recursive: true });
+      await mkdir(cwd);
+      await writeFile(transcriptPath, sessionMeta(metadata));
+      await writeFile(recorderPath, `
+        import { appendFileSync, readFileSync } from 'node:fs';
+        const call = {
+          args: process.argv.slice(2),
+          sessionId: process.env.OMX_NATIVE_HOOK_DESKTOP_SESSION_ID,
+          input: readFileSync(0).toString('base64'),
+        };
+        appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(call) + '\\n');
+        process.stdout.write('{"systemMessage":"recorded"}\\n');
+      `);
+      await writeJson(join(cachePluginRoot, 'hooks', 'omx-command.json'), {
+        command: process.execPath,
+        argsPrefix: [recorderPath],
+      });
+      const hookEnv = {
+        CODEX_HOME: codexHome,
+        OMX_ENTRY_PATH: '',
+        OMX_CODEX_LAUNCH_ID: '',
+        OMX_NATIVE_HOOK_COMMAND: '',
+        OMX_NATIVE_HOOK_DOCTOR_SMOKE: '',
+        OMX_NATIVE_HOOK_DESKTOP_SESSION_ID: 'inherited-route-id',
+        OMX_TEAM_WORKER: '',
+        OMX_TEAM_INTERNAL_WORKER: '',
+      };
+      const payload = { cwd, session_id: rootId, transcript_path: transcriptPath };
+      const childId = 'desktop-child';
+      const childTranscript = join(sessionsDir, 'child.jsonl');
+      const olderChildTranscript = join(sessionsDir, 'older-child.jsonl');
+      const childMetadata = {
+        ...metadata,
+        id: childId,
+        source: { subagent: { thread_spawn: { parent_thread_id: rootId } } },
+      };
+      await writeFile(childTranscript, sessionMeta({ ...childMetadata, session_id: rootId }));
+      await writeFile(olderChildTranscript, sessionMeta(childMetadata));
+      const events = [
+        { hook_event_name: 'SessionStart', source: 'startup' },
+        { hook_event_name: 'UserPromptSubmit', prompt: 'Desktop 🧪' },
+        { hook_event_name: 'PreToolUse', tool_name: 'Read' },
+        { hook_event_name: 'PostToolUse', tool_name: 'Read' },
+        { hook_event_name: 'PreCompact' },
+        { hook_event_name: 'PostCompact' },
+        { hook_event_name: 'SubagentStart', agent_id: childId, transcript_path: childTranscript },
+        { hook_event_name: 'SubagentStart', agent_id: childId, transcript_path: olderChildTranscript, session_id: childId },
+        { hook_event_name: 'SubagentStop', agent_id: childId, agent_transcript_path: childTranscript },
+        { hook_event_name: 'Stop' },
+      ];
+      const expected = [];
+      for (const event of events) {
+        const input = `${JSON.stringify({ ...payload, ...event }, null, 2)}\n`;
+        const result = runPluginNativeHook(cachePluginRoot, input, hookEnv);
+        assert.equal(result.status, 0, `${event.hook_event_name}: ${result.stderr || result.stdout}`);
+        assert.equal(result.stdout, event.hook_event_name.endsWith('Compact') ? '' : '{"systemMessage":"recorded"}\n');
+        expected.push({ args: ['codex-native-hook'], sessionId: rootId, input: Buffer.from(input).toString('base64') });
+      }
+      const recorded = await readFile(callsPath, 'utf8');
+      assert.deepEqual(recorded.trimEnd().split('\n').map((line) => JSON.parse(line)), expected);
+
+      const outsideTranscript = join(cacheRoot, 'outside.jsonl');
+      const corruptTranscript = join(sessionsDir, 'corrupt.jsonl');
+      const oversizedTranscript = join(sessionsDir, 'oversized.jsonl');
+      const foreignTranscript = join(sessionsDir, 'cli.jsonl');
+      const wrongRootTranscript = join(sessionsDir, 'wrong-root.jsonl');
+      await Promise.all([
+        writeFile(outsideTranscript, sessionMeta(metadata)),
+        writeFile(corruptTranscript, `{corrupt\n${sessionMeta(metadata)}`),
+        writeFile(oversizedTranscript, sessionMeta({ ...metadata, padding: 'x'.repeat(64 * 1024) })),
+        writeFile(foreignTranscript, sessionMeta({ ...metadata, originator: 'codex_cli_rs' })),
+        writeFile(wrongRootTranscript, sessionMeta({ ...metadata, session_id: 'foreign-root' })),
+        writeJson(join(cwd, '.omx', 'state', 'plugin-hook-routing', 'inherited-launch.json'), {
+          routing: 'omx-plugin-hook-routing-only:v1', ownerSessionId: 'cli-owner',
+        }),
+      ]);
+      const stop = { hook_event_name: 'Stop', ...payload };
+      const rejected: Array<[string, string, NodeJS.ProcessEnv?]> = [
+        ['malformed input', JSON.stringify(stop).slice(0, -1)],
+        ['oversized input', JSON.stringify({ ...stop, padding: 'x'.repeat(1024 * 1024) })],
+        ['corrupt transcript', JSON.stringify({ ...stop, transcript_path: corruptTranscript })],
+        ['oversized transcript metadata', JSON.stringify({ ...stop, transcript_path: oversizedTranscript })],
+        ['outside Codex sessions', JSON.stringify({ ...stop, transcript_path: outsideTranscript })],
+        ['other originator', JSON.stringify({ ...stop, transcript_path: foreignTranscript })],
+        ['other metadata root', JSON.stringify({ ...stop, transcript_path: wrongRootTranscript })],
+        ['other session ID', JSON.stringify({ ...stop, session_id: 'foreign-root' })],
+        ['other working directory', JSON.stringify({ ...stop, cwd: cacheRoot })],
+        ['uncorrelated CLI launch', JSON.stringify(stop), { OMX_ENTRY_PATH: omxBin, OMX_CODEX_LAUNCH_ID: 'inherited-launch' }],
+      ];
+      if (process.platform !== 'win32') {
+        const escapePath = join(sessionsDir, 'escape.jsonl');
+        await symlink(outsideTranscript, escapePath);
+        rejected.push(['symlink outside Codex sessions', JSON.stringify({ ...stop, transcript_path: escapePath })]);
+      }
+      for (const [reason, input, env] of rejected) {
+        const result = runPluginNativeHook(cachePluginRoot, input, { ...hookEnv, ...env });
+        assert.equal(result.status, 0, `${reason}: ${result.stderr || result.stdout}`);
+        assert.equal(result.stdout, '{}\n', reason);
+      }
+      const wrongChild = runPluginNativeHook(cachePluginRoot, JSON.stringify({
+        ...payload, hook_event_name: 'SubagentStart', agent_id: 'other-child', transcript_path: childTranscript,
+      }), hookEnv);
+      assert.equal(wrongChild.status, 0, wrongChild.stderr || wrongChild.stdout);
+      assert.equal(wrongChild.stdout, '');
+      assert.equal(await readFile(callsPath, 'utf8'), recorded);
+
+      const cliInput = JSON.stringify({
+        ...payload, hook_event_name: 'SubagentStart', session_id: childId,
+        agent_id: childId, transcript_path: childTranscript,
+      });
+      await writeJson(join(cwd, '.omx', 'state', 'plugin-hook-routing', 'bound-cli.json'), {
+        routing: 'omx-plugin-hook-routing-only:v1', ownerSessionId: rootId,
+      });
+      const cli = runPluginNativeHook(cachePluginRoot, cliInput, {
+        ...hookEnv, OMX_ENTRY_PATH: omxBin, OMX_CODEX_LAUNCH_ID: 'bound-cli',
+      });
+      assert.equal(cli.status, 0, cli.stderr || cli.stdout);
+      const routed = (await readFile(callsPath, 'utf8')).trimEnd().split('\n');
+      assert.equal(routed.length, expected.length + 1);
+      assert.deepEqual(JSON.parse(routed.at(-1)!), {
+        args: ['codex-native-hook'], sessionId: '', input: Buffer.from(cliInput).toString('base64'),
+      });
+    });
+  });
+
+  it('uses the real Desktop delegate to save and reopen a direct child without taking over another chat', async () => {
+    const cacheRoot = await mkdtemp(join(tmpdir(), 'omx-desktop-hook-'));
+    try {
+      const codexHome = join(cacheRoot, 'codex-home');
+      const cwd = join(cacheRoot, 'project');
+      const sessions = join(codexHome, 'sessions');
+      const rootId = 'desktop-owner';
+      const childId = 'desktop-direct-child';
+      const foreignId = 'desktop-foreign-chat';
+      const rootPath = join(sessions, 'root.jsonl');
+      const childPath = join(sessions, 'child.jsonl');
+      const foreignPath = join(sessions, 'foreign.jsonl');
+      const foreignChildPath = join(sessions, 'foreign-child.jsonl');
+      await mkdir(sessions, { recursive: true });
+      await mkdir(cwd);
+      const writeTranscript = (path: string, metadata: Record<string, unknown>) => writeFile(
+        path,
+        `${JSON.stringify({ type: 'session_meta', payload: { cwd, originator: 'Codex Desktop', ...metadata } })}\n`,
+      );
+      await writeTranscript(rootPath, { id: rootId, session_id: rootId, source: 'vscode' });
+      await writeTranscript(foreignPath, { id: foreignId, session_id: foreignId, source: 'vscode' });
+      await writeTranscript(childPath, {
+        id: childId,
+        session_id: rootId,
+        source: { subagent: { thread_spawn: { parent_thread_id: rootId, agent_role: 'executor' } } },
+      });
+      await writeTranscript(foreignChildPath, {
+        id: 'foreign-child',
+        session_id: foreignId,
+        source: { subagent: { thread_spawn: { parent_thread_id: foreignId } } },
+      });
+      const marketplace = await resolvePackagedOmxMarketplace(root);
+      assert.ok(marketplace);
+      const installation = await materializePackagedOmxPluginCache(codexHome, marketplace);
+      assert.equal(installation.status, 'materialized');
+      const cachePluginRoot = installation.cacheDir;
+      assert.ok(cachePluginRoot);
+      const hookEnv = {
+        CODEX_HOME: codexHome,
+        OMX_ENTRY_PATH: '',
+        OMX_CODEX_LAUNCH_ID: '',
+        OMX_NATIVE_HOOK_COMMAND: '',
+        OMX_TEAM_WORKER: '',
+        OMX_TEAM_INTERNAL_WORKER: '',
+      };
+      const invoke = (payload: Record<string, unknown>) => {
+        const result = runPluginNativeHook(cachePluginRoot, JSON.stringify({
+          cwd, session_id: rootId, session_pid: process.pid, transcript_path: rootPath, ...payload,
+        }), hookEnv);
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        return result.stdout.trim() ? parseSingleJsonStdout(result.stdout) : null;
+      };
+      invoke({ hook_event_name: 'SessionStart', source: 'startup' });
+      const pointerPath = join(cwd, '.omx', 'state', 'session.json');
+      const owner = await readJson<{ session_id: string; native_session_id: string }>(pointerPath);
+      assert.equal(owner.native_session_id, rootId);
+      const trackerBefore = await readSubagentTrackingState(cwd);
+
+      invoke({
+        hook_event_name: 'SubagentStart', session_id: foreignId, agent_id: 'foreign-child',
+        transcript_path: foreignChildPath, turn_id: 'foreign-start',
+      });
+      invoke({
+        hook_event_name: 'UserPromptSubmit', session_id: foreignId, transcript_path: foreignPath,
+        prompt: 'This event belongs to a different Desktop chat.', turn_id: 'foreign-turn',
+      });
+      assert.deepEqual(await readJson(pointerPath), owner);
+      assert.deepEqual(await readSubagentTrackingState(cwd), trackerBefore);
+
+      invoke({
+        hook_event_name: 'SubagentStart', agent_id: childId, agent_type: 'executor',
+        transcript_path: childPath, turn_id: 'child-turn',
+      });
+      invoke({
+        hook_event_name: 'SubagentStop', agent_id: childId, agent_type: 'executor',
+        agent_transcript_path: childPath, turn_id: 'child-turn',
+      });
+      const tracker = await readSubagentTrackingState(cwd);
+      const child = tracker.sessions[owner.session_id]?.threads[childId];
+      assert.equal(child?.direct_child_parent_id, rootId);
+      assert.equal(child?.direct_child_root_id, rootId);
+      assert.equal(child?.status, 'closed');
+      const resume = invoke({ hook_event_name: 'SessionStart', source: 'resume', available_tools: ['resume_agent'] });
+      assert.match(JSON.stringify(resume), /resume_agent.*desktop-direct-child/);
+    } finally {
+      await rm(cacheRoot, { recursive: true, force: true });
+    }
   });
 
   it('emits a JSON no-op for oversized plugin SubagentStop input', async () => {

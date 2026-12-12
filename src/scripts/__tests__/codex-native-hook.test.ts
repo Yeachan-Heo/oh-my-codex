@@ -5201,7 +5201,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
     }
   });
 
-  it("tracks Codex SubagentStart and SubagentStop with child session IDs, without adopting a foreign parent", async () => {
+  it("tracks legacy SubagentStart and SubagentStop without a rollout root as HUD observations", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-lifecycle-"));
     try {
       const canonicalSessionId = "omx-leader-session";
@@ -5209,9 +5209,9 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const child = "codex-child";
       await writeSessionStart(cwd, canonicalSessionId, { nativeSessionId: leader, pid: process.pid });
       const transcript = join(cwd, "subagent-rollout.jsonl");
-      const writeTranscript = (parent: string) => writeFile(transcript, JSON.stringify({
+      const writeTranscript = (parent: string, id = child, rolloutSessionId?: string) => writeFile(transcript, JSON.stringify({
         type: "session_meta",
-        payload: { id: child, source: { subagent: { thread_spawn: { parent_thread_id: parent, agent_nickname: "Hegel" } } } },
+        payload: { id, session_id: rolloutSessionId, source: { subagent: { thread_spawn: { parent_thread_id: parent, agent_nickname: "Hegel" } } } },
       }) + "\n");
       const event = { cwd, session_id: child, agent_id: child, agent_type: "worker", turn_id: "child-turn" };
       const start = { ...event, hook_event_name: "SubagentStart", transcript_path: transcript };
@@ -5231,6 +5231,145 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const completed = (await readSubagentTrackingState(cwd)).sessions[canonicalSessionId]?.threads[child];
       assert.equal(completed?.status, "closed");
       assert.equal(completed?.completion_source, "native_stop_event");
+
+      const selfIdentifiedChild = "codex-self-identified-child";
+      await writeTranscript(leader, selfIdentifiedChild, selfIdentifiedChild);
+      await dispatchCodexNativeHook({ ...start, session_id: selfIdentifiedChild, agent_id: selfIdentifiedChild }, { cwd });
+      const selfIdentified = (await readSubagentTrackingState(cwd)).sessions[canonicalSessionId]?.threads[selfIdentifiedChild];
+      assert.ok(selfIdentified?.native_started_at);
+      assert.equal(selfIdentified?.direct_child_root_id, undefined);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  for (const shape of ["root", "child"] as const) {
+    it(`records one reopenable direct child from a ${shape}-shaped SubagentStart`, async () => {
+      const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-start-reopen-"));
+      try {
+        const canonical = "omx-leader-session";
+        const root = "codex-root";
+        const child = "codex-child";
+        await writeSessionStart(cwd, canonical, { nativeSessionId: root, pid: process.pid });
+        const pointerPath = join(cwd, ".omx", "state", "session.json");
+        const pointerBefore = await readFile(pointerPath, "utf8");
+        const transcript = join(cwd, "child.jsonl");
+        await writeFile(transcript, `${JSON.stringify({ type: "session_meta", payload: {
+          id: child, session_id: root,
+          source: { subagent: { thread_spawn: { parent_thread_id: root, agent_nickname: "Hegel" } } },
+        } })}\n`);
+        const start = {
+          hook_event_name: "SubagentStart", cwd, session_id: shape === "root" ? root : child,
+          agent_id: child, agent_type: "worker", transcript_path: transcript, turn_id: "child-start",
+        };
+        const results = await Promise.all([dispatchCodexNativeHook(start, { cwd }), dispatchCodexNativeHook(start, { cwd })]);
+        assert.deepEqual(results.map((result) => result.outputJson), [null, null]);
+        const started = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[child];
+        assert.equal(started?.provenance_kind, "native_subagent");
+        assert.equal(started?.direct_child_root_id, root);
+        assert.equal(started?.direct_child_parent_id, root);
+        assert.equal(started?.native_started_at, started?.first_seen_at);
+        assert.equal(started?.turn_count, 1);
+        assert.equal(started?.last_turn_id, "child-start");
+        assert.equal(started?.agent_nickname, "Hegel");
+        assert.equal(started?.mode, "worker");
+
+        await dispatchCodexNativeHook({
+          hook_event_name: "SubagentStop", cwd, session_id: child, agent_id: child, turn_id: "child-complete",
+        }, { cwd });
+        const completed = await readSubagentTrackingState(cwd);
+        assert.equal(completed.sessions[canonical]?.threads[child]?.status, "closed");
+        await dispatchCodexNativeHook(start, { cwd });
+        assert.deepEqual(await readSubagentTrackingState(cwd), completed);
+        assert.equal(await readFile(pointerPath, "utf8"), pointerBefore);
+
+        const logsDir = join(cwd, ".omx", "logs");
+        const logs = await Promise.all((await readdir(logsDir))
+          .filter((name) => /^omx-.*\.jsonl$/.test(name))
+          .map((name) => readFile(join(logsDir, name), "utf8")));
+        const starts = logs.flatMap((log) => log.trim().split("\n").map((line) => JSON.parse(line)))
+          .filter((record) => record.event === "subagent_session_start" && record.native_session_id === child);
+        assert.equal(starts.length, 1);
+        assert.equal(starts[0].parent_thread_id, root);
+        assert.equal(starts[0].authority_tracking_status, "valid");
+
+        const resumed = await dispatchCodexNativeHook({
+          hook_event_name: "SessionStart", cwd, session_id: root, source: "resume", available_tools: ["resume_agent"],
+        }, { cwd, sessionOwnerPid: process.pid });
+        const context = String((resumed.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "");
+        assert.equal(context.includes(`resume_agent(${JSON.stringify(child)})`), true);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it("keeps SubagentStart scoped to the bound root, revokes contradictory child evidence, and tracks nested children for the HUD", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-start-boundary-"));
+    try {
+      const canonical = "omx-leader-session";
+      const root = "codex-root";
+      const child = "codex-child";
+      const conflicting = "codex-alias-child";
+      const nested = "codex-nested";
+      const transcript = join(cwd, "child.jsonl");
+      const start = { hook_event_name: "SubagentStart", cwd, session_id: root, agent_id: child, transcript_path: transcript };
+      const writeTranscript = (id: string, parent: string, rolloutRoot?: string) => writeFile(transcript, `${JSON.stringify({
+        type: "session_meta", payload: { id, session_id: rolloutRoot, source: { subagent: { thread_spawn: { parent_thread_id: parent } } } },
+      })}\n`);
+      const dispatch = (event = start) => dispatchCodexNativeHook(event, { cwd });
+      const tracking = async () => (await readSubagentTrackingState(cwd)).sessions[canonical];
+
+      await writeTranscript(child, root, root);
+      await dispatch();
+      assert.equal(await tracking(), undefined, "no selected pointer");
+      const unboundPointer = await writeSessionStart(cwd, canonical, { pid: process.pid });
+      await dispatch();
+      assert.equal(await tracking(), undefined, "pointer has no native root binding");
+      await writeJson(join(cwd, ".omx", "state", "session.json"), { ...unboundPointer, native_session_id: root });
+      await dispatch({ ...start, session_id: "foreign-root" });
+      await dispatch({ ...start, session_id: canonical });
+      await writeTranscript(child, root);
+      await dispatch();
+      await writeTranscript(child, root, "foreign-root");
+      await dispatch({ ...start, session_id: child });
+      await writeTranscript(child, "foreign-parent", root);
+      await dispatch();
+      await writeTranscript(nested, child, root);
+      await dispatch({ ...start, agent_id: nested });
+      assert.equal(await tracking(), undefined, "root aliases, missing/mismatched rollout roots, and unknown parents give no child binding");
+
+      await writeTranscript(child, root, root);
+      await dispatch();
+      assert.equal((await tracking())?.threads[child]?.direct_child_root_id, root);
+      await dispatch({ ...start, session_id: "foreign-root" });
+      assert.equal((await tracking())?.threads[child]?.reopen_authority_revoked, undefined, "foreign event cannot alter the bound record");
+      await writeTranscript(nested, child, root);
+      await dispatch({ ...start, agent_id: nested });
+      const nestedRecord = (await tracking())?.threads[nested];
+      assert.ok(nestedRecord?.native_started_at);
+      assert.equal(nestedRecord?.direct_child_root_id, undefined);
+      assert.equal(nestedRecord?.provenance_kind, undefined);
+
+      await dispatch();
+      assert.equal((await tracking())?.threads[child]?.reopen_authority_revoked, true, "transcript child differs from hook agent");
+      await writeTranscript(child, root, root);
+      await dispatch();
+      assert.equal((await tracking())?.threads[child]?.reopen_authority_revoked, true, "a valid replay leaves revocation in place");
+
+      await writeTranscript(conflicting, root, root);
+      const conflictingStart = { ...start, agent_id: conflicting };
+      await dispatch(conflictingStart);
+      assert.equal((await tracking())?.threads[conflicting]?.direct_child_root_id, root);
+      await dispatchCodexNativeHook({ ...conflictingStart, sessionId: "foreign-root" }, { cwd });
+      assert.equal((await tracking())?.threads[conflicting]?.reopen_authority_revoked, true, "conflicting session aliases cannot retain authority");
+      const result = await dispatchCodexNativeHook({
+        hook_event_name: "SessionStart", cwd, session_id: root, source: "resume", available_tools: ["resume_agent"],
+      }, { cwd, sessionOwnerPid: process.pid });
+      const context = String((result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "");
+      assert.equal(context.includes(`resume_agent(${JSON.stringify(child)})`), false);
+      assert.equal(context.includes(`resume_agent(${JSON.stringify(conflicting)})`), false);
+      assert.equal(context.includes(`resume_agent(${JSON.stringify(nested)})`), false);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -5250,7 +5389,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       };
       const writeTranscript = (parent: string) => writeFile(transcript, JSON.stringify({
         type: "session_meta",
-        payload: { id: child, source: { subagent: { thread_spawn: { parent_thread_id: parent } } } },
+        payload: { id: child, session_id: parent, source: { subagent: { thread_spawn: { parent_thread_id: parent } } } },
       }) + "\n");
       await configureAuthoritativeTeamWorker(cwd, "modern-child-team");
       const pointerPath = join(cwd, ".omx", "state", "session.json");
@@ -5264,6 +5403,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const pointerBefore = await readFile(pointerPath, "utf-8");
       await writeTranscript(leader);
       await dispatchCodexNativeHook(start, { cwd });
+      await dispatchCodexNativeHook({ ...start, session_id: leader }, { cwd });
       assert.deepEqual((await readSubagentTrackingState(cwd)).sessions, {},
         "Team worker must not record a modern child in the leader's session");
 
