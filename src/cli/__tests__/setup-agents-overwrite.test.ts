@@ -1086,7 +1086,7 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.equal(pluginAgentsMdPromptCount, 1, 'plugin AGENTS prompt should be asked once');
       assert.equal(agentsOverwritePromptCount, 0, 'generic overwrite prompt should NOT be asked (#4446)');
       assert.match(output, /Generated plugin-mode AGENTS\.md defaults/);
-      assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=0, skipped=0, removed=0/);
+      assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
     } finally {
       restoreHome();
       restoreTty();
