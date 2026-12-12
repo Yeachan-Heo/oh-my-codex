@@ -10,8 +10,6 @@
  *   HEAVY — autopilot; longer goal-shaped imperative prompts
  */
 
-import { countWords } from "./task-size-detector.js";
-
 export type TriageLane = "HEAVY" | "LIGHT" | "PASS";
 export type LightDestination = "explore" | "executor" | "designer" | "researcher";
 
@@ -237,7 +235,7 @@ function hasAnchoredEditPattern(normalized: string): boolean {
 
 export function triagePrompt(prompt: string): TriageDecision {
   const normalized = prompt.trim().toLowerCase();
-  const wordCount = countWords(normalized);
+  const wordCount = normalized.length === 0 ? 0 : normalized.split(/\s+/).length;
 
   // ── Rule 1: Empty / trivial acknowledgements → PASS ──────────────────────
   if (normalized.length === 0) {
