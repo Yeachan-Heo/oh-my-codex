@@ -10,6 +10,8 @@
  *   HEAVY — autopilot; longer goal-shaped imperative prompts
  */
 
+import { countWords } from "./task-size-detector.js";
+
 export type TriageLane = "HEAVY" | "LIGHT" | "PASS";
 export type LightDestination = "explore" | "executor" | "designer" | "researcher";
 
@@ -232,33 +234,6 @@ function hasAnchoredEditPattern(normalized: string): boolean {
 // ---------------------------------------------------------------------------
 // Main classifier
 // ---------------------------------------------------------------------------
-
-/**
- * Count words with proper CJK character segmentation.
- */
-function countWords(text: string): number {
-  const trimmed = text.trim();
-  if (!trimmed) return 0;
-
-  const parts = trimmed.split(/\s+/).filter(Boolean);
-  let total = 0;
-
-  for (const part of parts) {
-    const cjkCount =
-      (part.match(/\p{Script=Han}/gu) || []).length +
-      (part.match(/\p{Script=Hiragana}/gu) || []).length +
-      (part.match(/\p{Script=Katakana}/gu) || []).length +
-      (part.match(/\p{Script=Hangul}/gu) || []).length;
-
-    if (cjkCount > 0) {
-      total += cjkCount;
-    } else {
-      total += 1;
-    }
-  }
-
-  return total;
-}
 
 export function triagePrompt(prompt: string): TriageDecision {
   const normalized = prompt.trim().toLowerCase();
