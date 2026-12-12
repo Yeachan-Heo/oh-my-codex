@@ -595,6 +595,9 @@ function resolveReturnTarget(options: {
   const explicitPane = safeString(env.OMX_QUESTION_RETURN_PANE || env.OMX_LEADER_PANE_ID).trim();
   if (isPaneId(explicitPane)) return explicitPane;
 
+  const hudLeaderPane = safeString(env.OMX_TMUX_HUD_LEADER_PANE).trim();
+  if (isPaneId(hudLeaderPane)) return hudLeaderPane;
+
   const envPane = safeString(env.TMUX_PANE).trim();
   if (isPaneId(envPane)) return envPane;
 
