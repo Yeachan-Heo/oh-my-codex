@@ -2,6 +2,22 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.64] - 2026-12-12
+
+Patch release includes HUD leadership improvements, CLI deduplication fixes, and CI/docs updates.
+
+### Fixed
+
+- **FIX(HUD): PREFER HUD LEADER RETURN PANE (#4447):** HUD leader mode now correctly targets and updates the preferred return pane, improving session context preservation. Contributor: @wufei-png.
+- **FIX(CLI): DEDUPLICATE PLUGIN AGENTS.MD CONFIRMATION (#4448):** Plugin setup no longer shows duplicate plugin AGENTS.md confirmation prompts when multiple paths reference the same resource; fixes #4446. Contributor: @Yeachan-Heo.
+
+### Changed
+
+- **DOCS: CODEX NATIVE HOOKS DOCUMENTATION (#4440):** Enhanced documentation for native Codex hook mapping, plugin scoping, and configuration. Contributor: @wufei-png.
+- **CI: NPM CANDIDATE GATE (#4436):** CI pipeline now gates release candidates with npm package validation before publishing to prevent malformed packages. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.63...v0.22.64
+
 ## [0.22.63] - 2026-12-10
 
 Patch release includes runtime performance improvements, CLI cleanup, and test portability fixes.
