@@ -216,7 +216,11 @@ export async function buildSessionTurns(options: SessionTurnsOptions): Promise<S
         else diagnostics.reversed_turn_timestamps++;
       }
       active.delete(state);
-      if (row.turn_id !== null) byId.delete(row.turn_id);
+      if (row.turn_id !== null) {
+        const sameId = byId.get(row.turn_id)!;
+        sameId.delete(state);
+        if (sameId.size === 0) byId.delete(row.turn_id);
+      }
     } else {
       if (active.size !== 1) {
         if (event.kind === 'tool') diagnostics.unassigned_tool_calls++;

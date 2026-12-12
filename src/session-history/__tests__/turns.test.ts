@@ -232,6 +232,14 @@ describe('buildSessionTurns', () => {
     assert.notEqual(data.turns[1].ended_at, null);
   });
 
+  it('matches a late end to the retired duplicate after an idless end closes the active turn', async () => {
+    await fixture([start('x'), start('x', 100), end(null, 200), end('x', 300)]);
+    const data = await report();
+    assert.equal(data.diagnostics.unmatched_turn_ends, 0);
+    assert.equal(data.summary.completed, 2);
+    assert.deepEqual(data.turns.map((turn) => turn.duration_ms), [300, 100]);
+  });
+
   it('allows sequential reuse of a turn id and selects every occurrence', async () => {
     await fixture([start('reused'), end('reused', 1000), start('reused', 2000), end('reused', 3000, true)]);
     const data = await report({ turn: 'reused' });
