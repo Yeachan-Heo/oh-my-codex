@@ -118,7 +118,7 @@ describe("agents/native-config", () => {
       ),
     } as const;
     const defaultModels: Record<AgentDefinition["modelClass"], string> = {
-      frontier: "gpt-6.2-astra",
+      frontier: "gpt-6.3-astra",
       standard: "gpt-6.2-sol",
       fast: "gpt-6-luna",
     };
@@ -170,7 +170,7 @@ describe("agents/native-config", () => {
     }
   });
 
-  it("uses an agentModels override for only that role, ahead of its tier environment default", async () => {
+  it("keeps an explicit GPT-6.2 Astra role pin ahead of the configured frontier default", async () => {
     const codexHome = await mkdtemp(join(tmpdir(), "omx-native-config-agent-model-override-"));
     try {
       await writeFile(join(codexHome, ".omx-config.json"), JSON.stringify({
@@ -179,14 +179,14 @@ describe("agents/native-config", () => {
           OMX_DEFAULT_STANDARD_MODEL: "standard-from-env",
           OMX_DEFAULT_SPARK_MODEL: "spark-from-env",
         },
-        agentModels: { planner: "planner-custom-model" },
+        agentModels: { planner: "gpt-6.2-astra" },
       }));
 
       const plannerToml = generateAgentToml(AGENT_DEFINITIONS.planner, "planner prompt", {
         codexHomeOverride: codexHome,
       });
-      assert.equal(parseToml(plannerToml).model, "planner-custom-model");
-      assert.match(plannerToml, /resolved_model: planner-custom-model/);
+      assert.equal(parseToml(plannerToml).model, "gpt-6.2-astra");
+      assert.match(plannerToml, /resolved_model: gpt-6\.2-astra/);
 
       const architectToml = generateAgentToml(AGENT_DEFINITIONS.architect, "architect prompt", {
         codexHomeOverride: codexHome,
@@ -227,8 +227,8 @@ describe("agents/native-config", () => {
       const plannerToml = generateAgentToml(AGENT_DEFINITIONS.planner, "planner prompt", {
         codexHomeOverride: codexHome,
       });
-      assert.equal(parseToml(plannerToml).model, "gpt-6.2-astra");
-      assert.match(plannerToml, /resolved_model: gpt-6\.2-astra/);
+      assert.equal(parseToml(plannerToml).model, "gpt-6.3-astra");
+      assert.match(plannerToml, /resolved_model: gpt-6\.3-astra/);
 
       const exploreToml = generateAgentToml(AGENT_DEFINITIONS.explore, "explore prompt", {
         codexHomeOverride: codexHome,
@@ -240,8 +240,8 @@ describe("agents/native-config", () => {
       const noConfiguredModelToml = generateAgentToml(AGENT_DEFINITIONS.planner, "planner prompt", {
         codexHomeOverride: codexHome,
       });
-      assert.equal(parseToml(noConfiguredModelToml).model, "gpt-6.2-astra");
-      assert.match(noConfiguredModelToml, /resolved_model: gpt-6\.2-astra/);
+      assert.equal(parseToml(noConfiguredModelToml).model, "gpt-6.3-astra");
+      assert.match(noConfiguredModelToml, /resolved_model: gpt-6\.3-astra/);
     } finally {
       await rm(codexHome, { recursive: true, force: true });
     }
@@ -502,7 +502,7 @@ describe("agents/native-config", () => {
       });
 
       const architectToml = await readFile(join(outDir, "architect.toml"), "utf8");
-      assert.equal(parseToml(architectToml).model, "gpt-6.2-astra");
+      assert.equal(parseToml(architectToml).model, "gpt-6.3-astra");
       assert.equal(parseToml(architectToml).model_reasoning_effort, "xhigh");
     } finally {
       await rm(root, { recursive: true, force: true });

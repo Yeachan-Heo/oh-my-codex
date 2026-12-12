@@ -6,7 +6,7 @@
  * 1. Per-agent override: .omx-config.json agentModels[role]
  * 2. Tier env var for the role's modelClass (shell env or .omx-config.json `env`):
  *    OMX_DEFAULT_FRONTIER_MODEL, OMX_DEFAULT_STANDARD_MODEL, OMX_DEFAULT_SPARK_MODEL
- * 3. Built-in tier default (gpt-6.2-astra / gpt-6.2-sol / gpt-6-luna)
+ * 3. Built-in tier default from config/models.ts
  *
  * For built-in providers the resolved model is written for every role. For custom providers the
  * `model` key is omitted unless agentModels[role] is set. The config.toml root model is the

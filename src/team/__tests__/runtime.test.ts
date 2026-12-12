@@ -1473,7 +1473,7 @@ require('fs').writeFileSync(process.env.OMX_NON_CODEX_CAPTURE, process.argv.slic
     });
   });
 
-  it('resolveWorkerLaunchArgsFromEnv keeps planner on exact gpt-6.2-astra medium when inherited leader is mini', () => {
+  it('resolveWorkerLaunchArgsFromEnv keeps planner on exact gpt-6.3-astra medium when inherited leader is mini', () => {
     withIsolatedDefaultModelEnv(() => {
       const args = resolveWorkerLaunchArgsFromEnv(
         {
@@ -1490,7 +1490,7 @@ require('fs').writeFileSync(process.env.OMX_NON_CODEX_CAPTURE, process.argv.slic
         '-c',
         'model_reasoning_effort="medium"',
         '--model',
-        'gpt-6.2-astra',
+        'gpt-6.3-astra',
       ]);
     });
   });
@@ -1533,7 +1533,7 @@ require('fs').writeFileSync(process.env.OMX_NON_CODEX_CAPTURE, process.argv.slic
         '-c',
         'model_reasoning_effort="medium"',
         '--model',
-        'gpt-6.2-astra',
+        'gpt-6.3-astra',
       ]);
     });
   });
