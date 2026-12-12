@@ -814,6 +814,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     needs: [changes, docs-check, rustfmt, clippy, rust-tests, native-rust-darwin, native-rust-windows, lint, typecheck, build-dist, ralplan-preflight-macos, test, test-runtime-bridge, test-windows-js, coverage-team-critical, ralph-persistence-gate, native-cache-integrity, build]
+    outputs:
+      sha: ${{ github.sha }}
     steps:
       - name: Check required job results
         shell: bash
@@ -949,9 +951,35 @@ jobs:
           fi
           echo "All required CI checks passed for active lanes"
 
+  verify-npm-candidate-ci:
+    name: Verify npm candidate CI
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && inputs.release_sha != '' }}
+    needs: [ci-status]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Verify CI evidence for the exact candidate
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
+          CI_STATUS_SHA: ${{ needs.ci-status.outputs.sha }}
+          CI_STATUS_RESULT: ${{ needs.ci-status.result }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/verify-npm-candidate-ci.mjs
+
   publish-npm-trusted:
     name: Publish npm (trusted publishing)
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && inputs.release_sha != ''
+    if: ${{ !cancelled() && needs.verify-npm-candidate-ci.result == 'success' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && inputs.release_sha != '' }}
+    needs: [verify-npm-candidate-ci]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -972,7 +1000,7 @@ jobs:
       - name: Check out the exact release tag
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: refs/tags/${{ inputs.release_tag }}
           fetch-depth: 0
       - name: Verify tag is an ancestor of origin/main
         shell: bash
@@ -980,7 +1008,7 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           git rev-parse --verify refs/remotes/origin/main
-          TAG_COMMIT=$(git rev-parse "$RELEASE_TAG^{}")
+          TAG_COMMIT=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
           EXPECTED_SHA=$(printf '%s' "$RELEASE_SHA" | tr 'A-F' 'a-f')
           if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::refusing to publish: release_sha must be the full 40-character peeled commit SHA (not short/abbreviated), got '$RELEASE_SHA'"
@@ -988,6 +1016,10 @@ jobs:
           fi
           if [[ "$TAG_COMMIT" != "$EXPECTED_SHA" ]]; then
             echo "::error::refusing to publish: $RELEASE_TAG peels to $TAG_COMMIT, not the bound release_sha $EXPECTED_SHA"
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$EXPECTED_SHA" ]]; then
+            echo "::error::refusing to publish: checkout HEAD does not match the bound release_sha $EXPECTED_SHA"
             exit 1
           fi
           MAIN_COMMIT=$(git rev-parse refs/remotes/origin/main)
