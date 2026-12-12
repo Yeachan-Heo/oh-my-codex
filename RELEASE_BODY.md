@@ -1,31 +1,26 @@
-# oh-my-codex v0.22.65
+# oh-my-codex v0.22.66
 
-## Summary
+Released: 2026-12-12
 
-Patch release includes Desktop OMX hook dispatch, native child reopen preservation, and HTML entity decoding fixes.
+## Highlights
 
-## Key Improvements
-
-### Hooks and Native Integration
-- **FIX(HOOKS): DISPATCH DESKTOP OMX HOOKS AND PRESERVE NATIVE CHILD REOPEN (#4445):** Native OMX plugin dispatches hooks from Desktop standalone Codex chats with workspace pointer validation; saved child subagent records are restored and resumed correctly across Codex mode transitions.
-
-### URL Reader
-- **FIX(URL-READER): DECODE HTML ENTITIES ONLY ONCE (#4452):** HTML entity decoding no longer applies multiple passes, fixing duplicated entity sequences like `&amp;lt;` shown as `<` instead of `&lt;`.
+Task sizing and team decomposition now count Han, Hiragana, and Katakana characters individually, preserving embedded Latin words. Korean and other non-CJK tokens retain whitespace-based counting.
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.65`.
+Triage still counts words by splitting on whitespace. This release does not change triage routing.
+
+## Merged PRs
+
+- [#4456](https://github.com/Yeachan-Heo/oh-my-codex/pull/4456): Count CJK words for task sizing and team decomposition.
+- [#4455](https://github.com/Yeachan-Heo/oh-my-codex/pull/4455): Back-merge v0.22.65 into dev (release maintenance).
 
 ## Verification
 
-- Dev CI gate on candidate commit verified.
-- Release branch to be merged to main with two-parent merge commit.
+Dev CI passed for candidate `96c5020aeb464fa53d8627f325be226e80ee43e4`.
 
 ## Contributors
 
-Thanks to the contributors who made this release possible: @ev78394 and @cleoanka.
+Thanks to the contributor who made this release possible: @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.64...v0.22.65
-
-—
-*[Release brought to you by the OMX team]*
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.65...v0.22.66
