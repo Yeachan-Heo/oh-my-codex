@@ -102,9 +102,20 @@ function stripTaskMarker(line: string): string {
 export function parseMissionTasks(input: string): MissionTask[] {
   const tasks: MissionTask[] = [];
   const lines = input.split(/\r?\n/);
+  let inComment = false;
   for (let index = 0; index < lines.length; index += 1) {
-    const raw = lines[index] ?? "";
-    const trimmed = raw.trim();
+    let raw = lines[index] ?? "";
+    let trimmed = raw.trim();
+    if (inComment) {
+      const commentEnd = raw.indexOf("-->");
+      if (commentEnd < 0) continue;
+      inComment = false;
+      raw = raw.slice(commentEnd + 3);
+      trimmed = raw.trim();
+    } else if (trimmed.startsWith("<!--") && !trimmed.includes("-->")) {
+      inComment = true;
+      continue;
+    }
     if (!trimmed) continue;
     if (trimmed.startsWith("#")) continue;
     if (/^<!--.*-->$/.test(trimmed)) continue;

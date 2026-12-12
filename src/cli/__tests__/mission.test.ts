@@ -35,6 +35,44 @@ describe("omx mission", () => {
     ]);
   });
 
+  it("ignores multiline comments and preserves task source lines", () => {
+    const tasks = parseMissionTasks([
+      "# Release",
+      "  <!--",
+      "- Publish the old release",
+      "",
+      "1. Announce the old release",
+      "-->",
+      "- Audit the new release",
+      "<!-- Another comment",
+      "- Ignore this task too",
+      "--> - Verify the new release",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [7, "Audit the new release"],
+      [10, "Verify the new release"],
+    ]);
+  });
+
+  it("preserves comments inside task text and ignores an unclosed comment", () => {
+    const tasks = parseMissionTasks([
+      "- Keep <!-- inline --> text",
+      "- Explain the literal <!-- marker",
+      "<!-- single-line comment -->",
+      "<!-- single-line comment --> trailing text",
+      "<!-- Unclosed comment",
+      "",
+      "- Never execute this task",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [1, "Keep <!-- inline --> text"],
+      [2, "Explain the literal <!-- marker"],
+      [4, "<!-- single-line comment --> trailing text"],
+    ]);
+  });
+
   it("writes a dry-run summary and ledger without executing tasks", async () => {
     await withTempDir(async (cwd) => {
       await writeFile(join(cwd, "mission.md"), "- [ ] First prompt\n- [ ] Second prompt\n", "utf-8");
