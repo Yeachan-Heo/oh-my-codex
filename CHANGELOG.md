@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.65] - 2026-12-12
+
+Patch release includes Desktop OMX hook dispatch, native child reopen preservation, and HTML entity decoding fixes.
+
+### Fixed
+
+- **FIX(HOOKS): DISPATCH DESKTOP OMX HOOKS AND PRESERVE NATIVE CHILD REOPEN (#4445):** Native OMX plugin dispatches hooks from Desktop standalone Codex chats with workspace pointer validation; saved child subagent records are restored and resumed correctly across Codex mode transitions. Contributor: @ev78394.
+- **FIX(URL-READER): DECODE HTML ENTITIES ONLY ONCE (#4452):** HTML entity decoding no longer applies multiple passes, fixing duplicated entity sequences like `&amp;lt;` shown as `<` instead of `&lt;`. First contribution: @cleoanka.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.64...v0.22.65
+
 ## [0.22.64] - 2026-12-12
 
 Patch release includes question-prompt return targeting, a single plugin-mode AGENTS.md confirmation, an npm publish CI gate, and smoke-test docs.
