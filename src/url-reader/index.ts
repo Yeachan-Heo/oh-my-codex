@@ -554,11 +554,11 @@ function stripTags(text: string): string {
 function decodeHtmlEntities(text: string): string {
 	return text
 		.replace(/&nbsp;/gi, " ")
-		.replace(/&amp;/gi, "&")
 		.replace(/&lt;/gi, "<")
 		.replace(/&gt;/gi, ">")
 		.replace(/&quot;/gi, '"')
-		.replace(/&#39;/g, "'");
+		.replace(/&#39;/g, "'")
+		.replace(/&amp;/gi, "&");
 }
 
 function isTextLike(contentType: string | null): boolean {

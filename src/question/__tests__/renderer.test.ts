@@ -454,7 +454,7 @@ describe('launchQuestionRenderer', () => {
     assert.ok(calls.some((call) => call.join(' ') === 'list-panes -t %42 -F #{pane_dead}\t#{pane_id}'));
   });
 
-  it('opens a new tmux window when the current pane is too short for the question frame', async () => {
+  it('opens a new tmux window when the HUD leader pane is too short for the question frame', async () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-question-renderer-new-window-'));
     try {
       const stateDir = join(cwd, '.omx', 'state', 'sessions', 's1', 'questions');
@@ -498,7 +498,11 @@ describe('launchQuestionRenderer', () => {
           cwd,
           recordPath,
           sessionId: 's1',
-          env: { TMUX: '/tmp/tmux-demo', TMUX_PANE: '%11' } as NodeJS.ProcessEnv,
+          env: {
+            TMUX: '/tmp/tmux-demo',
+            TMUX_PANE: '%12',
+            OMX_TMUX_HUD_LEADER_PANE: '%11',
+          } as NodeJS.ProcessEnv,
         },
         {
           strategy: 'inside-tmux',
@@ -716,6 +720,108 @@ describe('launchQuestionRenderer', () => {
     const splitCall = calls.find((call) => call[0] === 'split-window');
     assert.ok(splitCall);
     assert.deepEqual(splitCall.slice(0, 6), ['split-window', '-v', '-l', '24', '-t', '%44']);
+  });
+
+  it('uses the HUD leader pane before the HUD pane as the question return target', async () => {
+    const questionFootprint = estimateQuestionRenderFootprint(undefined, 209);
+    assert.equal(shouldOpenQuestionInNewWindow(49, questionFootprint), false);
+    assert.equal(shouldOpenQuestionInNewWindow(2, questionFootprint), true);
+    const calls: string[][] = [];
+    const result = await launchQuestionRenderer(
+      {
+        cwd: '/repo',
+        recordPath: '/repo/.omx/state/sessions/s1/questions/question-hud.json',
+        sessionId: 's1',
+        env: {
+          TMUX: '/tmp/tmux-demo',
+          TMUX_PANE: '%22',
+          OMX_TMUX_HUD_LEADER_PANE: '%44',
+        } as NodeJS.ProcessEnv,
+      },
+      {
+        strategy: 'inside-tmux',
+        execTmux: (args) => {
+          calls.push(args);
+          if (args[0] === 'display-message' && args.includes('#{pane_height}')) return '49\n';
+          if (args[0] === 'display-message' && args.includes('#{pane_width}')) return '209\n';
+          if (args[0] === 'display-message') return '1\n';
+          if (args[0] === 'split-window') return '%45\n';
+          if (args[0] === 'list-panes') return '0\t%45\n';
+          return '';
+        },
+        sleepSync: () => {},
+      },
+    );
+
+    assert.equal(result.return_target, '%44');
+    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%44', '#{session_attached}']);
+    const splitCall = calls.find((call) => call[0] === 'split-window');
+    assert.ok(splitCall);
+    assert.ok(splitCall.includes('%44'));
+    assert.equal(calls.some((call) => call[0] === 'new-window'), false);
+  });
+
+  it('keeps explicit return-target overrides ahead of the HUD leader pane', async () => {
+    const calls: string[][] = [];
+    const result = await launchQuestionRenderer(
+      {
+        cwd: '/repo',
+        recordPath: '/repo/.omx/state/sessions/s1/questions/question-hud-override.json',
+        sessionId: 's1',
+        env: {
+          TMUX: '/tmp/tmux-demo',
+          TMUX_PANE: '%22',
+          OMX_TMUX_HUD_LEADER_PANE: '%44',
+          OMX_QUESTION_RETURN_PANE: '%55',
+        } as NodeJS.ProcessEnv,
+      },
+      {
+        strategy: 'inside-tmux',
+        execTmux: (args) => {
+          calls.push(args);
+          if (args[0] === 'display-message' && args.includes('#{pane_height}')) return '40\n';
+          if (args[0] === 'display-message') return '1\n';
+          if (args[0] === 'split-window') return '%56\n';
+          if (args[0] === 'list-panes') return '0\t%56\n';
+          return '';
+        },
+        sleepSync: () => {},
+      },
+    );
+
+    assert.equal(result.return_target, '%55');
+    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%55', '#{session_attached}']);
+  });
+
+  it('uses the normal TMUX_PANE fallback when the HUD leader hint is invalid', async () => {
+    const calls: string[][] = [];
+    const result = await launchQuestionRenderer(
+      {
+        cwd: '/repo',
+        recordPath: '/repo/.omx/state/sessions/s1/questions/question-hud-fallback.json',
+        sessionId: 's1',
+        env: {
+          TMUX: '/tmp/tmux-demo',
+          TMUX_PANE: '%22',
+          OMX_TMUX_HUD_LEADER_PANE: 'not-a-pane',
+        } as NodeJS.ProcessEnv,
+      },
+      {
+        strategy: 'inside-tmux',
+        execTmux: (args) => {
+          calls.push(args);
+          if (args[0] === 'display-message' && args.includes('#{pane_height}')) return '40\n';
+          if (args[0] === 'display-message') return '1\n';
+          if (args[0] === 'split-window') return '%23\n';
+          if (args[0] === 'list-panes') return '0\t%23\n';
+          return '';
+        },
+        sleepSync: () => {},
+      },
+    );
+
+    assert.equal(result.return_target, '%22');
+    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%22', '#{session_attached}']);
   });
 
   it('fails closed before splitting when inside a detached tmux session', async () => {
