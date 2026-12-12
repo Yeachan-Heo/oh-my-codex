@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { open, realpath } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { open } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { createProjectFilter } from './filters.js';
 import { listRolloutFiles, parseSinceSpec, resolveSessionSearchCodexHomeDirs, type SessionSearchOptions } from './search.js';
 
 export const SESSION_TOKEN_FIELDS = [
@@ -160,17 +161,6 @@ function preferSnapshot(a: SessionUsageRow, b: SessionUsageRow): boolean {
     > SESSION_TOKEN_FIELDS.filter((field) => b.usage[field] !== null).length;
 }
 
-async function matchesProject(project: string | null, filter: string | undefined, cwd: string): Promise<boolean> {
-  if (!filter || filter === 'all') return true;
-  if (!project) return false;
-  if (filter !== 'current') return project.toLowerCase().includes(filter.toLowerCase());
-  const [actual, expected] = await Promise.all([
-    realpath(project).catch(() => resolve(project)),
-    realpath(cwd).catch(() => resolve(cwd)),
-  ]);
-  return process.platform === 'win32' ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
-}
-
 export function summarizeSessionUsage(rows: SessionUsageRow[]): Record<SessionTokenField, SessionUsageSummary> {
   return Object.fromEntries(SESSION_TOKEN_FIELDS.map((field) => {
     let known: number | null = null;
@@ -195,6 +185,7 @@ export async function buildSessionUsageReport(options: SessionUsageOptions = {})
   const cutoff = parseSinceSpec(options.since, now);
   if (cutoff !== null && !Number.isFinite(cutoff)) throw new Error('Invalid --since duration.');
   const diagnostics: Diagnostics = { scanned_files: 0, skipped_files: 0, malformed_records: 0, invalid_usage_fields: 0, duplicate_transcripts: 0 };
+  const projectFilter = createProjectFilter(options.project, options.cwd ?? process.cwd());
   const sessions = new Map<string, SessionUsageRow>();
   for (const home of await resolveSessionSearchCodexHomeDirs(options)) {
     for (const archived of [false, true]) {
@@ -204,7 +195,7 @@ export async function buildSessionUsageReport(options: SessionUsageOptions = {})
         if (!candidate) { diagnostics.skipped_files++; continue; }
         const row = candidate.row;
         if (options.session && !row.session_id.toLowerCase().includes(options.session.toLowerCase())) continue;
-        if (!await matchesProject(candidate.project, options.project, options.cwd ?? process.cwd())) continue;
+        if (!await projectFilter(candidate.project)) continue;
         const existing = sessions.get(row.session_id);
         if (!existing) { sessions.set(row.session_id, row); continue; }
         diagnostics.duplicate_transcripts++;

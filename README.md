@@ -397,6 +397,13 @@ The Team role `team-executor` requires a role file in the selected Codex home.
 For custom native roles, use the name shown in the TOML filename.
 An empty selected prompt or invalid native role file stops the command with an error. The advisor artifact records the original task and the final prompt separately.
 
+### Filter sessions by project
+
+Use `--project current` with `omx session search`, `friction`, or `usage` to match
+the current directory exactly, including filesystem aliases. This is the default
+for `friction`. Use `--project all` to include every directory or pass a path
+fragment such as `--project my-app` to match both `my-app` and `my-app-old`.
+
 ### Export a previous conversation
 
 Use `omx session search "a phrase you remember"` to find a session ID, then
