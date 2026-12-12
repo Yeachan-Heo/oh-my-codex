@@ -11,7 +11,7 @@ import { sanitizeTeamName } from '../team/tmux-session.js';
 import { readTeamEvents, waitForTeamEvent } from '../team/state/events.js';
 import type { TeamEvent } from '../team/state.js';
 import { isGitRepository, parseWorktreeMode, type WorktreeMode } from '../team/worktree.js';
-import { classifyTaskSize } from '../hooks/task-size-detector.js';
+import { classifyTaskSize, countWords } from '../hooks/task-size-detector.js';
 import {
   readApprovedExecutionLaunchHintOutcome,
   type ApprovedExecutionLaunchHint,
@@ -1123,10 +1123,6 @@ const BULLET_LINE_PATTERN = /^[\t ]*(?:[-*•]|(?:\[[\t ]?[xX]?\]))[\t ]+(.+)$/g
 const FILE_REFERENCE_PATTERN = /(?:^|[\s`'"])([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)(?=$|[\s`'",;:])/g;
 const CODE_SYMBOL_PATTERN = /[`'][A-Za-z_][A-Za-z0-9_.-]*[`']/g;
 const PARALLELIZATION_SIGNAL = /\b(?:acceptance criteria|cross[\s-]cutting|independent|in parallel|separately|verification|verify|tests?|docs?|documentation|benchmarks?|migration|rollout)\b/i;
-
-function countWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
-}
 
 function countDistinctMatches(text: string, pattern: RegExp): number {
   const matches = new Set<string>();

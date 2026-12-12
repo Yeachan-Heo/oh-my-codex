@@ -4,6 +4,8 @@ import { join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { codexHome } from '../utils/paths.js';
 import { discoverProjectRuntimeCodexHomes } from '../cli/project-runtime-codex-homes.js';
+import { createProjectFilter, matchesFilter, type ProjectFilter } from './filters.js';
+
 type JsonRecord = Record<string, unknown>;
 
 export interface SessionSearchOptions {
@@ -111,15 +113,6 @@ async function resolveSessionSearchCodexHomeSources(options: Pick<SessionSearchO
 export async function resolveSessionSearchCodexHomeDirs(options: Pick<SessionSearchOptions, 'cwd' | 'codexHomeDir' | 'codexHomeDirs'> = {}): Promise<string[]> {
   return (await resolveSessionSearchCodexHomeSources(options)).map((source) => source.dir);
 }
-function normalizeProjectFilter(project: string | undefined, cwd: string): string | undefined {
-  if (!project) return undefined;
-  const trimmed = project.trim();
-  if (trimmed === '') return undefined;
-  if (trimmed === 'current') return cwd;
-  if (trimmed === 'all') return undefined;
-  return trimmed;
-}
-
 export function parseSinceSpec(value: string | undefined, now = Date.now()): number | null {
   if (!value) return null;
   const trimmed = value.trim();
@@ -302,26 +295,13 @@ function buildSnippet(text: string, query: string, context: number, caseSensitiv
   return `${prefix}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${suffix}`;
 }
 
-function normalizeDarwinPathAlias(value: string): string {
-  return process.platform === 'darwin' ? value.replaceAll('/private/var/', '/var/') : value;
-}
-
-function matchesFilter(value: string | null, filter: string | undefined, caseSensitive: boolean): boolean {
-  if (!filter) return true;
-  if (!value) return false;
-  const normalizedValue = normalizeDarwinPathAlias(value);
-  const normalizedFilter = normalizeDarwinPathAlias(filter);
-  if (caseSensitive) return normalizedValue.includes(normalizedFilter);
-  return normalizedValue.toLowerCase().includes(normalizedFilter.toLowerCase());
-}
-
 async function searchRolloutFile(
   filePath: string,
   options: Required<Pick<SessionSearchOptions, 'query' | 'context' | 'caseSensitive'>> & {
     limit: number;
     session?: string;
     sinceCutoff: number | null;
-    projectFilter?: string;
+    projectFilter: ProjectFilter;
     cwd: string;
     codexHomeDir: string;
     codexHomeDisplay: string;
@@ -353,7 +333,7 @@ async function searchRolloutFile(
           skipFile = true;
           break;
         }
-        if (!matchesFilter(meta.cwd, options.projectFilter, options.caseSensitive)) {
+        if (!await options.projectFilter(meta.cwd)) {
           skipFile = true;
           break;
         }
@@ -391,7 +371,7 @@ async function searchCodexHomeDir(
     limit: number;
     session?: string;
     sinceCutoff: number | null;
-    projectFilter?: string;
+    projectFilter: ProjectFilter;
     cwd: string;
     codexHomeDisplay: string;
   },
@@ -443,10 +423,10 @@ export async function searchSessionHistory(options: SessionSearchOptions): Promi
   const cwd = options.cwd ?? process.cwd();
   const codexHomeSources = await resolveSessionSearchCodexHomeSources(options);
   const limit = clampInteger(options.limit ?? DEFAULT_LIMIT, DEFAULT_LIMIT, MAX_LIMIT) || DEFAULT_LIMIT;
-  const context = clampInteger(options.context ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT, MAX_CONTEXT) || DEFAULT_CONTEXT;
+  const context = clampInteger(options.context ?? DEFAULT_CONTEXT, DEFAULT_CONTEXT, MAX_CONTEXT);
   const caseSensitive = options.caseSensitive === true;
   const sinceCutoff = parseSinceSpec(options.since, options.now ?? Date.now());
-  const projectFilter = normalizeProjectFilter(options.project, cwd);
+  const projectFilter = createProjectFilter(options.project?.trim(), cwd, caseSensitive);
 
   const results: SessionSearchResult[] = [];
   let searchedFiles = 0;

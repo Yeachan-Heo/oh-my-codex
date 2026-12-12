@@ -67,6 +67,7 @@ import {
 } from '../model-contract.js';
 import { readTeamEvents } from '../state/events.js';
 import { sanitizeTeamName } from '../tmux-session.js';
+import { buildVisibleCapturePaneArgv } from '../../scripts/tmux-hook-engine.js';
 import { buildInternalTeamName, resolveTeamIdentityScope } from '../team-identity.js';
 import { writePersistedApprovedTeamExecutionBinding } from '../approved-execution.js';
 import { planWorktreeTarget } from '../worktree.js';
@@ -632,18 +633,20 @@ case "$1" in
     esac
     ;;
   capture-pane)
-    # Scrollback and visible captures can run concurrently. Claim a unique
-    # ordinal atomically instead of racing a shared read/overwrite counter.
-    count=1
-    while ! mkdir "${tmuxLogPath}.capture-$count" 2>/dev/null; do
-      [ -d "${tmuxLogPath}.capture-$count" ] || exit 1
-      count=$((count + 1))
-    done
-    if [ "${'$'}{OMX_MDM_CAPTURE_MODE:-direct}" = detailed ] && [ "$count" -lt 5 ]; then
-      printf 'OpenAI Codex\\nmodel: test\\ndirectory: /tmp/demo\\n'
-    else
-      printf '%s\\n' '${marker}'
+    if [ "${'$'}{OMX_MDM_CAPTURE_MODE:-direct}" = detailed ]; then
+      # Concurrent visible and scrollback probes compete for four files.
+      # Shell noclobber claims each once, without spawning a utility per try.
+      set -C
+      for slot in 1 2 3 4; do
+        claim="${tmuxLogPath}.capture-$slot"
+        if true 2>/dev/null > "$claim"; then
+          printf 'OpenAI Codex\\nmodel: test\\ndirectory: /tmp/demo\\n'
+          exit 0
+        fi
+        [ -f "$claim" ] || exit 1
+      done
     fi
+    printf '%s\\n' '${marker}'
     ;;
   split-window)
     case "$*" in
@@ -3777,9 +3780,12 @@ esac
       dirPrefix: 'omx-runtime-codex-mdm-concurrent-bin-',
       tmuxScript: codexMdmTmuxScript(marker),
       env: { OMX_MDM_CAPTURE_MODE: 'detailed' },
-    }, async () => {
+    }, async ({ fakeBinDir }) => {
       const captures = await Promise.all(Array.from({ length: 16 }, () => new Promise<string>((resolve, reject) => {
-        const child = spawn('tmux', ['capture-pane', '-t', '%2', '-p']);
+        // Keep capture arbitration independent of host utilities.
+        const child = spawn('tmux', buildVisibleCapturePaneArgv('%2'), {
+          env: { ...process.env, PATH: fakeBinDir },
+        });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (chunk) => { stdout += String(chunk); });

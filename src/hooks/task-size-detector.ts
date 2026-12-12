@@ -104,11 +104,27 @@ const LARGE_TASK_SIGNALS = [
   /\bbuild\s+(a\s+)?(complete|full|new)\b/i,
 ];
 
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+
 /**
- * Count words in a prompt (splits on whitespace).
+ * Count words in a prompt. Chinese and Japanese are written without spaces, so
+ * each Han/Hiragana/Katakana character counts as one word, and each run of other
+ * letters or digits between them counts as one more word. Korean separates words
+ * with spaces, so it is counted like Latin text.
  */
 export function countWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
+  let total = 0;
+  for (const token of text.trim().split(/\s+/)) {
+    if (!token) continue;
+    const cjk = token.match(CJK_CHAR)?.length ?? 0;
+    if (cjk === 0) {
+      total += 1;
+      continue;
+    }
+    const otherWords = token.split(CJK_CHAR).filter((part) => /[\p{L}\p{N}]/u.test(part));
+    total += cjk + otherWords.length;
+  }
+  return total;
 }
 
 /**

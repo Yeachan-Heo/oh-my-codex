@@ -380,3 +380,11 @@ describe('triagePrompt — performance benchmark', () => {
     );
   });
 });
+
+describe('triagePrompt — CJK questions (#4409)', () => {
+  it('keeps short CJK questions on the explore route', () => {
+    for (const prompt of ['这个函数为什么会返回空值呢?', 'この関数は何をしていますか?']) {
+      assert.deepEqual(triagePrompt(prompt), { lane: 'LIGHT', destination: 'explore', reason: 'question_or_explanation' }, prompt);
+    }
+  });
+});

@@ -46,7 +46,7 @@ describe('leader conductor contract', () => {
     assert.deepEqual(LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES, [
       'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
       'Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-      'On SessionStart, if resume_agent is available, eagerly attempt resume_agent(<subagent id>) for every saved subagent id before spawning any replacement agent. If resume_agent is unavailable, continue in the root or another compatible existing lane (never for a required independent review: report "independent review unavailable"); do not spawn a replacement solely because reopen is unavailable.',
+      'On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. When native continuation is unavailable, continue in the root or another compatible existing lane. For a required independent review, report "independent review unavailable". Do not spawn a replacement solely because reopen is unavailable.',
       'ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
     ]);
 
@@ -69,7 +69,7 @@ describe('leader conductor contract', () => {
         `- ${LEADER_CONDUCTOR_SILVER_RULE}`,
         '- Conductor mode is a Main-root contract only; typed subagents never receive this block.',
         '- Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-        '- On SessionStart, if resume_agent is available, eagerly attempt resume_agent(<subagent id>) for every saved subagent id before spawning any replacement agent. If resume_agent is unavailable, continue in the root or another compatible existing lane (never for a required independent review: report "independent review unavailable"); do not spawn a replacement solely because reopen is unavailable.',
+        '- On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. When native continuation is unavailable, continue in the root or another compatible existing lane. For a required independent review, report "independent review unavailable". Do not spawn a replacement solely because reopen is unavailable.',
         '- ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
       ].join('\n'),
     );

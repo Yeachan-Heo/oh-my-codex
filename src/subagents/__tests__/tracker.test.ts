@@ -785,6 +785,118 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('adopts only eligible direct children into a fresh canonical launch and preserves saved retry state', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-reopen-adoption-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      const context = { sessionId: 'new-launch', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] };
+      for (const childThreadId of ['child', 'unavailable', 'fenced', 'new-launch']) {
+        recordNativeSubagentAuthorityObservation(cwd, {
+          sessionIds: ['old-launch', 'root'], childThreadId, parentThreadId: 'root', rootNativeSessionId: 'root',
+        });
+      }
+      const retryTimestamp = '2026-07-23T00:00:00.000Z';
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'old-launch', threadId: 'unavailable', status: 'unavailable',
+        resumeRequestedAt: retryTimestamp, resumeFailedAt: retryTimestamp, resumeFailureReason: 'host refused retry',
+      });
+      assert.equal(fenceNativeSubagentAuthorities(cwd, ['fenced'], 'test fence'), true);
+      const before = await readSubagentTrackingState(cwd);
+
+      const guidance = consumeDirectChildReopenContext(cwd, context) ?? '';
+      assert.match(guidance, /resume_agent\("child"\)/);
+      assert.match(guidance, /unavailable \(status: unavailable; last failure: host refused retry\)/);
+      assert.doesNotMatch(guidance, /resume_agent\("(?:unavailable|fenced|new-launch|root)"\)/);
+      const adopted = await readSubagentTrackingState(cwd);
+      const newPartition = adopted.sessions['new-launch'];
+      assert.equal(newPartition?.leader_thread_id, 'root');
+      assert.deepEqual(Object.keys(newPartition?.threads ?? {}).sort(), ['child', 'unavailable']);
+      assert.deepEqual(newPartition?.threads.child, before.sessions.root?.threads.child);
+      assert.equal(newPartition?.threads.unavailable?.status, 'unavailable');
+      assert.equal(newPartition?.threads.unavailable?.resume_requested_at, retryTimestamp);
+      assert.equal(newPartition?.threads.unavailable?.resume_failed_at, retryTimestamp);
+      assert.equal(adopted.sessions['old-launch']?.threads['new-launch']?.reopen_authority_revoked, true);
+
+      const committed = readFileSync(path, 'utf8');
+      assert.equal(consumeDirectChildReopenContext(cwd, context), guidance);
+      assert.equal(readFileSync(path, 'utf8'), committed, 'replaying startup does not make a new resume request or rewrite adopted evidence');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('adopts the latest lifecycle for direct children with divergent attested views', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-reopen-lifecycle-'));
+    try {
+      const now = Date.now();
+      const startedAt = new Date(now - 3_000).toISOString();
+      const completedAt = new Date(now - 2_000).toISOString();
+      const activeAt = new Date(now - 1_000).toISOString();
+      const closedAt = new Date(now).toISOString();
+      for (const childThreadId of ['closed-child', 'active-child']) {
+        recordNativeSubagentAuthorityObservation(cwd, {
+          sessionIds: ['old-launch', 'root'], childThreadId, parentThreadId: 'root', rootNativeSessionId: 'root',
+          authorityEvidence: 'valid', nativeStart: { turnId: 'first-turn' }, timestamp: startedAt,
+        });
+        await recordSubagentTurnForSession(cwd, {
+          sessionId: 'old-launch', threadId: childThreadId, turnId: 'first-turn',
+          timestamp: childThreadId === 'closed-child' ? closedAt : completedAt,
+          completed: true, completionSource: 'native_stop_event',
+        });
+      }
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'root', threadId: 'active-child', turnId: 'first-turn', timestamp: completedAt,
+        completed: true, completionSource: 'native_stop_event',
+      });
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'old-launch', threadId: 'active-child', turnId: 'later-turn', timestamp: activeAt,
+      });
+      const before = await readSubagentTrackingState(cwd);
+      assert.deepEqual(summarizeSubagentSession(before, 'root', { now: activeAt })?.activeSubagentThreadIds, ['closed-child']);
+
+      const guidance = consumeDirectChildReopenContext(cwd, {
+        sessionId: 'new-launch', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'],
+      }) ?? '';
+      assert.match(guidance, /resume_agent\("active-child"\) \(status: available\)\n  - resume_agent\("closed-child"\) \(status: closed\)/);
+
+      const adopted = await readSubagentTrackingState(cwd);
+      const newThreads = adopted.sessions['new-launch']?.threads;
+      assert.deepEqual(newThreads?.['closed-child'], before.sessions['old-launch']?.threads['closed-child']);
+      assert.deepEqual(newThreads?.['active-child'], before.sessions['old-launch']?.threads['active-child']);
+      assert.deepEqual(summarizeSubagentSession(adopted, 'new-launch', { now: activeAt })?.activeSubagentThreadIds, ['active-child']);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('requires an exact native-root partition and excludes contradictory views during adoption', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-reopen-denied-adoption-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      const context = { sessionId: 'new-launch', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] };
+      const observation = { childThreadId: 'child', parentThreadId: 'root', rootNativeSessionId: 'root' };
+      recordNativeSubagentAuthorityObservation(cwd, { ...observation, sessionIds: ['old-launch'] });
+      const oldLaunch = readFileSync(path, 'utf8');
+      assert.match(consumeDirectChildReopenContext(cwd, { ...context, sessionId: 'old-launch' }) ?? '', /resume_agent\("child"\)/);
+      assert.equal(consumeDirectChildReopenContext(cwd, context), null, 'missing matching root partition');
+      assert.equal(readFileSync(path, 'utf8'), oldLaunch);
+
+      await recordSubagentTurnForSession(cwd, { sessionId: 'root', threadId: 'root', kind: 'leader' });
+      const noChildInRoot = readFileSync(path, 'utf8');
+      assert.equal(consumeDirectChildReopenContext(cwd, context), null, 'the matching root partition has no direct child authority');
+      assert.equal(readFileSync(path, 'utf8'), noChildInRoot);
+
+      recordNativeSubagentAuthorityObservation(cwd, { ...observation, sessionIds: ['old-launch', 'root'] });
+      await recordSubagentTurnForSession(cwd, { sessionId: 'conflicting', threadId: 'other', kind: 'subagent', leaderThreadId: 'child' });
+      const conflict = readFileSync(path, 'utf8');
+      assert.equal(consumeDirectChildReopenContext(cwd, context), null, 'a conflicting view blocks adoption');
+      assert.equal(readFileSync(path, 'utf8'), conflict);
+      assert.equal((await readSubagentTrackingState(cwd)).sessions['new-launch'], undefined);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('repairs a root inversion even when the canonical tracker partition is missing', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-native-only-repair-'));
     try {
@@ -874,7 +986,7 @@ describe('subagents/tracker', () => {
     }
   });
 
-  it('covers hosts without resume_agent in SessionStart reopen guidance', () => {
+  it('selects saved-child continuation guidance from the native tool inventory', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3866-tracker-no-resume-tool-'));
     try {
       const path = subagentTrackingPath(cwd);
@@ -885,14 +997,16 @@ describe('subagents/tracker', () => {
       // With partial availableTools not including resume_agent, availability is unknown:
       // guidance lists targets and explicitly checks availability before requiring invocation (issue #3866)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['Read', 'Edit'] }) ?? '';
-      assert.match(contextUnknown, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextUnknown, /"child"/);
-      assert.match(contextUnknown, /If resume_agent is callable, use resume_agent\(<id>\)/);
-      assert.match(contextUnknown, /If resume_agent is not callable, continue in the root/);
+      assert.match(contextUnknown, /If the native resume_agent tool is callable, use it to reopen the exact saved ID/);
+      assert.match(contextUnknown, /If no native continuation tool is callable, continue in the root/);
+      assert.match(contextUnknown, /use followup_task with target set to the exact saved child ID/);
+      assert.match(contextUnknown, /Use send_message for that purpose only if its tool description says it starts a turn/);
       
       // Without availableTools provided, availability is also unknown (no inventory to check)
       const contextNoInventory = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
-      assert.match(contextNoInventory, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextNoInventory, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextNoInventory, /"child"/);
       
       // With resume_agent explicitly in availableTools, guidance instructs the call
@@ -900,6 +1014,31 @@ describe('subagents/tracker', () => {
       assert.match(contextWithTool, /Reopen these persisted subagents/);
       assert.match(contextWithTool, /resume_agent\("child"\)/);
       assert.doesNotMatch(contextWithTool, /Unknown/);
+
+      const resume = { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' };
+      for (const name of ['followup_task', 'collaboration.followup_task', 'collaborationfollowup_task']) {
+        const context = consumeDirectChildReopenContext(cwd, { ...resume, availableTools: [name] }) ?? '';
+        assert.match(context, /use the native collaboration followup_task tool with its exact ID as target/);
+        assert.match(context, /"child"/);
+        assert.doesNotMatch(context, /Unknown|resume_agent|send_message/);
+      }
+
+      const sendMessageOnly = consumeDirectChildReopenContext(cwd, {
+        ...resume, availableTools: ['collaboration.send_message'],
+      }) ?? '';
+      assert.match(sendMessageOnly, /Unknown: native child continuation tool availability/);
+      assert.match(sendMessageOnly, /only if its tool description says it starts a turn/);
+      assert.match(sendMessageOnly, /A queue-only send_message cannot reopen it/);
+
+      const persistedToolFailure = {
+        status: 'unsupported', reason: 'multi_agent_v1_unavailable',
+        source: 'persisted_support_blocker', evidenceSummary: 'unknown tool: collaboration.followup_task',
+      };
+      const blocked = consumeDirectChildReopenContext(cwd, {
+        ...resume, availableTools: ['collaboration.followup_task'], unsupportedNativeSubagentEvidence: persistedToolFailure,
+      }) ?? '';
+      assert.match(blocked, /Warning: native subagent continuation is unavailable/);
+      assert.doesNotMatch(blocked, /followup_task|send_message|resume_agent/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -931,8 +1070,8 @@ describe('subagents/tracker', () => {
       
       // Object entry without matching fields (unknown)
       const contextEmptyObject = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: [{ name: undefined, tool_name: undefined, toolName: undefined }] }) ?? '';
-      assert.match(contextEmptyObject, /Unknown: resume_agent tool availability could not be determined/);
-      assert.match(contextEmptyObject, /If resume_agent is callable/);
+      assert.match(contextEmptyObject, /Unknown: native child continuation tool availability could not be determined/);
+      assert.match(contextEmptyObject, /If the native resume_agent tool is callable/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -975,7 +1114,7 @@ describe('subagents/tracker', () => {
       }) ?? '';
       
       // Should emit warning about unavailable resume_agent
-      assert.match(contextUnavailable, /Warning: resume_agent tool is not available/);
+      assert.match(contextUnavailable, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailable, /resume_agent\(/);
       assert.match(contextUnavailable, /Do not spawn a same-role\/same-lane replacement/);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
@@ -989,12 +1128,12 @@ describe('subagents/tracker', () => {
         source: 'resume',
         unsupportedNativeSubagentEvidence: unsupportedEvidence,
       }) ?? '';
-      assert.match(contextUnavailableNoTools, /Warning: resume_agent tool is not available/);
+      assert.match(contextUnavailableNoTools, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailableNoTools, /Unknown:/);
       
       // Without unsupported evidence, back to unknown state (no tools in inventory)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
-      assert.match(contextUnknown, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextUnknown, /never spawns a replacement; only an authorized Repair Re-review of a committed repair may launch a clean-start reviewer/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });

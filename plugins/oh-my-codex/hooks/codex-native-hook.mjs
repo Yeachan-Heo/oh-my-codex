@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { extname } from 'node:path';
 import { closeSync, constants as fsConstants, existsSync, fstatSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const hookDir = dirname(fileURLToPath(import.meta.url));
@@ -13,6 +12,7 @@ const OMX_PLUGIN_HOOK_LAUNCHER_CONTRACT_MARKER = 'omx-plugin-hook-launcher:v1';
 const OMX_PLUGIN_HOOK_ROUTING_ONLY_MARKER = 'omx-plugin-hook-routing-only:v1';
 const MAX_WRAPPER_STDIN_BYTES = 1024 * 1024;
 const RAW_EVENT_SCAN_BYTES = 64 * 1024;
+const MAX_DESKTOP_TRANSCRIPT_METADATA_BYTES = 1024 * 1024;
 const MAX_BUFFERED_HOOK_STDOUT_BYTES = 1024 * 1024;
 const MAX_ROUTING_RECORD_BYTES = 4 * 1024;
 const LIVE_PIN_HELPER_TIMEOUT_MS = 5_000;
@@ -121,35 +121,12 @@ function extractTopLevelHookEventName(rawInput) {
   return CODEX_HOOK_EVENT_NAMES.has(eventName) ? eventName : null;
 }
 
-function detectStopHookInput(input) {
-  const text = input.toString('utf8');
-  try {
-    const parsed = JSON.parse(text);
-    const eventName = parsed?.hook_event_name ?? parsed?.hookEventName ?? parsed?.event ?? parsed?.name;
-    return eventName === 'Stop';
-  } catch {
-    return extractTopLevelHookEventName(text) === 'Stop';
-  }
-}
-
-function detectCompactHookInput(input) {
-  const text = input.toString('utf8');
-  try {
-    const parsed = JSON.parse(text);
-    const eventName = parsed?.hook_event_name ?? parsed?.hookEventName ?? parsed?.event ?? parsed?.name;
-    return eventName === 'PreCompact' || eventName === 'PostCompact';
-  } catch {
-    const eventName = extractTopLevelHookEventName(text);
-    return eventName === 'PreCompact' || eventName === 'PostCompact';
-  }
-}
-
 function parseHookPayload(input) {
   try {
     const parsed = JSON.parse(input.toString('utf8'));
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -199,8 +176,11 @@ function isChildRoutingSessionStart(payload, ownerSessionId) {
     const spawn = metadata?.source?.subagent?.thread_spawn;
     const parentThreadId = spawn && typeof spawn === 'object' ? spawn.parent_thread_id : null;
     const metadataIds = [metadata?.id, metadata?.session_id].filter((value) => value !== undefined);
-    return metadataIds.length > 0
-      && metadataIds.every((value) => value === childSessionId)
+    const matchesChild = event === 'SubagentStart'
+      ? metadata?.id === childSessionId && (metadata.session_id === undefined
+        || metadata.session_id === childSessionId || metadata.session_id === ownerSessionId)
+      : metadataIds.length > 0 && metadataIds.every((value) => value === childSessionId);
+    return matchesChild
       && spawn && typeof spawn === 'object'
       && typeof parentThreadId === 'string'
       && (parentThreadId === ownerSessionId
@@ -294,6 +274,69 @@ function isPluginHookRoutingSession(input, payload) {
     return true;
   } catch {
     return false;
+  }
+}
+
+function desktopHookSessionId(payload, eventName) {
+  // Never reinterpret an uncorrelated CLI/Team invocation as Desktop.
+  if (!CODEX_HOOK_EVENT_NAMES.has(eventName) || [
+    'OMX_CODEX_LAUNCH_ID', 'OMX_ENTRY_PATH', 'OMX_SESSION_ID', 'OMX_ROOT',
+    'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT', 'OMX_TEAM_WORKER', 'OMX_TEAM_INTERNAL_WORKER',
+  ].some((key) => process.env[key]?.trim())) return '';
+  const validId = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+  const sessionId = payload.session_id ?? payload.sessionId;
+  const cwd = payload.cwd;
+  const primaryTranscript = payload.transcript_path ?? payload.transcriptPath;
+  const childStopTranscript = eventName === 'SubagentStop' && primaryTranscript == null;
+  const transcript = childStopTranscript ? payload.agent_transcript_path : primaryTranscript;
+  if (!validId(sessionId) || (payload.sessionId !== undefined && payload.sessionId !== sessionId)
+    || typeof cwd !== 'string' || !isAbsolute(cwd)
+    || typeof transcript !== 'string' || !isAbsolute(transcript)) return '';
+
+  let fd;
+  try {
+    const sessions = realpathSync(join(process.env.CODEX_HOME || join(homedir(), '.codex'), 'sessions'));
+    const file = realpathSync(transcript);
+    const pathInSessions = relative(sessions, file);
+    if (!pathInSessions || pathInSessions === '..' || pathInSessions.startsWith(`..${sep}`)
+      || isAbsolute(pathInSessions)) return '';
+    const pathStat = lstatSync(file);
+    if (!pathStat.isFile()) return '';
+    fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || !sameFileIdentity(pathStat, opened)) return '';
+    const buffer = Buffer.alloc(MAX_DESKTOP_TRANSCRIPT_METADATA_BYTES);
+    const bytes = readSync(fd, buffer, 0, buffer.length, 0);
+    const end = buffer.subarray(0, bytes).indexOf(0x0a);
+    if (end < 0 || realpathSync(transcript) !== file
+      || !sameFileIdentity(opened, lstatSync(file))) return '';
+    const record = JSON.parse(buffer.subarray(0, end).toString('utf8'));
+    const metadata = record?.payload;
+    if (record?.type !== 'session_meta' || metadata?.originator !== 'Codex Desktop'
+      || !validId(metadata.id) || typeof metadata.cwd !== 'string' || !isAbsolute(metadata.cwd)) return '';
+    const project = realpathSync(cwd);
+    if (dirname(project) === project || realpathSync(metadata.cwd) !== project) return '';
+    if (metadata.source === 'vscode') {
+      return eventName !== 'SubagentStart' && !childStopTranscript && metadata.id === sessionId
+        && (metadata.session_id === undefined || metadata.session_id === sessionId) ? sessionId : '';
+    }
+    const parent = metadata.source?.subagent?.thread_spawn?.parent_thread_id;
+    if (!validId(parent) || parent === metadata.id) return '';
+    if (metadata.session_id !== undefined && !validId(metadata.session_id)) return '';
+    const rootId = metadata.session_id && metadata.session_id !== metadata.id ? metadata.session_id : parent;
+    if (eventName === 'SubagentStart') {
+      return payload.agent_id === metadata.id && (sessionId === rootId || sessionId === metadata.id) ? rootId : '';
+    }
+    if (eventName === 'SubagentStop' && payload.agent_id === metadata.id) {
+      return sessionId === rootId || sessionId === metadata.id ? rootId : '';
+    }
+    // Codex may give a nested child's parent transcript to SubagentStop.
+    return eventName === 'SubagentStop' && !childStopTranscript && sessionId === rootId
+      && validId(payload.agent_id) ? rootId : '';
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -1833,14 +1876,23 @@ async function main() {
   }
 
   const { input, oversized, totalBytes } = await readBoundedStdin({ drainOversized: true });
-  const payload = parseHookPayload(input);
-  const eventName = extractTopLevelHookEventName(input.toString('utf8'));
+  const parsedPayload = parseHookPayload(input);
+  const payload = parsedPayload ?? {};
+  // A complete object can fit in the retained prefix even when its trailing
+  // whitespace exceeds the cap. Keep its event type for local fallback output.
+  const eventName = parsedPayload
+    ? payload.hook_event_name ?? payload.hookEventName ?? payload.event ?? payload.name
+    : extractTopLevelHookEventName(input.toString('utf8'));
   const routedByLaunchCorrelation = isPluginHookRoutingSession(input, payload);
-  const isStop = detectStopHookInput(input);
+  // A trusted plugin may dispatch Desktop hooks without launcher correlation.
+  // The transcript selects a route only; session ownership stays in the native handler.
+  const desktopSessionId = !routedByLaunchCorrelation && parsedPayload && !oversized && !doctorSmoke
+    ? desktopHookSessionId(payload, eventName)
+    : '';
+  const isStop = eventName === 'Stop';
   const isSubagentStop = eventName === 'SubagentStop';
-  const isCompact = detectCompactHookInput(input);
+  const isCompact = eventName === 'PreCompact' || eventName === 'PostCompact';
   const sessionId = payload?.session_id ?? payload?.sessionId;
-  const sessionStart = (payload?.hook_event_name ?? payload?.hookEventName ?? payload?.event ?? payload?.name) === 'SessionStart';
   const validSessionId = !doctorSmoke
     && !oversized
     && typeof sessionId === 'string'
@@ -1880,7 +1932,7 @@ async function main() {
     return;
   }
 
-  if (!routedByLaunchCorrelation) {
+  if (!routedByLaunchCorrelation && !desktopSessionId) {
     const pinLauncher = configuredLauncherAtStart;
     if (pinRegistrationPending) await pinUnroutedSession(input, pinLauncher, pluginRoot, pendingPin, sessionId);
     sessionIntentLease?.preserve();
@@ -1919,7 +1971,7 @@ async function main() {
   }
 
   const { command, argsPrefix } = configuredLauncherAtStart;
-  const extraEnv = { OMX_PLUGIN_ROOT: pluginRoot };
+  const extraEnv = { OMX_PLUGIN_ROOT: pluginRoot, OMX_NATIVE_HOOK_DESKTOP_SESSION_ID: desktopSessionId };
   if (pinRegistrationPending) {
     extraEnv.OMX_PLUGIN_CACHE_PIN_PENDING = '1';
     // Temporary leases protect only this registration attempt, never a delegated hook.

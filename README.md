@@ -397,6 +397,13 @@ The Team role `team-executor` requires a role file in the selected Codex home.
 For custom native roles, use the name shown in the TOML filename.
 An empty selected prompt or invalid native role file stops the command with an error. The advisor artifact records the original task and the final prompt separately.
 
+### Filter sessions by project
+
+Use `--project current` with `omx session search`, `friction`, or `usage` to match
+the current directory exactly, including filesystem aliases. This is the default
+for `friction`. Use `--project all` to include every directory or pass a path
+fragment such as `--project my-app` to match both `my-app` and `my-app-old`.
+
 ### Export a previous conversation
 
 Use `omx session search "a phrase you remember"` to find a session ID, then
@@ -441,6 +448,19 @@ The command supports exact IDs or unique prefixes, active and archived sessions,
 Unknown durations remain unknown, and a recorded result without an explicit error
 does not prove success. See [session timeline](./docs/session-timeline.md) for
 supported records, status meanings, and examples.
+
+### Profile individual turns
+
+Run `omx session turns <session-id> --sort duration --limit 5` to find slow turns,
+or `--sort failures` to locate turns with failed tool calls. Each row includes
+recorded boundaries, tool outcomes, compactions, and a namespace-aware tool
+breakdown. Parallel call intervals are merged when measuring tool time, so
+overlapping waits are not counted twice.
+
+Use `--status aborted`, `--turn <id>`, or `--json --output turns.json` to narrow
+or save the report. Missing measurements and ambiguous ownership stay visible;
+other elapsed time is calculated only with complete tool-time coverage. See
+[session turns](./docs/session-turns.md) for attribution, timing, and pagination.
 
 ### Compare two sessions
 

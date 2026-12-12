@@ -13,6 +13,13 @@ import {
 
 describe('task-size-detector', () => {
   describe('countWords', () => {
+    it('counts each Chinese or Japanese character and each embedded Latin run (#4409)', () => {
+      assert.equal(countWords('API接口'), 3);
+      assert.equal(countWords('修复bug2个'), 4);
+      assert.equal(countWords('页面，并且'), 4);
+      assert.equal(countWords('fix — it'), 3);
+    });
+
     it('counts words correctly', () => {
       assert.equal(countWords('hello world'), 2);
     });
@@ -35,6 +42,38 @@ describe('task-size-detector', () => {
 
     it('handles newlines and tabs', () => {
       assert.equal(countWords('hello\nworld\ttab'), 3);
+    });
+
+    it('counts CJK words correctly - Chinese (issue #4409)', () => {
+      // The reported issue: this should not be classified as 1 word
+      const chinesePrompt = '帮我实现一个带记住我功能的登录页面，并且补充端到端测试';
+      const count = countWords(chinesePrompt);
+      assert.equal(count, 26);
+    });
+
+    it('counts Japanese words correctly', () => {
+      const japanesePrompt = 'ログイン機能を実装してください';
+      const count = countWords(japanesePrompt);
+      assert.equal(count, 15);
+    });
+
+    it('counts Korean words correctly', () => {
+      const koreanPrompt = '로그인 페이지를 구현해 주세요';
+      const count = countWords(koreanPrompt);
+      assert.equal(count, 4);
+    });
+
+    it('counts mixed CJK and English correctly', () => {
+      const mixedPrompt = '帮我实现一个 remember 我功能的登录 page，并且 add 补充';
+      const count = countWords(mixedPrompt);
+      assert.equal(count, 19);
+    });
+
+    it('preserves English word count with whitespace split', () => {
+      // Control test: ensure English counting uses whitespace split (12 words)
+      const englishPrompt = 'implement a login page with remember me functionality and add end-to-end tests';
+      const count = countWords(englishPrompt);
+      assert.equal(count, 12, `Expected English word count 12, got ${count}`);
     });
   });
 
@@ -277,6 +316,29 @@ describe('task-size-detector', () => {
         const text = 'migrate the database schema to the new format using the updated ORM models and fix related tests';
         const result = classifyTaskSize(text);
         assert.equal(result.size, 'large');
+      });
+    });
+
+    describe('CJK task classification (issue #4409)', () => {
+      it('counts Chinese prompt correctly (not as 1 word)', () => {
+        // The reported issue: countWords returned 1, now should return >= 12
+        const result = classifyTaskSize('帮我实现一个带记住我功能的登录页面，并且补充端到端测试');
+        assert.equal(result.wordCount, 26);
+      });
+
+      it('counts Japanese prompt correctly', () => {
+        const result = classifyTaskSize('ログイン機能を実装してください');
+        assert.equal(result.wordCount, 15);
+      });
+
+      it('counts Korean prompt correctly', () => {
+        const result = classifyTaskSize('로그인 페이지를 구현해 주세요');
+        assert.equal(result.wordCount, 4);
+      });
+
+      it('counts mixed CJK and English prompt', () => {
+        const result = classifyTaskSize('帮我实现一个 remember 我功能的登录 page，并且 add 补充端到端测试');
+        assert.equal(result.wordCount, 24);
       });
     });
 
