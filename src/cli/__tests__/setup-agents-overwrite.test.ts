@@ -1054,4 +1054,43 @@ describe('omx setup AGENTS refresh behavior', () => {
       await rm(wd, { recursive: true, force: true });
     }
   });
+
+  it('asks only once in plugin mode when updating existing AGENTS.md defaults (#4446)', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-single-prompt-'));
+    const restoreTty = setMockTty(true);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const codexAgentsPath = join(home, '.codex', 'AGENTS.md');
+    const existingAgents = addGeneratedAgentsMarker('# Existing OMX Agents\n');
+    let pluginAgentsMdPromptCount = 0;
+    let agentsOverwritePromptCount = 0;
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await mkdir(join(home, '.codex'), { recursive: true });
+      await writeFile(codexAgentsPath, existingAgents);
+
+      const output = await runSetupWithCapturedLogs(wd, {
+        scope: 'user',
+        installMode: 'plugin',
+        pluginDeveloperInstructionsPrompt: async () => false,
+        pluginAgentsMdPrompt: async () => {
+          pluginAgentsMdPromptCount += 1;
+          return true; // accept the first prompt
+        },
+        agentsOverwritePrompt: async () => {
+          agentsOverwritePromptCount += 1;
+          return false; // should NOT be called
+        },
+      });
+
+      assert.equal(pluginAgentsMdPromptCount, 1, 'plugin AGENTS prompt should be asked once');
+      assert.equal(agentsOverwritePromptCount, 0, 'generic overwrite prompt should NOT be asked (#4446)');
+      assert.match(output, /Generated plugin-mode AGENTS\.md defaults/);
+      assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=0, skipped=0, removed=0/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
 });

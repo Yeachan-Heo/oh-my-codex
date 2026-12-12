@@ -5398,6 +5398,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							dryRun,
 							force,
 							verbose,
+							preAuthorized: true,
 						},
 					);
 					if (result === "updated") {
@@ -6185,7 +6186,7 @@ async function syncManagedAgentsContent(
 	options: Pick<
 		SetupOptions,
 		"agentsOverwritePrompt" | "dryRun" | "force" | "verbose"
-	>,
+	> & { preAuthorized?: boolean },
 ): Promise<"updated" | "unchanged" | "skipped"> {
 	const destinationExists = existsSync(dstPath);
 	let existing = "";
@@ -6211,19 +6212,21 @@ async function syncManagedAgentsContent(
 			return "skipped";
 		}
 
-		const shouldOverwrite = options.agentsOverwritePrompt
-			? await options.agentsOverwritePrompt(dstPath)
-			: await promptForAgentsOverwrite(dstPath);
+		if (!options.preAuthorized) {
+			const shouldOverwrite = options.agentsOverwritePrompt
+				? await options.agentsOverwritePrompt(dstPath)
+				: await promptForAgentsOverwrite(dstPath);
 
-		if (!shouldOverwrite) {
-			summary.skipped += 1;
-			if (options.verbose) {
-				const managedLabel = isOmxGeneratedAgentsMd(existing)
-					? "managed"
-					: "unmanaged";
-				console.log(`  skipped ${managedLabel} AGENTS.md at ${dstPath}`);
+			if (!shouldOverwrite) {
+				summary.skipped += 1;
+				if (options.verbose) {
+					const managedLabel = isOmxGeneratedAgentsMd(existing)
+						? "managed"
+						: "unmanaged";
+					console.log(`  skipped ${managedLabel} AGENTS.md at ${dstPath}`);
+				}
+				return "skipped";
 			}
-			return "skipped";
 		}
 
 		acceptedInteractiveOverwrite = true;
