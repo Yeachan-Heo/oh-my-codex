@@ -942,7 +942,7 @@ describe('subagents/tracker', () => {
     }
   });
 
-  it('covers hosts without resume_agent in SessionStart reopen guidance', () => {
+  it('selects saved-child continuation guidance from the native tool inventory', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3866-tracker-no-resume-tool-'));
     try {
       const path = subagentTrackingPath(cwd);
@@ -953,14 +953,16 @@ describe('subagents/tracker', () => {
       // With partial availableTools not including resume_agent, availability is unknown:
       // guidance lists targets and explicitly checks availability before requiring invocation (issue #3866)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['Read', 'Edit'] }) ?? '';
-      assert.match(contextUnknown, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextUnknown, /"child"/);
-      assert.match(contextUnknown, /If resume_agent is callable, use resume_agent\(<id>\)/);
-      assert.match(contextUnknown, /If resume_agent is not callable, continue in the root/);
+      assert.match(contextUnknown, /If the native resume_agent tool is callable, use it to reopen the exact saved ID/);
+      assert.match(contextUnknown, /If no native continuation tool is callable, continue in the root/);
+      assert.match(contextUnknown, /use followup_task with target set to the exact saved child ID/);
+      assert.match(contextUnknown, /Use send_message for that purpose only if its tool description says it starts a turn/);
       
       // Without availableTools provided, availability is also unknown (no inventory to check)
       const contextNoInventory = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
-      assert.match(contextNoInventory, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextNoInventory, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextNoInventory, /"child"/);
       
       // With resume_agent explicitly in availableTools, guidance instructs the call
@@ -968,6 +970,38 @@ describe('subagents/tracker', () => {
       assert.match(contextWithTool, /Reopen these persisted subagents/);
       assert.match(contextWithTool, /resume_agent\("child"\)/);
       assert.doesNotMatch(contextWithTool, /Unknown/);
+
+      const resume = { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' };
+      for (const name of ['followup_task', 'collaboration.followup_task', 'collaborationfollowup_task']) {
+        const context = consumeDirectChildReopenContext(cwd, { ...resume, availableTools: [name] }) ?? '';
+        assert.match(context, /use the native collaboration followup_task tool with its exact ID as target/);
+        assert.match(context, /"child"/);
+        assert.doesNotMatch(context, /Unknown|resume_agent|send_message/);
+      }
+
+      const sendMessageOnly = consumeDirectChildReopenContext(cwd, {
+        ...resume, availableTools: ['collaboration.send_message'],
+      }) ?? '';
+      assert.match(sendMessageOnly, /Unknown: native child continuation tool availability/);
+      assert.match(sendMessageOnly, /only if its tool description says it starts a turn/);
+      assert.match(sendMessageOnly, /A queue-only send_message cannot reopen it/);
+
+      const oldModeUnavailable = {
+        status: 'unsupported', reason: 'multi_agent_v1_unavailable',
+        source: 'hook_payload_capability', evidenceSummary: 'V1 unavailable',
+      };
+      const legacyBlocked = consumeDirectChildReopenContext(cwd, {
+        ...resume, availableTools: ['resume_agent'], unsupportedNativeSubagentEvidence: oldModeUnavailable,
+      }) ?? '';
+      assert.match(legacyBlocked, /does not expose the V1 resume_agent tool/);
+      assert.match(legacyBlocked, /use followup_task with target set to the exact saved child ID/);
+      assert.doesNotMatch(legacyBlocked, /If the native resume_agent tool is callable/);
+
+      const newerToolWithV1Blocked = consumeDirectChildReopenContext(cwd, {
+        ...resume, availableTools: ['collaboration.followup_task'], unsupportedNativeSubagentEvidence: oldModeUnavailable,
+      }) ?? '';
+      assert.match(newerToolWithV1Blocked, /use the native collaboration followup_task tool with its exact ID as target/);
+      assert.doesNotMatch(newerToolWithV1Blocked, /Warning|Unknown|resume_agent/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -999,8 +1033,8 @@ describe('subagents/tracker', () => {
       
       // Object entry without matching fields (unknown)
       const contextEmptyObject = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: [{ name: undefined, tool_name: undefined, toolName: undefined }] }) ?? '';
-      assert.match(contextEmptyObject, /Unknown: resume_agent tool availability could not be determined/);
-      assert.match(contextEmptyObject, /If resume_agent is callable/);
+      assert.match(contextEmptyObject, /Unknown: native child continuation tool availability could not be determined/);
+      assert.match(contextEmptyObject, /If the native resume_agent tool is callable/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -1043,7 +1077,7 @@ describe('subagents/tracker', () => {
       }) ?? '';
       
       // Should emit warning about unavailable resume_agent
-      assert.match(contextUnavailable, /Warning: resume_agent tool is not available/);
+      assert.match(contextUnavailable, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailable, /resume_agent\(/);
       assert.match(contextUnavailable, /Do not spawn a same-role\/same-lane replacement/);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
@@ -1057,12 +1091,12 @@ describe('subagents/tracker', () => {
         source: 'resume',
         unsupportedNativeSubagentEvidence: unsupportedEvidence,
       }) ?? '';
-      assert.match(contextUnavailableNoTools, /Warning: resume_agent tool is not available/);
+      assert.match(contextUnavailableNoTools, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailableNoTools, /Unknown:/);
       
       // Without unsupported evidence, back to unknown state (no tools in inventory)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
-      assert.match(contextUnknown, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextUnknown, /never spawns a replacement; only an authorized Repair Re-review of a committed repair may launch a clean-start reviewer/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });

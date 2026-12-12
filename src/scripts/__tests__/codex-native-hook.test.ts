@@ -4570,7 +4570,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(additionalContext, /Independent review and critic lanes start on a clean context.*never substitute the root or author for a required independent review/);
       assert.match(additionalContext, /independent review unavailable/);
       assert.match(additionalContext, /resumes the same first-round reviewer when its handle is available/);
-      assert.match(additionalContext, /do not spawn a new agent solely because reopen failed/);
+      assert.match(additionalContext, /Do not spawn a replacement solely because continuation failed/);
       assert.doesNotMatch(additionalContext, /spawn.*critic.*replacement/i);
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -5335,7 +5335,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
     };
     const assertGuidance = (context: string) => {
       assert.match(context, /saved subagent ids found: 1/);
-      assert.match(context, /resume_agent tool availability could not be determined/);
+        assert.match(context, /native child continuation tool availability could not be determined/);
       assert.ok(context.includes(`  - ${JSON.stringify(child)}`));
     };
     try {
@@ -5703,10 +5703,12 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const contextWithoutTools = String(
         (resultWithoutTools.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
-      assert.match(contextWithoutTools, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextWithoutTools, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextWithoutTools, /"thread-executor-unknown-tools"/);
-      assert.match(contextWithoutTools, /If resume_agent is callable, use resume_agent/);
-      assert.match(contextWithoutTools, /If resume_agent is not callable, continue in the root/);
+      assert.match(contextWithoutTools, /If the native resume_agent tool is callable, use it/);
+      assert.match(contextWithoutTools, /followup_task with target set to the exact saved child ID/);
+      assert.match(contextWithoutTools, /send_message.*starts a turn for an idle or restored agent/);
+      assert.match(contextWithoutTools, /If no native continuation tool is callable, continue in the root/);
 
       // SessionStart with partial available_tools (not including resume_agent) also yields Unknown guidance
       const resultWithPartialTools = await dispatchCodexNativeHook(
@@ -5723,7 +5725,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const contextWithPartialTools = String(
         (resultWithPartialTools.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
-      assert.match(contextWithPartialTools, /Unknown: resume_agent tool availability could not be determined/);
+      assert.match(contextWithPartialTools, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextWithPartialTools, /"thread-executor-unknown-tools"/);
     } finally {
       await rm(cwd, { recursive: true, force: true });

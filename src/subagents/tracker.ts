@@ -1440,44 +1440,33 @@ function persistedReopenLegacyNotice(excludedCount: number, source: string): str
 }
 
 /**
- * Tri-state availability of resume_agent tool:
- * - 'available': explicitly advertised in tool inventory
- * - 'unavailable': explicit negative capability evidence from hook payload or persisted support blockers
- * - 'unknown': tool inventory missing or incomplete (resume_agent absent from partial list)
- *
- * Per src/leader/contract.ts availableToolsEvidence: "A present-but-incomplete tool inventory
- * is NOT explicit negative evidence: collaboration/deferred tools can be absent from this hook
- * payload while a spawn surface remains callable. Report `unknown` rather than persisting an
- * `unsupported` false negative."
+ * Select guidance from native continuation capability evidence. A partial
+ * inventory cannot rule out deferred tools, and V1 being unavailable does
+ * not rule out continuation on newer Codex agent modes.
  */
-type ResumeAgentAvailability = 'available' | 'unavailable' | 'unknown';
+type ChildContinuation = 'resume_agent' | 'followup_task' | 'legacy-unavailable' | 'unavailable' | 'unknown';
 
-function getResumeAgentAvailability(
+function getChildContinuation(
   tools: readonly string[] | readonly { name?: string; tool_name?: string; toolName?: string }[] | null | undefined,
   unsupportedNativeSubagentEvidence?: unknown,
-): ResumeAgentAvailability {
-  // Explicit negative evidence (e.g., native_subagents_unsupported or multi_agent_v1_unavailable)
-  // makes resume_agent unavailable since it's part of the native subagent infrastructure.
-  if (isUnsupportedNativeSubagentEvidenceForScope(unsupportedNativeSubagentEvidence)) {
-    return 'unavailable';
-  }
+): ChildContinuation {
+  const unsupported = isUnsupportedNativeSubagentEvidenceForScope(unsupportedNativeSubagentEvidence);
+  const legacyUnavailable = unsupported && unsupportedNativeSubagentEvidence !== null
+    && typeof unsupportedNativeSubagentEvidence === 'object'
+    && 'reason' in unsupportedNativeSubagentEvidence
+    && unsupportedNativeSubagentEvidence.reason === 'multi_agent_v1_unavailable';
+  if (unsupported && !legacyUnavailable) return 'unavailable';
 
-  // When tools list is not provided, we have no inventory: unknown.
-  if (!tools) return 'unknown';
-  
-  // Check if resume_agent is explicitly advertised in the inventory
-  const found = tools.some((tool) => {
-    const name = typeof tool === 'string' ? tool : (tool.name ?? tool.tool_name ?? tool.toolName ?? '');
-    // Match both fully qualified and flattened forms
-    return name === 'resume_agent' || name === 'collaborationresume_agent' || name.endsWith('.resume_agent');
-  });
-  
-  if (found) return 'available';
-  
-  // Tool not found in inventory. However, a present-but-incomplete inventory is not
-  // negative evidence. Only explicit negative capability evidence (from a capabilities
-  // block or support blocker) would make it unavailable. Absent from a partial list is unknown.
-  return 'unknown';
+  const names = (tools ?? []).map((tool) =>
+    typeof tool === 'string' ? tool : (tool.name ?? tool.tool_name ?? tool.toolName ?? ''));
+  if (names.some((name) => name === 'followup_task' || name === 'collaboration.followup_task'
+    || name === 'collaborationfollowup_task')) return 'followup_task';
+  if (!legacyUnavailable && names.some((name) => name === 'resume_agent'
+    || name === 'collaborationresume_agent' || name.endsWith('.resume_agent'))) return 'resume_agent';
+
+  // Both V2 and V3 can expose send_message. The tool name alone does not
+  // establish that it wakes a saved child rather than queuing a message.
+  return legacyUnavailable ? 'legacy-unavailable' : 'unknown';
 }
 
 /**
@@ -1812,35 +1801,46 @@ export function consumeDirectChildReopenContext(
     const reopenTargets = savedSubagents.filter((entry) => entry.status !== 'unavailable');
     const unavailableTargets = savedSubagents.filter((entry) => entry.status === 'unavailable');
     const failedTargets = savedSubagents.filter((entry) => entry.resumeFailedAt || entry.resumeFailureReason);
-    const resumeAgentAvailability = getResumeAgentAvailability(context.availableTools, context.unsupportedNativeSubagentEvidence);
+    const continuation = getChildContinuation(context.availableTools, context.unsupportedNativeSubagentEvidence);
     const lines = [
       '[Persisted subagent reopen]',
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
     ];
     if (reopenTargets.length) {
-      if (resumeAgentAvailability === 'available') {
+      if (continuation === 'resume_agent') {
         lines.push('- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:');
         lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
         if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json before spawning replacements.`);
-      } else if (resumeAgentAvailability === 'unavailable') {
-        lines.push('- Warning: resume_agent tool is not available on this host; persisted reopen is unavailable.');
+      } else if (continuation === 'unavailable') {
+        lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
         lines.push('- Do not spawn a same-role/same-lane replacement solely because persisted reopen was unavailable; continue in the root or another compatible existing lane.');
       } else {
-        // unknown: guidance explicitly checks availability before requiring invocation
-        lines.push('- Unknown: resume_agent tool availability could not be determined from this host.');
+        if (continuation === 'followup_task') {
+          lines.push('- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.');
+        } else {
+          lines.push(continuation === 'legacy-unavailable'
+            ? '- This host does not expose the V1 resume_agent tool. Check for newer native collaboration tools.'
+            : '- Unknown: native child continuation tool availability could not be determined from this hook.');
+        }
         lines.push('- Saved persisted subagent ids available for reopen:');
         lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
         if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
-        lines.push('- If resume_agent is callable, use resume_agent(<id>) to reopen by id before continuing work or spawning replacements.');
-        lines.push('- If resume_agent is not callable, continue in the root or another compatible existing lane; do not spawn a same-role/same-lane replacement solely because reopen was unavailable.');
+        if (continuation !== 'followup_task') {
+          if (continuation !== 'legacy-unavailable') {
+            lines.push('- If the native resume_agent tool is callable, use it to reopen the exact saved ID.');
+          }
+          lines.push('- On newer collaboration surfaces, use followup_task with target set to the exact saved child ID and message set to its next task. Use send_message for that purpose only if its tool description says it starts a turn for an idle or restored agent, as in V3.');
+          lines.push('- Send a follow-up only when there is work for that child. A queue-only send_message cannot reopen it.');
+        }
+        lines.push('- If no native continuation tool is callable, continue in the root or another compatible existing lane. Do not spawn a same-role/same-lane replacement solely because reopen was unavailable.');
       }
     } else {
       lines.push('- No compatible saved subagent id is currently marked reopenable; do not spawn a replacement merely because reopen was unavailable.');
     }
     lines.push(SILVER_RULE_GUIDANCE);
-    if (resumeAgentAvailability === 'available') {
-      lines.push('- If resume_agent fails, surface a clear warning with the id and reason, then continue in the root or another compatible existing lane; do not spawn a new agent solely because reopen failed.');
+    if (reopenTargets.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
+      lines.push('- If native continuation fails, report the ID and reason, then continue in the root or another compatible existing lane. Do not spawn a replacement solely because continuation failed.');
     }
     const warnings = [...new Map([...unavailableTargets, ...failedTargets].map((entry) => [entry.agentId, entry])).values()];
     if (warnings.length) {

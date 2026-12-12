@@ -152,6 +152,11 @@ without creating reopen eligibility. Earlier child `SessionStart` events retain
 their compatibility path. A fresh `omx resume` can assign a new OMX session ID
 to the same native root. OMX carries eligible direct-child records and their
 completion and retry history into that new session under the tracker lock.
+Use the continuation tool that Codex exposes for that session. Older sessions
+can use `resume_agent`. With newer agent modes, send the next task to the exact
+saved child ID through `followup_task`, or through `send_message` when that tool
+can start a turn for a restored agent. A queue-only message does not reopen a
+child.
 
 ## Lifecycle plugin dispatch
 
