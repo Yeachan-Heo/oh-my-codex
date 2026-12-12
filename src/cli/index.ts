@@ -8552,7 +8552,19 @@ async function runCodex(
             if (step.name !== "split-and-capture-hud-pane") {
               throw new Error(`unexpected detached bootstrap mutation: ${step.name}`);
             }
-            detachedHudAuthority = runDetachedLeaderSplit(authority, step.args);
+            // The leader pane ID is now captured and available. Replace the hudCmd with
+            // the proper one containing the actual leader pane ID.
+            if (step.args.at(-1) !== hudCmd) {
+              throw new Error("split-and-capture-hud-pane final arg must be the hudCmd");
+            }
+            if (!detachedLeaderPaneId) {
+              throw new Error("detached leader pane ID must be captured before split-and-capture-hud-pane");
+            }
+            const updatedHudCmd = !nativeWindows
+              ? buildDetachedHudWatchCommand(hudRuntimeEnv, omxBin, detachedLeaderPaneId)
+              : hudCmd;
+            const updatedSplitArgs = [...step.args.slice(0, -1), updatedHudCmd];
+            detachedHudAuthority = runDetachedLeaderSplit(authority, updatedSplitArgs);
             tagDetachedHudPane(authority, detachedHudAuthority, sessionId);
             for (const finalizeStep of buildDetachedSessionFinalizeSteps(
               authority.sessionName, detachedHudAuthority.paneId, authority.windowIndex, process.env.OMX_MOUSE !== "0",
@@ -8919,6 +8931,21 @@ export function shouldSourceTmuxPaneShellRc(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return String(env.OMX_TMUX_SOURCE_SHELL_RC ?? "").trim() === "1";
+}
+
+export function buildDetachedHudWatchCommand(
+  hudEnv: Record<string, string | undefined>,
+  omxBin: string,
+  leaderPaneId?: string,
+): string {
+  const hudEnvArgs = Object.entries(hudEnv)
+    .map(([key, value]) => {
+      if (leaderPaneId !== undefined && key === OMX_TMUX_HUD_LEADER_PANE_ENV) {
+        return `${key}=${leaderPaneId}`;
+      }
+      return `${key}=${value}`;
+    });
+  return buildTmuxPaneCommand("env", [...hudEnvArgs, "node", omxBin, "hud", "--watch"]);
 }
 
 export function buildTmuxPaneCommand(

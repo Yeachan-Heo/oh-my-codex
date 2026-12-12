@@ -13,6 +13,7 @@ import {
   normalizeCodexLaunchArgs,
   buildTmuxShellCommand,
   buildTmuxPaneCommand,
+  buildDetachedHudWatchCommand,
   shouldSourceTmuxPaneShellRc,
   buildWindowsPromptCommand,
   buildWindowsDetachedChildCommand,
@@ -6741,6 +6742,50 @@ describe("buildTmuxPaneCommand", () => {
   });
 });
 
+describe("buildDetachedHudWatchCommand", () => {
+  it("replaces OMX_TMUX_HUD_LEADER_PANE with the actual leader pane ID and preserves other env", () => {
+    const hudEnv = {
+      OMX_SESSION_ID: "sess-test",
+      OMX_TMUX_HUD_LEADER_PANE: "",
+      OMX_TMUX_HUD_OWNER: "1",
+    };
+    const result = buildDetachedHudWatchCommand(hudEnv, "/tmp/omx.js", "%42");
+    assert.ok(
+      result.includes("OMX_TMUX_HUD_LEADER_PANE=%42"),
+      "should contain OMX_TMUX_HUD_LEADER_PANE with the actual pane ID"
+    );
+    assert.ok(
+      result.includes("OMX_TMUX_HUD_OWNER=1"),
+      "should preserve OMX_TMUX_HUD_OWNER=1"
+    );
+    assert.ok(
+      result.includes("OMX_SESSION_ID=sess-test"),
+      "should preserve OMX_SESSION_ID"
+    );
+    assert.ok(
+      result.includes("/tmp/omx.js") && result.includes("hud") && result.includes("--watch"),
+      "should include the HUD watch command components"
+    );
+  });
+
+  it("preserves existing OMX_TMUX_HUD_LEADER_PANE when leaderPaneId is undefined (attached case)", () => {
+    const hudEnv = {
+      OMX_SESSION_ID: "sess-test",
+      OMX_TMUX_HUD_LEADER_PANE: "%55",
+      OMX_TMUX_HUD_OWNER: "1",
+    };
+    const result = buildDetachedHudWatchCommand(hudEnv, "/tmp/omx.js");
+    assert.ok(
+      result.includes("OMX_TMUX_HUD_LEADER_PANE=%55"),
+      "should preserve existing OMX_TMUX_HUD_LEADER_PANE value when leaderPaneId is undefined"
+    );
+    assert.ok(
+      result.includes("OMX_TMUX_HUD_OWNER=1"),
+      "should preserve OMX_TMUX_HUD_OWNER=1"
+    );
+  });
+});
+
 describe("buildWindowsPromptCommand", () => {
   it("encodes detached Windows commands for safe PowerShell prompt injection", () => {
     const result = buildWindowsPromptCommand("codex", [
@@ -7376,6 +7421,23 @@ describe("detached control-plane binding", () => {
       managedAssignments.map((assignment) => assignment.slice(0, assignment.indexOf("="))),
       [...DETACHED_LAUNCH_CONTROL_PLANE_KEYS],
     );
+  });
+
+  it("captures leader pane id from new-session and sets ownership", () => {
+    const withLeaderPane = buildDetachedLaunchControlPlane({
+      cwd: "/tmp/project",
+      sessionId: "sess-with-leader",
+      leaderPaneId: "%42",
+    });
+    assert.equal(withLeaderPane.values.OMX_TMUX_HUD_OWNER, "1");
+    assert.equal(withLeaderPane.values.OMX_TMUX_HUD_LEADER_PANE, "%42");
+
+    const withoutLeaderPane = buildDetachedLaunchControlPlane({
+      cwd: "/tmp/project",
+      sessionId: "sess-without-leader",
+    });
+    assert.equal(withoutLeaderPane.values.OMX_TMUX_HUD_OWNER, "1");
+    assert.equal(withoutLeaderPane.values.OMX_TMUX_HUD_LEADER_PANE, "");
   });
 
   it("preserves selected explicit roots and valid Madmax runs identity", () => {
