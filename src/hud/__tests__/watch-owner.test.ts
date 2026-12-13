@@ -46,13 +46,14 @@ describe('HUD owner liveness', () => {
     });
   }
 
-  it('reuses a usable owner observation only for the current tick', async () => {
+  it('reuses usable and indeterminate owner observations only for the current tick', async () => {
+    const statuses = ['usable', 'identity-indeterminate', 'identity-indeterminate', 'stale-dead'] as const;
     let reads = 0;
     let classifications = 0;
     const alive = createHudOwnerAliveProbe(env, {
       execTmuxSync: () => '%1\t0\n%2\t0',
-      readPointer: async () => ({ status: ++reads <= 3 ? 'usable' : 'stale-dead', state }),
-      classify: () => { classifications++; return reads <= 3 ? 'usable' : 'stale-dead'; },
+      readPointer: async () => ({ status: statuses[reads++], state }),
+      classify: () => { classifications++; return statuses[reads - 1]; },
     });
     for (let tick = 0; tick < 3; tick++) assert.equal(await alive('/tmp'), true);
     assert.equal(classifications, 0);
