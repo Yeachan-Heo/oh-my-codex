@@ -383,6 +383,18 @@ describe('triagePrompt — performance benchmark', () => {
 
 describe('triagePrompt — CJK goals (#4409)', () => {
   for (const prompt of [
+    'quick: 認証処理をリファクタリングしてください',
+    '请把按钮改成蓝色，不要重构整个页面',
+    '帮我实现一个按钮，不要添加端到端测试',
+    '请重构登录模块可以吗',
+    '请重构登录模块？',
+  ]) {
+    it(`keeps opt-outs, excluded scope and questions off autopilot: ${prompt}`, () => {
+      assert.notEqual(triagePrompt(prompt).lane, 'HEAVY');
+    });
+  }
+
+  for (const prompt of [
     '帮我实现一个带记住我功能的登录页面，并且补充端到端测试',
     '请把这个项目里所有使用旧 API 的调用点重构为新的客户端封装',
     'ログイン画面とエンドツーエンドテストを実装してください',

@@ -86,7 +86,7 @@ const SMALL_TASK_SIGNALS = [
 const LARGE_TASK_SIGNALS = [
   /\barchitect(ure|ural)?\b/i,
   /\brefactor\b/i,
-  /重构|重構|リファクタリング/,
+  /リファクタリング/,
   /\bredesign\b/i,
   /\bfrom\s+scratch\b/i,
   /\bcross[\s-]cutting\b/i,
@@ -98,7 +98,7 @@ const LARGE_TASK_SIGNALS = [
   /\bmigrat(e|ion)\b/i,
   /\bfull[\s-]stack\b/i,
   /\bend[\s-]to[\s-]end\b/i,
-  /端到端|エンドツーエンド/,
+  /エンドツーエンド/,
   /\boverhaul\b/i,
   /\bcomprehensive\b/i,
   /\bextensive\b/i,
@@ -154,7 +154,11 @@ export function hasSmallTaskSignals(text: string): boolean {
  * Check for large task signal patterns (architecture, refactor, entire codebase, etc.)
  */
 export function hasLargeTaskSignals(text: string): boolean {
-  return LARGE_TASK_SIGNALS.some(pattern => pattern.test(text));
+  if (LARGE_TASK_SIGNALS.some(pattern => pattern.test(text))) return true;
+  // An excluded action is not requested scope. Stop at clause boundaries
+  // so a later positive request can still supply the signal.
+  const requested = text.replace(/(?:不要|不用|无需|無需|不需要|请勿|請勿)[^，,。；;！？!?\n]*/g, ' ');
+  return /重[构構]|端到端/.test(requested);
 }
 
 /**

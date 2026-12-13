@@ -12,6 +12,12 @@ import {
 } from '../task-size-detector.js';
 
 describe('task-size-detector', () => {
+  it('ignores excluded scope without discarding a separate refactor request', () => {
+    assert.equal(classifyTaskSize('帮我实现一个按钮，不要添加端到端测试').size, 'small');
+    assert.equal(classifyTaskSize('请把按钮改成蓝色，不要重构整个页面').size, 'small');
+    assert.equal(classifyTaskSize('不要添加端到端测试，请重构登录模块').size, 'large');
+  });
+
   describe('countWords', () => {
     it('counts each Chinese or Japanese character and each embedded Latin run (#4409)', () => {
       assert.equal(countWords('API接口'), 3);

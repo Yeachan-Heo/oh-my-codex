@@ -10,7 +10,7 @@
  *   HEAVY — autopilot; longer goal-shaped imperative prompts
  */
 
-import { countWords, hasLargeTaskSignals } from "./task-size-detector.js";
+import { countWords, detectEscapeHatch, hasLargeTaskSignals } from "./task-size-detector.js";
 
 export type TriageLane = "HEAVY" | "LIGHT" | "PASS";
 export type LightDestination = "explore" | "executor" | "designer" | "researcher";
@@ -343,7 +343,8 @@ export function triagePrompt(prompt: string): TriageDecision {
   if (
     (/^(?:[请請](?:[帮幫]我)?|[帮幫]我)(?:实现|實現|重[构構]|把.+重[构構])/.test(normalized) ||
       /(?:実装|リファクタリング)してください[。！!]?$/u.test(normalized)) &&
-    !/[?？]$/.test(normalized) &&
+    !detectEscapeHatch(normalized) &&
+    !/(?:[?？]|[吗嗎][。！!]?)$/.test(normalized) &&
     hasLargeTaskSignals(normalized) &&
     countWords(normalized) > HEAVY_WORD_THRESHOLD
   ) {
