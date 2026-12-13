@@ -13,7 +13,7 @@ import type { GitLayout } from '../utils/git-layout.js';
 import { resolveOmxDisplayVersionSync } from '../utils/version.js';
 import { getDefaultBridge, isBridgeEnabled } from '../runtime/bridge.js';
 import type { RuntimeSnapshot } from '../runtime/bridge.js';
-import { getBaseStateDir, getStateFilePath, readCurrentSessionId, resolveRuntimeStateScope } from '../mcp/state-paths.js';
+import { getBaseStateDir, getStateDir, readCurrentSessionId, resolveRuntimeStateScope, validateStateFileName } from '../mcp/state-paths.js';
 import { ABSOLUTE_MAX_WORKERS, teamReadPhase as readTeamPhase, teamReadWorkerStatus } from '../team/team-ops.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 
@@ -58,19 +58,11 @@ async function readJsonFile<T>(path: string): Promise<T | null> {
 
 async function readAuthoritativeModeState<T>(cwd: string, mode: string): Promise<T | null> {
   const sessionId = await readCurrentSessionId(cwd);
-  return readAuthoritativeModeStateForSession<T>(cwd, mode, sessionId);
+  return readModeStateInDir<T>(getStateDir(cwd, sessionId), mode);
 }
 
-async function readAuthoritativeModeStateForSession<T>(
-  cwd: string,
-  mode: string,
-  sessionId: string | undefined,
-): Promise<T | null> {
-  return readJsonFile<T>(getStateFilePath(`${mode}-state.json`, cwd, sessionId));
-}
-
-async function readCurrentAutopilotState(cwd: string): Promise<AutopilotStateForHud | null> {
-  return readJsonFile<AutopilotStateForHud>(join(getBaseStateDir(cwd), 'current-autopilot.json'));
+function readModeStateInDir<T>(modeDir: string, mode: string): Promise<T | null> {
+  return readJsonFile<T>(join(modeDir, validateStateFileName(`${mode}-state.json`)));
 }
 
 function isValidPreset(value: unknown): value is ResolvedHudConfig['preset'] {
@@ -893,11 +885,12 @@ export interface HudLayoutProjection {
 export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutProjection> {
   const stateDir = getBaseStateDir(cwd);
   const currentSessionId = await readCurrentSessionId(cwd);
+  const modeDir = getStateDir(cwd, currentSessionId);
   const [canonicalSkillState, ultragoalArtifact, ultragoalDetail, teamDetail, subagentTracking] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readUltragoalState(cwd),
-    readAuthoritativeModeStateForSession<UltragoalStateForHud>(cwd, 'ultragoal', currentSessionId),
-    readAuthoritativeModeStateForSession<TeamStateForHud>(cwd, 'team', currentSessionId),
+    readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
+    readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
     readSubagentTrackingState(cwd),
   ]);
   const canonicalSkills = new Map(
@@ -1004,9 +997,11 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
   ]);
   const stateDir = getBaseStateDir(cwd);
+  // Resolving the mode directory can walk every ancestor for session authority.
+  const modeDir = getStateDir(cwd, currentSessionId);
   const [canonicalSkillState, hudNotify] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
-    readAuthoritativeModeStateForSession<HudNotifyState>(cwd, 'hud', currentSessionId),
+    readModeStateInDir<HudNotifyState>(modeDir, 'hud'),
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
@@ -1026,17 +1021,17 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     teamDetail,
     currentAutopilotDetail,
   ] = await Promise.all([
-    readAuthoritativeModeStateForSession<RalphStateForHud>(cwd, 'ralph', currentSessionId),
+    readModeStateInDir<RalphStateForHud>(modeDir, 'ralph'),
     readUltragoalState(cwd),
-    readAuthoritativeModeStateForSession<UltragoalStateForHud>(cwd, 'ultragoal', currentSessionId),
-    readAuthoritativeModeStateForSession<UltraworkStateForHud>(cwd, 'ultrawork', currentSessionId),
-    readAuthoritativeModeStateForSession<AutopilotStateForHud>(cwd, 'autopilot', currentSessionId),
-    readAuthoritativeModeStateForSession<RalplanStateForHud>(cwd, 'ralplan', currentSessionId),
-    readAuthoritativeModeStateForSession<DeepInterviewRawState>(cwd, 'deep-interview', currentSessionId),
-    readAuthoritativeModeStateForSession<AutoresearchStateForHud>(cwd, 'autoresearch', currentSessionId),
-    readAuthoritativeModeStateForSession<UltraqaStateForHud>(cwd, 'ultraqa', currentSessionId),
-    readAuthoritativeModeStateForSession<TeamStateForHud>(cwd, 'team', currentSessionId),
-    readCurrentAutopilotState(cwd),
+    readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
+    readModeStateInDir<UltraworkStateForHud>(modeDir, 'ultrawork'),
+    readModeStateInDir<AutopilotStateForHud>(modeDir, 'autopilot'),
+    readModeStateInDir<RalplanStateForHud>(modeDir, 'ralplan'),
+    readModeStateInDir<DeepInterviewRawState>(modeDir, 'deep-interview'),
+    readModeStateInDir<AutoresearchStateForHud>(modeDir, 'autoresearch'),
+    readModeStateInDir<UltraqaStateForHud>(modeDir, 'ultraqa'),
+    readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
+    readJsonFile<AutopilotStateForHud>(join(stateDir, 'current-autopilot.json')),
   ]);
 
   const ralph = shouldSurfaceCanonicalSkill(canonicalSkills, 'ralph', ralphDetail)
