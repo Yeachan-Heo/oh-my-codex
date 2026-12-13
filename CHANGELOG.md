@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.68] - 2026-12-13
+
+### Fixed
+
+- `omx mission` no longer runs tasks inside multiline HTML comments, including adjacent comment blocks on one line (#4463, #4465; fixes #4462).
+- Run-state no longer leaks a stale `lifecycle_outcome` into an active run (#4466).
+- URL reader preserves the logical `final_url` and resolves each redirect hop once (#4467).
+
+### Documentation
+
+- The code-review skill tracks review history through merge (#4402).
+
+### Contributors
+
+Thanks to @nurlanmnn, @Yeachan-Heo, @xqnode, @xiaobai-Lethe, and @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.67...v0.22.68
+
 ## [0.22.67] - 2026-12-12
 
 ### Changed
