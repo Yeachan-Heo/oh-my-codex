@@ -30,17 +30,23 @@ console.log(failed);
 assert.equal(failed.reason, 'tmux_failed');
 assert.equal(sendToPane('%0', '- review this'), true);
 assert.equal((await send('review this')).ok, true);
+assert.equal(sendToPane('%0', 'select 1;'), true);
+assert.equal(sendToPane('%0', 'select 1; ok'), true);
 await wait(100);
 const bytes = readFileSync(`${cwd}/input`, 'utf8');
 console.log(JSON.stringify(bytes));
-assert.equal(bytes, '- review this\r\rreview this [OMX_TMUX_INJECT]\r\r');
+assert.equal(bytes, '- review this\r\rreview this [OMX_TMUX_INJECT]\r\rselect 1\r\rselect 1; ok\r\r');
 JS
 )
 ```
 
 On tmux 3.2a, Node 22.18.0, the SDK reports `unknown option` and delivers neither text nor submit. The positive SDK control rules out a missing target or disabled plugin. `src/hooks/extensibility/sdk/tmux.ts` passes marked text directly after `-l`; `src/notifications/tmux-detector.ts` terminates options with `--`. A longer wait cannot fix rejected argv. The comparison exercises the transport directly, not reply-listener authorization. It does not measure TUI turn acceptance.
 
+The notification sender is **not** a general literal reference. On the same server, `sendToPane` returns true for both SQL examples and delivers both submit keys each time, but loses the final `;` in `select 1;`. The interior `;` survives. The builder only normalizes line breaks here; `--` ends option parsing but does not protect a trailing tmux command separator. This is silent payload loss, not a missed submit. No timing adjustment would restore the byte.
+
 ## Proposed boundary
+
+Require byte fidelity after caller normalization, including leading dashes and trailing semicolons. Do not adopt the notification builder unchanged as a shared encoder. Before migration, run the probe against each supported tmux version with `select 1;`, `select 1; ok`, a lone `;` and a literal backslash before `;`. Require the original bytes followed by exactly the caller's submit sequence, or just the original bytes for insert-only. A successful process exit alone misses this defect.
 
 Share literal argv construction first (`send-keys -t target -l -- payload`), not caller-specific sanitization or markers. Only where two callers need identical sequencing, use `compose(insert, settleMs, action)`: insert once, stop on failure, wait once after successful insertion only if an action follows, then invoke the caller's action once. Actions are absent (insert only), immediate submit, or queue. An action owns its actual keys, spacing and failure policy. Submit-only retries bypass insertion and settle. Return the failing stage to the caller; command success is not proof of consumption. Keep synchronous callers synchronous; do not build a runtime abstraction across languages or split an atomic transaction to fit this interface.
 
@@ -51,7 +57,7 @@ In order of proposed adoption; paths relative to `src/` except Rust. Exercise pr
 | Caller and current behavior | What to preserve and test |
 | --- | --- |
 | Hook SDK above: marked literal, 120 ms, `C-m`, 100 ms, `C-m` | First adopt option-safe argv. Reverse the failing probe expectation: require the complete marked bullet and two CRs. Keep target resolution, loop guard, cooldown/dedupe, either-submit success, no submit on failed insert or `submit:false`. |
-| `notifications/reply-listener.ts` via `sendToPane`: same spacing and keys | Reference transport. Retain sanitization and per-effect identity predicate and receipt. Lose ownership after insert: no key reaches the replacement pane. Unlike SDK, stop on first failure. |
+| `notifications/reply-listener.ts` via `sendToPane`: same spacing and keys | Verify separator fidelity before reuse. Retain sanitization and per-effect identity predicate and receipt. Lose ownership after insert: no key reaches the replacement pane. Unlike SDK, stop on first failure. |
 | `question/renderer.ts`: single and batch answers, 250 ms then one named `Enter` | Keep pane validation, answer formatting and one isolated key. Test both answer forms and failed insert. The merged value differs from the issue's 200 ms. Exclude Windows renderer shell launch. |
 | `mcp/hermes-bridge.ts`: same notification argv builder, two `C-m` without explicit waits | Keep instance and pane-session checks, error mapping and current cadence. Test mismatched instance and ordered effects; do not silently inherit notification sleeps. |
 | `scripts/notify-fallback-watcher.ts`: Ralph marked literal, 100 ms, `C-m`, 100 ms, `C-m` | Keep per-effect authority and receipt, cadence and progress checks. Test stale binding between sends. |
