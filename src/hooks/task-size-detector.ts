@@ -86,6 +86,7 @@ const SMALL_TASK_SIGNALS = [
 const LARGE_TASK_SIGNALS = [
   /\barchitect(ure|ural)?\b/i,
   /\brefactor\b/i,
+  /重构|重構|リファクタリング/,
   /\bredesign\b/i,
   /\bfrom\s+scratch\b/i,
   /\bcross[\s-]cutting\b/i,
@@ -97,6 +98,7 @@ const LARGE_TASK_SIGNALS = [
   /\bmigrat(e|ion)\b/i,
   /\bfull[\s-]stack\b/i,
   /\bend[\s-]to[\s-]end\b/i,
+  /端到端|エンドツーエンド/,
   /\boverhaul\b/i,
   /\bcomprehensive\b/i,
   /\bextensive\b/i,

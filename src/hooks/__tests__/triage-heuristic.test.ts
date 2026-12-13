@@ -381,6 +381,24 @@ describe('triagePrompt — performance benchmark', () => {
   });
 });
 
+describe('triagePrompt — CJK goals (#4409)', () => {
+  for (const prompt of [
+    '帮我实现一个带记住我功能的登录页面，并且补充端到端测试',
+    '请把这个项目里所有使用旧 API 的调用点重构为新的客户端封装',
+    'ログイン画面とエンドツーエンドテストを実装してください',
+  ]) {
+    it(`routes a scoped implementation request: ${prompt}`, () => {
+      assert.deepEqual(triagePrompt(prompt), { lane: 'HEAVY', destination: 'autopilot', reason: 'long_imperative_goal' });
+    });
+  }
+
+  it('does not escalate a small edit, question or description', () => {
+    for (const prompt of ['帮我实现一个按钮', '重构这个模块有什么好处？', '这个项目已经完成了端到端测试']) {
+      assert.notEqual(triagePrompt(prompt).lane, 'HEAVY', prompt);
+    }
+  });
+});
+
 describe('triagePrompt — CJK questions (#4409)', () => {
   it('keeps short CJK questions on the explore route', () => {
     for (const prompt of ['这个函数为什么会返回空值呢?', 'この関数は何をしていますか?']) {

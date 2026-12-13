@@ -320,6 +320,16 @@ describe('task-size-detector', () => {
     });
 
     describe('CJK task classification (issue #4409)', () => {
+      it('recognizes refactoring and end-to-end scope below the small word limit', () => {
+        for (const prompt of [
+          '帮我实现一个带记住我功能的登录页面，并且补充端到端测试',
+          '请把这个项目里所有使用旧 API 的调用点重构为新的客户端封装',
+          'ログイン画面とエンドツーエンドテストを実装してください',
+        ]) {
+          assert.equal(classifyTaskSize(prompt).size, 'large', prompt);
+        }
+      });
+
       it('counts Chinese prompt correctly (not as 1 word)', () => {
         // The reported issue: countWords returned 1, now should return >= 12
         const result = classifyTaskSize('帮我实现一个带记住我功能的登录页面，并且补充端到端测试');
