@@ -1421,6 +1421,17 @@ export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}): HudRuntimeEn
   };
 }
 
+export function buildHudWatchRuntimeEnv(input: HudRuntimeEnvInput): Record<string, string> {
+  const { env } = buildHudRuntimeEnv(input);
+  // Unlike the leader process, a watcher cannot use its own TMUX_PANE as
+  // the leader. Override stale session values when no valid leader was supplied.
+  if (!env[OMX_TMUX_HUD_LEADER_PANE_ENV]) {
+    env[OMX_TMUX_HUD_OWNER_ENV] = '';
+    env[OMX_TMUX_HUD_LEADER_PANE_ENV] = '';
+  }
+  return env;
+}
+
 export function buildHudWatchCommand(
   omxBin: string,
   preset?: string,
@@ -1430,18 +1441,12 @@ export function buildHudWatchCommand(
   rootEnv?: Pick<HudRuntimeEnvInput, 'omxStateRoot' | 'omxTeamStateRoot' | 'rootSource'>,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const runtimeEnv = buildHudRuntimeEnv({
+  const runtimeEnv = buildHudWatchRuntimeEnv({
     sessionId,
     leaderPaneId,
     omxRoot,
     ...(rootEnv ?? { rootSource: 'omx-root-env' }),
-  }).env;
-  // Unlike the leader process, a watcher cannot use its own TMUX_PANE as
-  // the leader. Override stale session values when no valid leader was supplied.
-  if (!runtimeEnv[OMX_TMUX_HUD_LEADER_PANE_ENV]) {
-    runtimeEnv[OMX_TMUX_HUD_OWNER_ENV] = '';
-    runtimeEnv[OMX_TMUX_HUD_LEADER_PANE_ENV] = '';
-  }
+  });
   return writeHudWatchCommand({
     omxEntry: omxBin,
     runtimeEnv,

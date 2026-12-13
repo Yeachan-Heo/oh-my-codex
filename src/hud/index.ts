@@ -46,7 +46,7 @@ import {
   type HudHookHealth,
 } from './tmux.js';
 import { OMX_TMUX_HUD_OWNER_ENV, assessOwnedHudLayout, needsHudTopologyRecreate, reconcileHudForPromptSubmit } from './reconcile.js';
-import { buildHudRuntimeEnv } from './tmux.js';
+import { buildHudWatchRuntimeEnv } from './tmux.js';
 
 export const HUD_USAGE = [
   'Usage:',
@@ -720,17 +720,17 @@ export function buildTmuxSplitArgs(
   omxRoot?: string,
   leaderPaneId?: string,
   heightLines?: number,
-  rootEnv?: Parameters<typeof buildHudRuntimeEnv>[0],
+  rootEnv?: Parameters<typeof buildHudWatchRuntimeEnv>[0],
 ): string[] {
   // Defense-in-depth: keep preset constrained even if this helper is reused.
   const safePreset = parseHudPreset(preset);
   const presetArg = safePreset ? ` --preset=${safePreset}` : '';
-  const envAssignments = Object.entries(buildHudRuntimeEnv({
+  const envAssignments = Object.entries(buildHudWatchRuntimeEnv({
     sessionId,
     leaderPaneId,
     omxRoot,
     ...(rootEnv ?? { rootSource: 'omx-root-env' }),
-  }).env).map(([key, value]) => `${key}=${key === OMX_TMUX_HUD_OWNER_ENV ? value : shellEscape(value)}`);
+  })).map(([key, value]) => `${key}=${key === OMX_TMUX_HUD_OWNER_ENV ? value : shellEscape(value)}`);
   const envPrefix = envAssignments.length > 0 ? `env ${envAssignments.join(' ')} ` : '';
   const cmd = `exec ${envPrefix}${shellEscape(process.execPath)} ${shellEscape(omxBin)} hud --watch${presetArg}`;
   const height = Number.isFinite(heightLines) && (heightLines ?? 0) > 0
