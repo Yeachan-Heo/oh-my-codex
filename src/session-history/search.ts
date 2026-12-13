@@ -1,6 +1,6 @@
 import { createReadStream, existsSync } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { codexHome } from '../utils/paths.js';
 import { discoverProjectRuntimeCodexHomes } from '../cli/project-runtime-codex-homes.js';
@@ -508,12 +508,16 @@ export async function findLatestSession(options: {
     }
   }
   candidates.sort((a, b) => b.mtimeMs - a.mtimeMs || b.path.localeCompare(a.path));
+  let physicalCwd: string | null | undefined;
   for (const candidate of candidates) {
     const meta = await readFirstSessionMeta(candidate.path);
     if (meta) {
       // Filter by cwd if specified to avoid picking up concurrent sessions from other launches
       if (options.cwdFilter != null && meta.cwd !== options.cwdFilter) {
-        continue;
+        // A rollout may retain a symlink spelling while process.cwd() reports the physical path.
+        if (!meta.cwd || !isAbsolute(meta.cwd) || !isAbsolute(options.cwdFilter)) continue;
+        if (physicalCwd === undefined) physicalCwd = await realpath(options.cwdFilter).catch(() => null);
+        if (!physicalCwd || await realpath(meta.cwd).catch(() => null) !== physicalCwd) continue;
       }
       return { session_id: meta.sessionId, timestamp: meta.timestamp, cwd: meta.cwd, transcript_path: candidate.path };
     }
