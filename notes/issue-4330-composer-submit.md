@@ -32,10 +32,14 @@ assert.equal(sendToPane('%0', '- review this'), true);
 assert.equal((await send('review this')).ok, true);
 assert.equal(sendToPane('%0', 'select 1;'), true);
 assert.equal(sendToPane('%0', 'select 1; ok'), true);
+for (const text of [';', 'end\\;', 'end\\\\;']) {
+  assert.equal(sendToPane('%0', text), true);
+}
 await wait(100);
 const bytes = readFileSync(`${cwd}/input`, 'utf8');
 console.log(JSON.stringify(bytes));
-assert.equal(bytes, '- review this\r\rreview this [OMX_TMUX_INJECT]\r\rselect 1\r\rselect 1; ok\r\r');
+assert.equal(bytes, '- review this\r\rreview this [OMX_TMUX_INJECT]\r\rselect 1\r\rselect 1; ok\r\r'
+  + '\r\rend;\r\rend\\;\r\r');
 JS
 )
 ```
@@ -43,6 +47,8 @@ JS
 On tmux 3.2a, Node 22.18.0, the SDK reports `unknown option` and delivers neither text nor submit. The positive SDK control rules out a missing target or disabled plugin. `src/hooks/extensibility/sdk/tmux.ts` passes marked text directly after `-l`; `src/notifications/tmux-detector.ts` terminates options with `--`. A longer wait cannot fix rejected argv. The comparison exercises the transport directly, not reply-listener authorization. It does not measure TUI turn acceptance.
 
 The notification sender is **not** a general literal reference. On the same server, `sendToPane` returns true for both SQL examples and delivers both submit keys each time, but loses the final `;` in `select 1;`. The interior `;` survives. The builder only normalizes line breaks here; `--` ends option parsing but does not protect a trailing tmux command separator. This is silent payload loss, not a missed submit. No timing adjustment would restore the byte.
+
+The lone `;` delivers **only the two submit keys**. With one or two literal backslashes before the final semicolon, the semicolon arrives but one backslash disappears. All three calls return true. The recorder cannot establish what a live composer would do with those keys. Treat a dropped payload as a failed insertion even when the process exits successfully: an adapter unable to represent the text must decline it before sending keys.
 
 ## Proposed boundary
 
