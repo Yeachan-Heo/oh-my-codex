@@ -416,23 +416,33 @@ describe('run-test-files diagnostics', () => {
     try {
       const testsDir = join(wd, '__tests__');
       mkdirSync(testsDir, { recursive: true });
-      for (const name of ['a-slow-pass.test.js', 'b-slow-pass.test.js']) {
+      // Three delays exceed one runner budget before the last file even starts,
+      // while each child has room for Node startup under CPU contention.
+      const names = ['a', 'b', 'c', 'd'];
+      for (const name of names) {
         writeFileSync(
-          join(testsDir, name),
+          join(testsDir, `${name}.test.js`),
           [
             "import { test } from 'node:test';",
+            "import { writeFileSync } from 'node:fs';",
             "test('passes after a short delay', async () => {",
-            "  await new Promise((resolve) => setTimeout(resolve, 450));",
+            "  await new Promise((resolve) => setTimeout(resolve, 850));",
+            `  writeFileSync(${JSON.stringify(join(wd, name))}, 'done');`,
             "});",
             '',
           ].join('\n'),
         );
       }
 
-      const result = runCompiledRunner(wd, { OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '750' }, 3_000);
+      const result = runCompiledRunner(wd, { OMX_NODE_TEST_RUNNER_TIMEOUT_MS: '2200' });
 
+      assert.ifError(result.error);
       assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.match(result.stderr, /runner timeout 2200ms/);
       assert.doesNotMatch(result.stderr, /timeout before/);
+      for (const name of names) {
+        assert.equal(readFileSync(join(wd, name), 'utf8'), 'done');
+      }
     } finally {
       rmSync(wd, { recursive: true, force: true });
     }
