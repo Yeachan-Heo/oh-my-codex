@@ -3284,7 +3284,9 @@ describe("project launch scope helpers", () => {
 
   it("populates read-only history directories before restoring modes", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-read-only-"));
+    const prevOmxRoot = process.env.OMX_ROOT;
     try {
+      process.env.OMX_ROOT = wd;
       const sourceCodexHome = join(wd, "source-codex-home");
       const sourceSessions = join(wd, "source-sessions");
       const nestedSessions = join(sourceSessions, "nested");
@@ -3306,6 +3308,7 @@ describe("project launch scope helpers", () => {
         { includeHistoryArtifacts: true },
       );
 
+      assert.equal(readOnlyRuntimeCodexHome, join(wd, ".omx", "runtime", "codex-home", "session-history-read-only"));
       assert.equal(
         await readFile(join(readOnlyRuntimeCodexHome, "sessions", "nested", "rollout.jsonl"), "utf-8"),
         "read-only-session\n",
@@ -3319,6 +3322,8 @@ describe("project launch scope helpers", () => {
         assert.equal(copiedNested.mtime.toISOString(), nestedMtime.toISOString());
       }
     } finally {
+      if (prevOmxRoot === undefined) delete process.env.OMX_ROOT;
+      else process.env.OMX_ROOT = prevOmxRoot;
       if (existsSync(join(wd, "source-sessions"))) chmodSync(join(wd, "source-sessions"), 0o700);
       if (existsSync(join(wd, "source-sessions", "nested"))) chmodSync(join(wd, "source-sessions", "nested"), 0o700);
       if (existsSync(join(wd, ".omx", "runtime", "codex-home"))) {
@@ -3396,8 +3401,10 @@ describe("project launch scope helpers", () => {
 
   it("keeps group-only history readable and traversable by the destination owner", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-group-only-"));
+    const prevOmxRoot = process.env.OMX_ROOT;
     let runtimeCodexHome: string | undefined;
     try {
+      process.env.OMX_ROOT = wd;
       const sourceCodexHome = join(wd, "source-codex-home");
       const sourceSessions = join(wd, "source-sessions");
       await mkdir(sourceSessions, { recursive: true });
@@ -3418,6 +3425,7 @@ describe("project launch scope helpers", () => {
         { includeHistoryArtifacts: true },
       );
 
+      assert.equal(runtimeCodexHome, join(wd, ".omx", "runtime", "codex-home", "session-history-group-only"));
       assert.equal(
         await readFile(join(runtimeCodexHome, "sessions", "rollout.jsonl"), "utf-8"),
         "group-only-session\n",
@@ -3427,6 +3435,8 @@ describe("project launch scope helpers", () => {
         assert.equal((await stat(join(runtimeCodexHome, "sessions", "rollout.jsonl"))).mode & 0o700, 0o400);
       }
     } finally {
+      if (prevOmxRoot === undefined) delete process.env.OMX_ROOT;
+      else process.env.OMX_ROOT = prevOmxRoot;
       if (existsSync(join(wd, "source-sessions", "rollout.jsonl"))) chmodSync(join(wd, "source-sessions", "rollout.jsonl"), 0o600);
       if (existsSync(join(wd, "source-sessions"))) chmodSync(join(wd, "source-sessions"), 0o700);
       if (runtimeCodexHome && existsSync(join(runtimeCodexHome, "sessions"))) {
