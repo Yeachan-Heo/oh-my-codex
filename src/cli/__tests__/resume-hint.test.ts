@@ -128,7 +128,7 @@ describe('resume block formatting', () => {
   });
 
   it('when session owner pid differs from current process and has tmux session, suggests tmux reattach', () => {
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const out = formatResumeBlock({
       sessionId: SID,
       launchArgs: [],
@@ -164,7 +164,7 @@ describe('resume block formatting', () => {
   });
 
   it('when session owner pid differs from current process and no tmux session, suggests omx doctor', () => {
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const out = formatResumeBlock({
       sessionId: SID,
       launchArgs: [],
@@ -200,7 +200,7 @@ describe('resume block formatting', () => {
   });
 
   it('tmux session name with special characters is properly quoted (detached owner)', () => {
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const command = buildResumeCommand({
       sessionId: SID,
       launchArgs: [],
@@ -251,7 +251,7 @@ describe('resume block formatting', () => {
 
   it('uses psmux when tmux binary is not available on Windows (detached owner)', () => {
     // Test that platform-command resolution works
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const command = buildResumeCommand({
       sessionId: SID,
       launchArgs: [],
@@ -271,7 +271,7 @@ describe('resume block formatting', () => {
 
   it('detached owner without tmux session uses omx doctor', () => {
     // Detached owner without tmux should suggest omx doctor, not omx resume
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const command = buildResumeCommand({
       sessionId: SID,
       launchArgs: [],
