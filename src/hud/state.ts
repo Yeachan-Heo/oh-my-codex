@@ -493,9 +493,7 @@ export async function readMetrics(cwd: string): Promise<HudMetrics | null> {
 }
 
 export async function readHudNotifyState(cwd: string): Promise<HudNotifyState | null> {
-  const sessionId = await readCurrentSessionId(cwd);
-  const hudStatePath = getStateFilePath('hud-state.json', cwd, sessionId);
-  return readJsonFile<HudNotifyState>(hudStatePath);
+  return readAuthoritativeModeState<HudNotifyState>(cwd, 'hud');
 }
 
 export async function readSessionState(cwd: string): Promise<SessionStateForHud | null> {
@@ -998,16 +996,18 @@ function codeReviewFromSubagentEvidence(
 export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFAULT_HUD_CONFIG): Promise<HudRenderContext> {
   const version = readVersion();
   const gitBranch = buildGitBranchLabel(cwd, config);
-  const [metrics, hudNotify, session, currentSessionId, subagentTracking, guardexFinish] = await Promise.all([
+  const [metrics, session, currentSessionId, subagentTracking, guardexFinish] = await Promise.all([
     readMetrics(cwd),
-    readHudNotifyState(cwd),
     readSessionState(cwd),
     readCurrentSessionId(cwd),
     readSubagentTrackingState(cwd),
     config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
   ]);
   const stateDir = getBaseStateDir(cwd);
-  const canonicalSkillState = await readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId);
+  const [canonicalSkillState, hudNotify] = await Promise.all([
+    readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
+    readAuthoritativeModeStateForSession<HudNotifyState>(cwd, 'hud', currentSessionId),
+  ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
   );
@@ -1026,16 +1026,16 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     teamDetail,
     currentAutopilotDetail,
   ] = await Promise.all([
-    readAuthoritativeModeState<RalphStateForHud>(cwd, 'ralph'),
+    readAuthoritativeModeStateForSession<RalphStateForHud>(cwd, 'ralph', currentSessionId),
     readUltragoalState(cwd),
-    readAuthoritativeModeState<UltragoalStateForHud>(cwd, 'ultragoal'),
-    readAuthoritativeModeState<UltraworkStateForHud>(cwd, 'ultrawork'),
-    readAuthoritativeModeState<AutopilotStateForHud>(cwd, 'autopilot'),
-    readAuthoritativeModeState<RalplanStateForHud>(cwd, 'ralplan'),
-    readAuthoritativeModeState<DeepInterviewRawState>(cwd, 'deep-interview'),
-    readAuthoritativeModeState<AutoresearchStateForHud>(cwd, 'autoresearch'),
-    readAuthoritativeModeState<UltraqaStateForHud>(cwd, 'ultraqa'),
-    readAuthoritativeModeState<TeamStateForHud>(cwd, 'team'),
+    readAuthoritativeModeStateForSession<UltragoalStateForHud>(cwd, 'ultragoal', currentSessionId),
+    readAuthoritativeModeStateForSession<UltraworkStateForHud>(cwd, 'ultrawork', currentSessionId),
+    readAuthoritativeModeStateForSession<AutopilotStateForHud>(cwd, 'autopilot', currentSessionId),
+    readAuthoritativeModeStateForSession<RalplanStateForHud>(cwd, 'ralplan', currentSessionId),
+    readAuthoritativeModeStateForSession<DeepInterviewRawState>(cwd, 'deep-interview', currentSessionId),
+    readAuthoritativeModeStateForSession<AutoresearchStateForHud>(cwd, 'autoresearch', currentSessionId),
+    readAuthoritativeModeStateForSession<UltraqaStateForHud>(cwd, 'ultraqa', currentSessionId),
+    readAuthoritativeModeStateForSession<TeamStateForHud>(cwd, 'team', currentSessionId),
     readCurrentAutopilotState(cwd),
   ]);
 

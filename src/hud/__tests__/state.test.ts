@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, rename, rm, stat, utimes, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { renderHud } from '../render.js';
+import { readCurrentSessionId } from '../../mcp/state-paths.js';
 import { recordSkillActivation } from '../../hooks/keyword-detector.js';
 import { createSubagentTrackingState, recordSubagentTurn, writeSubagentTrackingState } from '../../subagents/tracker.js';
 import {
@@ -15,6 +16,7 @@ import {
   readHudLayoutProjection,
   readTeamState,
   readHudNotifyState,
+  readSessionState,
   readRalphState,
   readRalplanState,
   readUltragoalState,
@@ -1081,6 +1083,29 @@ describe('additional HUD mode state readers', () => {
         else delete process.env.OMX_SESSION_ID;
       }
     });
+  });
+});
+
+it('readAllState probes the session only for metadata and one current ID per frame', async (t) => {
+  await withTempRepo('omx-hud-frame-', async (cwd) => {
+    const dir = join(cwd, '.omx', 'state');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'session.json'), JSON.stringify({
+      session_id: 'hud-frame', started_at: new Date().toISOString(), cwd, pid: process.pid,
+    }));
+    const kill = t.mock.method(process, 'kill');
+    const probes = () => kill.mock.calls.filter(({ arguments: [pid, signal] }) =>
+      pid === process.pid && signal === 0).length;
+
+    await readSessionState(cwd);
+    await readCurrentSessionId(cwd);
+    const perFrame = probes();
+    assert.ok(perFrame > 0);
+    for (let frame = 0; frame < 2; frame++) {
+      kill.mock.resetCalls();
+      await readAllState(cwd);
+      assert.equal(probes(), perFrame);
+    }
   });
 });
 
