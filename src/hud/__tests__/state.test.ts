@@ -1131,6 +1131,44 @@ it('readAllState probes the session only for metadata and one current ID per fra
   });
 });
 
+it('readAllState bounds authority probes with an environment-selected session per frame', async (t) => {
+  await withTempRepo('omx-hud-frame-authority-', async (cwd) => {
+    const dir = join(cwd, '.omx', 'state');
+    const sessionId = 'hud-frame-authority';
+    const sessionDir = join(dir, 'sessions', sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(join(dir, 'session.json'), JSON.stringify({
+      session_id: sessionId, started_at: new Date().toISOString(), cwd, state_root: dir, pid: process.pid,
+    }));
+    await writeFile(join(dir, 'hud-state.json'), JSON.stringify({ last_turn_at: 'root', turn_count: 99 }));
+    const envKeys = ['OMX_SESSION_ID', 'OMX_ROOT', 'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT'];
+    const previousEnv = envKeys.map(key => process.env[key]);
+    const kill = t.mock.method(process, 'kill');
+    try {
+      for (const key of envKeys) delete process.env[key];
+      process.env.OMX_SESSION_ID = sessionId;
+      for (let frame = 1; frame <= 2; frame++) {
+        const scopedState = { last_turn_at: 'session', turn_count: frame };
+        await writeFile(join(sessionDir, 'hud-state.json'), JSON.stringify(scopedState));
+        kill.mock.resetCalls();
+        const state = await readAllState(cwd);
+        const probes = kill.mock.calls.filter(({ arguments: [pid, signal] }) =>
+          pid === process.pid && signal === 0).length;
+        // A shared mode directory keeps the entire frame at ten probes or fewer.
+        assert.ok(probes > 0 && probes <= 10, `expected bounded authority probes, got ${probes}`);
+        assert.deepEqual(state.hudNotify, scopedState);
+      }
+    } finally {
+      kill.mock.restore();
+      for (const [index, key] of envKeys.entries()) {
+        const previous = previousEnv[index];
+        if (typeof previous === 'string') process.env[key] = previous;
+        else delete process.env[key];
+      }
+    }
+  });
+});
+
 describe('readAllState canonical skill precedence', () => {
   it('does not surface stale session mode detail when canonical skill state is inactive in legacy shape', async () => {
     await withTempRepo('omx-hud-canonical-inactive-', async (cwd) => {
