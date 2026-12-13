@@ -105,19 +105,24 @@ export function parseMissionTasks(input: string): MissionTask[] {
   let inComment = false;
   for (let index = 0; index < lines.length; index += 1) {
     let raw = lines[index] ?? "";
-    let trimmed = raw.trim();
     if (inComment) {
       const commentEnd = raw.indexOf("-->");
       if (commentEnd < 0) continue;
       inComment = false;
       raw = raw.slice(commentEnd + 3);
-      trimmed = raw.trim();
-    } else if (trimmed.startsWith("<!--") && !trimmed.includes("-->")) {
-      inComment = true;
-      continue;
     }
-    if (!trimmed) continue;
-    if (trimmed.startsWith("#")) continue;
+    // Scan adjacent leading comments without rewriting literal task text.
+    const trimmed = raw.trim();
+    let remaining = trimmed;
+    while (remaining.startsWith("<!--")) {
+      const end = remaining.indexOf("-->", 4);
+      if (end < 0) {
+        inComment = true;
+        break;
+      }
+      remaining = remaining.slice(end + 3).trimStart();
+    }
+    if (inComment || !trimmed || trimmed.startsWith("#")) continue;
     if (/^<!--.*-->$/.test(trimmed)) continue;
 
     const prompt = stripTaskMarker(raw);
