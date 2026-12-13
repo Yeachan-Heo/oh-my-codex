@@ -277,8 +277,23 @@ export function parseTmuxPaneSnapshot(
   return canonicalPanes;
 }
 
+// Keep the original pane_start_command intact for split/teardown proofs. Only
+// unwrap the launcher's exact Windows HUD envelope for watcher classification.
+function hudPaneCommand(pane: TmuxPaneSnapshot): string {
+  const raw = `${pane.startCommand} ${pane.currentCommand}`;
+  if (!pane.startCommand.includes('powershell.exe -NoLogo -NoExit ')) return raw;
+  const start = pane.startCommand.replace(/^"(.*)"$/, '$1')
+    .replace(/^(?:env OMX_DETACHED_HUD_OPERATION=[a-f0-9-]{36} |\$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '[a-f0-9-]{36}'; )/, '');
+  const encoded = /^powershell\.exe -NoLogo -NoExit -EncodedCommand ([A-Za-z0-9+/]+=*)$/.exec(start)?.[1];
+  if (!encoded) return `${start} ${pane.currentCommand}`;
+  const script = Buffer.from(encoded, 'base64').toString('utf16le');
+  if (Buffer.from(script, 'utf16le').toString('base64') !== encoded) return raw;
+  const invocation = /^\$ErrorActionPreference = 'Stop'; & \{ ((?:\$env:[A-Z_]+ = '(?:''|[^'\r\n])*'; )+& 'node' '(?:''|[^'\r\n])+' hud --watch) \}$/.exec(script)?.[1];
+  return invocation ? `${invocation} ${pane.currentCommand}` : raw;
+}
+
 export function isHudWatchPane(pane: TmuxPaneSnapshot): boolean {
-  const command = `${pane.startCommand} ${pane.currentCommand}`.toLowerCase();
+  const command = hudPaneCommand(pane).toLowerCase();
   return (
     /\bhud\b/.test(command)
     && /--watch\b/.test(command)
@@ -568,7 +583,7 @@ function hasAmbiguousHudOwnerMetadata(command: string): boolean {
 }
 
 export function readHudPaneOwner(pane: TmuxPaneSnapshot): HudPaneOwner {
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  const command = hudPaneCommand(pane);
   const rawLeaderPaneId = parseHudEnvAssignment(command, OMX_TMUX_HUD_LEADER_PANE_ENV);
   if (
     hasAmbiguousHudOwnerMetadata(command)
@@ -583,12 +598,12 @@ export function readHudPaneOwner(pane: TmuxPaneSnapshot): HudPaneOwner {
 }
 
 function hasHudPaneOwnerMetadata(pane: TmuxPaneSnapshot): boolean {
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  const command = hudPaneCommand(pane);
   return hasHudOwnerMetadataAttempt(command) && !hasAmbiguousHudOwnerMetadata(command);
 }
 
 export function hasValidHudOwnerMarker(pane: TmuxPaneSnapshot): boolean {
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  const command = hudPaneCommand(pane);
   if (hasAmbiguousHudOwnerMetadata(command)) return false;
   return parseHudEnvAssignment(command, OMX_TMUX_HUD_OWNER_ENV) === '1';
 }
@@ -643,7 +658,7 @@ export function hudPaneMatchesOwner(pane: TmuxPaneSnapshot, owner: HudPaneOwner 
   const wantsSession = wantedSessionIds.length > 0;
   const wantsLeaderPane = wantedLeaderPaneId !== null;
   if (!wantsSession && !wantsLeaderPane) return true;
-  if (hasAmbiguousHudOwnerMetadata(`${pane.startCommand} ${pane.currentCommand}`)) return false;
+  if (hasAmbiguousHudOwnerMetadata(hudPaneCommand(pane))) return false;
 
   const paneOwner = readHudPaneOwner(pane);
   const sessionMatches = wantsSession && wantedSessionIds.includes(paneOwner.sessionId ?? '');
@@ -691,7 +706,7 @@ function shouldReapDeletedCwdHudPane(pane: TmuxPaneSnapshot, isLivePane: (paneId
   // A deleted tmux launch cwd is not enough to prove a HUD is dead: watch mode can
   // keep serving from a resolved live cwd. Reap only explicit doctor smoke panes or
   // owner-tagged panes whose canonical leader is gone.
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  const command = hudPaneCommand(pane);
   const rawLeaderPaneId = parseHudEnvAssignment(command, OMX_TMUX_HUD_LEADER_PANE_ENV);
   if (
     !hasHudPaneOwnerMetadata(pane)

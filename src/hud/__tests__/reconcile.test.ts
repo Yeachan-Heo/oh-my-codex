@@ -7,7 +7,7 @@ import { dirname } from 'node:path';
 import { join } from 'node:path';
 import { OMX_TMUX_HUD_OWNER_ENV, assessOwnedHudLayout, reconcileHudForPromptSubmit } from '../reconcile.js';
 import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_ULTRAGOAL_HEIGHT_LINES, HUD_TMUX_MIN_LAUNCH_WINDOW_HEIGHT_LINES } from '../constants.js';
-import { OMX_TMUX_HUD_LEADER_PANE_ENV } from '../tmux.js';
+import { buildHudWatchCommand, OMX_TMUX_HUD_LEADER_PANE_ENV } from '../tmux.js';
 
 const noOpRegisterHudResizeHook = () => true;
 const noOpUnregisterHudResizeHook = () => true;
@@ -683,6 +683,25 @@ describe('reconcileHudForPromptSubmit', () => {
     assert.equal(result.paneId, '%9');
   });
 
+
+  it('reaps only the stale Windows watcher bound to the resumed leader', async () => {
+    const killed: string[] = [];
+    const watcher = (paneId: string, leader: string) => ({
+      paneId, currentCommand: 'node',
+      startCommand: buildHudWatchCommand('C:\\omx.js', 'focused', 'sess-old', undefined, leader, undefined, 'win32'),
+    });
+    await reconcileHudForPromptSubmit('/repo', {
+      env: { TMUX: '1', TMUX_PANE: '%1', OMX_SESSION_ID: 'sess-new', [OMX_TMUX_HUD_OWNER_ENV]: '1' },
+      listCurrentWindowPanes: () => [
+        { paneId: '%1', currentCommand: 'codex', startCommand: 'codex' },
+        watcher('%2', '%1'), watcher('%3', '%4'),
+      ],
+      killTmuxPane: paneId => { killed.push(paneId); return true; },
+      createHudWatchPane: () => null,
+      resolveOmxCliEntryPath: () => '/repo/dist/cli/omx.js',
+    });
+    assert.deepEqual(killed, ['%2']);
+  });
 
   it('reaps a stale HUD pane for the same leader after the leader resumes with a new session id', async () => {
     const killed: string[] = [];

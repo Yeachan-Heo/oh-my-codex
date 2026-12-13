@@ -122,7 +122,7 @@ import { ensureReusableNodeModules } from "../../utils/repo-deps.js";
 import { readAllState } from "../../hud/state.js";
 import { generateOverlay } from "../../hooks/agents-overlay.js";
 import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_MIN_LAUNCH_WINDOW_HEIGHT_LINES } from "../../hud/constants.js";
-import { createHudWatchPane as createSharedHudWatchPane, listCurrentWindowHudPaneIds } from "../../hud/tmux.js";
+import { createHudWatchPane as createSharedHudWatchPane, listCurrentWindowHudPaneIds, hasValidHudOwnerMarker, hudPaneMatchesOwner, buildHudWatchCommand } from "../../hud/tmux.js";
 import {
   DEFAULT_FRONTIER_MODEL,
   getTeamLowComplexityModel,
@@ -6661,6 +6661,30 @@ describe("buildTmuxPaneCommand", () => {
 });
 
 describe("buildDetachedHudWatchCommand", () => {
+  it("recognizes Windows watcher ownership after launch and repair, including tmux operation markers", () => {
+    const owner = { sessionId: "sess-a", leaderPaneId: "%42" };
+    const entry = "C:\\O'Brien\\omx.js";
+    const marker = "11445566-2233-4455-8899-112233445566";
+    const launch = buildDetachedHudWatchCommand({ OMX_SESSION_ID: owner.sessionId, OMX_TMUX_HUD_OWNER: "1" }, entry, owner.leaderPaneId, true);
+    const repair = buildHudWatchCommand(entry, "focused", owner.sessionId, undefined, owner.leaderPaneId, undefined, "win32");
+    for (const startCommand of [
+      launch,
+      `"env OMX_DETACHED_HUD_OPERATION=${marker} ${launch}"`,
+      `$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '${marker}'; ${launch}`,
+      `$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '${marker}'; ${repair}`,
+    ]) {
+      const [pane] = parseTmuxPaneSnapshot(`%43\tpowershell\t${startCommand}`);
+      assert.ok(hasValidHudOwnerMarker(pane), startCommand);
+      assert.ok(hudPaneMatchesOwner(pane, owner));
+      assert.equal(hudPaneMatchesOwner(pane, { ...owner, leaderPaneId: "%44" }), false);
+      assert.equal(hudPaneMatchesOwner(pane, { ...owner, sessionId: "other" }), false);
+    }
+    for (const startCommand of [`echo ${launch}`, `${launch}; echo ignored`, launch.slice(0, -4)]) {
+      const [pane] = parseTmuxPaneSnapshot(`%43\tpowershell\t${startCommand}`);
+      assert.equal(hudPaneMatchesOwner(pane, owner), false);
+    }
+  });
+
   it("binds the Windows watcher to the captured leader without changing the session environment", () => {
     const env = { OMX_SESSION_ID: "sess-a", OMX_TMUX_HUD_OWNER: "1", OMX_TMUX_HUD_LEADER_PANE: "" };
     for (const leader of ["%42", undefined, "%01"]) {
