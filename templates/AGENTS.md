@@ -72,7 +72,7 @@ Use Codex native subagents for bounded implementation, research, review, or veri
 <child_agent_protocol>
 Leader vs worker:
 - Leader responsibilities: choose the mode, delegate bounded verifiable subtasks, integrate results, and own final verification and stop/escalate decisions.
-- Worker responsibilities: execute only the assigned slice. Escalate from worker to leader for blockers, shared-file conflicts, scope expansion, missing authority, or mode mismatch. Recommend handoffs upward instead of recursively orchestrating.
+- Worker responsibilities: execute only the assigned slice. Escalate from worker to leader for blockers, shared-file conflicts, scope expansion, missing authority, or mode mismatch. Report recommended handoffs upward instead of recursively orchestrating.
 
 Rules: max 6 concurrent child agents; child prompts remain under AGENTS.md authority; prefer inherited model defaults unless a task has a concrete model reason.
 </child_agent_protocol>

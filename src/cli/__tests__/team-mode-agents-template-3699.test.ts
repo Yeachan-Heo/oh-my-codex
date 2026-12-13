@@ -27,6 +27,7 @@ describe("#4310 setup renders worker guidance once", () => {
       const protocol = rendered.split("<child_agent_protocol>")[1].split("</child_agent_protocol>")[0];
       assert.ok(protocol.toLowerCase().includes("escalate from worker to leader"));
       assert.ok(protocol.includes("missing authority"));
+      assert.ok(protocol.includes("Report recommended handoffs upward"));
       assert.equal(rendered.toLowerCase().split("leader vs worker:").length - 1, 1);
       assert.equal(rendered.split("shared-file conflicts").length - 1, 1);
       assert.equal(rendered.split("is a team-runtime surface").length - 1, mode === "enabled" ? 1 : 0);
