@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtemp, mkdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
@@ -418,6 +419,27 @@ describe('buildGitBranchLabel caching', () => {
       now += 1;
       assert.equal(buildGitBranchLabel(cwd, undefined, runner), 'rewritten-repo/main');
       assert.equal(calls.length, 4);
+    });
+  });
+
+  it('stats each git fingerprint file once on a main-worktree cache hit', async (t) => {
+    await withTempRepo('omx-hud-label-cache-stats-', async (cwd) => {
+      await createPlainGitDirFixture(cwd, 'main', 'https://github.com/acme/first-repo.git');
+      const { runner } = countingGitRunner({ branch: 'main', remoteUrl: 'https://github.com/acme/first-repo.git' });
+      buildGitBranchLabel(cwd, undefined, runner);
+
+      const probe = t.mock.method(fs, 'statSync');
+      syncBuiltinESMExports();
+      try {
+        assert.equal(buildGitBranchLabel(cwd, undefined, runner), 'first-repo/main');
+        const paths = probe.mock.calls.map(call => call.arguments[0]);
+        for (const file of ['HEAD', 'config', 'reftable/tables.list']) {
+          assert.equal(paths.filter(path => path === join(cwd, '.git', file)).length, 1, file);
+        }
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     });
   });
 
