@@ -1147,6 +1147,14 @@ describe('HUD pane ownership helpers', () => {
     assert.deepEqual(calls, [['display-message', '-p', '#{pane_id}']]);
   });
 
+  it('clears inherited ownership when a HUD watch command lacks a canonical leader', () => {
+    for (const leader of [undefined, '', '%01', 'invalid']) {
+      const cmd = buildHudWatchCommand('/usr/bin/omx.js', undefined, 'sess-a', undefined, leader, undefined, 'linux');
+      assert.ok(cmd.includes("OMX_TMUX_HUD_OWNER=''"), cmd);
+      assert.ok(cmd.includes("OMX_TMUX_HUD_LEADER_PANE=''"), cmd);
+    }
+  });
+
   it('tags reconciled HUD watch commands with the leader pane owner', () => {
     const cmd = buildHudWatchCommand('/usr/bin/omx.js', undefined, 'sess-a', undefined, '%1');
 

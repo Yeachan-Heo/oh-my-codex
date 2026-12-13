@@ -256,8 +256,8 @@ describe('buildHudWatchCommand', () => {
     );
   });
 
-  it('always emits OMX_TMUX_HUD_OWNER even when OMX_SESSION_ID and OMX_ROOT are unset', () => {
+  it('explicitly clears ownership when no leader or session is supplied', () => {
     const cmd = buildHudWatchCommand('/usr/bin/omx.js');
-    assert.equal(cmd, `exec env OMX_TMUX_HUD_OWNER='1' ${runtimePrefix} '/usr/bin/omx.js' hud --watch`);
+    assert.equal(cmd, `exec env OMX_TMUX_HUD_OWNER='' OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/usr/bin/omx.js' hud --watch`);
   });
 });

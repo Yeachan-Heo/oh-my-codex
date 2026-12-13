@@ -1436,6 +1436,12 @@ export function buildHudWatchCommand(
     omxRoot,
     ...(rootEnv ?? { rootSource: 'omx-root-env' }),
   }).env;
+  // Unlike the leader process, a watcher cannot use its own TMUX_PANE as
+  // the leader. Override stale session values when no valid leader was supplied.
+  if (!runtimeEnv[OMX_TMUX_HUD_LEADER_PANE_ENV]) {
+    runtimeEnv[OMX_TMUX_HUD_OWNER_ENV] = '';
+    runtimeEnv[OMX_TMUX_HUD_LEADER_PANE_ENV] = '';
+  }
   return writeHudWatchCommand({
     omxEntry: omxBin,
     runtimeEnv,
