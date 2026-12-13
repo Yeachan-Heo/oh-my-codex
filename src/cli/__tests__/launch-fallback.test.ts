@@ -1208,7 +1208,7 @@ describe('omx launcher when tmux is available', () => {
         const leader = panes.find((pane) => pane !== hud);
         assert.ok(leader);
         await waitForPath(join(bin, 'node.owner'));
-        assert.equal((await readFile(join(bin, 'node.owner'), 'utf8')).trim(), `1:${leader[0]}`);
+        const watcherOwner = (await readFile(join(bin, 'node.owner'), 'utf8')).trim();
         assert.equal(Number(hud[1]), HUD_TMUX_HEIGHT_LINES, 'authorized direct reconciliation must resize the HUD');
         assert.equal(
           fixture.run(['show-options', '-v', '-t', launchedSession, 'history-limit']),
@@ -1267,7 +1267,41 @@ describe('omx launcher when tmux is available', () => {
         while (height() !== HUD_TMUX_HEIGHT_LINES && Date.now() < deadline) {
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
-        assert.equal(height(), HUD_TMUX_HEIGHT_LINES, 'owned watcher must restore the detached HUD');
+        const detachedHeight = height();
+
+        // triggerClientResize has already detached. Keep a client connected while
+        // the running watcher recovers from a second mismatch, not just startup.
+        const client = spawn('tmux', ['-S', fixture.socketPath, '-C', 'attach-session', '-t', launchedSession], {
+          env: { ...process.env, TMUX: undefined, TMUX_PANE: undefined },
+          stdio: ['pipe', 'ignore', 'inherit'],
+        });
+        try {
+          client.stdin.write('refresh-client -C 209,58\n');
+          const geometry = () => fixture.run(['display-message', '-p', '-t', hud[0]!, '#{session_attached}:#{window_width}x#{window_height}']);
+          const attachedBy = Date.now() + 5_000;
+          while (geometry() !== '1:209x58' && Date.now() < attachedBy) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          assert.equal(geometry(), '1:209x58');
+          await new Promise((resolve) => setTimeout(resolve, (HUD_RESIZE_RECONCILE_DELAY_SECONDS * 1_000) + 250));
+          const identities = () => fixture.run(['list-panes', '-t', launchedSession, '-F', '#{pane_id}:#{pane_pid}']);
+          const before = identities();
+          assert.equal(fixture.run([
+            'resize-pane', '-t', hud[0]!, '-y', '28', ';',
+            'display-message', '-p', '-t', hud[0]!, '#{pane_height}',
+          ]), '28');
+          const restoredBy = Date.now() + 8_000;
+          while (height() !== HUD_TMUX_HEIGHT_LINES && Date.now() < restoredBy) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          assert.equal(height(), HUD_TMUX_HEIGHT_LINES, 'attached watcher must recover without another client resize');
+          assert.equal(watcherOwner, `1:${leader[0]}`);
+          assert.equal(detachedHeight, HUD_TMUX_HEIGHT_LINES, 'owned watcher must restore the detached HUD');
+          assert.equal(geometry(), '1:209x58');
+          assert.equal(identities(), before);
+        } finally {
+          client.kill();
+        }
       });
     } finally {
       await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
