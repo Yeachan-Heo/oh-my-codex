@@ -1,5 +1,7 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 
+// Cold Node startup can exceed an RPC deadline when many lease contenders launch.
+const INITIALIZE_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 2_000;
 const CLOSE_TIMEOUT_MS = 1_000;
 
@@ -93,7 +95,7 @@ export class JsonChildClient {
         reject,
         timer: setTimeout(() => {
           this.pending.delete(id);
-          const error = new Error(`${this.label} request timed out`);
+          const error = new Error(`${this.label} ${id === 0 ? 'initialization' : 'request'} timed out`);
           reject(error);
           this.reportPending();
           this.finish(error);
@@ -113,7 +115,7 @@ export class JsonChildClient {
       if (response.ready !== true) throw new Error(`${this.label} initialization failed`);
       return response;
     }
-    const response = await this.waitForResponse(0, options.timeoutMs);
+    const response = await this.waitForResponse(0, options.timeoutMs ?? INITIALIZE_TIMEOUT_MS);
     if (response.ready !== true) throw new Error(`${this.label} initialization failed`);
     return response;
   }

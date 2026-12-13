@@ -1,15 +1,35 @@
 import { afterEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DarwinJsonChildClient } from '../pinned-atomic-file-darwin-client.js';
 import {
   __setPinnedAtomicFileTestHooksForTests,
   pinAtomicFile,
 } from '../pinned-atomic-file.js';
+
+it('allows slow Darwin supervisor startup but times out an equally slow request', async () => {
+  // Exercise the production client without requiring Darwin directory operations on Windows.
+  const child = spawn(process.execPath, ['--eval', `
+    const reply = id => setTimeout(() => console.log(JSON.stringify({ id, ok: true, ready: true })), 2500);
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      reply(JSON.parse(line).id);
+    });
+    reply(0);
+  `], { windowsHide: true });
+  const supervisor = new DarwinJsonChildClient(child, 'pinned Darwin supervisor');
+  try {
+    const response = await supervisor.initialize();
+    assert.equal(response.ready, true);
+    await assert.rejects(supervisor.request({ op: 'assert' }), /pinned Darwin supervisor request timed out/);
+  } finally {
+    await supervisor.close();
+  }
+});
 
 describe('pinned atomic file Linux postconditions', { skip: process.platform !== 'linux' }, () => {
   const roots: string[] = [];
