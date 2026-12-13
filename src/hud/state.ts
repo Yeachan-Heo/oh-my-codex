@@ -681,15 +681,15 @@ function gitFileStamp(path: string): string {
  * too. They change on every ref update, which only costs a recompute.
  */
 function gitLabelFingerprint(layout: GitLayout): string {
-  return [
+  const stamps = [
     layout.gitDir,
     layout.commonDir,
     gitFileStamp(join(layout.gitDir, 'HEAD')),
-    gitFileStamp(join(layout.gitDir, 'config')),
-    gitFileStamp(join(layout.commonDir, 'config')),
-    gitFileStamp(join(layout.gitDir, 'reftable', 'tables.list')),
-    gitFileStamp(join(layout.commonDir, 'reftable', 'tables.list')),
-  ].join('|');
+  ];
+  for (const dir of new Set([layout.gitDir, layout.commonDir])) {
+    stamps.push(gitFileStamp(join(dir, 'config')), gitFileStamp(join(dir, 'reftable', 'tables.list')));
+  }
+  return stamps.join('|');
 }
 
 /**
