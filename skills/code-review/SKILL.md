@@ -90,9 +90,12 @@ SHA, do not publish and re-review. Publish via GitHub PR publication below;
 
 ### Post-publication follow-through
 
-Publishing completes the current review, not the PR follow-through. By default, keep the
-review lane and worktree available until the PR is merged, closed without merging, or the
-user stops the watch. A close without merge is terminal but not a successful merge.
+Publishing completes the current review, not the PR follow-through. Follow-through is
+scoped to the active session: keep the review lane and worktree available and monitor only
+while this session is running, until the PR is merged, closed without merging, the user
+stops the watch, or the session ends. No durable state or background monitor survives the
+session; report the last checked head SHA and PR state when stopping. A close without
+merge is terminal but not a successful merge.
 Follow author replies, thread dispositions, head changes, and merge state; do not resolve
 the author's findings on their behalf. A resolved thread alone does not establish that its
 finding is fixed; verify the current source. A changed head requires a fresh worktree, a
@@ -100,8 +103,8 @@ new full review bound to that SHA, and automatic publication of the follow-up re
 not repeat the same comment when nothing changed, and do not merge the PR. Use the user's
 requested check cadence; if none is given, use a low-frequency backoff starting at 5
 minutes and doubling after empty checks up to 2 hours 40 minutes, resetting to 5 minutes
-after a relevant update. Stop and clean up only after merge, closure without merge, or
-explicit user stop.
+after a relevant update. Stop and clean up only after merge, closure without merge,
+explicit user stop, or session end.
 
 ## Inputs
 
@@ -130,7 +133,7 @@ When a user requests `continue` or provides existing artifacts, check the source
 | **Repair Re-review** (committed source-only repair after prior review, authorized repair owner confirmed, every other receipt input unchanged: scope, requirements, configured gates, and other bound inputs) | Resume each first-round reviewer (same verified handle) when available; otherwise launch a clean-start reviewer with the prior findings and their dispositions plus `git diff <source-identity-commit>..<repair-head>`, scoped to verifying those findings and raising only new P0/P1 issues in the delta. Never fork the Leader/author context. Carry repair authorization through the review. An uncommitted repair is not eligible. A new head pushed by an external PR author (not the confirmed repair owner) is a Fresh Review. If scope, requirements, gates, or any other bound input changed, run fresh independent lanes over the full current scope. |
 | **Complete Evidence** (all lanes returned, all validation complete, source/requirements/gates unchanged) | Return the existing scoped result and stop. No re-review needed. |
 
-**Binding Rules**: A source-bound receipt tracks scope identity (commit, uncommitted changes, file hashes), requirements, configured gates, and lane results. Precedence, checked in order: (1) changed, stale, or unbound input is a Fresh Review, except a committed source-only authorized repair with every other input unchanged, which binds a NEW review to the revised source (Repair Re-review); (2) incomplete results (a missing lane or missing validation) do not invalidate an otherwise-valid binding; (3) a missing result resumes only through the exact verified reviewer handle, recorded on that lane's Artifact entry and matching the receipt's full input binding (scope, Base Commit, dirty-file hashes, requirements, configured gates) and lane; on any mismatch, report `independent review unavailable` (a Repair Re-review follows its own row); (4) missing or unverifiable bindings prevent evidence reuse, and missing or unverifiable identity never approves or establishes merge readiness.
+**Binding Rules**: A source-bound receipt tracks scope identity (commit, uncommitted changes, file hashes), requirements, configured gates, and lane results. Precedence, checked in order: (1) changed, stale, or unbound input is a Fresh Review, except a committed source-only authorized repair with every other input unchanged, which binds a NEW review to the revised source (Repair Re-review); (2) incomplete results (a missing lane or missing validation) do not invalidate an otherwise-valid binding; (3) a missing result resumes only through the exact verified reviewer handle, recorded on that lane's Artifact entry and matching the receipt's full input binding (scope, Base Commit and PR Reviewed Head SHA, dirty-file hashes, requirements, configured gates) and lane; on any mismatch, report `independent review unavailable` (a Repair Re-review follows its own row); (4) missing or unverifiable bindings prevent evidence reuse, and missing or unverifiable identity never approves or establishes merge readiness.
 
 ## Execution
 
@@ -240,7 +243,8 @@ REVIEW SCOPE
   Boundaries: <scope description>
 
 SOURCE IDENTITY
-  Base Commit: <commit hash>
+  Base Commit: <commit hash> (non-PR scope; for a PR, the PR base commit)
+  Reviewed Head SHA: <PR head commit hash reviewed; PR scope only>
   Uncommitted Changes: <yes|no> [file hashes if present]
   Source Binding: <valid|stale|unbound>
 
@@ -259,15 +263,15 @@ LANE RESULTS
   code-reviewer:
     Recommendation: APPROVE | REQUEST CHANGES | COMMENT
     Finding Severity: CRITICAL (N) | HIGH (N) | MEDIUM (N) | LOW (N)
-    Artifact: [reference or hash; reviewer handle, bound to Base Commit]
+    Artifact: [reference or hash; reviewer handle, bound to Reviewed Head SHA for a PR, else Base Commit]
     Status: complete | unavailable
-  
+
   architect:
     Status: CLEAR | WATCH | BLOCK
     Finding Severity: CRITICAL (N) | HIGH (N) | MEDIUM (N) | LOW (N)
-    Artifact: [reference or hash; reviewer handle, bound to Base Commit]
+    Artifact: [reference or hash; reviewer handle, bound to Reviewed Head SHA for a PR, else Base Commit]
     Status: complete | unavailable
-  
+
   [custom gates]:
     Gate Name: <skill name>
     Mode: blocking | advisory
@@ -292,7 +296,7 @@ FINAL RECOMMENDATION
 ```
 
 **Invalidation Triggers**: The receipt becomes invalid if:
-- Base commit or uncommitted changes differ from the initial review (source changed)
+- Base commit, PR reviewed head SHA, or uncommitted changes differ from the initial review (source changed)
 - Requirements or acceptance criteria are updated
 - Configured quality gates change (gates added, removed, or mode changed)
 
@@ -323,8 +327,8 @@ under the batch publication rule above. This rule applies only
 when the task prompt explicitly supplies `Mode: batch-child`; a PR URL by itself never
 selects this mode.
 
-- Bind to the reviewed source: resolve the PR head SHA, confirm it matches the
-  reviewed commit, and pass it as `commit_id`. Do not publish against a changed
+- Bind to the reviewed source: resolve the PR head SHA, confirm it equals the receipt's
+  Reviewed Head SHA (never the PR base commit), and pass it as `commit_id`. Do not publish against a changed
   head; re-review and bind a new review to the new SHA instead.
 - Use the REST reviews endpoint (`POST /repos/{owner}/{repo}/pulls/{number}/reviews`)
   with `commit_id`, `event` (`APPROVE` | `COMMENT` | `REQUEST_CHANGES`), a readable

@@ -119,7 +119,7 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Resume each first-round reviewer \(same verified handle\) when available/i);
       assert.match(codeReviewSkill, /clean-start reviewer with the prior findings and their dispositions plus `git diff <source-identity-commit>\.\.<repair-head>`/i);
       assert.match(codeReviewSkill, /An uncommitted repair is not eligible.*run fresh independent lanes over the full current scope/i);
-      assert.match(codeReviewSkill, /full input binding \(scope, Base Commit, dirty-file hashes, requirements, configured gates\).*on any mismatch, report `independent review unavailable`/i);
+      assert.match(codeReviewSkill, /full input binding \(scope, Base Commit and PR Reviewed Head SHA, dirty-file hashes, requirements, configured gates\).*on any mismatch, report `independent review unavailable`/i);
       assert.match(codeReviewSkill, /raising only new P0\/P1 issues in the delta/i);
       assert.match(codeReviewSkill, /Never fork the Leader\/author context/i);
       assert.doesNotMatch(codeReviewSkill, /Re-launch both lanes|reviewed-sha|reviewed SHA and/i);
@@ -156,13 +156,17 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Files Reviewed/i);
       assert.match(codeReviewSkill, /Changed Lines/i);
       assert.match(codeReviewSkill, /Base Commit/i);
+      assert.match(codeReviewSkill, /Reviewed Head SHA: <PR head commit hash reviewed; PR scope only>/);
+      assert.match(codeReviewSkill, /bound to Reviewed Head SHA for a PR, else Base Commit/);
+      assert.match(codeReviewSkill, /equals the receipt's\s+Reviewed Head SHA \(never the PR base commit\)/);
+      assert.match(codeReviewSkill, /scoped to the active session.*session ends\. No durable state or background monitor survives the\s+session/s);
       assert.match(codeReviewSkill, /Uncommitted Changes.*file hashes if present/i);
     });
 
     it('tracks source binding status and invalidation triggers', () => {
       assert.match(codeReviewSkill, /Source Binding: <valid\|stale\|unbound>/i);
       assert.match(codeReviewSkill, /Invalidation Triggers/i);
-      assert.match(codeReviewSkill, /Base commit or uncommitted changes differ/i);
+      assert.match(codeReviewSkill, /Base commit, PR reviewed head SHA, or uncommitted changes differ/i);
       assert.match(codeReviewSkill, /Requirements or acceptance criteria are updated/i);
       assert.match(codeReviewSkill, /Configured quality gates change/i);
       assert.doesNotMatch(codeReviewSkill, /Validation inputs\/results are unavailable or stale/i);

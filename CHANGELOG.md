@@ -12,7 +12,7 @@ All notable changes to this project are documented in this file.
 
 ### Documentation
 
-- The code-review skill tracks review history through merge (#4402).
+- The code-review skill binds PR reviews to the reviewed head SHA and tracks follow-up during the active session (#4402).
 
 ### Contributors
 

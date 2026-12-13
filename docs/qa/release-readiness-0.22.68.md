@@ -3,7 +3,7 @@
 ## Compare range
 
 - Previous tag: `v0.22.67` (`0234a554`), verified ancestor of `dev` after back-merge #4468 (`git merge-base --is-ancestor v0.22.67 origin/dev`).
-- Candidate: `release/0.22.68` = `dev` `c1609f82` plus release prep `6062d7e3`.
+- Candidate: `release/0.22.68` from `dev` `c1609f82`, including release prep and review fixes in #4469.
 - Range: `v0.22.67..release/0.22.68`.
 
 ## PR inventory
@@ -20,7 +20,7 @@
 - `npm run build`: passed
 - `npm run lint`: passed
 - `npm run verify:plugin-bundle`: passed
-- Mission, run-state and url-reader suites (59 tests): passed
+- Mission, run-state and URL reader suites before review fixes (59 tests): passed
 - `generate-release-body.js` validated in a scratch clone with local tag `v0.22.68`: `## Contributors` present, correct `Full Changelog` line, all inventory PRs present
 
 ## CI run IDs
@@ -28,7 +28,8 @@
 - #4468 head `11946908` CI: run 49060780080, success. `PR Check` (`pull_request_target`, not a required check; only `CI Status` is required on `dev`) ended `startup_failure`.
 - `dev` push CI on `c1609f82`: run 49062901241, success
 - Release PR #4469 CI on prep head `6062d7e3`: run 49063032744, success
-- CI on the final release head (this docs commit) and tag/publish runs: recorded in the release PR and release notices.
+- Release PR #4469 CI before review fixes on `3c2ba7a0`: run 49064556360, success
+- Check the revised head on #4469 separately before promotion. Earlier runs do not validate later commits.
 
 ## Known gaps
 

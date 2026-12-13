@@ -122,9 +122,9 @@ export function parseMissionTasks(input: string): MissionTask[] {
       }
       remaining = remaining.slice(end + 3).trimStart();
     }
-    if (inComment || !remaining || trimmed.startsWith("#")) continue;
+    if (inComment || !remaining || remaining.startsWith("#")) continue;
 
-    const prompt = stripTaskMarker(raw);
+    const prompt = stripTaskMarker(remaining);
     if (!prompt) continue;
     tasks.push({
       id: `task-${String(tasks.length + 1).padStart(3, "0")}`,
