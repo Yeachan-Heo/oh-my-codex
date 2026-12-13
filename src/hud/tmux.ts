@@ -277,12 +277,20 @@ export function parseTmuxPaneSnapshot(
   return canonicalPanes;
 }
 
+// tmux quotes pane_start_command and escapes PowerShell's $env: references.
+// Decode one display layer only; a literal backslash before $ must survive.
+function unwrapTmuxPowerShellCommand(start: string): string {
+  return start.startsWith('"') && start.endsWith('"')
+    ? start.slice(1, -1).replace(/\\([\\$"])/g, '$1')
+    : start;
+}
+
 // Keep the original pane_start_command intact for split/teardown proofs. Only
 // unwrap the launcher's exact Windows HUD envelope for watcher classification.
 function hudPaneCommand(pane: TmuxPaneSnapshot): string {
   const raw = `${pane.startCommand} ${pane.currentCommand}`;
   if (!pane.startCommand.includes('powershell.exe -NoLogo -NoExit ')) return raw;
-  const start = pane.startCommand.replace(/^"(.*)"$/, '$1')
+  const start = unwrapTmuxPowerShellCommand(pane.startCommand)
     .replace(/^(?:env OMX_DETACHED_HUD_OPERATION=[a-f0-9-]{36} |\$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '[a-f0-9-]{36}'; )/, '');
   const encoded = /^powershell\.exe -NoLogo -NoExit -EncodedCommand ([A-Za-z0-9+/]+=*)$/.exec(start)?.[1];
   if (!encoded) return `${start} ${pane.currentCommand}`;
@@ -1657,17 +1665,15 @@ function hasHudSplitOperationMarker(startCommand: string, marker: string): boole
   // Mid-command mentions and marker-prefix collisions are never accepted.
   const posixMarker = `${OMX_TMUX_SPLIT_OPERATION_MARKER_ENV}='${marker}'`;
   const powerShellMarker = `$env:${OMX_TMUX_SPLIT_OPERATION_MARKER_ENV} = '${marker}'`;
+  const powerShellCommand = unwrapTmuxPowerShellCommand(startCommand);
   return [posixMarker, `"${posixMarker}`].some((prefix) => (
     startCommand === `${prefix}`
     || startCommand === `${prefix}"`
     || startCommand.startsWith(`${prefix};`)
     || startCommand.startsWith(`${prefix} `)
   ))
-    || [powerShellMarker, `"${powerShellMarker}`].some((prefix) => (
-      startCommand === `${prefix}`
-      || startCommand === `${prefix}"`
-      || startCommand.startsWith(`${prefix};`)
-    ));
+    || powerShellCommand === powerShellMarker
+    || powerShellCommand.startsWith(`${powerShellMarker};`);
 }
 
 export function findHudSplitOperationMarkerPaneId(marker: string, execTmuxSync: TmuxExecSync): string | null {
