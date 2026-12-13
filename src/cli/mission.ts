@@ -122,8 +122,7 @@ export function parseMissionTasks(input: string): MissionTask[] {
       }
       remaining = remaining.slice(end + 3).trimStart();
     }
-    if (inComment || !trimmed || trimmed.startsWith("#")) continue;
-    if (/^<!--.*-->$/.test(trimmed)) continue;
+    if (inComment || !remaining || trimmed.startsWith("#")) continue;
 
     const prompt = stripTaskMarker(raw);
     if (!prompt) continue;
