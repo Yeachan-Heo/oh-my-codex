@@ -1,26 +1,25 @@
-# oh-my-codex v0.22.66
+# oh-my-codex v0.22.67
 
 Released: 2026-12-12
 
 ## Highlights
 
-Task sizing and team decomposition now count Han, Hiragana, and Katakana characters individually, preserving embedded Latin words. Korean and other non-CJK tokens retain whitespace-based counting.
+- Per-turn session execution profiling exposes tool-call counts and tool time (#4289).
+- Session search honors `--context 0` (#4457).
+- Search and friction match the current directory exactly, excluding sibling path prefixes (#4460).
+- GPT-6.3 Astra becomes the frontier default for Planner, Architect, and Critic (#4444).
+- A test-only concurrent MDM fixture repair preserves the exact-four capture invariant (#4458).
 
 ## Compatibility
 
-Triage still counts words by splitting on whitespace. This release does not change triage routing.
-
-## Merged PRs
-
-- [#4456](https://github.com/Yeachan-Heo/oh-my-codex/pull/4456): Count CJK words for task sizing and team decomposition.
-- [#4455](https://github.com/Yeachan-Heo/oh-my-codex/pull/4455): Back-merge v0.22.65 into dev (release maintenance).
+GPT-6.2 Astra remains selectable through explicit model overrides. Explicit project fragments retain substring matching; exact matching applies to the current-directory selection.
 
 ## Verification
 
-Dev CI passed for candidate `96c5020aeb464fa53d8627f325be226e80ee43e4`.
+Dev CI passed for candidate `061adc3c57c845a12b54d89175080bd7a500cffe`. Release checks and publication must complete separately.
 
 ## Contributors
 
-Thanks to the contributor who made this release possible: @Yeachan-Heo.
+Thanks to @hiSandog, @Oscar-Williams, @ev78394, and @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.65...v0.22.66
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.66...v0.22.67
