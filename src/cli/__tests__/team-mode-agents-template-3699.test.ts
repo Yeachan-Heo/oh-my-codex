@@ -19,6 +19,21 @@ async function renderTeamDisabledTemplate(): Promise<string> {
   return applyTeamModeToAgentsTemplate(template, "disabled");
 }
 
+describe("#4310 setup renders worker guidance once", () => {
+  for (const mode of ["enabled", "disabled"] as const) {
+    it(`keeps one escalation rule with Team ${mode}`, async () => {
+      const template = await readFile(packagedTemplatePath, "utf-8");
+      const rendered = applyTeamModeToAgentsTemplate(template, mode);
+      const protocol = rendered.split("<child_agent_protocol>")[1].split("</child_agent_protocol>")[0];
+      assert.ok(protocol.toLowerCase().includes("escalate from worker to leader"));
+      assert.ok(protocol.includes("missing authority"));
+      assert.equal(rendered.toLowerCase().split("leader vs worker:").length - 1, 1);
+      assert.equal(rendered.split("shared-file conflicts").length - 1, 1);
+      assert.equal(rendered.split("is a team-runtime surface").length - 1, mode === "enabled" ? 1 : 0);
+    });
+  }
+});
+
 describe("#3699 disabling Team keeps non-Team AGENTS.md guidance intact", () => {
   it("preserves the native subagent directive without the Team complement sentence", async () => {
     const disabled = await renderTeamDisabledTemplate();
