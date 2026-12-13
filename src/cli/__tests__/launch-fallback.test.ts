@@ -94,6 +94,18 @@ async function writeExecutable(path: string, content: string): Promise<void> {
   await writeFile(path, content);
   await chmod(path, 0o755);
 }
+
+// The owned watcher installs its own hooks and probes panes on every tick.
+// Hold only that process while measuring the launcher's stored hook in isolation.
+async function gateHudWatcher(bin: string): Promise<void> {
+  await writeExecutable(join(bin, 'node'), `#!/bin/sh
+if [ "$2" = hud ] && [ "$3" = --watch ]; then
+  printf '%s:%s\\n' "$OMX_TMUX_HUD_OWNER" "$OMX_TMUX_HUD_LEADER_PANE" > "$0.owner"
+  while [ ! -f "$0.release" ]; do sleep 0.1; done
+fi
+exec "${process.execPath}" "$@"
+`);
+}
 async function wrapFakeTmuxWithDetachedLeader(fakeTmuxPath: string): Promise<void> {
   const implementationPath = `${fakeTmuxPath}.impl`;
   await rename(fakeTmuxPath, implementationPath);
@@ -1163,6 +1175,7 @@ describe('omx launcher when tmux is available', () => {
         await mkdir(bin, { recursive: true });
         await writeExecutable(join(bin, 'codex'), '#!/bin/sh\nsleep 300\n');
         await fixture.createPathShim(bin, shimLogPath);
+        await gateHudWatcher(bin);
 
         const result = runOmx(wd, ['--madmax', '--tmux'], {
           HOME: home,
@@ -1192,6 +1205,10 @@ describe('omx launcher when tmux is available', () => {
           .map((line) => line.split('\t'));
         const hud = panes.find(([, , command]) => command.includes('OMX_DETACHED_HUD_OPERATION='));
         assert.ok(hud, 'HUD split must carry its operation marker');
+        const leader = panes.find((pane) => pane !== hud);
+        assert.ok(leader);
+        await waitForPath(join(bin, 'node.owner'));
+        assert.equal((await readFile(join(bin, 'node.owner'), 'utf8')).trim(), `1:${leader[0]}`);
         assert.equal(Number(hud[1]), HUD_TMUX_HEIGHT_LINES, 'authorized direct reconciliation must resize the HUD');
         assert.equal(
           fixture.run(['show-options', '-v', '-t', launchedSession, 'history-limit']),
@@ -1239,6 +1256,18 @@ describe('omx launcher when tmux is available', () => {
         for (const argv of paneSnapshots) {
           assert.deepEqual(argv, ['list-panes', '-a', '-F', executablePaneFormat], 'post-baseline stored client-resized hook execution must preserve the exact executable TAB-delimited nested argv');
         }
+
+        // Now let the real watcher correct a fresh mismatch without the launch hook.
+        fixture.run(['set-hook', '-u', '-t', launchedSession, storedResizeHookSlots[0]!]);
+        const height = () => Number(fixture.run(['display-message', '-p', '-t', hud[0]!, '#{pane_height}']));
+        fixture.run(['resize-pane', '-t', hud[0]!, '-y', '7']);
+        assert.equal(height(), 7);
+        await writeFile(join(bin, 'node.release'), '');
+        const deadline = Date.now() + 8_000;
+        while (height() !== HUD_TMUX_HEIGHT_LINES && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        assert.equal(height(), HUD_TMUX_HEIGHT_LINES, 'owned watcher must restore the detached HUD');
       });
     } finally {
       await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
@@ -1257,6 +1286,7 @@ describe('omx launcher when tmux is available', () => {
         await mkdir(bin, { recursive: true });
         await writeExecutable(join(bin, 'codex'), '#!/bin/sh\nsleep 300\n');
         await fixture.createPathShim(bin, shimLogPath);
+        await gateHudWatcher(bin);
 
         const result = runOmx(wd, ['--madmax', '--tmux'], {
           HOME: home,
@@ -1362,6 +1392,7 @@ describe('omx launcher when tmux is available', () => {
         await mkdir(bin, { recursive: true });
         await writeExecutable(join(bin, 'codex'), '#!/bin/sh\nsleep 300\n');
         await fixture.createPathShim(bin, shimLogPath);
+        await gateHudWatcher(bin);
         fixture.run(['new-session', '-d', '-s', foreignSession, 'sleep 300']);
         const foreignBefore = fixture.run(['list-panes', '-t', foreignSession, '-F', '#{pane_id}\t#{pane_pid}\t#{pane_height}']);
 
