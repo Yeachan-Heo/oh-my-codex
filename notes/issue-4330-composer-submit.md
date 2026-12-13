@@ -1,0 +1,66 @@
+# tmux composer submission: research for #4330
+
+At dev `25894074`, start with hook plugin `tmux.sendKeys`, not a global change to Enter timing. A Markdown bullet fails before submission there but succeeds through the notification sender. This is a literal insertion defect, **not** evidence of the unsent Codex draft from #4328. Implementation awaits owner review in a separate change.
+
+## Reproduction
+
+After `npm ci && npm run build`, run in Bash on Linux with tmux. The private server feeds a raw byte recorder, not a shell prompt. The assertions describe the observed baseline, not desired future behavior.
+
+```bash
+(
+set -eu
+unset TMUX TMUX_PANE
+export TMUX_TMPDIR=$(mktemp -d)
+trap 'tmux kill-server || :; rm -rf "$TMUX_TMPDIR"' EXIT
+tmux -f /dev/null new-session -d 'stty raw -echo; touch "$TMUX_TMPDIR/ready"; exec cat > "$TMUX_TMPDIR/input"'
+node --input-type=module <<'JS'
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { setTimeout as wait } from 'node:timers/promises';
+import { createHookPluginTmuxApi } from './dist/hooks/extensibility/sdk/tmux.js';
+import { sendToPane } from './dist/notifications/tmux-detector.js';
+const cwd = process.env.TMUX_TMPDIR;
+for (let i = 0; i < 100 && !existsSync(`${cwd}/ready`); i++) await wait(10);
+assert.ok(existsSync(`${cwd}/ready`));
+const sdk = createHookPluginTmuxApi({cwd, sideEffectsEnabled:true, pluginName:'probe', event:{event:'probe'}});
+const send = text => sdk.sendKeys({paneId:'%0', text, cooldownMs:0, submit:true});
+const failed = await send('- review this');
+console.log(failed);
+assert.equal(failed.reason, 'tmux_failed');
+assert.equal(sendToPane('%0', '- review this'), true);
+assert.equal((await send('review this')).ok, true);
+await wait(100);
+const bytes = readFileSync(`${cwd}/input`, 'utf8');
+console.log(JSON.stringify(bytes));
+assert.equal(bytes, '- review this\r\rreview this [OMX_TMUX_INJECT]\r\r');
+JS
+)
+```
+
+On tmux 3.2a, Node 22.18.0, the SDK reports `unknown option` and delivers neither text nor submit. The positive SDK control rules out a missing target or disabled plugin. `src/hooks/extensibility/sdk/tmux.ts` passes marked text directly after `-l`; `src/notifications/tmux-detector.ts` terminates options with `--`. A longer wait cannot fix rejected argv. The comparison exercises the transport directly, not reply-listener authorization. It does not measure TUI turn acceptance.
+
+## Proposed boundary
+
+Share literal argv construction first (`send-keys -t target -l -- payload`), not caller-specific sanitization or markers. Only where two callers need identical sequencing, use `compose(insert, settleMs, action)`: insert once, stop on failure, wait once after successful insertion only if an action follows, then invoke the caller's action once. Actions are absent (insert only), immediate submit, or queue. An action owns its actual keys, spacing and failure policy. Submit-only retries bypass insertion and settle. Return the failing stage to the caller; command success is not proof of consumption. Keep synchronous callers synchronous; do not build a runtime abstraction across languages or split an atomic transaction to fit this interface.
+
+## Migration and regression checks
+
+In order of proposed adoption; paths relative to `src/` except Rust. Exercise production entry points, recording effects and injected waits rather than matching source.
+
+| Caller and current behavior | What to preserve and test |
+| --- | --- |
+| Hook SDK above: marked literal, 120 ms, `C-m`, 100 ms, `C-m` | First adopt option-safe argv. Reverse the failing probe expectation: require the complete marked bullet and two CRs. Keep target resolution, loop guard, cooldown/dedupe, either-submit success, no submit on failed insert or `submit:false`. |
+| `notifications/reply-listener.ts` via `sendToPane`: same spacing and keys | Reference transport. Retain sanitization and per-effect identity predicate and receipt. Lose ownership after insert: no key reaches the replacement pane. Unlike SDK, stop on first failure. |
+| `question/renderer.ts`: single and batch answers, 250 ms then one named `Enter` | Keep pane validation, answer formatting and one isolated key. Test both answer forms and failed insert. The merged value differs from the issue's 200 ms. Exclude Windows renderer shell launch. |
+| `mcp/hermes-bridge.ts`: same notification argv builder, two `C-m` without explicit waits | Keep instance and pane-session checks, error mapping and current cadence. Test mismatched instance and ordered effects; do not silently inherit notification sleeps. |
+| `scripts/notify-fallback-watcher.ts`: Ralph marked literal, 100 ms, `C-m`, 100 ms, `C-m` | Keep per-effect authority and receipt, cadence and progress checks. Test stale binding between sends. |
+| `scripts/notify-hook/team-tmux-guard.ts` via `notify-hook.ts`, auto-nudge, tmux-injection, team-dispatch, team-leader-nudge, team-worker and team-worker-stop | Keep verified named buffer, guarded clear/paste, cleanup, PID/owner/HUD checks and caller-selected key/count/delay. Test buffer mismatch before clear, identity loss before paste or key, zero presses, submit-only retry, queue-first Tab and delayed Enter (including both delay sites), and separate `queuePaneInput` helper. `tmux-hook-engine.ts` builds argv, not a second sender. |
+| `team/tmux-session.ts`: worker literal, 150 ms then 100 ms round wait on normal first attempt | Leave CLI plan outside. Test Claude single named Enter vs Codex repeated Enter or busy Tab then Enter, target re-resolution, queued/draft capture, strict failure and adaptive retry without duplicate initial typing. Preserve #3529; queue lifecycle #3195 is separate. |
+| `team/scaling.ts`: scale-up outcome literal and named Enter in one guarded transaction | Leave intact. Test lost pane authority suppresses both effects. |
+| `crates/omx-mux/src/tmux.rs`: normalized envelope literal, optional `C-m` presses with inter-press delay only | Separate native adapter; test leading dash independently, no-submit and configured repeat count. Do not infer a live TS caller from the backend alone. |
+
+Exclude startup trust/update choices, redraw, interruption, EOF and standalone line clearing. A clear inside guarded paste is an insertion prerequisite, not a submit. Herdr agent input is not tmux.
+
+## Timing decision
+
+No additional delay for the reproduced failure. For question answers retain 250 ms: the renderer cites a 120 ms paste-burst window, so 120 ms itself has no margin and 250 ms is not a measured minimum. Before shortening, compare 120, 150, 200 and 250 ms in the same real CLI/version with short and burst payloads under idle and loaded conditions. Record actual insert-to-key intervals, draft residue, duplicate turns and exactly one accepted turn; keep queue tests separate. Choose the shortest consistently successful interval with margin above the observed boundary, or retain the existing value if inconclusive. No blanket delay, new settings, locks, state or retries.
