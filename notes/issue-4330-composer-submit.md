@@ -10,7 +10,8 @@ After `npm ci && npm run build`, run in Bash on Linux with tmux. The private ser
 (
 set -eu
 unset TMUX TMUX_PANE
-export TMUX_TMPDIR=$(mktemp -d)
+TMUX_TMPDIR=$(mktemp -d /tmp/omx-4330.XXXXXXXX) || exit 1
+export TMUX_TMPDIR
 trap 'tmux kill-server || :; rm -rf "$TMUX_TMPDIR"' EXIT
 tmux -f /dev/null new-session -d 'stty raw -echo; touch "$TMUX_TMPDIR/ready"; exec cat > "$TMUX_TMPDIR/input"'
 node --input-type=module <<'JS'
