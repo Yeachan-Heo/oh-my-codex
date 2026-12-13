@@ -3,30 +3,29 @@ import assert from 'node:assert/strict';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { DarwinJsonChildClient } from '../pinned-atomic-file-darwin-client.js';
 import {
   __setPinnedAtomicFileTestHooksForTests,
   pinAtomicFile,
 } from '../pinned-atomic-file.js';
 
-it('allows a slow Darwin supervisor to start beyond the normal request deadline', async (t) => {
-  const cwd = await mkdtemp(join(tmpdir(), 'omx-pinned-slow-start-'));
-  t.after(() => rm(cwd, { recursive: true, force: true }));
-  const { dev, ino } = await stat(cwd);
-  const script = fileURLToPath(new URL('../pinned-atomic-file-darwin-janitor.js', import.meta.url));
-  // Delay module loading, not the supervisor's protocol or filesystem checks.
-  const child = spawn(process.execPath, [
-    '--import', 'data:text/javascript,await new Promise(resolve => setTimeout(resolve, 2200))',
-    script, 'state.json', String(dev), String(ino), 'slow-start',
-  ], { cwd });
+it('allows slow Darwin supervisor startup but times out an equally slow request', async () => {
+  // Exercise the production client without requiring Darwin directory operations on Windows.
+  const child = spawn(process.execPath, ['--eval', `
+    const reply = id => setTimeout(() => console.log(JSON.stringify({ id, ok: true, ready: true })), 2500);
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      reply(JSON.parse(line).id);
+    });
+    reply(0);
+  `], { windowsHide: true });
   const supervisor = new DarwinJsonChildClient(child, 'pinned Darwin supervisor');
   try {
     const response = await supervisor.initialize();
     assert.equal(response.ready, true);
+    await assert.rejects(supervisor.request({ op: 'assert' }), /pinned Darwin supervisor request timed out/);
   } finally {
     await supervisor.close();
   }
