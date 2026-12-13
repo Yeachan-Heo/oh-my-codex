@@ -2,6 +2,28 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.67] - 2026-12-12
+
+### Changed
+
+- GPT-6.3 Astra is the built-in frontier model for Planner, Architect, and Critic. GPT-6.2 Astra remains available as an explicit model choice. See [frontier model compatibility](./docs/reference/omx-config-schema-routing.md#frontier-model-compatibility) for older Codex clients.
+
+### Added
+
+- Per-turn session execution profiling, including tool-call counts and tool time (#4289).
+
+### Fixed
+
+- Session search honors `--context 0` without substituting the default context length (#4457).
+- Session search and friction match the current directory exactly instead of including sibling path prefixes; explicit project fragments retain substring matching (#4460).
+- The concurrent MDM test fixture uses four exclusive capture slots without changing the exact-four invariant (#4458).
+
+### Contributors
+
+Thanks to @hiSandog, @Oscar-Williams, @ev78394, and @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.66...v0.22.67
+
 ## [0.22.66] - 2026-12-12
 
 ### Fixed

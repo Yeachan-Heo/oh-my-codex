@@ -450,11 +450,11 @@ describe("getModelForMode", () => {
 		assert.equal(getAgentModelOverride("bad role"), undefined);
 	});
 
-	it("defaults frontier to gpt-6.2-astra, standard to gpt-6.2-sol and spark to gpt-6-luna", () => {
-		assert.equal(DEFAULT_FRONTIER_MODEL, "gpt-6.2-astra");
+	it("defaults frontier to gpt-6.3-astra, standard to gpt-6.2-sol and spark to gpt-6-luna", () => {
+		assert.equal(DEFAULT_FRONTIER_MODEL, "gpt-6.3-astra");
 		assert.equal(DEFAULT_STANDARD_MODEL, "gpt-6.2-sol");
 		assert.equal(DEFAULT_SPARK_MODEL, "gpt-6-luna");
-		assert.equal(getFrontierDefaultModel(), "gpt-6.2-astra");
+		assert.equal(getFrontierDefaultModel(), "gpt-6.3-astra");
 		assert.equal(getStandardDefaultModel(), "gpt-6.2-sol");
 		assert.equal(getSparkDefaultModel(), "gpt-6-luna");
 		assert.equal(getTeamLowComplexityModel(), "gpt-6-luna");
@@ -462,7 +462,14 @@ describe("getModelForMode", () => {
 		assert.equal(getMainDefaultModel(), DEFAULT_LEADER_MODEL);
 		assert.equal(DEFAULT_LEADER_MODEL, "gpt-6.2-sol");
 		assert.equal(isKnownCodexModelAlias("gpt-6.2-astra"), true);
+		assert.equal(isKnownCodexModelAlias("gpt-6.3-astra"), true);
 		assert.equal(isKnownCodexModelAlias("gpt-6.2-sol"), true);
+	});
+
+	it("honors a saved GPT-6.2 Astra frontier override", async () => {
+		await writeConfig({ env: { OMX_DEFAULT_FRONTIER_MODEL: "gpt-6.2-astra" } });
+		assert.equal(getFrontierDefaultModel(), "gpt-6.2-astra");
+		assert.equal(getStandardDefaultModel(), "gpt-6.2-sol");
 	});
 
 	it("recognizes the GPT-6 family without inferring unannounced aliases", () => {

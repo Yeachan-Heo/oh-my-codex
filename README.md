@@ -397,6 +397,13 @@ The Team role `team-executor` requires a role file in the selected Codex home.
 For custom native roles, use the name shown in the TOML filename.
 An empty selected prompt or invalid native role file stops the command with an error. The advisor artifact records the original task and the final prompt separately.
 
+### Filter sessions by project
+
+Use `--project current` with `omx session search`, `friction`, or `usage` to match
+the current directory exactly, including filesystem aliases. This is the default
+for `friction`. Use `--project all` to include every directory or pass a path
+fragment such as `--project my-app` to match both `my-app` and `my-app-old`.
+
 ### Export a previous conversation
 
 Use `omx session search "a phrase you remember"` to find a session ID, then
@@ -441,6 +448,19 @@ The command supports exact IDs or unique prefixes, active and archived sessions,
 Unknown durations remain unknown, and a recorded result without an explicit error
 does not prove success. See [session timeline](./docs/session-timeline.md) for
 supported records, status meanings, and examples.
+
+### Profile individual turns
+
+Run `omx session turns <session-id> --sort duration --limit 5` to find slow turns,
+or `--sort failures` to locate turns with failed tool calls. Each row includes
+recorded boundaries, tool outcomes, compactions, and a namespace-aware tool
+breakdown. Parallel call intervals are merged when measuring tool time, so
+overlapping waits are not counted twice.
+
+Use `--status aborted`, `--turn <id>`, or `--json --output turns.json` to narrow
+or save the report. Missing measurements and ambiguous ownership stay visible;
+other elapsed time is calculated only with complete tool-time coverage. See
+[session turns](./docs/session-turns.md) for attribution, timing, and pagination.
 
 ### Compare two sessions
 
@@ -497,8 +517,9 @@ These are operator/support surfaces:
 - `omx update` checks npm immediately, installs the newest global OMX build, then reruns the same interactive setup refresh path
 - launch-time update checks are throttled and prompt by default; use `OMX_AUTO_UPDATE=0` to disable them or `OMX_AUTO_UPDATE=defer` to schedule deferred updates without a prompt
 - On launch, OMX repairs known compatibility issues in the active `config.toml`. See [config repair and concurrent edits](./docs/troubleshooting.md#config-repair-and-concurrent-edits).
-- agent model tiers: frontier (`OMX_DEFAULT_FRONTIER_MODEL`) defaults to `gpt-6.2-astra` for `planner`, `architect`, and `critic`; standard (`OMX_DEFAULT_STANDARD_MODEL`) defaults to `gpt-6.2-sol` for every other non-spark role; spark (`OMX_DEFAULT_SPARK_MODEL`) defaults to `gpt-6-luna` for `explore`, `style-reviewer`, and `vision`. Standard never inherits frontier, and spark never inherits the main model. Per-role precedence is `.omx-config.json` `agentModels[role]` > tier env var > built-in tier default. The `config.toml` root model is for the main/leader session only (setup seeds `gpt-6.2-sol`) and does not affect agent tiers; `agentModels` is empty by default. Reasoning effort remains role-specific and can be overridden with `agentReasoning`
+- agent model tiers: frontier (`OMX_DEFAULT_FRONTIER_MODEL`) defaults to `gpt-6.3-astra` for `planner`, `architect`, and `critic`; standard (`OMX_DEFAULT_STANDARD_MODEL`) defaults to `gpt-6.2-sol` for every other non-spark role; spark (`OMX_DEFAULT_SPARK_MODEL`) defaults to `gpt-6-luna` for `explore`, `style-reviewer`, and `vision`. Standard never inherits frontier, and spark never inherits the main model. Per-role precedence is `.omx-config.json` `agentModels[role]` > tier env var > built-in tier default. The `config.toml` root model is for the main/leader session only (setup seeds `gpt-6.2-sol`) and does not affect agent tiers; `agentModels` is empty by default. Reasoning effort remains role-specific and can be overridden with `agentReasoning`
 - `.omx-config.json` model/env routing is documented in [the model/env routing reference](./docs/reference/omx-config-schema-routing.md); only edit keys supported by your installed OMX version
+- If your Codex client or account does not offer GPT-6.3 Astra, see [frontier model compatibility](./docs/reference/omx-config-schema-routing.md#frontier-model-compatibility) to keep using GPT-6.2 Astra.
 - Model selection belongs in `.omx-config.json` (`agentModels` and tier defaults), not generated `.codex/agents/*.toml` headers. Setup/update regenerates those model fields; `omx doctor` reports drift and whether `developer_instructions` is customized or an ambiguous legacy version. See [agent tiers](./docs/shared/agent-tiers.md).
 - `omx doctor` verifies the install when something seems wrong; it does not prove that the active Codex profile can make an authenticated model call
 - `omx hud --watch` is a monitoring/status surface, not the primary user workflow
