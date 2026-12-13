@@ -186,6 +186,7 @@ import {
   listCurrentWindowHudPaneIds,
   listCurrentWindowPanes,
   buildHudRuntimeEnv,
+  parseCanonicalTmuxPaneId,
   parsePaneIdFromTmuxOutput,
   reapDeadHudPanes,
   registerHudResizeHook,
@@ -8386,10 +8387,9 @@ async function runCodex(
         }).env,
         ...runtimeEnvOverlay,
       };
-  const hudEnvArgs = Object.entries(hudRuntimeEnv).map(([key, value]) => `${key}=${value}`);
   const hudCmd = nativeWindows
     ? buildWindowsPromptCommand("node", [omxBin, "hud", "--watch"])
-    : buildTmuxPaneCommand("env", [...hudEnvArgs, "node", omxBin, "hud", "--watch"]);
+    : buildDetachedHudWatchCommand(hudRuntimeEnv, omxBin);
   const inheritLeaderFlags = process.env[TEAM_INHERIT_LEADER_FLAGS_ENV] !== "0";
   const inheritedWorkerLaunchArgs = inheritLeaderFlags
     ? collectInheritableTeamWorkerArgsShared(launchArgs)
@@ -9030,13 +9030,14 @@ export function buildDetachedHudWatchCommand(
   omxBin: string,
   leaderPaneId?: string,
 ): string {
-  const hudEnvArgs = Object.entries(hudEnv)
-    .map(([key, value]) => {
-      if (leaderPaneId !== undefined && key === OMX_TMUX_HUD_LEADER_PANE_ENV) {
-        return `${key}=${leaderPaneId}`;
-      }
-      return `${key}=${value}`;
-    });
+  // The leader can use its own TMUX_PANE, but a watcher cannot. Override
+  // inherited ownership only in the split command, never in the leader env.
+  const leader = parseCanonicalTmuxPaneId(leaderPaneId ?? hudEnv[OMX_TMUX_HUD_LEADER_PANE_ENV]);
+  const hudEnvArgs = Object.entries({
+    ...hudEnv,
+    [OMX_TMUX_HUD_LEADER_PANE_ENV]: leader ?? "",
+    [OMX_TMUX_HUD_OWNER_ENV]: leader ? hudEnv[OMX_TMUX_HUD_OWNER_ENV] ?? "" : "",
+  }).map(([key, value]) => `${key}=${value}`);
   return buildTmuxPaneCommand("env", [...hudEnvArgs, "node", omxBin, "hud", "--watch"]);
 }
 

@@ -6661,6 +6661,20 @@ describe("buildTmuxPaneCommand", () => {
 });
 
 describe("buildDetachedHudWatchCommand", () => {
+  it("clears watcher ownership without a canonical inside-tmux leader", () => {
+    for (const leaderPaneId of [undefined, "%01"]) {
+      const { values } = buildDetachedLaunchControlPlane({
+        cwd: "/tmp/project",
+        sessionId: "sess-inside",
+        leaderPaneId,
+      });
+      const command = buildDetachedHudWatchCommand(values, "/tmp/omx.js");
+      assert.ok(command.includes("'OMX_TMUX_HUD_OWNER='"), command);
+      assert.ok(command.includes("'OMX_TMUX_HUD_LEADER_PANE='"), command);
+      assert.equal(values.OMX_TMUX_HUD_OWNER, "1");
+    }
+  });
+
   it("replaces OMX_TMUX_HUD_LEADER_PANE with the actual leader pane ID and preserves other env", () => {
     const hudEnv = {
       OMX_SESSION_ID: "sess-test",
