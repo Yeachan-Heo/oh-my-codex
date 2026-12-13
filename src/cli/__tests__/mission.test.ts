@@ -55,6 +55,33 @@ describe("omx mission", () => {
     ]);
   });
 
+  it("keeps adjacent comment blocks hidden when they share a boundary line", () => {
+    const tasks = parseMissionTasks([
+      "<!-- first",
+      "--> <!-- second",
+      "- Publish the old release",
+      "--> - [ ] Audit the new release",
+      "<!-- note --> <!-- unclosed",
+      "- Never execute this task",
+    ].join("\r\n"));
+
+    assert.deepEqual(tasks, [
+      { id: "task-001", index: 1, prompt: "Audit the new release", source_line: 4, status: "pending" },
+    ]);
+  });
+
+  it("keeps visible text between comments after a multiline block", () => {
+    const tasks = parseMissionTasks([
+      "<!-- first",
+      "--> <!-- note --> Audit <!-- inline -->",
+      "<!-- note --> <!-- second -->",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [2, "<!-- note --> Audit <!-- inline -->"],
+    ]);
+  });
+
   it("preserves comments inside task text and ignores an unclosed comment", () => {
     const tasks = parseMissionTasks([
       "- Keep <!-- inline --> text",
