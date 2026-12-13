@@ -619,11 +619,13 @@ function resolveRepoLabel(cwd: string, config: ResolvedHudConfig, gitRunner: Git
     if (repoFromConfiguredRemote) return repoFromConfiguredRemote;
   }
 
-  const repoFromOrigin = extractRepoName(readGitRemoteUrl(cwd, 'origin', gitRunner));
-  if (repoFromOrigin) return repoFromOrigin;
+  if (config.git.remoteName !== 'origin') {
+    const repoFromOrigin = extractRepoName(readGitRemoteUrl(cwd, 'origin', gitRunner));
+    if (repoFromOrigin) return repoFromOrigin;
+  }
 
   const firstRemoteName = readFirstRemoteName(cwd, gitRunner);
-  if (firstRemoteName) {
+  if (firstRemoteName && firstRemoteName !== 'origin' && firstRemoteName !== config.git.remoteName) {
     const repoFromFirstRemote = extractRepoName(readGitRemoteUrl(cwd, firstRemoteName, gitRunner));
     if (repoFromFirstRemote) return repoFromFirstRemote;
   }
