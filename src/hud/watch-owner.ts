@@ -45,6 +45,8 @@ export function createHudOwnerAliveProbe(
         && [state.session_id, state.owner_omx_session_id].includes(sessionId)
         && (!state.tmux_pane_id || state.tmux_pane_id === leader)) {
         owner = state;
+        // readSessionPointer already observed this PID on this tick.
+        if (pointer.status === 'usable') return true;
       }
       // Retain the exact owner across pointer removal/replacement at shutdown.
       // This also avoids reaping a still-running sibling that shares the cwd.
