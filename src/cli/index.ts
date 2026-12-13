@@ -186,6 +186,7 @@ import {
   listCurrentWindowHudPaneIds,
   listCurrentWindowPanes,
   buildHudRuntimeEnv,
+  writeHudWatchCommand,
   parseCanonicalTmuxPaneId,
   parsePaneIdFromTmuxOutput,
   reapDeadHudPanes,
@@ -8387,9 +8388,7 @@ async function runCodex(
         }).env,
         ...runtimeEnvOverlay,
       };
-  const hudCmd = nativeWindows
-    ? buildWindowsPromptCommand("node", [omxBin, "hud", "--watch"])
-    : buildDetachedHudWatchCommand(hudRuntimeEnv, omxBin);
+  const hudCmd = buildDetachedHudWatchCommand(hudRuntimeEnv, omxBin, undefined, nativeWindows);
   const inheritLeaderFlags = process.env[TEAM_INHERIT_LEADER_FLAGS_ENV] !== "0";
   const inheritedWorkerLaunchArgs = inheritLeaderFlags
     ? collectInheritableTeamWorkerArgsShared(launchArgs)
@@ -8652,9 +8651,9 @@ async function runCodex(
             if (!detachedLeaderPaneId) {
               throw new Error("detached leader pane ID must be captured before split-and-capture-hud-pane");
             }
-            const updatedHudCmd = !nativeWindows
-              ? buildDetachedHudWatchCommand(hudRuntimeEnv, omxBin, detachedLeaderPaneId)
-              : hudCmd;
+            const updatedHudCmd = buildDetachedHudWatchCommand(
+              hudRuntimeEnv, omxBin, detachedLeaderPaneId, nativeWindows,
+            );
             const updatedSplitArgs = [...step.args.slice(0, -1), updatedHudCmd];
             detachedHudAuthority = runDetachedLeaderSplit(authority, updatedSplitArgs);
             tagDetachedHudPane(authority, detachedHudAuthority, sessionId);
@@ -8979,6 +8978,10 @@ export function buildWindowsPromptCommand(
     quotePowerShellArg(command),
     ...args.map(quotePowerShellArg),
   ].join(" ");
+  return wrapWindowsPrompt(invocation);
+}
+
+function wrapWindowsPrompt(invocation: string): string {
   const wrappedCommand = [
     "$ErrorActionPreference = 'Stop'",
     `& { ${invocation} }`,
@@ -9029,15 +9032,25 @@ export function buildDetachedHudWatchCommand(
   hudEnv: Record<string, string | undefined>,
   omxBin: string,
   leaderPaneId?: string,
+  nativeWindows = false,
 ): string {
   // The leader can use its own TMUX_PANE, but a watcher cannot. Override
   // inherited ownership only in the split command, never in the leader env.
   const leader = parseCanonicalTmuxPaneId(leaderPaneId ?? hudEnv[OMX_TMUX_HUD_LEADER_PANE_ENV]);
-  const hudEnvArgs = Object.entries({
-    ...hudEnv,
+  const ownership = {
     [OMX_TMUX_HUD_LEADER_PANE_ENV]: leader ?? "",
     [OMX_TMUX_HUD_OWNER_ENV]: leader ? hudEnv[OMX_TMUX_HUD_OWNER_ENV] ?? "" : "",
-  }).map(([key, value]) => `${key}=${value}`);
+  };
+  if (nativeWindows) {
+    const script = writeHudWatchCommand({
+      platform: "win32",
+      nodeCommand: "node",
+      omxEntry: omxBin,
+      runtimeEnv: { OMX_SESSION_ID: hudEnv.OMX_SESSION_ID ?? "", ...ownership },
+    });
+    return wrapWindowsPrompt(script);
+  }
+  const hudEnvArgs = Object.entries({ ...hudEnv, ...ownership }).map(([key, value]) => `${key}=${value}`);
   return buildTmuxPaneCommand("env", [...hudEnvArgs, "node", omxBin, "hud", "--watch"]);
 }
 

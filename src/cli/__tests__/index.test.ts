@@ -6661,6 +6661,23 @@ describe("buildTmuxPaneCommand", () => {
 });
 
 describe("buildDetachedHudWatchCommand", () => {
+  it("binds the Windows watcher to the captured leader without changing the session environment", () => {
+    const env = { OMX_SESSION_ID: "sess-a", OMX_TMUX_HUD_OWNER: "1", OMX_TMUX_HUD_LEADER_PANE: "" };
+    for (const leader of ["%42", undefined, "%01"]) {
+      const command = buildDetachedHudWatchCommand(env, "C:\\omx.js", leader, true);
+      const [prompt, encoded] = command.split(" -EncodedCommand ");
+      assert.equal(prompt, "powershell.exe -NoLogo -NoExit");
+      const script = Buffer.from(encoded, "base64").toString("utf16le");
+      assert.ok(script.includes("$env:OMX_SESSION_ID = 'sess-a'"));
+      assert.ok(script.includes(leader === "%42"
+        ? "$env:OMX_TMUX_HUD_LEADER_PANE = '%42'; $env:OMX_TMUX_HUD_OWNER = '1'"
+        : "$env:OMX_TMUX_HUD_LEADER_PANE = ''; $env:OMX_TMUX_HUD_OWNER = ''"));
+      assert.ok(script.includes("& 'node' 'C:\\omx.js' hud --watch"));
+      assert.equal(env.OMX_TMUX_HUD_LEADER_PANE, "");
+      assert.equal(env.OMX_TMUX_HUD_OWNER, "1");
+    }
+  });
+
   it("clears watcher ownership without a canonical inside-tmux leader", () => {
     for (const leaderPaneId of [undefined, "%01"]) {
       const { values } = buildDetachedLaunchControlPlane({
