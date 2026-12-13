@@ -152,7 +152,14 @@ export function hasSmallTaskSignals(text: string): boolean {
  * Check for large task signal patterns (architecture, refactor, entire codebase, etc.)
  */
 export function hasLargeTaskSignals(text: string): boolean {
-  return LARGE_TASK_SIGNALS.some(pattern => pattern.test(text));
+  if (LARGE_TASK_SIGNALS.some(pattern => pattern.test(text))) return true;
+  // An excluded action is not requested scope. Stop at clause boundaries
+  // so a later positive request can still supply the signal.
+  const requested = text
+    // Japanese negation follows the action. Remove only that action.
+    .replace(/(?:リファクタリング|エンドツーエンド(?:テスト)?)(?:は|を|も)?(?:不要|なし|抜き|(?:追加|実装|実施)?(?:しない|せず|しなく|しません))/g, ' ')
+    .replace(/(?:不要|不用|无需|無需|不需要|请勿|請勿)[^，,。；;！？!?\n]*/g, ' ');
+  return /重[构構]|端到端|リファクタリング|エンドツーエンド/.test(requested);
 }
 
 /**

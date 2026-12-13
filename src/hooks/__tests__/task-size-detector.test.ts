@@ -12,6 +12,15 @@ import {
 } from '../task-size-detector.js';
 
 describe('task-size-detector', () => {
+  it('ignores excluded scope without discarding a separate refactor request', () => {
+    assert.equal(classifyTaskSize('帮我实现一个按钮，不要添加端到端测试').size, 'small');
+    assert.equal(classifyTaskSize('请把按钮改成蓝色，不要重构整个页面').size, 'small');
+    assert.equal(classifyTaskSize('不要添加端到端测试，请重构登录模块').size, 'large');
+    assert.equal(classifyTaskSize('リファクタリングはしないで、ボタンだけ実装してください').size, 'small');
+    assert.equal(classifyTaskSize('エンドツーエンドテストは追加せず、ボタンだけ実装してください').size, 'small');
+    assert.equal(classifyTaskSize('エンドツーエンドテストは追加せず、認証処理をリファクタリングしてください').size, 'large');
+  });
+
   describe('countWords', () => {
     it('counts each Chinese or Japanese character and each embedded Latin run (#4409)', () => {
       assert.equal(countWords('API接口'), 3);
@@ -320,6 +329,16 @@ describe('task-size-detector', () => {
     });
 
     describe('CJK task classification (issue #4409)', () => {
+      it('recognizes refactoring and end-to-end scope below the small word limit', () => {
+        for (const prompt of [
+          '帮我实现一个带记住我功能的登录页面，并且补充端到端测试',
+          '请把这个项目里所有使用旧 API 的调用点重构为新的客户端封装',
+          'ログイン画面とエンドツーエンドテストを実装してください',
+        ]) {
+          assert.equal(classifyTaskSize(prompt).size, 'large', prompt);
+        }
+      });
+
       it('counts Chinese prompt correctly (not as 1 word)', () => {
         // The reported issue: countWords returned 1, now should return >= 12
         const result = classifyTaskSize('帮我实现一个带记住我功能的登录页面，并且补充端到端测试');
