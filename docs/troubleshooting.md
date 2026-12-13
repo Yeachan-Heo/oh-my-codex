@@ -6,6 +6,20 @@ Use this page when OMX appears installed but real Codex execution still fails.
 
 `question_submit_lock_recovery_required:<path>` means an abandoned question submit lock was preserved to avoid overwriting an in-flight answer. A live owner's lock is retained even when it is old. Confirm that no question command or renderer is using the reported lock, then remove that specific lock directory and retry. Do not remove a lock while its owner is still running.
 
+## HUD authority files exist but watcher state looks missing
+
+Check the HUD's working directory and launch environment before assuming the watcher stopped. The HUD and notify-fallback watcher can write to different directories:
+
+| What to inspect | Where to look |
+| --- | --- |
+| HUD authority owner and cooldown (`notify-fallback-authority-owner.json` and `notify-fallback-authority-state.json`) | `.omx/state` under the HUD working directory, regardless of root overrides |
+| Watcher runtime state and logs | `.omx/state` and `.omx/logs` under `OMX_ROOT`, falling back to `OMX_STATE_ROOT`, then the watcher working directory |
+| Watcher polling activity (`notify-fallback-state.json`) | `OMX_TEAM_STATE_ROOT` directly, then `.omx/state` under `OMX_ROOT` or `OMX_STATE_ROOT`, in that order. With no root overrides, see below. |
+
+With no root overrides, the watcher checks `.omx/state/session.json` in its working directory and ancestors for a valid match to `OMX_SESSION_ID`. A unique match puts the polling file beside that `session.json`. Without a match or session ID, look in `.omx/state` under the watcher working directory.
+
+For example, with the HUD in `/work`, `OMX_ROOT=/run/project` and `OMX_TEAM_STATE_ROOT=/shared/state`, check `/work/.omx/state` for the authority files, `/run/project/.omx/logs` for logs and `/shared/state/notify-fallback-state.json` for polling activity. Only the team override names the state directory itself.
+
 ## Install success vs real execution success
 
 `omx setup` and `omx doctor` validate OMX's local install surface: prompts, skills, AGENTS scaffolding, config files, hooks, and runtime prerequisites. They do not guarantee that the active Codex profile can authenticate and complete a model request.
