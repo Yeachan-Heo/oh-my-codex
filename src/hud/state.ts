@@ -711,7 +711,10 @@ export function buildGitBranchLabel(
   gitRunner: GitRunner = runGit,
 ): string | null {
   const layout = findGitLayout(cwd);
-  if (!layout) return computeGitBranchLabel(cwd, config, gitRunner);
+  if (!layout) {
+    // Windows would repeat the same failed ancestor walk before each Git fallback.
+    return computeGitBranchLabel(cwd, config, gitRunner === runGit ? runGitExec : gitRunner);
+  }
 
   const cacheKey = `${cwd}\0${JSON.stringify(config.git)}`;
   // Taken before the git calls: a write that lands mid-compute then fails the
