@@ -8978,15 +8978,15 @@ export function buildWindowsPromptCommand(
     quotePowerShellArg(command),
     ...args.map(quotePowerShellArg),
   ].join(" ");
-  return wrapWindowsPrompt(invocation);
+  return wrapWindowsInvocation(invocation, true);
 }
 
-function wrapWindowsPrompt(invocation: string): string {
+function wrapWindowsInvocation(invocation: string, keepOpen: boolean): string {
   const wrappedCommand = [
     "$ErrorActionPreference = 'Stop'",
     `& { ${invocation} }`,
   ].join("; ");
-  return `powershell.exe -NoLogo -NoExit -EncodedCommand ${encodePowerShellCommand(wrappedCommand)}`;
+  return `powershell.exe -NoLogo${keepOpen ? " -NoExit" : ""} -EncodedCommand ${encodePowerShellCommand(wrappedCommand)}`;
 }
 
 /**
@@ -9048,7 +9048,8 @@ export function buildDetachedHudWatchCommand(
       omxEntry: omxBin,
       runtimeEnv: { OMX_SESSION_ID: hudEnv.OMX_SESSION_ID ?? "", ...ownership },
     });
-    return wrapWindowsPrompt(script);
+    // A stopped watcher must not leave a prompt that still looks like a live HUD.
+    return wrapWindowsInvocation(script, false);
   }
   const hudEnvArgs = Object.entries({ ...hudEnv, ...ownership }).map(([key, value]) => `${key}=${value}`);
   return buildTmuxPaneCommand("env", [...hudEnvArgs, "node", omxBin, "hud", "--watch"]);

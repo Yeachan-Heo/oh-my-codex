@@ -289,10 +289,10 @@ function unwrapTmuxPowerShellCommand(start: string): string {
 // unwrap the launcher's exact Windows HUD envelope for watcher classification.
 function hudPaneCommand(pane: TmuxPaneSnapshot): string {
   const raw = `${pane.startCommand} ${pane.currentCommand}`;
-  if (!pane.startCommand.includes('powershell.exe -NoLogo -NoExit ')) return raw;
+  if (!pane.startCommand.includes('powershell.exe -NoLogo ')) return raw;
   const start = unwrapTmuxPowerShellCommand(pane.startCommand)
     .replace(/^(?:env OMX_DETACHED_HUD_OPERATION=[a-f0-9-]{36} |\$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '[a-f0-9-]{36}'; )/, '');
-  const encoded = /^powershell\.exe -NoLogo -NoExit -EncodedCommand ([A-Za-z0-9+/]+=*)$/.exec(start)?.[1];
+  const encoded = /^powershell\.exe -NoLogo -EncodedCommand ([A-Za-z0-9+/]+=*)$/.exec(start)?.[1];
   if (!encoded) return `${start} ${pane.currentCommand}`;
   const script = Buffer.from(encoded, 'base64').toString('utf16le');
   if (Buffer.from(script, 'utf16le').toString('base64') !== encoded) return raw;
@@ -527,7 +527,7 @@ interface PowerShellHudEnvPrefix {
 }
 
 function unwrapKnownPowerShellCommand(command: string): { command: string; remainder: string } | null {
-  const match = /^\s*powershell(?:\.exe)?\s+-NoLogo\s+-NoExit\s+-Command\s+'((?:''|[^'])*)'(.*)$/i.exec(command);
+  const match = /^\s*powershell(?:\.exe)?\s+-NoLogo\s+-Command\s+'((?:''|[^'])*)'(.*)$/i.exec(command);
   if (!match) return null;
   return { command: match[1]!.replace(/''/g, "'"), remainder: match[2]! };
 }
@@ -1411,7 +1411,7 @@ export function writeHudWatchCommand(options: HudCommandWriterOptions): string {
     const invocation = ['&', quotePowerShell(options.nodeCommand), quotePowerShell(options.omxEntry), 'hud', '--watch', ...(safePreset ? [safePreset] : [])].join(' ');
     const script = `${assignments}; ${invocation}`;
     return options.powerShellEnvelope
-      ? `powershell.exe -NoLogo -NoExit -Command ${quotePowerShell(script)}`
+      ? `powershell.exe -NoLogo -Command ${quotePowerShell(script)}`
       : script;
   }
   const assignments = Object.entries(options.runtimeEnv)

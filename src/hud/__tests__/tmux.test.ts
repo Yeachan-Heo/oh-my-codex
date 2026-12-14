@@ -1485,7 +1485,7 @@ describe('HUD split operation marker round-trip', () => {
 
   const windowsMarker = '11445566-2233-4455-8899-112233445566';
   // tmux 3.2a quotes the whole command and escapes each dollar sign.
-  const windowsRepair = String.raw`"\$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '${windowsMarker}'; powershell.exe -NoLogo -NoExit -Command '\$env:OMX_SESSION_ID = ''sess-a''; \$env:OMX_TMUX_HUD_OWNER = ''1''; \$env:OMX_TMUX_HUD_LEADER_PANE = ''%42''; & ''node'' ''C:\\omx.js'' hud --watch --preset=focused'"`;
+  const windowsRepair = String.raw`"\$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '${windowsMarker}'; powershell.exe -NoLogo -Command '\$env:OMX_SESSION_ID = ''sess-a''; \$env:OMX_TMUX_HUD_OWNER = ''1''; \$env:OMX_TMUX_HUD_LEADER_PANE = ''%42''; & ''node'' ''C:\\omx.js'' hud --watch --preset=focused'"`;
 
   it('finds the tmux-escaped Windows split marker only at command start', () => {
     const output = markerListPanes([`"echo ${windowsRepair.slice(1)}`, windowsRepair]);

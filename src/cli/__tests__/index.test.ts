@@ -6661,6 +6661,15 @@ describe("buildTmuxPaneCommand", () => {
 });
 
 describe("buildDetachedHudWatchCommand", () => {
+  it("does not leave an interactive PowerShell pane when a Windows watcher stops", () => {
+    const entry = "C:\\omx.js";
+    const launch = buildDetachedHudWatchCommand({ OMX_SESSION_ID: "sess-a", OMX_TMUX_HUD_OWNER: "1" }, entry, "%42", true);
+    const repair = buildHudWatchCommand(entry, "focused", "sess-a", undefined, "%42", undefined, "win32");
+    for (const command of [launch, repair]) {
+      assert.equal(command.split(" ").includes("-NoExit"), false, command);
+    }
+  });
+
   it("recognizes Windows watcher ownership after launch and repair, including tmux operation markers", () => {
     const owner = { sessionId: "sess-a", leaderPaneId: "%42" };
     const entry = "C:\\O'Brien\\omx.js";
@@ -6690,7 +6699,7 @@ describe("buildDetachedHudWatchCommand", () => {
     for (const leader of ["%42", undefined, "%01"]) {
       const command = buildDetachedHudWatchCommand(env, "C:\\omx.js", leader, true);
       const [prompt, encoded] = command.split(" -EncodedCommand ");
-      assert.equal(prompt, "powershell.exe -NoLogo -NoExit");
+      assert.equal(prompt, "powershell.exe -NoLogo");
       const script = Buffer.from(encoded, "base64").toString("utf16le");
       assert.ok(script.includes("$env:OMX_SESSION_ID = 'sess-a'"));
       assert.ok(script.includes(leader === "%42"
