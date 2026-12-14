@@ -113,6 +113,8 @@ import {
 	hashGeneratedDeveloperInstructions,
 	hashGeneratedDeveloperPrompt,
 	isSafelyEditableNativeAgentToml,
+	NATIVE_AGENT_MODEL_KEYS,
+	shouldPreserveLegacyAgentToml,
 } from "../agents/native-config.js";
 import { AGENT_DEFINITIONS } from "../agents/definitions.js";
 import {
@@ -5913,18 +5915,7 @@ function reconcileGeneratedAgentToml(
 	// Use original ownership check: pristine or has OMX header
 	const owned = pristine || isGeneratedOmxNativeAgentToml(existing, name);
 	if (!owned) return undefined;
-	// Skip reconciliation for legacy agents without model/reasoning fields (#2820).
-	// Generated agents now include model fields; existing agents without them are legacy/user-modified.
-	// Apply this check only when the file is NOT pristine (user may have modified it),
-	// so pristine files always refresh with model fields.
-	const legacyModelKeys = ["model", "model_provider", "model_reasoning_effort"] as const;
-	const generatedHasModelFields = legacyModelKeys.some(key => generatedParsed[key] !== undefined && generatedParsed[key] !== "");
-	const existingHasModelFields = legacyModelKeys.some(key => existingParsed[key] !== undefined && existingParsed[key] !== "");
-	if (!pristine && generatedHasModelFields && !existingHasModelFields) {
-		// Existing agent lacks model fields that generated version has. This is a legacy agent;
-		// do not reconcile to add modern fields (preserves #2820 user-edit guarantee).
-		return undefined;
-	}
+	if (shouldPreserveLegacyAgentToml(existingParsed, generatedParsed, pristine)) return undefined;
 	const bodyUnchanged = pristine ||
 		previous?.developerInstructionsSha256 === bodyHash ||
 		(previous?.developerInstructionsPromptSha256 !== undefined &&
@@ -5938,7 +5929,7 @@ function reconcileGeneratedAgentToml(
 
 	const eol = existing.includes("\r\n") ? "\r\n" : "\n";
 	const generatedHeader = generated.slice(0, generated.search(/^developer_instructions\s*=/m));
-	const modelKeys = ["model", "model_provider", "model_reasoning_effort"] as const;
+	const modelKeys = NATIVE_AGENT_MODEL_KEYS;
 	const expected = generatedHeader.split(/\r?\n/).filter((line) =>
 		modelKeys.some((key) => new RegExp(`^${key}\\s*=`).test(line)),
 	);
