@@ -360,11 +360,19 @@ describe('buildGitBranchLabel', () => {
     });
   });
 
-  it('resolves remote config from the git common dir for worktree pointers on Windows', async () => {
+  it('resolves the Windows worktree pointer once for the branch and common-dir remote', async (t) => {
     await withTempRepo('omx-hud-worktree-remote-', async (cwd) => {
       await createWorktreePointerFixture(cwd);
       await withWindowsPlatform(() => {
-        assert.equal(buildGitBranchLabel(cwd), 'worktree-repo/worktree-branch');
+        const probe = t.mock.method(fs, 'statSync');
+        syncBuiltinESMExports();
+        try {
+          assert.equal(buildGitBranchLabel(cwd), 'worktree-repo/worktree-branch');
+          assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git')).length, 1);
+        } finally {
+          probe.mock.restore();
+          syncBuiltinESMExports();
+        }
       });
     });
   });

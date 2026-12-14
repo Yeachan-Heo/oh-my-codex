@@ -516,10 +516,10 @@ export type GitRunner = (cwd: string, args: string[]) => string | null;
  *
  * See: https://github.com/Yeachan-Heo/oh-my-codex/issues/1100
  */
-function runGit(cwd: string, args: string[]): string | null {
+function runGit(cwd: string, args: string[], layout?: GitLayout): string | null {
   if (process.platform === 'win32') {
     try {
-      const gitLayout = findGitLayout(cwd);
+      const gitLayout = layout ?? findGitLayout(cwd);
       if (gitLayout) {
         const cmd = args.join(' ');
 
@@ -709,7 +709,10 @@ export function buildGitBranchLabel(
   const age = now - cached?.computedAt;
   if (cached?.fingerprint === fingerprint && age >= 0 && age < GIT_LABEL_CACHE_TTL_MS) return cached.label;
 
-  const label = computeGitBranchLabel(cwd, config, gitRunner);
+  const runner: GitRunner = gitRunner === runGit && process.platform === 'win32'
+    ? (dir, args) => runGit(dir, args, layout)
+    : gitRunner;
+  const label = computeGitBranchLabel(cwd, config, runner);
   cache.delete(cacheKey);
   // A null label is not cached: in a repo with no commits yet, HEAD and config
   // stay unchanged when the first commit creates the branch, and a failed or
