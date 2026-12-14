@@ -1728,8 +1728,21 @@ function exactEvidence(bundle: EvidenceBundle, id: string): EvidenceBundle {
   if (selected?.sessionId !== id || !selected.pidAlive) {
     throw new Error(`--omx-session-id ${id} could not be resolved to an active OMX snapshot.`);
   }
+  // Both files are project-wide. Stop can also use the linked native ID.
+  const { nativeStop, subagentTracking } = source.state;
+  const guards = nativeStop?.sessions;
   const snapshot = {
     ...source,
+    state: {
+      ...source.state,
+      nativeStop: guards && typeof guards === 'object' ? {
+        sessions: Object.fromEntries(Object.entries(guards).filter(([key]) => key === id || key === selected.codexSessionId)),
+      } : null,
+      subagentTracking: subagentTracking?.sessions ? {
+        ...subagentTracking,
+        sessions: Object.fromEntries(Object.entries(subagentTracking.sessions).filter(([key]) => key === id)),
+      } : null,
+    },
     selection: selectSession([selected], id, source.selection.conflicts),
     processes: source.processes.filter((proc) => proc.sessionId ? proc.sessionId === id : proc.pid === selected.pid),
     panes: source.panes.filter((pane) => pane.paneId === selected.tmuxPaneId || readHudPaneOwner(pane).sessionId === id),

@@ -1049,6 +1049,25 @@ describe('#4486 explicit OMX session scope', () => {
     });
   });
 
+  it('isolates shared Stop guards and subagent records before exact-session checks', async () => {
+    await fixture(async (cwd, states, deps, prompts) => {
+      const guard = { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date().toISOString() } };
+      await writeFile(join(states[1], 'native-stop-state.json'), JSON.stringify({
+        sessions: { 'omx-4486-alpha': guard, 'omx-4486-beta': guard },
+      }));
+      await writeFile(join(states[1], 'subagent-tracking.json'), JSON.stringify({
+        schemaVersion: 1, sessions: { 'omx-4486-alpha': {} },
+      }));
+      const report = await runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-beta']), cwd, deps);
+      const loop = report.findings.find((finding) => finding.id === 'autopilot-gate-loop');
+      assert.equal(loop?.evidence.length, 1);
+      assert.match(loop.evidence[0], /omx-4486-beta/);
+      assert.doesNotMatch(JSON.stringify(report), /omx-4486-alpha/);
+      assert.doesNotMatch(prompts.join('\n'), /omx-4486-alpha/);
+      assert.doesNotMatch(await readFile(join(report.outputDir!, 'evidence', 'bundle.json'), 'utf-8'), /omx-4486-alpha/);
+    });
+  });
+
   it('keeps an ID-like positional prompt in the default all-active scope', async () => {
     await fixture(async (cwd, _states, deps, prompts) => {
       const report = await runSupervision(parseSupervisionArgs(['--window=1', 'omx-4486-beta']), cwd, deps);
