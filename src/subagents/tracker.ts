@@ -147,7 +147,11 @@ export interface SubagentResumeLedger extends SubagentSessionSummary {
 const KNOWN_TYPED_AGENT_ROLES = new Set(Object.keys(AGENT_DEFINITIONS).map((role) => role.toLowerCase()));
 
 export function subagentTrackingPath(cwd: string): string {
-  return join(getBaseStateDir(cwd), 'subagent-tracking.json');
+  return subagentTrackingPathFromBase(getBaseStateDir(cwd));
+}
+
+function subagentTrackingPathFromBase(stateDir: string): string {
+  return join(stateDir, 'subagent-tracking.json');
 }
 
 /**
@@ -900,7 +904,11 @@ function writeSubagentTrackingStateSync(
 }
 
 export async function readSubagentTrackingState(cwd: string): Promise<SubagentTrackingState> {
-  const path = subagentTrackingPath(cwd);
+  return readSubagentTrackingStateFromBase(getBaseStateDir(cwd));
+}
+
+export async function readSubagentTrackingStateFromBase(stateDir: string): Promise<SubagentTrackingState> {
+  const path = subagentTrackingPathFromBase(stateDir);
   if (!existsSync(path)) return createSubagentTrackingState();
   try {
     return normalizeSubagentTrackingState(JSON.parse(await readFile(path, 'utf-8')));

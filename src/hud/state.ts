@@ -19,7 +19,7 @@ import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contra
 
 import { listActiveSkills, readVisibleSkillActiveStateForStateDir } from '../state/skill-active.js';
 import {
-  readSubagentTrackingState,
+  readSubagentTrackingStateFromBase,
   summarizeSubagentSession,
   type SubagentTrackingState,
 } from '../subagents/tracker.js';
@@ -907,7 +907,7 @@ export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutPro
     readUltragoalState(cwd),
     readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
     readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
-    readSubagentTrackingState(cwd),
+    readSubagentTrackingStateFromBase(stateDir),
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
@@ -1005,18 +1005,18 @@ function codeReviewFromSubagentEvidence(
 export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFAULT_HUD_CONFIG): Promise<HudRenderContext> {
   const version = readVersion();
   const gitBranch = buildGitBranchLabel(cwd, config);
-  const [metrics, session, currentSessionId, subagentTracking, guardexFinish] = await Promise.all([
+  const [metrics, session, currentSessionId, guardexFinish] = await Promise.all([
     readMetrics(cwd),
     readSessionState(cwd),
     readCurrentSessionId(cwd),
-    readSubagentTrackingState(cwd),
     config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
   ]);
   const stateDir = getBaseStateDir(cwd);
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);
-  const [canonicalSkillState, hudNotify, runtimeSnapshot] = await Promise.all([
+  const [canonicalSkillState, hudNotify, subagentTracking, runtimeSnapshot] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readModeStateInDir<HudNotifyState>(modeDir, 'hud'),
+    readSubagentTrackingStateFromBase(stateDir),
     // Reading the Rust-authored file does not require locating the executable.
     isBridgeEnabled() ? readJsonFile<RuntimeSnapshot>(join(stateDir, 'snapshot.json')) : null,
   ]);
