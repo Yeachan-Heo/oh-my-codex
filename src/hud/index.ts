@@ -46,7 +46,7 @@ import {
   type HudHookHealth,
 } from './tmux.js';
 import { OMX_TMUX_HUD_OWNER_ENV, assessOwnedHudLayout, needsHudTopologyRecreate, reconcileHudForPromptSubmit } from './reconcile.js';
-import { buildHudWatchRuntimeEnv } from './tmux.js';
+import { buildHudWatchRuntimeEnv, parseCanonicalTmuxPaneId } from './tmux.js';
 
 export const HUD_USAGE = [
   'Usage:',
@@ -353,9 +353,12 @@ export async function runWatchMode(
         dependencies.closeOwnedPaneFn();
         return;
       }
-      const leaderPaneId = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
+      // Use the same exact identity as the liveness probe; trimming a malformed
+      // target would allow repairs even though that probe cannot track it.
+      const leaderPaneId = parseCanonicalTmuxPaneId(dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]) ?? undefined;
       const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
-      const ownedWatcher = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1');
+      const ownedWatcher = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
+        && leaderPaneId && leaderPaneId !== dependencies.env.TMUX_PANE?.trim());
       let exactOwner = ownedWatcher
         ? dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '')
         : 'current';

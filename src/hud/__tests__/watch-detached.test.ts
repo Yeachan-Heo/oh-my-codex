@@ -432,6 +432,30 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     assert.equal(repairs, 1);
   });
 
+  for (const leader of ['', ' %1 ', '%2']) {
+    it(`renders without ownership when the leader is ${JSON.stringify(leader)}`, async () => {
+      const effects: string[] = [];
+      let interrupt!: () => void;
+      const watch = runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: { ...ownedHudEnv(), [OMX_TMUX_HUD_LEADER_PANE_ENV]: leader },
+        isSessionAttachedFn: () => true,
+        readHudLeaderOwnerFn: () => { effects.push('probe'); return 'current'; },
+        listCurrentWindowPanesFn: () => ownedHudPanes(),
+        readHudHookHealthFn: () => 'repair_needed',
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => emptyCtx(),
+        renderHudFn: () => { effects.push('render'); return 'frame'; },
+        runAuthorityTickFn: async () => { interrupt(); },
+        registerSigint: handler => { interrupt = handler; },
+        writeStdout: () => {},
+      });
+      await withTimeout(watch, 'unowned watcher should still run the authority tick');
+      assert.deepEqual(effects, ['render']);
+    });
+  }
+
   it('closes its exact owned pane without mutation when leader ownership mismatches', async () => {
     let closes = 0;
     let repairs = 0;
