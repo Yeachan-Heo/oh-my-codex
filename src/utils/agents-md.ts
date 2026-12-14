@@ -173,7 +173,11 @@ export function upsertManagedAgentsBlock(
   const normalized = managedContent.endsWith('\n') ? managedContent : `${managedContent}\n`
   if (owner.kind === 'omx-generated') return preserveUserOmxPolicyBlocks(existingContent, normalized)
 
-  const eol = existingContent.includes('\r\n') ? '\r\n' : '\n'
+  // A projected policy can use different line endings from the enclosing block.
+  const crlf = owner.kind === 'omx-managed-block'
+    ? existingContent.startsWith('\r\n', owner.start + OMX_MANAGED_AGENTS_START_MARKER.length)
+    : existingContent.includes('\r\n')
+  const eol = crlf ? '\r\n' : '\n'
   const inner = owner.kind === 'user-owned' ? normalized
     : preserveUserOmxPolicyBlocks(existingContent.slice(owner.start, owner.end), normalized)
   const block = [OMX_MANAGED_AGENTS_START_MARKER, inner.trimEnd(), OMX_MANAGED_AGENTS_END_MARKER].join(eol)

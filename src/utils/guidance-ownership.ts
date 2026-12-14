@@ -273,7 +273,8 @@ export function uninstallGuidance(plan: GuidancePlan): string | null {
   if (owner.kind === 'omx-managed-block') {
     const before = existing.slice(0, owner.start);
     const after = existing.slice(owner.end);
-    if (!retained && plan.separator && before.endsWith(plan.separator) && after === eol) {
+    if (!retained && plan.separator && before.endsWith(plan.separator) &&
+        after === (plan.separator.startsWith('\r') ? '\r\n' : '\n')) {
       return before.slice(0, -plan.separator.length);
     }
     const text = before + retained + after;

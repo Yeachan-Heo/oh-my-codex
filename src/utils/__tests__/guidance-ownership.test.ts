@@ -136,6 +136,18 @@ it('refuses changed policy sources and unverified file identities', async t => {
   }
 });
 
+it('keeps LF merge boundaries stable with a CRLF external policy', async t => {
+  const { dir, path, plan } = await fixture(t);
+  await writeFile(path, 'Project');
+  await writeFile(join(dir, '.omx-policy.md'), 'First\r\nSecond\r\n');
+  const setup = plan();
+  const merged = setup.projectPolicy(upsertManagedAgentsBlock(setup.existing, generated));
+  await setup.apply(merged);
+  const refresh = plan();
+  assert.equal(uninstallGuidance(refresh), 'Project');
+  assert.equal(refresh.projectPolicy(upsertManagedAgentsBlock(refresh.existing, generated)), merged);
+});
+
 it('does not follow a redirected state directory', { skip: process.platform === 'win32' }, async t => {
   const { dir, plan } = await fixture(t);
   await mkdir(join(dir, 'other'));
