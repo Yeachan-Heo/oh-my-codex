@@ -152,7 +152,7 @@ interface UninstallSummary {
   promptsRemoved: number;
   skillsRemoved: number;
   agentConfigsRemoved: number;
-  agentsMdRemoved: boolean;
+  agentsMdAction: "none" | "remove" | "preserve-policy" | "preserve-guidance";
   cacheDirectoryRemoved: boolean;
   legacySkillRootWarning: string | null;
 }
@@ -824,8 +824,8 @@ async function removeAgentConfigs(
 async function removeAgentsMd(
   agentsMdPath: string,
   options: Pick<UninstallOptions, "dryRun" | "verbose">,
-): Promise<boolean> {
-  if (!existsSync(agentsMdPath)) return false;
+): Promise<UninstallSummary["agentsMdAction"]> {
+  if (!existsSync(agentsMdPath)) return "none";
 
   try {
     const content = await readFile(agentsMdPath, "utf-8");
@@ -836,36 +836,29 @@ async function removeAgentsMd(
       const preserved = `${content.slice(0, startIndex).trimEnd()}\n${content.slice(blockEnd).trimStart()}`.trim();
       if (preserved) {
         if (!options.dryRun) await writeFile(agentsMdPath, `${preserved}\n`, "utf-8");
-        if (options.verbose) console.log("  Removed OMX-managed AGENTS.md sections and preserved user guidance.");
-        return false;
+        return "preserve-guidance";
       }
     }
     if (!isOmxGeneratedAgentsMd(content)) {
       if (options.verbose)
         console.log("  AGENTS.md is not OMX-generated, skipping.");
-      return false;
+      return "none";
     }
     const policies = extractUserOmxPolicyBlocks(content);
     if (policies.length > 0) {
-      if (options.dryRun) {
-        console.log("  Would remove generated guidance from AGENTS.md and preserve user policy blocks.");
-      } else {
+      if (!options.dryRun) {
         await writeFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
-        if (options.verbose)
-          console.log("  Removed generated guidance from AGENTS.md and preserved user policy blocks.");
       }
-      return false;
+      return "preserve-policy";
     }
   } catch {
-    return false;
+    return "none";
   }
 
   if (!options.dryRun) {
     await rm(agentsMdPath, { force: true });
   }
-  if (options.verbose)
-    console.log(`  ${options.dryRun ? "Would remove" : "Removed"} AGENTS.md`);
-  return true;
+  return "remove";
 }
 
 type UninstallArtifactKind = "hooks" | "shim" | "config";
@@ -1821,8 +1814,12 @@ function printSummary(summary: UninstallSummary, dryRun: boolean): void {
       `  ${prefix} ${summary.agentConfigsRemoved} native agent config(s)`,
     );
   }
-  if (summary.agentsMdRemoved) {
+  if (summary.agentsMdAction === "remove") {
     console.log(`  ${prefix} AGENTS.md`);
+  } else if (summary.agentsMdAction === "preserve-policy") {
+    console.log(`  ${prefix} generated guidance from AGENTS.md and ${dryRun ? "preserve" : "preserved"} user policy blocks.`);
+  } else if (summary.agentsMdAction === "preserve-guidance") {
+    console.log(`  ${prefix} OMX-managed AGENTS.md sections and ${dryRun ? "preserve" : "preserved"} user guidance.`);
   }
   if (summary.cacheDirectoryRemoved) {
     console.log(`  ${prefix} .omx/ cache directory`);
@@ -1837,7 +1834,7 @@ function printSummary(summary: UninstallSummary, dryRun: boolean): void {
     summary.promptsRemoved +
     summary.skillsRemoved +
     summary.agentConfigsRemoved +
-    (summary.agentsMdRemoved ? 1 : 0) +
+    (summary.agentsMdAction !== "none" ? 1 : 0) +
     (summary.cacheDirectoryRemoved ? 1 : 0);
 
   if (totalActions === 0) {
@@ -2007,7 +2004,7 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     promptsRemoved: 0,
     skillsRemoved: 0,
     agentConfigsRemoved: 0,
-    agentsMdRemoved: false,
+    agentsMdAction: "none",
     cacheDirectoryRemoved: false,
     legacySkillRootWarning: null,
   };
@@ -2109,7 +2106,7 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     scope === "project"
       ? join(projectRoot, "AGENTS.md")
       : join(scopeDirs.codexHomeDir, "AGENTS.md");
-  summary.agentsMdRemoved = await removeAgentsMd(agentsMdPath, {
+  summary.agentsMdAction = await removeAgentsMd(agentsMdPath, {
     dryRun,
     verbose,
   });

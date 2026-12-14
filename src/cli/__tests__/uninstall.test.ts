@@ -2748,9 +2748,13 @@ describe('omx uninstall', () => {
           const result = runOmx(wd, args, { HOME: home });
           assert.equal(result.status, 0, result.stderr || result.stdout);
           assert.equal(await readFile(path, 'utf-8'), `${first}\n\n${second}\n`);
+          if (pass === 0) {
+            assert.match(result.stdout, /Removed generated guidance from AGENTS\.md and preserved user policy/);
+            assert.doesNotMatch(result.stdout, /Nothing to remove/);
+          }
         }
         assert.match(preview.stdout, /Would .*AGENTS\.md.*preserve user policy/);
-        assert.doesNotMatch(preview.stdout, /Would remove AGENTS\.md/);
+        assert.doesNotMatch(preview.stdout, /Would remove AGENTS\.md|Nothing to remove/);
       } finally {
         await rm(wd, { recursive: true, force: true });
       }
