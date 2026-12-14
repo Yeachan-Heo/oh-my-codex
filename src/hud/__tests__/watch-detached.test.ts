@@ -101,6 +101,37 @@ afterEach(() => {
 });
 
 describe('runWatchMode detached attachment gating (closes #3577)', () => {
+  it('finishes SIGINT cleanup without waiting for the initial owner probe', async () => {
+    const probe = deferred();
+    const effects: string[] = [];
+    let interrupt!: () => void;
+    const watch = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: ownedHudEnv(),
+      isOwnerAliveFn: async () => {
+        effects.push('probe');
+        await probe.promise;
+        return false;
+      },
+      closeOwnedPaneFn: () => effects.push('close'),
+      registerSigint: handler => {
+        interrupt = handler;
+        return () => effects.push('unregister');
+      },
+      setIntervalFn: () => ({} as ReturnType<typeof setInterval>),
+      clearIntervalFn: () => effects.push('clear'),
+      writeStdout: chunk => effects.push(chunk),
+    });
+    interrupt();
+    try {
+      await withTimeout(watch, 'SIGINT blocked on the initial owner probe');
+    } finally {
+      probe.resolve();
+    }
+    await flush();
+    assert.deepEqual(effects, ['\x1b[?25l', 'probe', 'clear', 'unregister', '\x1b[?25h\x1b[2J\x1b[H']);
+  });
+
   for (const stage of ['owner', 'config', 'state', 'projection', 'authority'] as const) {
     it(`discards an owned watcher tick interrupted by SIGINT during ${stage} lookup`, async () => {
       let interrupt!: () => void;

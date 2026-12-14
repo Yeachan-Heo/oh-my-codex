@@ -591,10 +591,9 @@ export async function runWatchMode(
     void renderTick();
   }, 1000);
 
-  await renderTick();
-  if (!stopped) {
-    await done;
-  }
+  // Like interval ticks, a pending first frame must not block SIGINT shutdown.
+  void renderTick();
+  await done;
 }
 
 function parseHudPreset(value: string | undefined): HudPreset | undefined {
