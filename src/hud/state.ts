@@ -711,7 +711,10 @@ export function buildGitBranchLabel(
   gitRunner: GitRunner = runGit,
 ): string | null {
   const layout = findGitLayout(cwd);
-  if (!layout) return computeGitBranchLabel(cwd, config, gitRunner);
+  if (!layout) {
+    // Windows would repeat the same failed ancestor walk before each Git fallback.
+    return computeGitBranchLabel(cwd, config, gitRunner === runGit ? runGitExec : gitRunner);
+  }
 
   const cacheKey = `${cwd}\0${JSON.stringify(config.git)}`;
   // Taken before the git calls: a write that lands mid-compute then fails the
@@ -1052,14 +1055,14 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
   ] = await Promise.all([
     readCanonicalDetail<RalphStateForHud>('ralph'),
     readUltragoalState(cwd),
-    readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
+    readCanonicalDetail<UltragoalStateForHud>('ultragoal'),
     readCanonicalDetail<UltraworkStateForHud>('ultrawork'),
     readCanonicalDetail<AutopilotStateForHud>('autopilot'),
     readCanonicalDetail<RalplanStateForHud>('ralplan'),
     readCanonicalDetail<DeepInterviewRawState>('deep-interview'),
     readCanonicalDetail<AutoresearchStateForHud>('autoresearch'),
     readCanonicalDetail<UltraqaStateForHud>('ultraqa'),
-    readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
+    readCanonicalDetail<TeamStateForHud>('team'),
   ]);
 
   const ralph = shouldSurfaceCanonicalSkill(canonicalSkills, 'ralph', ralphDetail)
