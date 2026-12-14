@@ -3,6 +3,7 @@ import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
 import { getStateDirFromBase, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
+import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import {
   OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
   OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER,
@@ -26,9 +27,8 @@ function selectors(args: string[]) {
       (scope !== undefined && !isSetupScope(scope)) ||
       (profile === 'worker' ? !team || session !== undefined : team !== undefined || worker !== undefined)) throw new Error();
   if (session !== undefined && !SESSION_ID_PATTERN.test(session)) throw new Error();
-  for (const id of [team, worker]) {
-    if (id !== undefined && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(id)) throw new Error();
-  }
+  if (team !== undefined && !TEAM_NAME_SAFE_PATTERN.test(team)) throw new Error();
+  if (worker !== undefined && !WORKER_NAME_SAFE_PATTERN.test(worker)) throw new Error();
   return { profile, scope, team, worker, session, json: values.json };
 }
 

@@ -319,6 +319,27 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('accepts maximum-length Team identifiers but rejects invalid names before artifact lookup', async () => {
+    const root = await fixture();
+    try {
+      const team = 'a'.repeat(30);
+      const worker = 'b'.repeat(64);
+      const run = (name: string, member: string) =>
+        inspect(root, ['--profile', 'worker', '--team', name, '--worker', member, '--json']);
+      const valid = run(team, worker);
+      assert.equal(valid.status, 0, valid.stderr);
+      assert.equal(JSON.parse(valid.stdout).findings[0].code, 'artifact-absent');
+      for (const [name, member] of [[team + 'a', worker], [team, worker + 'b'], ['private.team', worker], [team, 'Private_Worker']]) {
+        const result = run(name, member);
+        assert.equal(result.status, 1);
+        assert.equal(result.stdout, '');
+        assertPrivate(result.stderr, [name, member, root]);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('rejects invalid and incomplete selectors without echoing their values or writing files', async () => {
     const root = await fixture();
     try {
