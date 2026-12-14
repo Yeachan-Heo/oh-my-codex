@@ -18,7 +18,8 @@ Resume and rerun verify the saved input path and execute the saved task prompts.
 Input format:
   - One task per non-empty line
   - Markdown bullets, numbered lists, and checkboxes are accepted
-  - Markdown headings and HTML comments are ignored
+  - Markdown headings and leading HTML comments are ignored
+  - Put <!-- before any task marker. Inline <!-- does not disable later tasks.
 
 Artifacts:
   .omx/missions/<slug>/summary.json
@@ -102,14 +103,29 @@ function stripTaskMarker(line: string): string {
 export function parseMissionTasks(input: string): MissionTask[] {
   const tasks: MissionTask[] = [];
   const lines = input.split(/\r?\n/);
+  let inComment = false;
   for (let index = 0; index < lines.length; index += 1) {
-    const raw = lines[index] ?? "";
+    let raw = lines[index] ?? "";
+    if (inComment) {
+      const commentEnd = raw.indexOf("-->");
+      if (commentEnd < 0) continue;
+      inComment = false;
+      raw = raw.slice(commentEnd + 3);
+    }
+    // Scan adjacent leading comments without rewriting literal task text.
     const trimmed = raw.trim();
-    if (!trimmed) continue;
-    if (trimmed.startsWith("#")) continue;
-    if (/^<!--.*-->$/.test(trimmed)) continue;
+    let remaining = trimmed;
+    while (remaining.startsWith("<!--")) {
+      const end = remaining.indexOf("-->", 4);
+      if (end < 0) {
+        inComment = true;
+        break;
+      }
+      remaining = remaining.slice(end + 3).trimStart();
+    }
+    if (inComment || !remaining || remaining.startsWith("#")) continue;
 
-    const prompt = stripTaskMarker(raw);
+    const prompt = stripTaskMarker(remaining);
     if (!prompt) continue;
     tasks.push({
       id: `task-${String(tasks.length + 1).padStart(3, "0")}`,

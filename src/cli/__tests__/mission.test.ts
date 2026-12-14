@@ -35,6 +35,95 @@ describe("omx mission", () => {
     ]);
   });
 
+  it("ignores multiline comments and preserves task source lines", () => {
+    const tasks = parseMissionTasks([
+      "# Release",
+      "  <!--",
+      "- Publish the old release",
+      "",
+      "1. Announce the old release",
+      "-->",
+      "- Audit the new release",
+      "<!-- Another comment",
+      "- Ignore this task too",
+      "--> - Verify the new release",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [7, "Audit the new release"],
+      [10, "Verify the new release"],
+    ]);
+  });
+
+  it("keeps adjacent comment blocks hidden when they share a boundary line", () => {
+    const tasks = parseMissionTasks([
+      "<!-- first",
+      "--> <!-- second",
+      "- Publish the old release",
+      "--> - [ ] Audit the new release",
+      "<!-- note --> <!-- unclosed",
+      "- Never execute this task",
+    ].join("\r\n"));
+
+    assert.deepEqual(tasks, [
+      { id: "task-001", index: 1, prompt: "Audit the new release", source_line: 4, status: "pending" },
+    ]);
+  });
+
+  it("keeps visible text between comments after a multiline block", () => {
+    const tasks = parseMissionTasks([
+      "<!-- first",
+      "--> <!-- note --> Audit <!-- inline -->",
+      "<!-- note --> <!-- second -->",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [2, "Audit <!-- inline -->"],
+    ]);
+  });
+
+  it("treats a heading after leading comments as a heading, not a task", () => {
+    const tasks = parseMissionTasks([
+      "<!-- hidden --> # Heading",
+      "<!-- a --><!-- b --> ## Sub heading",
+      "<!-- hidden --> - Run this",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [3, "Run this"],
+    ]);
+  });
+
+  it("excludes leading comments from the prompt before a list marker", () => {
+    const tasks = parseMissionTasks([
+      "<!-- - Publish the old release --> - Audit the new release",
+      "<!-- a --><!-- b --> - [ ] Verify <!-- keep --> it",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [1, "Audit the new release"],
+      [2, "Verify <!-- keep --> it"],
+    ]);
+  });
+
+  it("preserves comments inside task text and ignores an unclosed comment", () => {
+    const tasks = parseMissionTasks([
+      "- Keep <!-- inline --> text",
+      "- Explain the literal <!-- marker",
+      "<!-- single-line comment -->",
+      "<!-- single-line comment --> trailing text",
+      "<!-- Unclosed comment",
+      "",
+      "- Never execute this task",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [1, "Keep <!-- inline --> text"],
+      [2, "Explain the literal <!-- marker"],
+      [4, "trailing text"],
+    ]);
+  });
+
   it("writes a dry-run summary and ledger without executing tasks", async () => {
     await withTempDir(async (cwd) => {
       await writeFile(join(cwd, "mission.md"), "- [ ] First prompt\n- [ ] Second prompt\n", "utf-8");
@@ -424,6 +513,14 @@ describe("omx mission", () => {
       assert.equal(process.exitCode, 1);
       process.exitCode = undefined;
     });
+  });
+
+  it("warns in mission help that inline openers leave later tasks runnable", async () => {
+    const out: string[] = [];
+    await missionCommand(["--help"], { stdout: (line) => out.push(line) });
+    assert.ok(out.join("\n").includes("Inline <!-- does not disable later tasks"));
+    const tasks = parseMissionTasks("- Do first <!-- hidden\n- Do second\n-->");
+    assert.equal(tasks[1]?.prompt, "Do second");
   });
 
   it("documents mission in top-level help", () => {

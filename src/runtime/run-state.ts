@@ -93,16 +93,27 @@ export function buildRunState(
   existing?: Partial<RunState> | null,
   nowIso: string = new Date().toISOString(),
 ): RunState {
+  const active = state.active === true;
+  const outcome = deriveRunOutcomeFromModeState(state);
+  const mode = optionalString(state.mode) ?? optionalString(existing?.mode) ?? 'unknown';
+  const existingMode = optionalString(existing?.mode);
+  const sameModeExisting = !existingMode || existingMode === mode;
+  const existingLifecycleOutcome = !active && isTerminalRunOutcome(outcome) && sameModeExisting
+    ? normalizeTerminalLifecycleOutcome(existing?.lifecycle_outcome).outcome
+    : undefined;
   const lifecycleOutcome = normalizeTerminalLifecycleOutcome(
     state.lifecycle_outcome ?? state.terminal_outcome,
   ).outcome ?? inferTerminalLifecycleOutcome(state as Record<string, unknown>, {
     includeQuestionEnforcement: true,
-  }) ?? existing?.lifecycle_outcome;
-  const outcome = deriveRunOutcomeFromModeState(state);
-  const active = state.active === true;
+  }) ?? (
+    existingLifecycleOutcome
+    && compatibilityRunOutcomeFromTerminalLifecycleOutcome(existingLifecycleOutcome) === outcome
+      ? existingLifecycleOutcome
+      : undefined
+  );
   const next: RunState = {
     version: 1,
-    mode: optionalString(state.mode) ?? optionalString(existing?.mode) ?? 'unknown',
+    mode,
     active,
     outcome,
     updated_at: nowIso,

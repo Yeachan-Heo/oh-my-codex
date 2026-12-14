@@ -15,7 +15,9 @@ omx mission rerun ./mission.md --task task-002
 
 ## Input format
 
-Use one prompt per non-empty line. Markdown bullets, numbered lists, and task checkboxes are accepted; headings and HTML comments are ignored.
+Use one prompt per non-empty line. Markdown bullets, numbered lists, and task checkboxes are accepted. Headings are ignored.
+
+To disable tasks, put `<!--` at the start of a line, before any task marker (indentation is fine). Mission skips leading comment blocks, including adjacent blocks, and reads any text after `-->` on the same line. An opener after a bullet or prompt text is literal: `- Do first <!-- hidden` **does not disable the following tasks**.
 
 ```md
 # Release checklist

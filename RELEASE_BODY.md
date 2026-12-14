@@ -1,25 +1,24 @@
-# oh-my-codex v0.22.67
+# oh-my-codex v0.22.68
 
-Released: 2026-12-12
+Original target date: 2026-12-13
 
 ## Highlights
 
-- Per-turn session execution profiling exposes tool-call counts and tool time (#4289).
-- Session search honors `--context 0` (#4457).
-- Search and friction match the current directory exactly, excluding sibling path prefixes (#4460).
-- GPT-6.3 Astra becomes the frontier default for Planner, Architect, and Critic (#4444).
-- A test-only concurrent MDM fixture repair preserves the exact-four capture invariant (#4458).
+- `omx mission` skips leading HTML comment blocks, including multiline and adjacent blocks (#4463, #4465).
+- Active run-state no longer carries a stale `lifecycle_outcome` (#4466).
+- URL reader keeps the logical `final_url` and resolves each redirect hop once (#4467).
+- The code-review skill binds PR reviews to the reviewed head SHA and tracks follow-up during the active session (#4402).
 
 ## Compatibility
 
-GPT-6.2 Astra remains selectable through explicit model overrides. Explicit project fragments retain substring matching; exact matching applies to the current-directory selection.
+No migration steps. Run `omx update` to upgrade.
 
 ## Verification
 
-Dev CI passed for candidate `061adc3c57c845a12b54d89175080bd7a500cffe`. Release checks and publication must complete separately.
+Release checks and publication are verified separately by the release workflow.
 
 ## Contributors
 
-Thanks to @hiSandog, @Oscar-Williams, @ev78394, and @Yeachan-Heo.
+Thanks to @nurlanmnn, @Yeachan-Heo, @xqnode, @xiaobai-Lethe, and @iqdoctor.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.66...v0.22.67
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.67...v0.22.68
