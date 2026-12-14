@@ -500,7 +500,7 @@ export async function runWatchMode(
           ? '\x1b[3J\x1b[2J\x1b[H'
           : '\x1b[2J\x1b[H';
         // Skip only redundant terminal writes, never layout or authority checks.
-        const reusable = ownedHudPane && attached && process.stdout.isTTY && !line.includes('\n');
+        const reusable = ownedHudPane && attached && process.stdout.isTTY;
         if (changingHeight) {
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.
