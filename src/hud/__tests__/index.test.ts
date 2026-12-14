@@ -216,6 +216,43 @@ describe('hudCommand reconcile entrypoint', () => {
 });
 
 describe('runWatchMode', () => {
+  it('repaints an unchanged owned HUD once after an authority diagnostic', async () => {
+    const tty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
+    Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
+    let tick: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    const output: string[] = [];
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: { TMUX: 'tmux', TMUX_PANE: '%2', [OMX_TMUX_HUD_OWNER_ENV]: '1' },
+      isOwnerAliveFn: async () => true,
+      isSessionAttachedFn: () => true,
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      readAllStateFn: async () => emptyCtx(),
+      renderHudFn: () => 'steady',
+      runAuthorityTickFn: async () => { throw new Error('offline'); },
+      writeStdout: text => { if (text.includes('steady')) output.push('frame'); },
+      writeStderr: text => { output.push(text); },
+      registerSigint: handler => { stop = handler; },
+      setIntervalFn: handler => { tick = handler; return {} as ReturnType<typeof setInterval>; },
+      clearIntervalFn: () => {},
+    });
+    try {
+      await flush();
+      tick?.();
+      await flush();
+      assert.deepEqual(output, ['frame', 'HUD watch authority tick failed: offline\n', 'frame']);
+      tick?.();
+      await flush();
+      assert.equal(output.length, 3);
+    } finally {
+      stop?.();
+      if (tty) Object.defineProperty(process.stdout, 'isTTY', tty);
+      else Reflect.deleteProperty(process.stdout, 'isTTY');
+      await promise;
+    }
+  });
+
   it('keeps a verified owned HUD idle for sixty watcher ticks without reconciliation', async () => {
     let tick: (() => void) | undefined;
     let stop: (() => void) | undefined;

@@ -301,6 +301,8 @@ export async function runWatchMode(
   let stopped = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastDesiredHeight: number | undefined;
+  let lastPublishedLine: string | undefined;
+  const invalidateLine = () => { lastPublishedLine = undefined; };
   let resolveDone: () => void = () => {};
   const done = new Promise<void>((resolve) => {
     resolveDone = resolve;
@@ -323,6 +325,7 @@ export async function runWatchMode(
     if (stopped) return;
     stopped = true;
     if (timer) dependencies.clearIntervalFn(timer);
+    process.stdout.off('resize', invalidateLine);
     unregisterSigint?.();
     unregisterSigint = undefined;
     dependencies.writeStdout('\x1b[?25h\x1b[2J\x1b[H');
@@ -369,6 +372,7 @@ export async function runWatchMode(
         attached = true;
       }
       const hudPaneId = dependencies.env.TMUX_PANE?.trim();
+      if (!attached) invalidateLine();
       const leaderPaneId = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
       const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
       const ownedHudPane = Boolean(
@@ -495,6 +499,8 @@ export async function runWatchMode(
         const clearFrame = ownedHudPane && changingHeight
           ? '\x1b[3J\x1b[2J\x1b[H'
           : '\x1b[2J\x1b[H';
+        // Skip only redundant terminal writes, never layout or authority checks.
+        const reusable = ownedHudPane && attached && process.stdout.isTTY && !line.includes('\n');
         if (changingHeight) {
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.
@@ -515,12 +521,13 @@ export async function runWatchMode(
           }
           lastDesiredHeight = maxLines;
           dependencies.writeStdout(`\x1b[H${line}\x1b[K\x1b[J`);
-        } else {
+        } else if (!reusable || line !== lastPublishedLine) {
           // Overwrite a single status line before erasing its stale tail. Multiline
           // frames still need a pre-clear for rows that shrink before a newline.
           const prefix = line.includes('\n') ? clearFrame : '\x1b[H';
           dependencies.writeStdout(`${prefix}${line}\x1b[K\x1b[J`);
         }
+        lastPublishedLine = reusable ? line : undefined;
         firstRender = false;
         renderedThisTick = 'rendered';
       }
@@ -562,6 +569,7 @@ export async function runWatchMode(
         } catch (authorityError) {
           const message = authorityError instanceof Error ? authorityError.message : String(authorityError);
           dependencies.writeStderr(`HUD watch authority tick failed: ${message}\n`);
+          invalidateLine(); // stderr can scroll the HUD off the shared terminal.
         }
       }
     } catch (error) {
@@ -582,6 +590,7 @@ export async function runWatchMode(
   };
 
   unregisterSigint = dependencies.registerSigint(stop);
+  process.stdout.on('resize', invalidateLine);
   timer = dependencies.setIntervalFn(() => {
     void renderTick();
   }, 1000);
