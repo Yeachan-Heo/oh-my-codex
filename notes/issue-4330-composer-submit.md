@@ -13,9 +13,12 @@ unset TMUX TMUX_PANE
 TMUX_TMPDIR=$(mktemp -d /tmp/omx-4330.XXXXXXXX) || exit 1
 export TMUX_TMPDIR
 trap 'tmux kill-server || :; rm -rf "$TMUX_TMPDIR"' EXIT
-tmux -f /dev/null new-session -d 'stty raw -echo; touch "$TMUX_TMPDIR/ready"; exec cat > "$TMUX_TMPDIR/input"'
+tmux -f /dev/null new-session -s probe -d 'stty raw -echo; touch "$TMUX_TMPDIR/ready"; exec cat > "$TMUX_TMPDIR/input"'
+tmux set-option -p -t %0 @omx_team_pane_owner_id probe
+export PROBE_PID=$(tmux display-message -p -t %0 '#{pane_pid}')
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
+import { sendToWorker } from './dist/team/tmux-session.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createHookPluginTmuxApi } from './dist/hooks/extensibility/sdk/tmux.js';
@@ -50,6 +53,11 @@ const bytes = readFileSync(`${cwd}/input`, 'utf8');
 console.log(JSON.stringify(bytes));
 assert.equal(bytes, '- review this\r\rreview this [OMX_TMUX_INJECT]\r\rselect 1\r\rselect 1; ok\r\r'
   + '\r\rend;\r\rend\\;\r\r<draft>[omx question answered] select 1\r');
+for (const text of ['a;b', 'a;', ';']) {
+  await sendToWorker('probe', 1, text, '%0', 'claude', Number(process.env.PROBE_PID), 'probe');
+}
+await wait(100);
+assert.equal(readFileSync(`${cwd}/input`, 'utf8'), bytes + 'a;b\ra\r\r');
 JS
 )
 ```
@@ -63,6 +71,8 @@ The lone `;` delivers **only the two submit keys**. With one or two literal back
 With `pressEnter: false`, two successful insertions of `<draft;` and `>` produce `<draft>` before the next caller runs. The closing marker confirms the recorder received the second insertion. The loss therefore occurs even without submit or settle. Require `<draft;>` with no CR in the future insert-only regression.
 
 The question renderer also returns true. Its formatter retains the answer's final `;`, but the recorder receives `[omx question answered] select 1` followed by one CR. This isolates the loss to delivery after formatting, even on the single named `Enter` path. For the eventual regression check, require `bytes.endsWith(formatQuestionAnswerForInjection(answer) + '\r')`; this fails on the baseline. The recorder cannot distinguish named `Enter` from `C-m` when both produce CR.
+
+The Team worker path also loses terminal semicolons. With the real pane PID and matching owner tag, all three `sendToWorker` calls resolve, but the Claude plan delivers `a;b\ra\r\r` instead of `a;b\ra;\r;\r`. The last trigger delivers only Enter. Require the latter byte sequence in the future worker regression, retaining both identity checks. This tests the worker transport, not a running Claude session or the separate named-buffer dispatcher.
 
 ## Proposed boundary
 
