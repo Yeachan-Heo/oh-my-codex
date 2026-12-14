@@ -10,6 +10,8 @@ After `npm ci && npm run build`, run in Bash on Linux with tmux. The private ser
 (
 set -eu
 unset TMUX TMUX_PANE
+# A custom marker such as "review" would reject both SDK inputs before tmux.
+unset OMX_HOOK_PLUGIN_LOOP_MARKER
 export OMX_TEAM_SEND_STRATEGY=auto
 TMUX_TMPDIR=$(mktemp -d /tmp/omx-4330.XXXXXXXX) || exit 1
 export TMUX_TMPDIR
@@ -34,6 +36,7 @@ const send = text => sdk.sendKeys({paneId:'%0', text, cooldownMs:0, submit:true}
 const failed = await send('- review this');
 console.log(failed);
 assert.equal(failed.reason, 'tmux_failed');
+assert.ok(failed.error.includes('unknown option'), failed.error);
 assert.equal(sendToPane('%0', '- review this'), true);
 assert.equal((await send('review this')).ok, true);
 assert.equal(sendToPane('%0', 'select 1;'), true);
