@@ -2714,6 +2714,7 @@ describe('omx uninstall', () => {
     ['missing END', start, ''],
     ['reversed', end, start],
     ['duplicate START', `${start}\n${start}`, end],
+    ['duplicate END', start, `${end}\nKeep project notes\n${end}`],
   ]) {
     const original = ['Keep project guidance', opening, OMX_GENERATED_AGENTS_MARKER, closing, 'Keep footer'].join('\r\n');
     it(`preserves malformed AGENTS.md in the merge helper (${damage})`, () => {
