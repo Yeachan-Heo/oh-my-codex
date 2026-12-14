@@ -37,6 +37,27 @@ it('rejects duplicate guidance IDs even when the first block is current', (t) =>
   }
 });
 
+it('does not erase nested guidance when comment spacing differs', (t) => {
+  const { read, write, run } = fixture(t);
+  const start = '<!-- OMX:GUIDANCE:OPERATING:START -->';
+  const nested = read(template).replace(start, `${start}\n<!--OMX:GUIDANCE:LOCAL:START-->\nKeep me\n<!--OMX:GUIDANCE:LOCAL:END-->`);
+  write(template, nested);
+  const result = run();
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(template));
+  assert.equal(read(template), nested);
+});
+
+it('rejects embedded guidance comments in fragments before copying them', (t) => {
+  const { read, write, run } = fixture(t);
+  const before = read(template);
+  write(source, 'Updated guidance\n<!--  OMX:GUIDANCE:LOCAL:START -->');
+  const result = run();
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes('embedded guidance marker'));
+  assert.equal(read(template), before);
+});
+
 it('does not update earlier targets when a later target is malformed', (t) => {
   const { read, write, run } = fixture(t);
   const before = read(template);

@@ -4,14 +4,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 
 async function read(path: string): Promise<string> { return await readFile(path, 'utf-8'); }
 
+const guidanceMarker = /<!--\s*OMX:GUIDANCE:/;
+
 function replaceBetween(file: string, text: string, startMarker: string, endMarker: string, replacement: string): string {
   const start = text.indexOf(startMarker);
   const end = text.indexOf(endMarker);
   if (start === -1 || end < start || start !== text.lastIndexOf(startMarker) || end !== text.lastIndexOf(endMarker)
-    || text.slice(start + startMarker.length, end).includes('<!-- OMX:GUIDANCE:')) {
+    || guidanceMarker.test(text.slice(start + startMarker.length, end))) {
     throw new Error(`${file}: expected one non-nested pair: ${startMarker} .. ${endMarker}`);
   }
-  if (!replacement || replacement.includes('<!-- OMX:GUIDANCE:')) {
+  if (!replacement || guidanceMarker.test(replacement)) {
     throw new Error(`${file}: empty fragment or embedded guidance marker for ${startMarker}`);
   }
   return text.slice(0, start + startMarker.length) + '\n' + replacement.trimEnd() + '\n' + text.slice(end);
