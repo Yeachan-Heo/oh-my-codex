@@ -57,6 +57,7 @@ import { resolveCodexHookFeatureFlagForCli } from "./codex-feature-probe.js";
 import { readPersistedSetupScope } from "./index.js";
 import {
   isOmxGeneratedAgentsMd,
+  managedAgentsDelimiterError,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
 } from "../utils/agents-md.js";
@@ -828,6 +829,11 @@ async function removeAgentsMd(
 
   try {
     const content = await readFile(agentsMdPath, "utf-8");
+    const delimiterError = managedAgentsDelimiterError(content);
+    if (delimiterError) {
+      console.warn(`  Skipping ${agentsMdPath}: ${delimiterError}`);
+      return false;
+    }
     const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
     const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER);
     if (startIndex >= 0 && endIndex > startIndex) {
