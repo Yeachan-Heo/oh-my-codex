@@ -1,3 +1,6 @@
+import { constants as fsConstants } from 'node:fs';
+import { lstat, open, realpath } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
   readModeState,
   readModeStateForExplicitSession,
@@ -269,6 +272,103 @@ function latestCompatibleRoleLane(
   return undefined;
 }
 
+function latestWholePlanLane(
+  drafts: RalplanDraftResult[],
+  sessionId?: string,
+): RalplanReusableRoleLane | undefined {
+  for (let index = drafts.length - 1; index >= 0; index -= 1) {
+    const draft = drafts[index];
+    if (draft.assignment_responsibility !== 'whole-plan') continue;
+    if (!nonEmptyString(draft.thread_id) && !nonEmptyString(draft.lane_id)) continue;
+    const draftSessionId = nonEmptyString(draft.session_id);
+    if (sessionId && draftSessionId && draftSessionId !== sessionId) continue;
+    return {
+      agent_role: 'planner',
+      ...(nonEmptyString(draft.thread_id) ? { thread_id: nonEmptyString(draft.thread_id) } : {}),
+      ...(nonEmptyString(draft.lane_id) ? { lane_id: nonEmptyString(draft.lane_id) } : {}),
+      ...(draftSessionId ? { session_id: draftSessionId } : {}),
+      ...(nonEmptyString(draft.native_session_id) ? { native_session_id: nonEmptyString(draft.native_session_id) } : {}),
+      ...(nonEmptyString(draft.tracker_path) ? { tracker_path: nonEmptyString(draft.tracker_path) } : {}),
+    };
+  }
+  return undefined;
+}
+
+async function readCurrentSavedPlan(
+  cwd: string,
+  path: string | undefined,
+  required: boolean,
+): Promise<RalplanConsensusIterationContext['currentPlan']> {
+  if (!path) {
+    if (required) throw new Error('ralplan_planner_revision_saved_plan_missing');
+    return undefined;
+  }
+  if (path.includes('\0') || path.split(/[\\/]+/).includes('..')) {
+    throw new Error('ralplan_planner_revision_saved_plan_path_traversal');
+  }
+  const worktreeRoot = await realpath(cwd);
+  const requestedPath = resolve(path);
+  const worktreeAliasRelativePath = isAbsolute(path) ? relative(resolve(cwd), requestedPath) : undefined;
+  const requestedPathUsesWorktreeAlias = worktreeAliasRelativePath !== undefined
+    && worktreeAliasRelativePath !== '..'
+    && !worktreeAliasRelativePath.startsWith(`..${sep}`)
+    && !isAbsolute(worktreeAliasRelativePath);
+  const savedPlanPath = isAbsolute(path)
+    ? requestedPathUsesWorktreeAlias
+      ? resolve(worktreeRoot, worktreeAliasRelativePath)
+      : requestedPath
+    : resolve(worktreeRoot, path);
+  const relativePath = relative(worktreeRoot, savedPlanPath);
+  if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
+    throw new Error('ralplan_planner_revision_saved_plan_path_outside_worktree');
+  }
+
+  try {
+    let currentPath = worktreeRoot;
+    const parts = relativePath ? relativePath.split(sep) : [];
+    for (const [index, part] of parts.entries()) {
+      currentPath = join(currentPath, part);
+      const currentStat = await lstat(currentPath);
+      if (currentStat.isSymbolicLink()) {
+        throw new Error('ralplan_planner_revision_saved_plan_path_symlink');
+      }
+      if (index < parts.length - 1 && !currentStat.isDirectory()) {
+        throw new Error('ralplan_planner_revision_saved_plan_path_not_directory');
+      }
+    }
+
+    const beforeOpen = await lstat(savedPlanPath);
+    if (beforeOpen.isSymbolicLink()) {
+      throw new Error('ralplan_planner_revision_saved_plan_path_symlink');
+    }
+    if (!beforeOpen.isFile()) {
+      throw new Error('ralplan_planner_revision_saved_plan_not_regular_file');
+    }
+    const canonicalPlanPath = await realpath(savedPlanPath);
+    const canonicalRelativePath = relative(worktreeRoot, canonicalPlanPath);
+    if (canonicalRelativePath === '..'
+      || canonicalRelativePath.startsWith(`..${sep}`)
+      || isAbsolute(canonicalRelativePath)) {
+      throw new Error('ralplan_planner_revision_saved_plan_path_outside_worktree');
+    }
+
+    const handle = await open(savedPlanPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    try {
+      const openedStat = await handle.stat();
+      if (!openedStat.isFile() || openedStat.dev !== beforeOpen.dev || openedStat.ino !== beforeOpen.ino) {
+        throw new Error('ralplan_planner_revision_saved_plan_changed_during_open');
+      }
+      return { path, content: await handle.readFile('utf8') };
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('ralplan_planner_revision_saved_plan_')) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`ralplan_planner_revision_saved_plan_unreadable: ${path}: ${message}`, { cause: error });
+  }
+}
+
 function assertRoleLaneReuse(
   priorLane: RalplanReusableRoleLane | undefined,
   review: RalplanReviewResult,
@@ -287,6 +387,22 @@ function assertRoleLaneReuse(
   if ((priorThreadId || priorLaneId) && (nextThreadId || nextLaneId)) {
     throw new Error(`ralplan_${role}_lane_reuse_required`);
   }
+}
+
+function assertPlannerLaneReuse(
+  priorLane: RalplanReusableRoleLane | undefined,
+  draft: RalplanDraftResult,
+): void {
+  if (draft.assignment_responsibility === 'bounded') return;
+  if (!priorLane) return;
+  const priorThreadId = nonEmptyString(priorLane.thread_id);
+  const nextThreadId = nonEmptyString(draft.thread_id);
+  const priorLaneId = nonEmptyString(priorLane.lane_id);
+  const nextLaneId = nonEmptyString(draft.lane_id);
+  if ((priorThreadId && nextThreadId && priorThreadId === nextThreadId)
+    || (priorLaneId && nextLaneId && priorLaneId === nextLaneId)) return;
+  if (nonEmptyString(draft.new_lane_reason)) return;
+  throw new Error('ralplan_planner_lane_reuse_required');
 }
 
 
@@ -357,13 +473,20 @@ export async function runRalplanConsensus(
     while (iteration <= maxIterations) {
       gateOptions.qualityGatesComplete = false;
       const reusableRoleLanes = {
+        planner: latestWholePlanLane(drafts, runtimeSessionId),
         architect: latestCompatibleRoleLane(architectReviews, 'architect', runtimeSessionId),
         critic: latestCompatibleRoleLane(criticReviews, 'critic', runtimeSessionId),
       };
+      const currentPlan = await readCurrentSavedPlan(
+        cwd,
+        latestPlanPath,
+        drafts.some((draft) => draft.assignment_responsibility === 'whole-plan'),
+      );
       const iterationContext: RalplanConsensusIterationContext = {
         task: options.task,
         cwd,
         iteration,
+        ...(currentPlan ? { currentPlan } : {}),
         priorDrafts: [...drafts],
         architectReviews: [...architectReviews],
         criticReviews: [...criticReviews],
@@ -379,11 +502,14 @@ export async function runRalplanConsensus(
         review_history: buildReviewHistory(drafts, architectReviews, criticReviews),
       });
       const draft = await executor.draft(iterationContext);
+      assertPlannerLaneReuse(reusableRoleLanes.planner, draft);
       draft.review_iteration = iteration;
       drafts.push(draft);
       if (draft.artifacts) Object.assign(aggregatedArtifacts, draft.artifacts);
       if (draft.planPath) latestPlanPath = draft.planPath;
       draft.advisory_plan_manifest_sha256 = await lifecycle.postDraft(latestPlanPath);
+      const { currentPlan: plannerCurrentPlan, ...reviewIterationContext } = iterationContext;
+      void plannerCurrentPlan;
       await recordRalplanSubagentTurn(cwd, runtimeSessionId, {
         threadId: draft.thread_id,
         role: draft.agent_role ?? undefined,
@@ -403,7 +529,7 @@ export async function runRalplanConsensus(
         review_history: buildReviewHistory(drafts, architectReviews, criticReviews),
       });
       const architectReview = normalizeReviewForLane(await executor.architectReview({
-        ...iterationContext,
+        ...reviewIterationContext,
         draft,
       }), 'architect', options.requireNativeSubagents === true);
       architectReview.review_iteration = iteration;
@@ -489,7 +615,7 @@ export async function runRalplanConsensus(
         review_history: buildReviewHistory(drafts, architectReviews, criticReviews),
       });
       const criticReview = normalizeReviewForLane(await executor.criticReview({
-        ...iterationContext,
+        ...reviewIterationContext,
         draft,
         architectReview,
       }), 'critic', options.requireNativeSubagents === true);
@@ -516,7 +642,7 @@ export async function runRalplanConsensus(
           try {
             if (!executor.qualityGateReview) throw new Error('Native quality gate executor is unavailable');
             const review = await executor.qualityGateReview({
-              ...iterationContext,
+              ...reviewIterationContext,
               gateName: gate.skill,
               gateModel: gate.model,
               draft,
@@ -539,6 +665,8 @@ export async function runRalplanConsensus(
               verdict: review.verdict,
               summary: review.summary ?? '',
               mode: gate.mode ?? 'blocking',
+              ...(review.artifacts ? { artifacts: review.artifacts } : {}),
+              ...(review.artifact_path ? { artifact_path: review.artifact_path } : {}),
               provenance_kind: review.provenance_kind,
               thread_id: review.thread_id,
             };
