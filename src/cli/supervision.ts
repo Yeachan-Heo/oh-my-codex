@@ -1388,7 +1388,7 @@ async function collectCanonicalSkills(stateDir: string, sessionId: string): Prom
   }
 }
 
-function collectTeamPhases(stateDir: string): SupervisionSnapshot['state']['teamPhases'] {
+function collectTeamPhases(stateDir: string, leaderSessionId?: string): SupervisionSnapshot['state']['teamPhases'] {
   const out: SupervisionSnapshot['state']['teamPhases'] = [];
   let names: string[] = [];
   try {
@@ -1397,7 +1397,12 @@ function collectTeamPhases(stateDir: string): SupervisionSnapshot['state']['team
     return out;
   }
   for (const name of names.slice(0, 50)) {
-    const path = join(stateDir, 'team', name, 'phase.json');
+    const dir = join(stateDir, 'team', name);
+    if (leaderSessionId !== undefined) {
+      const leader = readJson(join(dir, 'manifest.v2.json'))?.leader as { session_id?: unknown } | undefined;
+      if (leader?.session_id !== leaderSessionId) continue;
+    }
+    const path = join(dir, 'phase.json');
     const data = readJson(path);
     if (!data) continue;
     const raw = Array.isArray(data.transitions) ? data.transitions : [];
@@ -1495,7 +1500,7 @@ export async function collectSnapshotForSession(options: SupervisionOptions, inv
       nativeStop: stateDir ? readJson(join(stateDir, 'native-stop-state.json')) : null,
       supportBlockers,
       canonicalSkills: stateDir && selected ? await collectCanonicalSkills(stateDir, selected.sessionId) : [],
-      teamPhases: stateDir ? collectTeamPhases(stateDir) : [],
+      teamPhases: stateDir ? collectTeamPhases(stateDir, options.omxSessionId) : [],
       subagentTracking: stateDir ? (readJson(join(stateDir, 'subagent-tracking.json')) as SubagentTrackingState | null) : null,
       sizes: { stateBytes: stateSize.bytes, logsBytes: logsSize.bytes, rolloutBytes: rolloutSize.bytes, rolloutScanTruncated: rolloutSize.truncated },
       hookLog,

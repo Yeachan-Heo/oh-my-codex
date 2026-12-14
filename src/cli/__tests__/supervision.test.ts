@@ -1068,6 +1068,23 @@ describe('#4486 explicit OMX session scope', () => {
     });
   });
 
+  it('includes only team histories led by the exact OMX session', async () => {
+    await fixture(async (cwd, states, deps, prompts) => {
+      for (const [team, owner] of [['foreign-team', 'omx-4486-alpha'], ['owned-team', 'omx-4486-beta'], ['unknown-team', '']]) {
+        const dir = join(states[1], 'team', team);
+        await mkdir(dir, { recursive: true });
+        if (owner) await writeFile(join(dir, 'manifest.v2.json'), JSON.stringify({ leader: { session_id: owner } }));
+        await writeFile(join(dir, 'phase.json'), JSON.stringify({ transitions: [{ from: 'team-plan', to: 'team-verify' }] }));
+      }
+      const report = await runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-beta']), cwd, deps);
+      const finding = report.findings.find((entry) => entry.id === 'team-phase-transition-illegal');
+      assert.equal(finding?.evidence.length, 1);
+      assert.match(finding.evidence[0], /owned-team/);
+      const bundle = await readFile(join(report.outputDir!, 'evidence', 'bundle.json'), 'utf-8');
+      assert.doesNotMatch([bundle, JSON.stringify(report), ...prompts].join('\n'), /foreign-team|unknown-team/);
+    });
+  });
+
   it('keeps an ID-like positional prompt in the default all-active scope', async () => {
     await fixture(async (cwd, _states, deps, prompts) => {
       const report = await runSupervision(parseSupervisionArgs(['--window=1', 'omx-4486-beta']), cwd, deps);
