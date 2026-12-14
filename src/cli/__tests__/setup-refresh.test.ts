@@ -14,6 +14,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setup } from "../setup.js";
+import { writeSessionStart } from "../../hooks/session.js";
 import TOML from "@iarna/toml";
 import {
   buildManagedCodexHookTrustState,
@@ -244,6 +245,11 @@ describe("omx setup refresh summary and dry-run behavior", () => {
           assert.ok(refreshed.endsWith(suffix));
         }
         await runSetupInTempDir(wd, { ...options, force: true });
+        assert.equal(await readFile(path, "utf8"), refreshed);
+
+        await writeSessionStart(wd, "sess-team-refresh");
+        const output = await runSetupWithCapturedLogs(wd, options);
+        assert.ok(output.includes("agents_md: updated=0, unchanged=1, backed_up=0, skipped=0"));
         assert.equal(await readFile(path, "utf8"), refreshed);
       } finally {
         await rm(wd, { recursive: true, force: true });

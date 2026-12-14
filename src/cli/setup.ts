@@ -5519,6 +5519,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				resolvedScope.scope === "project" &&
 				sessionIsActive &&
 				agentsMdExists &&
+				!managedTeamRefreshUnchanged &&
 				(changed || canApplyManagedAgentsMerge || canApplyManagedModelRefresh) &&
 				!canApplyManagedRefreshDuringActiveSession
 			) {
