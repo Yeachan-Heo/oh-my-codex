@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import fs, { existsSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { mkdtemp, mkdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
@@ -464,6 +464,28 @@ describe('buildGitBranchLabel caching', () => {
       now += 1;
       assert.equal(buildGitBranchLabel(cwd, undefined, runner), 'rewritten-repo/main');
       assert.equal(calls.length, 4);
+    });
+  });
+
+  it('walks ancestors once per Windows label lookup when Git has no local layout', async (t) => {
+    await withTempRepo('omx-hud-no-layout-', async (cwd) => {
+      const probe = t.mock.method(fs, 'statSync');
+      const git = t.mock.method(childProcess, 'execFileSync', () => 'main\n');
+      syncBuiltinESMExports();
+      try {
+        await withWindowsPlatform(() => {
+          const config = normalizeHudConfig({ git: { display: 'branch' } });
+          for (const count of [1, 2]) {
+            assert.equal(buildGitBranchLabel(cwd, config), 'main');
+            assert.equal(git.mock.callCount(), count);
+            assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git')).length, count);
+          }
+        });
+      } finally {
+        git.mock.restore();
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     });
   });
 
