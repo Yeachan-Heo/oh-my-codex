@@ -339,7 +339,10 @@ export async function runWatchMode(
     let renderedThisTick: 'rendered' | 'suppressed' | 'stopped' = 'suppressed';
     try {
       const frameCwd = dependencies.resolveWatchCwdFn(cwd);
-      if (!await dependencies.isOwnerAliveFn(frameCwd)) {
+      // SIGINT can stop the watcher while a frame read is pending.
+      const ownerAlive = await dependencies.isOwnerAliveFn(frameCwd);
+      if (stopped) return;
+      if (!ownerAlive) {
         renderedThisTick = 'stopped';
         stop();
         dependencies.closeOwnedPaneFn();
@@ -380,11 +383,14 @@ export async function runWatchMode(
       let preset: HudPreset | undefined;
       if (firstRender || attached) {
         const config = await dependencies.readHudConfigFn(frameCwd);
+        if (stopped) return;
         ctx = await dependencies.readAllStateFn(frameCwd, config);
+        if (stopped) return;
         preset = flags.preset ?? config.preset;
         desiredHeight = getHudRenderMaxLines(ctx);
       } else if (ownedHudPane) {
         const layout = await dependencies.readHudLayoutProjectionFn(frameCwd);
+        if (stopped) return;
         desiredHeight = (layout.ultragoalActive ? HUD_TMUX_ULTRAGOAL_HEIGHT_LINES : HUD_TMUX_HEIGHT_LINES)
           + layout.teamWorkerCount + (layout.nativeAgentCount ?? 0);
       } else {
@@ -557,11 +563,13 @@ export async function runWatchMode(
         try {
           await dependencies.runAuthorityTickFn({ cwd: frameCwd });
         } catch (authorityError) {
+          if (stopped) return;
           const message = authorityError instanceof Error ? authorityError.message : String(authorityError);
           dependencies.writeStderr(`HUD watch authority tick failed: ${message}\n`);
         }
       }
     } catch (error) {
+      if (stopped) return;
       const message = error instanceof Error ? error.message : String(error);
       dependencies.writeStderr(`HUD watch render failed: ${message}\n`);
       process.exitCode = 1;

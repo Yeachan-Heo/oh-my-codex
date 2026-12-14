@@ -101,6 +101,66 @@ afterEach(() => {
 });
 
 describe('runWatchMode detached attachment gating (closes #3577)', () => {
+  for (const stage of ['owner', 'config', 'state', 'projection', 'authority'] as const) {
+    it(`discards an owned watcher tick interrupted by SIGINT during ${stage} lookup`, async () => {
+      let interrupt!: () => void;
+      let interval!: () => void;
+      const effects: string[] = [];
+      const watch = runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: ownedHudEnv(),
+        isOwnerAliveFn: async () => {
+          if (stage !== 'owner') return true;
+          interrupt();
+          return false;
+        },
+        closeOwnedPaneFn: () => effects.push('close'),
+        readHudLeaderOwnerFn: () => 'current',
+        isSessionAttachedFn: () => false,
+        readHudConfigFn: async () => {
+          if (stage === 'config') {
+            interrupt();
+            throw new Error('late config failure');
+          }
+          return { preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } };
+        },
+        readAllStateFn: async () => {
+          if (stage === 'state') interrupt();
+          return emptyCtx();
+        },
+        readHudLayoutProjectionFn: async () => {
+          interrupt();
+          return { ultragoalActive: true, teamWorkerCount: 0 };
+        },
+        listCurrentWindowPanesFn: () => { effects.push('probe'); return ownedHudPanes(); },
+        readHudHookHealthFn: () => 'healthy',
+        resizeTmuxPaneFn: () => { effects.push('resize'); return false; },
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        renderHudFn: () => 'frame',
+        runAuthorityTickFn: async () => {
+          effects.push('authority');
+          if (stage === 'authority') {
+            interrupt();
+            throw new Error('late authority failure');
+          }
+        },
+        writeStdout: chunk => effects.push(chunk),
+        writeStderr: chunk => effects.push(chunk),
+        registerSigint: handler => { interrupt = handler; },
+        setIntervalFn: handler => { interval = handler; return {} as ReturnType<typeof setInterval>; },
+        clearIntervalFn: () => {},
+      });
+      if (stage === 'projection') {
+        await flush();
+        tick(interval);
+      }
+      await withTimeout(watch, 'SIGINT should stop the watcher');
+      await flush();
+      assert.equal(process.exitCode, undefined);
+      assert.equal(effects.at(-1), '\x1b[?25h\x1b[2J\x1b[H');
+    });
+  }
+
   it('uses the layout projection to resize an owned HUD while detached', async () => {
     let sigintHandler: (() => void) | undefined;
     let timerTick: (() => void) | undefined;
