@@ -470,6 +470,38 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     assert.equal(hookWrites, 0);
   });
 
+  for (const changedOwner of ['mismatch', 'unknown'] as const) {
+    it(`discards repair authority when owner becomes ${changedOwner} during state read`, async () => {
+      let stateRead = false;
+      let interrupt!: () => void;
+      const effects: string[] = [];
+      const watch = runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: ownedHudEnv(),
+        isOwnerAliveFn: async () => true,
+        readHudLeaderOwnerFn: () => stateRead ? changedOwner : 'current',
+        isSessionAttachedFn: () => true,
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => {
+          stateRead = true;
+          return emptyCtx();
+        },
+        listCurrentWindowPanesFn: () => ownedHudPanes(),
+        readHudHookHealthFn: () => 'repair_needed',
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        closeOwnedPaneFn: () => effects.push('close'),
+        runAuthorityTickFn: async () => { effects.push('authority'); },
+        renderHudFn: () => 'frame',
+        writeStdout: () => {},
+        registerSigint: handler => { interrupt = handler; },
+      });
+      await flush();
+      interrupt();
+      await watch;
+      assert.deepEqual(effects, changedOwner === 'mismatch' ? ['close'] : ['authority']);
+    });
+  }
+
   it('suppresses repair, resize, and hook writes while leader ownership is unknown', async () => {
     let sigintHandler: (() => void) | undefined;
     let timerTick: (() => void) | undefined;

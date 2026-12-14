@@ -355,7 +355,7 @@ export async function runWatchMode(
       }
       const leaderIdForOwner = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
       const ownerIdForProbe = dependencies.env.OMX_SESSION_ID?.trim();
-      const exactOwner = dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
+      let exactOwner = dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
         ? dependencies.readHudLeaderOwnerFn(leaderIdForOwner ?? '', ownerIdForProbe ?? '')
         : 'current';
       if (exactOwner === 'mismatch') {
@@ -440,7 +440,13 @@ export async function runWatchMode(
           env: dependencies.env,
         })
         : assessment ? 'unknown' : null;
-      if (hookHealth === 'owner_mismatch') {
+      // State/layout reads can outlive a leader handoff. Recheck before
+      // acting on drift without adding a tmux probe to healthy frames.
+      if (exactOwner === 'current' && ownedHudPane
+        && (assessment?.status === 'repair_needed' || hookHealth === 'repair_needed')) {
+        exactOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
+      }
+      if (hookHealth === 'owner_mismatch' || exactOwner === 'mismatch') {
         renderedThisTick = 'stopped';
         stop();
         dependencies.closeOwnedPaneFn();
