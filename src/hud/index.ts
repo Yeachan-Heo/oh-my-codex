@@ -516,7 +516,10 @@ export async function runWatchMode(
           lastDesiredHeight = maxLines;
           dependencies.writeStdout(`\x1b[H${line}\x1b[K\x1b[J`);
         } else {
-          dependencies.writeStdout(`${clearFrame}${line}\x1b[K\x1b[J`);
+          // Overwrite a single status line before erasing its stale tail. Multiline
+          // frames still need a pre-clear for rows that shrink before a newline.
+          const prefix = line.includes('\n') ? clearFrame : '\x1b[H';
+          dependencies.writeStdout(`${prefix}${line}\x1b[K\x1b[J`);
         }
         firstRender = false;
         renderedThisTick = 'rendered';

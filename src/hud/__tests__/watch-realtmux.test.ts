@@ -267,6 +267,50 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
 }
 
 describe("HUD watch real PTY/tmux publication", () => {
+	it("overwrites a single status line without blanking an oversized attached HUD with no leader id", async (t) => {
+		if (!skipUnlessRealTmux(t)) return;
+		const dir = await mkdtemp(join(tmpdir(), "omx-hud-overwrite-"));
+		const runner = join(dir, "watch.mjs");
+		const marker = join(dir, "second-frame");
+		let client: ChildProcess | undefined;
+		try {
+			await writeFile(runner, `
+import { runWatchMode } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "dist/hud/index.js")).href)};
+import { writeFileSync } from 'node:fs';
+let frame = 0;
+let output = '';
+await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, preset: 'focused' }, {
+  isOwnerAliveFn: async () => true,
+  runAuthorityTickFn: async () => {},
+  renderHudFn: () => ++frame === 1 ? 'long initial status' : 'short',
+  writeStdout: text => {
+    process.stdout.write(text);
+    output += text;
+    if (text.includes('long initial status')) output = '';
+    if (frame === 2 && text.includes('short')) writeFileSync(${JSON.stringify(marker)}, output);
+  },
+});
+`);
+			await withTempTmuxSession(async fixture => {
+				client = startAttachedClient(fixture);
+				await waitForTmuxValue(fixture, ["display-message", "-p", "-t", fixture.sessionName, "#{session_attached}"], "1");
+				fixture.run(["resize-window", "-t", fixture.leaderPaneId, "-x", "209", "-y", "58"]);
+				const hud = fixture.run(["split-window", "-vdP", "-F", "#{pane_id}", "-l", "28", "-t", fixture.leaderPaneId, "-c", dir,
+					`exec env OMX_SESSION_ID=overwrite OMX_TMUX_HUD_OWNER=1 OMX_TMUX_HUD_LEADER_PANE='' ${quoteSh(process.execPath)} ${quoteSh(runner)} hud --watch`]);
+				const panes = () => fixture.run(["list-panes", "-t", hud, "-F", "#{pane_id}:#{pane_pid}"]);
+				const before = panes();
+				assert.equal(fixture.run(["display-message", "-pt", hud, "#{pane_height}"]), "28");
+				await waitForFile(marker);
+				await waitForTmuxValue(fixture, ["capture-pane", "-pt", hud], "short");
+				assert.equal(panes(), before);
+				assert.ok(!(await readFile(marker, "utf8")).includes("\x1b[2J"), "steady refresh blanked the pane");
+			});
+		} finally {
+			if (client) await stopAttachedClient(client);
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("publishes only the newest frame across timer ticks, 2↔3 row reflow, and detach/reattach", async (t) => {
 		if (!skipUnlessRealTmux(t)) return;
 
