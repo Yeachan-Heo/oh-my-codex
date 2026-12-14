@@ -326,6 +326,9 @@ describe('omx guidance inspect CLI', () => {
       const before = await snapshot(root);
       const invalid = [
         ['--session', 'a', '--session', 'b'],
+        ['--session', `${privateValue}.invalid`],
+        ['--session', 'a'.repeat(65)],
+        ['--session='],
         ['--profile', privateValue],
         ['--scope', privateValue],
         ['--profile'],

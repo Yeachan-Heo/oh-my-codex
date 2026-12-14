@@ -2,7 +2,7 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from '
 import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
-import { getStateDirFromBase } from '../mcp/state-paths.js';
+import { getStateDirFromBase, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import {
   OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
   OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER,
@@ -25,7 +25,8 @@ function selectors(args: string[]) {
   if (!['main', 'native-child', 'worker'].includes(profile) ||
       (scope !== undefined && !isSetupScope(scope)) ||
       (profile === 'worker' ? !team || session !== undefined : team !== undefined || worker !== undefined)) throw new Error();
-  for (const id of [team, worker, session]) {
+  if (session !== undefined && !SESSION_ID_PATTERN.test(session)) throw new Error();
+  for (const id of [team, worker]) {
     if (id !== undefined && !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(id)) throw new Error();
   }
   return { profile, scope, team, worker, session, json: values.json };

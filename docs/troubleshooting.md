@@ -94,7 +94,8 @@ This is an **observed-files** inventory, not a launch simulation. User means
 `CODEX_HOME` (default `~/.codex`); project means the current directory. Without
 `--scope` both are shown separately. Setup fields reflect only the local
 `.omx/setup-scope.json`. Main and native-child show native discovery candidates,
-not inherited context. Session IDs select a local `.omx/state/sessions` overlay;
+not inherited context. Session IDs (1–64 ASCII letters, digits, underscores or
+hyphens) select a local `.omx/state/sessions` overlay;
 no active session is guessed. Team selects the named worker's local worktree
 artifact when present, otherwise the shared file. For relocated state roots,
 inspect from the checkout containing the artifacts. Explicit instruction
