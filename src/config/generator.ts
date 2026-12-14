@@ -382,7 +382,7 @@ export function getRootModelReasoningEffort(config: string): string | undefined 
   return value && parseTomlStringValue(value);
 }
 
-const ROOT_TABLE_HEADER_PATTERN = /^\s*\[\[?[^\]]+\]?\]\s*$/;
+const ROOT_TABLE_HEADER_PATTERN = /^\s*\[\[?[^\]]+\]?\]\s*(?:#.*)?$/;
 const ROOT_KEY_ASSIGNMENT_PATTERN = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$/;
 
 type RootLevelEntry = {
