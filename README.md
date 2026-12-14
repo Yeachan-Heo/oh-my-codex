@@ -365,11 +365,11 @@ and memory use. Use `omx supervision --no-analyze "<problem>"` to skip model
 analysis. GitHub still receives finding fingerprints for duplicate lookup.
 
 Keep terminal output and the files under `.omx/supervision/` local. With
-`--file`, supervision can publish eligible P0/P1 issues to the public OMX
+`--publish-issues`, supervision can publish eligible P0/P1 issues to the public OMX
 repository without prompting for draft review. It generates a fresh issue body
 from the problem description, finding evidence, session metadata, and any
 analysis output. Automatic filing ignores edits to saved drafts. To review and
-redact an issue before sharing, run without `--file`, edit the relevant file in
+redact an issue before sharing, run without `--publish-issues`, edit the relevant file in
 `drafts/`, and submit it manually. See `omx supervision --help` for options.
 
 ### Mission queue runner

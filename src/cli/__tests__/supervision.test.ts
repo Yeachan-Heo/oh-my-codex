@@ -964,6 +964,9 @@ describe('argument parsing', () => {
     assert.equal(parse(['--no-analyze', '--file', '--window', '3', 'why?']).prompt, 'why?');
   });
   it('parses flags', () => {
+    assert.equal(parse(['--cpu-sampling-seconds=2.5']).windowSeconds, 2.5);
+    assert.equal(parse(['--cpu-sampling-seconds', '3']).windowSeconds, 3);
+    assert.throws(() => parse(['--cpu-sampling-seconds=0']), /--cpu-sampling-seconds expects/);
     const options = parse(['--window=5', '--no-analyze', '--file', '--json']);
     assert.deepEqual([options.windowSeconds, options.analyze, options.file, options.json], [5, false, true, true]);
     assert.equal(parse(['-h']).help, true);
@@ -1067,11 +1070,7 @@ describe('analysis lanes and orchestration', () => {
     assert.equal(JSON.parse(await readFile(join(report.outputDir as string, 'report.json'), 'utf-8')).findings.length, report.findings.length);
   });
 
-  it('does not file without --file; with --file files only P0/P1 non-duplicates', async () => {
-    const without = deps();
-    await runSupervision(options({ analyze: false }), cwd, without.deps);
-    assert.equal(without.calls.gh.filter((args) => args[0] === 'issue').length, 0);
-
+  it('does not publish lower-priority findings even when enabled', async () => {
     const withFile = deps();
     const report = await runSupervision(options({ analyze: false, file: true }), cwd, withFile.deps);
     const creates = withFile.calls.gh.filter((args) => args[0] === 'issue');
@@ -1079,14 +1078,23 @@ describe('analysis lanes and orchestration', () => {
     assert.equal(creates.length, 0);
     assert.deepEqual(report.filed, []);
 
-    const loop = deps({}, () => snapshot({ state: { ...snapshot().state, nativeStop: { sessions: { s: { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date(NOW).toISOString() } } } } } }));
-    const looped = await runSupervision(options({ analyze: false, file: true }), cwd, loop.deps);
-    const filed = loop.calls.gh.filter((args) => args[0] === 'issue');
-    assert.equal(filed.length, 1);
-    assert.deepEqual(filed[0]?.slice(0, 3), ['issue', 'create', '-R']);
-    assert.equal(filed[0]?.[3], 'Yeachan-Heo/oh-my-codex');
-    assert.equal(looped.filed.length, 1);
   });
+
+  for (const [args, count] of [
+    [['--cpu-sampling-seconds', '5'], 0],
+    [['--', '--publish-issues'], 0],
+    [['--publish-issues'], 1],
+    [['--file'], 1],
+  ] as const) {
+    it(`creates ${count} public issues for an eligible finding with ${args.join(' ')}`, async () => {
+      const loop = deps({}, () => snapshot({ state: { ...snapshot().state, nativeStop: { sessions: { s: { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date(NOW).toISOString() } } } } } }));
+      const looped = await runSupervision(parseSupervisionArgs(['--no-analyze', ...args]), cwd, loop.deps);
+      const filed = loop.calls.gh.filter((args) => args[0] === 'issue');
+      assert.equal(filed.length, count);
+      assert.equal(looped.filed.length, count);
+      if (count) assert.deepEqual(filed[0]?.slice(0, 4), ['issue', 'create', '-R', 'Yeachan-Heo/oh-my-codex']);
+    });
+  }
 
   it('never files a duplicate or an issue whose duplicate search failed', async () => {
     const snapLoop = () => snapshot({ state: { ...snapshot().state, nativeStop: { sessions: { s: { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date(NOW).toISOString() } } } } } });
@@ -2089,12 +2097,22 @@ describe('omx supervision CLI', () => {
     assert.match(help, /--no-analyze Skip model analysis\. GitHub still receives finding fingerprints for duplicate lookup/);
     assert.match(out.stdout, /without prompting for draft review/);
     assert.ok(help.includes(
-      'With --file, supervision builds a fresh issue body from the problem description, finding evidence, ' +
+      'With --publish-issues, supervision builds a fresh issue body from the problem description, finding evidence, ' +
       'session metadata, and any analysis output. It ignores edits to saved drafts.',
     ));
-    assert.match(help, /run without --file, edit the relevant file in drafts\/, and submit it manually/);
+    assert.match(help, /run without --publish-issues, edit the relevant file in drafts\/, and submit it manually/);
+    assert.match(help, /--window = --cpu-sampling-seconds; --file = --publish-issues/);
+    assert.match(help, /Open public GitHub issues/);
     assert.match(out.stdout, /Keep terminal output, report\.md, report\.json, and the evidence bundle local/);
     assert.equal(out.stdout.includes('Checks'), false);
+  });
+
+  it('explains dry runs, comments and polling in review loop help', () => {
+    const out = run(['codex-review-loop', '--help']);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /once in dry-run mode/);
+    assert.match(out.stdout, /Post an @codex review comment/);
+    assert.match(out.stdout, /--post = --post-codex-review-comment; --watch = --repeat-every-seconds/);
   });
 
   it('emits machine-readable output with --json and falls back cleanly with no session', async () => {
