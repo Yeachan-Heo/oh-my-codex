@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   HOST_WIDE_CHECKS,
+  SUPERVISION_HELP,
   SUPERVISION_CHECKS,
   rolloutCwd,
   applyDedupe,
@@ -978,6 +979,111 @@ describe('argument parsing', () => {
     assert.throws(() => parse(['--window', 'abc']), /--window expects/);
     assert.throws(() => parse(['--window=0']), /--window expects/);
     assert.throws(() => parse(['--window=99999']), /--window expects/);
+  });
+});
+
+describe('#4486 explicit OMX session scope', () => {
+  async function fixture(fn: (cwd: string, states: string[], deps: SupervisionDeps, prompts: string[]) => Promise<void>) {
+    await withIsolatedSupervisionEnv(async ({ root, projects }) => {
+      const cwd = join(root, 'invoker');
+      await mkdir(cwd, { recursive: true });
+      const states: string[] = [];
+      for (const id of ['omx-4486-alpha', 'omx-4486-beta']) {
+        const project = join(root, id);
+        const state = join(projects, id, '.omx', 'state');
+        await mkdir(project, { recursive: true });
+        await writeSessionPointer(state, { session_id: id, pid: process.pid, cwd: project });
+        const session = join(state, 'sessions', id);
+        await mkdir(session, { recursive: true });
+        await writeFile(join(session, 'autopilot-state.json'), JSON.stringify({ active: true, current_phase: `invalid-${id}` }));
+        states.push(state);
+      }
+      const prompts: string[] = [];
+      const deps: SupervisionDeps = {
+        ...defaultSupervisionDeps,
+        gh: () => JSON.stringify({ items: [] }),
+        lane: async ({ id, prompt }) => { prompts.push(prompt); return { id, ok: true, output: 'fixture analysis' }; },
+        sparkModel: () => 'fixture-model',
+        version: () => 'test',
+      };
+      await withEmptyProcessAndTmux(root, () => fn(cwd, states, deps, prompts));
+    });
+  }
+
+  it('parses both explicit forms without consuming the problem description', () => {
+    for (const selector of [['--omx-session-id', 'omx-4486-beta'], ['--omx-session-id=omx-4486-beta']]) {
+      const parsed = parseSupervisionArgs([...selector, '--json', 'hud', 'is slow']);
+      assert.ok('omxSessionId' in parsed && parsed.omxSessionId === 'omx-4486-beta');
+      assert.equal(parsed.prompt, 'hud is slow');
+      assert.equal(parsed.json, true);
+    }
+    for (const args of [['--omx-session-id'], ['--omx-session-id='], ['--omx-session-id', '--json'], ['--omx-session-id', 'a', '--omx-session-id=b']]) {
+      assert.throws(() => parseSupervisionArgs(args), /--omx-session-id/);
+    }
+  });
+
+  it('collects only the exact session into checks, evidence and every analysis prompt', async () => {
+    await fixture(async (cwd, _states, deps, prompts) => {
+      const report = await runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-beta', 'diagnose workflow']), cwd, deps);
+      const saved = JSON.parse(await readFile(join(report.outputDir!, 'report.json'), 'utf-8'));
+      assert.equal(saved.scope, 'exact');
+      assert.equal(saved.session.sessionId, 'omx-4486-beta');
+      assert.deepEqual([...new Set(report.checks.filter((check) => !HOST_WIDE_CHECKS.has(check.id)).map((check) => check.sessionId))], ['omx-4486-beta']);
+      assert.ok(report.findings.some((finding) => finding.id === 'autopilot-phase-illegal' && finding.sessionId === 'omx-4486-beta'));
+      const bundle = JSON.parse(await readFile(join(report.outputDir!, 'evidence', 'bundle.json'), 'utf-8'));
+      assert.deepEqual(Object.keys(bundle.snapshots), ['omx-4486-beta']);
+      assert.doesNotMatch(JSON.stringify(bundle), /omx-4486-alpha/);
+      assert.ok(prompts.length > 0);
+      for (const prompt of prompts) {
+        assert.match(prompt, /omx-4486-beta/);
+        assert.doesNotMatch(prompt, /omx-4486-alpha/);
+      }
+      for (const id of HOST_WIDE_CHECKS) {
+        const checks = report.checks.filter((check) => check.id === id);
+        assert.equal(checks.length, 1);
+        assert.equal(checks[0].sessionId, undefined);
+      }
+      const markdown = renderReportMarkdown(report);
+      assert.match(markdown, /Scope: exact OMX session .*omx-4486-beta/);
+      assert.match(markdown, /## Host-wide observations/);
+    });
+  });
+
+  it('keeps an ID-like positional prompt in the default all-active scope', async () => {
+    await fixture(async (cwd, _states, deps, prompts) => {
+      const report = await runSupervision(parseSupervisionArgs(['--window=1', 'omx-4486-beta']), cwd, deps);
+      const saved = JSON.parse(await readFile(join(report.outputDir!, 'report.json'), 'utf-8'));
+      assert.equal(saved.scope, 'all-active');
+      assert.equal(saved.prompt, 'omx-4486-beta');
+      const bundle = JSON.parse(await readFile(join(report.outputDir!, 'evidence', 'bundle.json'), 'utf-8'));
+      assert.deepEqual(Object.keys(bundle.snapshots).sort(), ['omx-4486-alpha', 'omx-4486-beta']);
+      assert.ok(prompts.length > 0);
+      for (const prompt of prompts) {
+        assert.match(prompt, /omx-4486-alpha/);
+        assert.match(prompt, /omx-4486-beta/);
+      }
+      assert.match(renderReportMarkdown(report), /Scope: all active OMX sessions/);
+    });
+  });
+
+  it('fails closed for unknown and conflicting exact IDs before analysis or GitHub calls', async () => {
+    await fixture(async (cwd, states, deps, prompts) => {
+      deps.gh = () => { assert.fail('selection failure must not call GitHub'); };
+      await assert.rejects(() => runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=missing']), cwd, deps), /missing not found/);
+      await writeSessionPointer(states[0], { session_id: 'omx-4486-alpha', pid: 99999999, cwd });
+      await assert.rejects(() => runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-alpha']), cwd, deps), /alpha not found/);
+      await writeSessionPointer(join(cwd, '.omx', 'state'), { session_id: 'omx-4486-beta', pid: process.pid, cwd });
+      await assert.rejects(() => runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-beta']), cwd, deps), /beta is ambiguous/);
+      assert.deepEqual(prompts, []);
+      await assert.rejects(readdir(join(cwd, '.omx', 'supervision')), { code: 'ENOENT' });
+    });
+  });
+
+  it('documents default and exact invocation examples', () => {
+    assert.match(SUPERVISION_HELP, /--omx-session-id/);
+    assert.match(SUPERVISION_HELP, /omx supervision --omx-session-id(?:=|\s+)\S+/);
+    assert.match(SUPERVISION_HELP, /omx supervision ["']/);
+    assert.match(SUPERVISION_HELP.replace(/\s+/g, ' '), /all discovered active OMX sessions/);
   });
 });
 

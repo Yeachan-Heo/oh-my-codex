@@ -355,8 +355,13 @@ These are useful, but they are not the main onboarding path.
 
 ### Session supervision
 
-Supervision inspects all discovered active OMX sessions, including sessions in
-other projects. When there are findings, Codex analysis receives the problem
+By default, supervision inspects all discovered active OMX sessions, including sessions in
+other projects. Use `omx supervision --omx-session-id <id> "<problem>"` to inspect
+one active OMX runtime session (not a Codex conversation or rollout ID). Missing
+or ambiguous targets fail without fallback. Host-wide checks still run separately.
+Positional text always describes the problem.
+
+When there are findings, Codex analysis receives the problem
 description, finding evidence, and a diagnostic summary by default. Evidence can
 include command lines and hook-log excerpts. Each analysis lane receives session
 IDs, working directories, workflow status, and friction details from all
