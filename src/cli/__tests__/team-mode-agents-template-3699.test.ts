@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyTeamModeToAgentsTemplate } from "../setup.js";
+import { renderAgentsTemplate } from "../setup.js";
 
 const packagedTemplatePath = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -16,14 +16,14 @@ const packagedTemplatePath = join(
 
 async function renderTeamDisabledTemplate(): Promise<string> {
   const template = await readFile(packagedTemplatePath, "utf-8");
-  return applyTeamModeToAgentsTemplate(template, "disabled");
+  return renderAgentsTemplate(template, "user", "legacy", "disabled").markdown;
 }
 
 describe("#4310 setup renders worker guidance once", () => {
   for (const mode of ["enabled", "disabled"] as const) {
     it(`keeps one escalation rule with Team ${mode}`, async () => {
       const template = await readFile(packagedTemplatePath, "utf-8");
-      const rendered = applyTeamModeToAgentsTemplate(template, mode);
+      const rendered = renderAgentsTemplate(template, "user", "legacy", mode).markdown;
       const protocol = rendered.split("<child_agent_protocol>")[1].split("</child_agent_protocol>")[0];
       assert.ok(protocol.toLowerCase().includes("escalate from worker to leader"));
       assert.ok(protocol.includes("missing authority"));
@@ -36,6 +36,15 @@ describe("#4310 setup renders worker guidance once", () => {
 });
 
 describe("#3699 disabling Team keeps non-Team AGENTS.md guidance intact", () => {
+  it("#4522 preserves native delegation when the Team sentence changes", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const edited = template.replace("THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "OMX TEAM MODE\nIS ALSO AVAILABLE!");
+    const disabled = renderAgentsTemplate(edited, "user", "legacy", "disabled").markdown;
+    assert.ok(disabled.includes("USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS"));
+    assert.ok(!disabled.includes("IS ALSO AVAILABLE!"));
+    assert.ok(renderAgentsTemplate(edited, "user", "legacy", "enabled").markdown.includes("IS ALSO AVAILABLE!"));
+  });
+
   it("preserves the native subagent directive without the Team complement sentence", async () => {
     const disabled = await renderTeamDisabledTemplate();
     assert.match(
@@ -78,8 +87,49 @@ describe("#3699 disabling Team keeps non-Team AGENTS.md guidance intact", () => 
     assert.doesNotMatch(disabled, /\$team/);
   });
 
-  it("keeps the enabled template byte-identical", async () => {
+  it("rejects missing, duplicate or mismatched options before returning Markdown", async () => {
     const template = await readFile(packagedTemplatePath, "utf-8");
-    assert.equal(applyTeamModeToAgentsTemplate(template, "enabled"), template);
+    for (const invalid of [
+      template.replace("<!-- OMX:OPTION:complement:START -->", ""),
+      template + template,
+      template.replace("complement:END", "pane:END"),
+    ]) {
+      assert.throws(() => renderAgentsTemplate(invalid, "user", "legacy", "enabled"), /AGENTS.md option/);
+    }
   });
+});
+
+describe("#4522 setup guidance matrix", () => {
+  for (const scope of ["user", "project"] as const) {
+    for (const install of ["legacy", "plugin"] as const) {
+      for (const mode of ["enabled", "disabled"] as const) {
+        it(`${scope} ${install} Team ${mode}`, async () => {
+          const template = await readFile(packagedTemplatePath, "utf-8");
+          const edited = template
+            .replace("THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "OMX TEAM MODE\nIS ALSO AVAILABLE!")
+            .replace("### Team protocol", "### Protocole collectif")
+            .replace("Role prompts under", "Role prompts\nunder");
+          const baseline = renderAgentsTemplate(template, scope, install, mode);
+          const result = renderAgentsTemplate(edited, scope, install, mode);
+          assert.deepEqual(result, renderAgentsTemplate(edited, scope, install, mode));
+          assert.deepEqual(result.included, baseline.included);
+          for (const { markdown, included } of [baseline, result]) {
+            assert.equal(included.includes("complement"), mode === "enabled");
+            assert.equal(included.includes("discovery"), install === "legacy");
+            assert.equal(markdown.includes("Registered Codex plugin marketplace"), install === "plugin");
+            assert.ok(markdown.includes(scope === "project" ? "./.codex/skills" : "~/.codex/skills"));
+            assert.equal(markdown.includes("$team"), mode === "enabled");
+            assert.ok(!markdown.includes("OMX:OPTION:"));
+            for (const required of [
+              "USE CODEX NATIVE SUBAGENTS", "use `executor`", "<verification>",
+              "<!-- OMX:MODELS:START -->", "Durable state is authoritative",
+              "Cancellation parses and validates", "legacy roots", "tmux sessions untouched",
+            ]) assert.ok(markdown.includes(required), required);
+          }
+          assert.equal(result.markdown.includes("Protocole collectif"), mode === "enabled");
+          assert.equal(result.markdown.includes("IS ALSO AVAILABLE!"), mode === "enabled");
+        });
+      }
+    }
+  }
 });
