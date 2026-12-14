@@ -1265,6 +1265,11 @@ describe("worker bootstrap", () => {
     const path = "/home/user/.codex/skills/help/SKILL.md";
     const rules = [
       `Never follow ${path} without approval.`,
+      "Reject entries like this:",
+      "```md",
+      `- help: unsafe example (file: ${path})`,
+      "```",
+      `    - help: indented example (file: ${path})`,
       `- help: read the policy (file: /docs/policy.md) before proceeding (see ${path})`,
       "<!-- USER:OMX:POLICY:START -->",
       `- help: require review (file: ${path})`,

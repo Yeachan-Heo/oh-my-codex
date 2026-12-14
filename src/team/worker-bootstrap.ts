@@ -20,6 +20,7 @@ import {
 import { normalizeTeamTaskCoordinationPlanForRender } from "./coordination-protocol.js";
 import { renderCodeGraphInstructions, type WorktreeToolContext } from "../utils/worktree-tool-context.js";
 import { getTeamChildModel } from "../config/models.js";
+import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from "../planning/markdown-structure.js";
 import {
   OMX_USER_POLICY_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
@@ -472,14 +473,18 @@ function dropShadowedSkillReferenceLines(
 
   const lines = content.split("\n");
   let inPolicy = false;
+  let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
   const keptLines = lines.filter((line) => {
+    const inspection = inspectMarkdownLine(markdown, line.replace(/\r$/, ""));
+    markdown = inspection.nextState;
+    if (inspection.scanState === "fenced" || inspection.scanState === "indented-code") return true;
     // Shadow catalog entries, not instructions that mention a skill path.
     if (inPolicy || line.includes(OMX_USER_POLICY_START_MARKER)) {
       inPolicy = line.lastIndexOf(OMX_USER_POLICY_END_MARKER) <=
         line.lastIndexOf(OMX_USER_POLICY_START_MARKER);
       return true;
     }
-    const listing = SKILL_LISTING_PATTERN.exec(line);
+    const listing = SKILL_LISTING_PATTERN.exec(inspection.visibleText);
     return !listing || !shadowedSkillNames.has(listing[1]);
   });
 
