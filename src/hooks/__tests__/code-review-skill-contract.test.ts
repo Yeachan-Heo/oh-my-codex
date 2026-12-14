@@ -60,6 +60,47 @@ describe('code-review skill contract', () => {
     assert.match(codeReviewSkill, /\*\*REQUEST CHANGES\*\* for a blocker, unresolved high\/critical finding, unavailable lane, or non-passing\/unavailable blocking quality gate/i);
   });
 
+  it('bounds retained session review slots and only reuses safely cleaned worktrees', () => {
+    assert.match(codeReviewSkill, /Follow-through is\s+scoped to the active session/i);
+    assert.match(codeReviewSkill, /monitor only\s+while this session is running/i);
+    assert.match(codeReviewSkill, /No durable state or background monitor survives the\s+session/i);
+    assert.match(codeReviewSkill, /report the last checked head SHA and PR state when stopping/i);
+    assert.match(
+      codeReviewSkill,
+      /Limit each session to four PR review slots, including the running review and parked\s+watches\./,
+    );
+    assert.match(
+      codeReviewSkill,
+      /Each slot represents one PR follow-through workstream, not one reviewer\s+agent/,
+    );
+    assert.match(codeReviewSkill, /retains one coordinator\/watch lane and one clean worktree/i);
+    assert.match(
+      codeReviewSkill,
+      /per-PR\s+`code-reviewer` and `architect` agents, plus configured gate agents, execute within\s+that slot and are not separate slots/i,
+    );
+    assert.match(codeReviewSkill, /finish them before starting the next PR/i);
+    assert.match(
+      codeReviewSkill,
+      /four-slot cap bounds concurrent\/parked PR workstreams, not individual child-agent\s+count/i,
+    );
+    assert.match(
+      codeReviewSkill,
+      /At capacity, report queued PRs\s+and continue existing watches; start no new PR\s+until a slot is free\./,
+    );
+    assert.match(
+      codeReviewSkill,
+      /When a watch\s+ends or a head is superseded, save the receipt,\s+close only its review lane and\s+remove only its clean review worktree before reusing the slot\./,
+    );
+    assert.match(
+      codeReviewSkill,
+      /Never force cleanup:\s+if cleanup is unsafe, report the retained path and keep the slot occupied\./,
+    );
+    assert.match(
+      codeReviewSkill,
+      /Stop and clean up only after merge, closure without merge,\s+explicit user stop, or session end\./,
+    );
+  });
+
   it('bounds auto-fix wording to the supported omx ralph compatibility path only', () => {
     assert.match(codeReviewSkill, /On the supported `omx ralph` CLI compatibility path/i);
     assert.match(codeReviewSkill, /automatic fix follow-up without another permission prompt/i);
