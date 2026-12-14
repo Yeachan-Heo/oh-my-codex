@@ -92,7 +92,7 @@ export async function writePersistedSetupPreferences(
 	}
 }
 
-function parsePersistedSetupPreferences(
+export function parsePersistedSetupPreferences(
 	raw: string,
 	onLegacyScope?: (from: string, to: SetupScope) => void,
 ): PartialPersistedSetupScope | undefined {
