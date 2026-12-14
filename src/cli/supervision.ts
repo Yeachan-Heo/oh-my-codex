@@ -16,6 +16,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { redactAuthSecrets } from '../auth/redact.js';
+import { safeJsonParse } from '../utils/safe-json.js';
 import { getSparkDefaultModel } from '../config/models.js';
 import { LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, resolveNativeSubagentSupportStatus } from '../leader/contract.js';
 import { isHudWatchPane, parseTmuxPaneSnapshot, readHudPaneOwner, TMUX_PANE_FIELD_SEPARATOR } from '../hud/tmux.js';
@@ -59,7 +60,7 @@ Usage:
   omx supervision [options] [<user-prompt>]
   ${CODEX_REVIEW_LOOP_USAGE}
 
-Inspects all discovered active OMX sessions, including sessions in other projects.
+By default, inspects all discovered active OMX sessions, including sessions in other projects.
 When none are active, it inspects the most recent session if available. It runs
 health checks, ranks findings P0-P3, and writes a report and issue drafts to
 .omx/supervision/<timestamp>/.
@@ -72,6 +73,8 @@ directories, workflow status, and friction details. The summary also includes
 sampled OMX and HUD process IDs, types, CPU use, and memory use.
 
 Options:
+  --omx-session-id <id>  Inspect one active OMX runtime session ID exactly, not a Codex
+                         conversation or rollout ID. No fallback. Host-wide checks still run.
   --cpu-sampling-seconds <n>
                        Sample CPU usage of omx and HUD watchers for n seconds (default ${DEFAULT_WINDOW_SECONDS})
   --no-analyze         Skip model analysis. GitHub still receives finding fingerprints
@@ -86,8 +89,10 @@ Deprecated aliases (supported through the next minor release):
 Examples:
   omx supervision --cpu-sampling-seconds 5  # local report and drafts, no GitHub writes
   omx supervision --publish-issues          # also open eligible public issues
+  omx supervision "HUD is slow"
+  omx supervision --omx-session-id omx-123 "HUD is slow"
 
-<user-prompt> is free-form text describing the problem.
+<user-prompt> is free-form text describing the problem, never a selector.
 Use -- to end options when the prompt itself starts with a dash.
 Exit code is 1 when any check fails.
 
@@ -109,6 +114,7 @@ export type Priority = 'P0' | 'P1' | 'P2' | 'P3';
 export type { CheckArea, Severity };
 
 export interface SupervisionOptions {
+  omxSessionId?: string;
   windowSeconds: number;
   analyze: boolean;
   file: boolean;
@@ -306,6 +312,12 @@ export function parseSupervisionArgs(args: readonly string[]): SupervisionOption
       options.file = true;
     } else if (token === '--no-analyze') {
       options.analyze = false;
+    } else if (token === '--omx-session-id' || token.startsWith('--omx-session-id=')) {
+      const id = token === '--omx-session-id' ? args[++i] : token.slice('--omx-session-id='.length);
+      if (!id || id.startsWith('-') || /\s/.test(id) || options.omxSessionId !== undefined) {
+        throw new Error('--omx-session-id expects exactly one OMX runtime session ID');
+      }
+      options.omxSessionId = id;
     } else if (/^--(cpu-sampling-seconds|window)(=|$)/.test(token)) {
       const [flag] = token.split('=', 1);
       const raw = token === flag ? args[++i] : token.slice(flag.length + 1);
@@ -349,11 +361,17 @@ function activityMs(candidate: SessionCandidate): number {
 
 export function selectSession(candidates: readonly SessionCandidate[], requestedSessionId?: string, conflicts: readonly string[] = []): SessionSelection {
   const sorted = [...candidates].sort((a, b) => activityMs(b) - activityMs(a) || a.stateDir.localeCompare(b.stateDir));
-  if (requestedSessionId) {
-    const match = sorted.find((candidate) => candidate.sessionId === requestedSessionId);
-    if (match) {
-      return { selected: match, mode: match.pidAlive ? 'active' : 'fallback-recent', reason: `session ${match.sessionId} requested explicitly`, candidates: sorted, ...(conflicts.length > 0 ? { conflicts: [...conflicts] } : {}) };
+  if (requestedSessionId !== undefined) {
+    const matches = sorted.filter((candidate) => candidate.sessionId === requestedSessionId);
+    const target = `--omx-session-id ${requestedSessionId}`;
+    if (matches.length > 1 || conflicts.some((entry) => entry.startsWith(`${requestedSessionId}: `))) {
+      throw new Error(`${target} is ambiguous; resolve conflicting OMX session pointers before retrying.`);
     }
+    const match = matches[0];
+    if (!match?.pidAlive) {
+      throw new Error(`${target} not found among active sessions; check the OMX runtime session ID in session.json.`);
+    }
+    return { selected: match, mode: 'active', reason: `session ${match.sessionId} requested explicitly`, candidates: matches };
   }
   const active = sorted.filter((candidate) => candidate.pidAlive);
   if (active.length > 0) {
@@ -943,6 +961,7 @@ export function buildLanePrompt(lane: { id: string; findings: readonly Finding[]
     ...lane.findings.map((finding) => {
       const findingHeader = [`- [${finding.priority}] ${finding.id} (${finding.status}) \u2014 past issues ${finding.sources.map((s) => `#${s}`).join(' ')}`];
       if (finding.sessionId) findingHeader.push(`(session: ${finding.sessionId})`);
+      else if (HOST_WIDE_CHECKS.has(finding.id)) findingHeader.push('(host-wide)');
       const indentedEvidence = finding.evidence.map((line) => `    ${line}`);
       return [findingHeader.join(' '), ...indentedEvidence].join('\n');
     }),
@@ -1263,10 +1282,10 @@ export interface CandidateDiscovery {
   conflicts: string[];
 }
 
-export function discoverCandidates(cwd: string, processes: readonly ProcSample[], panes: readonly TmuxPaneSnapshot[]): CandidateDiscovery {
+export function discoverCandidates(cwd: string, processes: readonly ProcSample[], panes: readonly TmuxPaneSnapshot[], requestedSessionId?: string): CandidateDiscovery {
   const byPointer = new Map<string, SessionCandidate>();
   const add = (candidate: SessionCandidate | null) => {
-    if (!candidate) return;
+    if (!candidate || (requestedSessionId !== undefined && candidate.sessionId !== requestedSessionId)) return;
     const pointerKey = `${canonicalStateDir(candidate.stateDir)}\0${candidate.pid ?? ''}`;
     const existing = byPointer.get(pointerKey);
     if (existing) {
@@ -1387,7 +1406,7 @@ async function collectCanonicalSkills(stateDir: string, sessionId: string): Prom
   }
 }
 
-function collectTeamPhases(stateDir: string): SupervisionSnapshot['state']['teamPhases'] {
+function collectTeamPhases(stateDir: string, leaderSessionId?: string): SupervisionSnapshot['state']['teamPhases'] {
   const out: SupervisionSnapshot['state']['teamPhases'] = [];
   let names: string[] = [];
   try {
@@ -1396,7 +1415,12 @@ function collectTeamPhases(stateDir: string): SupervisionSnapshot['state']['team
     return out;
   }
   for (const name of names.slice(0, 50)) {
-    const path = join(stateDir, 'team', name, 'phase.json');
+    const dir = join(stateDir, 'team', name);
+    if (leaderSessionId !== undefined) {
+      const leader = readJson(join(dir, 'manifest.v2.json'))?.leader as { session_id?: unknown } | undefined;
+      if (leader?.session_id !== leaderSessionId) continue;
+    }
+    const path = join(dir, 'phase.json');
     const data = readJson(path);
     if (!data) continue;
     const raw = Array.isArray(data.transitions) ? data.transitions : [];
@@ -1441,6 +1465,13 @@ export async function collectSnapshotForSession(options: SupervisionOptions, inv
       let dispatchErrors = 0;
       for (const line of readFileSync(path, 'utf-8').split('\n')) {
         if (!/native_hook_dispatch_error|invalid[ _-]json/i.test(line)) continue;
+        if (options.omxSessionId !== undefined) {
+          const record = safeJsonParse<{ session_id?: unknown; thread_id?: unknown } | null>(line, null);
+          const owned = [record?.session_id, record?.thread_id].some(
+            id => typeof id === 'string' && (id === options.omxSessionId || id === selected?.codexSessionId),
+          );
+          if (!owned) continue;
+        }
         dispatchErrors += 1;
         if (samples.length < 3) samples.push(line.slice(0, 200));
       }
@@ -1494,7 +1525,7 @@ export async function collectSnapshotForSession(options: SupervisionOptions, inv
       nativeStop: stateDir ? readJson(join(stateDir, 'native-stop-state.json')) : null,
       supportBlockers,
       canonicalSkills: stateDir && selected ? await collectCanonicalSkills(stateDir, selected.sessionId) : [],
-      teamPhases: stateDir ? collectTeamPhases(stateDir) : [],
+      teamPhases: stateDir ? collectTeamPhases(stateDir, options.omxSessionId) : [],
       subagentTracking: stateDir ? (readJson(join(stateDir, 'subagent-tracking.json')) as SubagentTrackingState | null) : null,
       sizes: { stateBytes: stateSize.bytes, logsBytes: logsSize.bytes, rolloutBytes: rolloutSize.bytes, rolloutScanTruncated: rolloutSize.truncated },
       hookLog,
@@ -1507,15 +1538,15 @@ export async function collectSnapshotForSession(options: SupervisionOptions, inv
 
 export async function collectSnapshot(options: SupervisionOptions, cwd: string): Promise<SupervisionSnapshot> {
   const [processes, tmux] = await Promise.all([sampleProcesses(options.windowSeconds), Promise.resolve(listTmuxPanes())]);
-  const discovery = discoverCandidates(cwd, processes, tmux.panes);
-  const selection = selectSession(discovery.candidates, undefined, discovery.conflicts);
+  const discovery = discoverCandidates(cwd, processes, tmux.panes, options.omxSessionId);
+  const selection = selectSession(discovery.candidates, options.omxSessionId, discovery.conflicts);
   return collectSnapshotForSession(options, cwd, processes, tmux, selection);
 }
 
 // Helper to create snapshots for all active sessions (for multi-session reporting)
 async function collectSnapshotsForAllActiveSessions(options: SupervisionOptions, cwd: string, processes: readonly ProcSample[], tmux: { panes: TmuxPaneSnapshot[]; available: boolean }): Promise<Map<string, SupervisionSnapshot>> {
-  const discovery = discoverCandidates(cwd, processes, tmux.panes);
-  const selection = selectSession(discovery.candidates, undefined, discovery.conflicts);
+  const discovery = discoverCandidates(cwd, processes, tmux.panes, options.omxSessionId);
+  const selection = selectSession(discovery.candidates, options.omxSessionId, discovery.conflicts);
   const snapshots = new Map<string, SupervisionSnapshot>();
 
   // Create snapshots for all active sessions
@@ -1527,7 +1558,7 @@ async function collectSnapshotsForAllActiveSessions(options: SupervisionOptions,
     const sessionSelection = {
       selected: sessionCandidate,
       mode: 'active' as const,
-      reason: `session ${sessionCandidate.sessionId}${conflictReason}`,
+      reason: options.omxSessionId ? selection.reason : `session ${sessionCandidate.sessionId}${conflictReason}`,
       candidates: selection.candidates,
       ...(selection.conflicts ? { conflicts: [...selection.conflicts] } : {}),
     };
@@ -1549,6 +1580,7 @@ async function collectSnapshotsForAllActiveSessions(options: SupervisionOptions,
 // ---------------------------------------------------------------------------
 
 export interface SupervisionReport {
+  scope?: 'exact' | 'all-active';
   generatedAt: string;
   prompt: string;
   session: { mode: SessionSelection['mode']; reason: string; sessionId: string | null; cwd: string | null; fallback: boolean };
@@ -1572,6 +1604,7 @@ export function renderReportMarkdown(report: SupervisionReport): string {
   ];
 
   // Add session selection summary
+  lines.push(report.scope === 'exact' ? `Scope: exact OMX session ${report.session.sessionId}` : 'Scope: all active OMX sessions');
   lines.push(`Session: ${report.session.sessionId ?? 'none'} (${report.session.mode})`);
   lines.push(`Selection: ${report.session.reason}`);
   if (report.session.fallback) {
@@ -1717,8 +1750,39 @@ export const defaultSupervisionDeps: SupervisionDeps = {
   now: () => new Date(),
 };
 
+// Host checks need the original samples, but other sessions' command lines and
+// pane metadata do not belong in a targeted bundle or its analysis summary.
+function exactEvidence(bundle: EvidenceBundle, id: string): EvidenceBundle {
+  const source = bundle.snapshots?.get(id) ?? bundle.snapshot;
+  const selected = source.selection.selected;
+  if (selected?.sessionId !== id || !selected.pidAlive) {
+    throw new Error(`--omx-session-id ${id} could not be resolved to an active OMX snapshot.`);
+  }
+  // Both files are project-wide. Stop can also use the linked native ID.
+  const { nativeStop, subagentTracking } = source.state;
+  const guards = nativeStop?.sessions;
+  const snapshot = {
+    ...source,
+    state: {
+      ...source.state,
+      nativeStop: guards && typeof guards === 'object' ? {
+        sessions: Object.fromEntries(Object.entries(guards).filter(([key]) => key === id || key === selected.codexSessionId)),
+      } : null,
+      subagentTracking: subagentTracking?.sessions ? {
+        ...subagentTracking,
+        sessions: Object.fromEntries(Object.entries(subagentTracking.sessions).filter(([key]) => key === id)),
+      } : null,
+    },
+    selection: selectSession([selected], id, source.selection.conflicts),
+    processes: source.processes.filter((proc) => proc.sessionId ? proc.sessionId === id : proc.pid === selected.pid),
+    panes: source.panes.filter((pane) => pane.paneId === selected.tmuxPaneId || readHudPaneOwner(pane).sessionId === id),
+  };
+  return { ...toEvidenceBundle(snapshot), snapshots: new Map([[id, snapshot]]) };
+}
+
 export async function runSupervision(options: SupervisionOptions, cwd: string, deps: SupervisionDeps = defaultSupervisionDeps): Promise<SupervisionReport> {
-  const evidence = await deps.collect(options, cwd);
+  const collected = await deps.collect(options, cwd);
+  const evidence = options.omxSessionId ? exactEvidence(collected, options.omxSessionId) : collected;
   const snapshot = evidence.snapshot;
 
   // Collect findings from all active sessions
@@ -1736,7 +1800,7 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
 
   // Run host-wide checks once against the first snapshot (prefer active session, fallback to most recent)
   let hostWideResults: CheckResult[] = [];
-  const hostWideSnapshot = snapshotEntries[0]?.[1];
+  const hostWideSnapshot = collected.snapshot;
   if (hostWideSnapshot && hostWideChecks.length > 0) {
     hostWideResults = evaluateChecks(hostWideSnapshot, hostWideChecks, deps.history ?? IQDOCTOR_HISTORY);
     // Host-wide checks do not get a sessionId assignment
@@ -1783,6 +1847,7 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
   const selected = snapshot.selection.selected;
   const outputDir = join(cwd, '.omx', 'supervision', timestampSlug(generatedAt));
   const report: SupervisionReport = {
+    scope: options.omxSessionId ? 'exact' : 'all-active',
     generatedAt: generatedAt.toISOString(),
     prompt: options.prompt,
     session: { mode: snapshot.selection.mode, reason: snapshot.selection.reason, sessionId: selected?.sessionId ?? null, cwd: selected?.cwd ?? null, fallback: snapshot.selection.mode === 'fallback-recent' },
@@ -1811,14 +1876,16 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
         },
       };
     }
-    if (snapshot.selection.mode === 'fallback-recent' && HOST_WIDE_CHECKS.has(finding.id)) {
+    if (snapshot.selection.selected && HOST_WIDE_CHECKS.has(finding.id)) {
       return {
         ...context,
         selection: {
           ...snapshot.selection,
           selected: null,
           mode: 'none' as const,
-          reason: 'host-wide evidence is not attributed to the stale fallback session',
+          reason: snapshot.selection.mode === 'fallback-recent'
+            ? 'host-wide evidence is not attributed to the stale fallback session'
+            : 'host-wide evidence is not attributed to a session',
         },
       };
     }
