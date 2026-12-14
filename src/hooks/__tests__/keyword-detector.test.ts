@@ -2222,7 +2222,7 @@ describe('keyword detector skill-active-state lifecycle', () => {
       assert.deepEqual(modeState.state.planning_routing, {
         owner: 'main',
         mainModel: 'gpt-6.2-sol',
-        plannerModel: 'gpt-6.2-astra',
+        plannerModel: 'gpt-6.3-astra',
         reason: 'main_not_cheap_or_mini',
         explicitPlannerOverride: false,
       });

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir as osTmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, it } from "node:test";
+import { delimiter, dirname, join } from "node:path";
+import { afterEach, describe, it, type TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
 import { mcpParityCommand } from "../mcp-parity.js";
 import { writeSessionStart } from "../../hooks/session.js";
 import { getWikiDir } from "../../wiki/storage.js";
@@ -377,5 +379,56 @@ describe("mcpParityCommand", () => {
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
+  });
+});
+
+describe("code-intel CLI diagnostics", { skip: process.platform === "win32" }, () => {
+  async function runDiagnostics(t: TestContext, npxScript: string) {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-code-intel-cli-"));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    await writeFile(join(cwd, "tsconfig.json"), '{"extends":"./missing-base.json","compilerOptions":{"types":[]}}');
+    await writeFile(join(cwd, "index.ts"), "export const value = 1;\n");
+    await writeFile(join(cwd, "npx"), npxScript, { mode: 0o755 });
+
+    const omx = fileURLToPath(new URL("../omx.js", import.meta.url));
+    const result = spawnSync(process.execPath, [
+      omx, "code-intel", "lsp_diagnostics_directory", "--input", JSON.stringify({ directory: cwd }), "--json",
+    ], {
+      cwd,
+      env: { ...process.env, PATH: [cwd, dirname(process.execPath), process.env.PATH].join(delimiter) },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.ifError(result.error);
+    return result;
+  }
+
+  it("reports global compiler errors in JSON with exit code 0", async (t) => {
+    const tsc = fileURLToPath(new URL("../../../node_modules/typescript/bin/tsc", import.meta.url));
+    const result = await runDiagnostics(t, `#!/usr/bin/env node
+const { spawnSync } = require("node:child_process");
+const compiler = spawnSync(process.execPath, [${JSON.stringify(tsc)}, ...process.argv.slice(3)], { stdio: "inherit" });
+if (compiler.error) throw compiler.error;
+process.exitCode = compiler.status ?? 1;
+`);
+
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.totalErrors, 1);
+    assert.equal(payload.totalWarnings, 0);
+    assert.equal(payload.fileCount, 0);
+    assert.deepEqual(payload.diagnosticsByFile, {});
+    const [{ message, ...diagnostic }] = payload.globalDiagnostics;
+    assert.deepEqual(diagnostic, { severity: "error", code: "TS5083" });
+    assert.match(message, /Cannot read file .*missing-base\.json/);
+  });
+
+  it("reports a backend error in JSON with exit code 1", async (t) => {
+    const result = await runDiagnostics(t, "#!/bin/sh\nprintf '%s\\n' 'fixture backend unavailable' >&2\nexit 42\n");
+
+    assert.equal(result.status, 1, result.stderr || result.stdout);
+    const payload = JSON.parse(result.stdout);
+    assert.match(payload.error, /TypeScript diagnostics backend exited with code 42: fixture backend unavailable/);
+    assert.equal("totalErrors" in payload, false);
   });
 });

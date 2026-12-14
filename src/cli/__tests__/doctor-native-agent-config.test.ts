@@ -33,6 +33,26 @@ function writeExecutorToml(): string {
   return content;
 }
 
+function writeExecutorWithoutModelFields(recorded: 'original' | 'stripped') {
+  const generated = writeExecutorToml();
+  const stripped = generated.replace(/^model(?:_provider|_reasoning_effort)? = .*\n/gm, '');
+  writeFileSync(join(paths().agentsDir, 'executor.toml'), stripped);
+  const baseline = recorded === 'original' ? generated : stripped;
+  const body = generated.match(/^developer_instructions = """\n([\s\S]*?)^"""$/m)?.[1];
+  assert.ok(body);
+  const manifestDir = join(paths().codexHomeDir, '.omx');
+  mkdirSync(manifestDir, { recursive: true });
+  writeFileSync(join(manifestDir, 'native-agents.json'), JSON.stringify({
+    version: 1,
+    files: {
+      'executor.toml': {
+        sha256: createHash('sha256').update(baseline).digest('hex').toUpperCase(),
+        developerInstructionsSha256: hashGeneratedDeveloperInstructions(body),
+      },
+    },
+  }));
+}
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'omx-doctor-agent-config-'));
   mkdirSync(paths().agentsDir, { recursive: true });
@@ -62,6 +82,24 @@ describe('checkNativeAgentConfigDrift', () => {
     const result = await checkNativeAgentConfigDrift(paths(), root);
     assert.equal(result.status, 'warn');
     assert.match(result.message, /executor\.toml has unsupported\/stale model value/);
+  });
+
+  it('explains why setup preserves an edited file with no model fields, including its old prompt', async () => {
+    writeExecutorWithoutModelFields('original');
+    writeFileSync(join(paths().codexHomeDir, '.omx-config.json'), JSON.stringify({ agentModels: { executor: 'next-model' } }));
+
+    const result = await checkNativeAgentConfigDrift(paths(), root);
+    assert.equal(result.status, 'warn');
+    assert.match(result.message, /executor\.toml has no model fields.*setup preserves the entire file, including the previous generated developer_instructions/);
+    assert.match(result.message, /move it to a backup location before running `omx setup`/);
+    assert.doesNotMatch(result.message, /executor\.toml has unsupported\/stale|run `omx setup` to refresh it/);
+  });
+
+  it('still recommends setup for a pristine file with an uppercase manifest hash and no model fields', async () => {
+    writeExecutorWithoutModelFields('stripped');
+
+    const result = await checkNativeAgentConfigDrift(paths(), root);
+    assert.match(result.message, /executor\.toml has unsupported\/stale model, model_reasoning_effort value\(s\); [^;]*run `omx setup`/);
   });
 
   it('reports a customized prompt body while keeping the generated baseline digest distinct', async () => {

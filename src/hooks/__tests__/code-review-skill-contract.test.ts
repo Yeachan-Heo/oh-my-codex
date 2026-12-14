@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { installSkills } from '../../cli/setup.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const codeReviewSkill = readFileSync(
@@ -58,6 +61,37 @@ describe('code-review skill contract', () => {
     assert.match(codeReviewSkill, /Else final recommendation follows the `code-reviewer` lane/i);
     assert.match(codeReviewSkill, /\*\*APPROVE\*\* only when `code-reviewer` returns APPROVE, architect status is `CLEAR`, both independent lanes returned evidence/i);
     assert.match(codeReviewSkill, /\*\*REQUEST CHANGES\*\* for a blocker, unresolved high\/critical finding, unavailable lane, or non-passing\/unavailable blocking quality gate/i);
+  });
+
+  it('installs batch instructions bound to the session slot and cleanup policy', async (t) => {
+    const root = await mkdtemp(join(homedir(), '.omx-review-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const destination = join(root, 'skills');
+    await installSkills(
+      join(__dirname, '../../../skills'), destination,
+      { backupRoot: join(root, 'backups'), baseRoot: root, anchorRoot: root },
+      { force: false, dryRun: false, verbose: false },
+    );
+    const installed = await readFile(join(destination, 'code-review', 'SKILL.md'), 'utf8');
+    const [batch, policy] = installed.split('### Post-publication follow-through');
+    assert.ok(batch.includes('(#post-publication-follow-through)'));
+    assert.ok(!batch.includes('until merge or explicit user stop'));
+    const instructions = policy.split('## Inputs')[0].split('\n').join(' ');
+    for (const requirement of [
+      'No durable state or background monitor survives the session',
+      'report the last checked head SHA and PR state when stopping',
+      'four PR review slots, including the running review and parked watches',
+      'one coordinator/watch lane and one clean worktree',
+      '`code-reviewer` and `architect` agents, plus configured gate agents, execute within that slot and are not separate slots',
+      'finish them before starting the next PR',
+      'report queued PRs and continue existing watches; start no new PR until a slot is free',
+      'When a watch ends or a head is superseded, save the receipt',
+      'close only its review lane and remove only its clean review worktree before reusing the slot',
+      'if cleanup is unsafe, report the retained path and keep the slot occupied',
+      'merge, closure without merge, explicit user stop, or session end',
+    ]) {
+      assert.ok(instructions.includes(requirement), requirement);
+    }
   });
 
   it('bounds auto-fix wording to the supported omx ralph compatibility path only', () => {

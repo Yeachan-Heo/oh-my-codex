@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { appendTeamEventRecord } from '../../team/state/event-log.js';
 import { appendFile, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
 import { appendFileSync, existsSync, mkdirSync } from 'fs';
 import { dirname, join, resolve } from 'path';
@@ -489,7 +490,7 @@ async function appendLeaderNotificationDeferredEvent({
     source_type: sourceType,
   };
   await mkdir(eventsDir, { recursive: true }).catch(() => {});
-  await appendFile(eventsPath, JSON.stringify(event) + '\n').catch(() => {});
+  await appendTeamEventRecord(eventsPath, event).catch(() => {});
 }
 
 async function finalizeClaimedDispatchRequest({

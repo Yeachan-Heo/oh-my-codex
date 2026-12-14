@@ -2,15 +2,17 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn, spawnSync } from 'child_process';
-import { appendFile, mkdtemp, rm, unlink, writeFile, readFile, mkdir, chmod, readdir } from 'fs/promises';
+import fsPromises, { appendFile, mkdtemp, rm, unlink, writeFile, readFile, mkdir, chmod, readdir } from 'fs/promises';
 import { join, relative, dirname } from 'path';
 import { tmpdir } from 'os';
 import { existsSync } from 'fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { HUD_TMUX_TEAM_HEIGHT_LINES } from '../../hud/constants.js';
 import {
   DEFAULT_MAX_WORKERS,
   initTeamState,
   createTask,
+  updateTask,
   writeWorkerIdentity,
   writeWorkerInbox,
   readTeamConfig,
@@ -36,6 +38,7 @@ import {
 import {
   monitorTeam,
   shutdownTeam,
+  resolveCanonicalTeamStateRoot,
   resumeTeam,
   startTeam,
   assignTask,
@@ -64,6 +67,7 @@ import {
 } from '../model-contract.js';
 import { readTeamEvents } from '../state/events.js';
 import { sanitizeTeamName } from '../tmux-session.js';
+import { buildVisibleCapturePaneArgv } from '../../scripts/tmux-hook-engine.js';
 import { buildInternalTeamName, resolveTeamIdentityScope } from '../team-identity.js';
 import { writePersistedApprovedTeamExecutionBinding } from '../approved-execution.js';
 import { planWorktreeTarget } from '../worktree.js';
@@ -629,18 +633,20 @@ case "$1" in
     esac
     ;;
   capture-pane)
-    # Scrollback and visible captures can run concurrently. Claim a unique
-    # ordinal atomically instead of racing a shared read/overwrite counter.
-    count=1
-    while ! mkdir "${tmuxLogPath}.capture-$count" 2>/dev/null; do
-      [ -d "${tmuxLogPath}.capture-$count" ] || exit 1
-      count=$((count + 1))
-    done
-    if [ "${'$'}{OMX_MDM_CAPTURE_MODE:-direct}" = detailed ] && [ "$count" -lt 5 ]; then
-      printf 'OpenAI Codex\\nmodel: test\\ndirectory: /tmp/demo\\n'
-    else
-      printf '%s\\n' '${marker}'
+    if [ "${'$'}{OMX_MDM_CAPTURE_MODE:-direct}" = detailed ]; then
+      # Concurrent visible and scrollback probes compete for four files.
+      # Shell noclobber claims each once, without spawning a utility per try.
+      set -C
+      for slot in 1 2 3 4; do
+        claim="${tmuxLogPath}.capture-$slot"
+        if true 2>/dev/null > "$claim"; then
+          printf 'OpenAI Codex\\nmodel: test\\ndirectory: /tmp/demo\\n'
+          exit 0
+        fi
+        [ -f "$claim" ] || exit 1
+      done
     fi
+    printf '%s\\n' '${marker}'
     ;;
   split-window)
     case "$*" in
@@ -1470,7 +1476,7 @@ require('fs').writeFileSync(process.env.OMX_NON_CODEX_CAPTURE, process.argv.slic
     });
   });
 
-  it('resolveWorkerLaunchArgsFromEnv keeps planner on exact gpt-6.2-astra medium when inherited leader is mini', () => {
+  it('resolveWorkerLaunchArgsFromEnv keeps planner on exact gpt-6.3-astra medium when inherited leader is mini', () => {
     withIsolatedDefaultModelEnv(() => {
       const args = resolveWorkerLaunchArgsFromEnv(
         {
@@ -1487,7 +1493,7 @@ require('fs').writeFileSync(process.env.OMX_NON_CODEX_CAPTURE, process.argv.slic
         '-c',
         'model_reasoning_effort="medium"',
         '--model',
-        'gpt-6.2-astra',
+        'gpt-6.3-astra',
       ]);
     });
   });
@@ -1530,7 +1536,7 @@ require('fs').writeFileSync(process.env.OMX_NON_CODEX_CAPTURE, process.argv.slic
         '-c',
         'model_reasoning_effort="medium"',
         '--model',
-        'gpt-6.2-astra',
+        'gpt-6.3-astra',
       ]);
     });
   });
@@ -3774,9 +3780,12 @@ esac
       dirPrefix: 'omx-runtime-codex-mdm-concurrent-bin-',
       tmuxScript: codexMdmTmuxScript(marker),
       env: { OMX_MDM_CAPTURE_MODE: 'detailed' },
-    }, async () => {
+    }, async ({ fakeBinDir }) => {
       const captures = await Promise.all(Array.from({ length: 16 }, () => new Promise<string>((resolve, reject) => {
-        const child = spawn('tmux', ['capture-pane', '-t', '%2', '-p']);
+        // Keep capture arbitration independent of host utilities.
+        const child = spawn('tmux', buildVisibleCapturePaneArgv('%2'), {
+          env: { ...process.env, PATH: fakeBinDir },
+        });
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (chunk) => { stdout += String(chunk); });
@@ -7255,6 +7264,89 @@ process.on('SIGTERM', () => process.exit(0));
     }
   });
 
+  for (const scenario of ['create-task', 'update-task', 'create-task after a liveness probe fails'] as const) {
+    const workerReappears = scenario === 'create-task after a liveness probe fails';
+    it(`monitorTeam counts pending work during the worker scan (${scenario})`, {
+      skip: workerReappears && process.platform === 'win32',
+    }, async (t) => {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-monitor-current-tasks-'));
+      const teamName = 'current-tasks';
+      const statusPath = join(resolveCanonicalTeamStateRoot(cwd), 'team', teamName, 'workers', 'worker-1', 'status.json');
+      const originalHerdrBin = process.env.HERDR_BIN_PATH;
+      const liveWorkerMarker = join(cwd, 'worker-alive');
+      let signalStatusRead!: () => void;
+      const statusRead = new Promise<void>((resolve) => { signalStatusRead = resolve; });
+      let resumeScan!: () => void;
+      const scanMayContinue = new Promise<void>((resolve) => { resumeScan = resolve; });
+      try {
+        const config = await initTeamState(teamName, 'monitor fresh counts', 'executor', 1, cwd, undefined, {
+          OMX_TEAM_WORKER_LAUNCH_MODE: workerReappears ? 'herdr' : 'interactive',
+        });
+        if (workerReappears) {
+          config.workers[0]!.pane_id = 'w1:p1';
+          await saveTeamConfig(config, cwd);
+          const herdr = join(cwd, 'herdr');
+          await writeFile(herdr, `#!/usr/bin/env node
+if (!require('node:fs').existsSync(${JSON.stringify(liveWorkerMarker)})) process.exit(1);
+console.log(JSON.stringify({ result: { agents: [{ pane_id: 'w1:p1' }] } }));
+`, { mode: 0o755 });
+          process.env.HERDR_BIN_PATH = herdr;
+        }
+        const initial = await createTask(teamName, {
+          subject: 'Initial work', description: 'Finished', status: 'completed',
+        }, cwd);
+        await writeWorkerStatus(teamName, 'worker-1', { state: 'working', updated_at: new Date().toISOString() }, cwd);
+
+        const readFileFromDisk = fsPromises.readFile;
+        t.mock.method(fsPromises, 'readFile', async (...args: Parameters<typeof readFile>) => {
+          const content = await readFileFromDisk(...args);
+          if (args[0] === statusPath) {
+            signalStatusRead();
+            await scanMayContinue;
+          }
+          return content;
+        });
+        syncBuiltinESMExports();
+
+        const monitor = monitorTeam(teamName, cwd);
+        let snapshot;
+        try {
+          await Promise.race([
+            statusRead,
+            monitor.then(() => assert.fail('monitor returned before reading worker status')),
+          ]);
+          if (workerReappears) await writeFile(liveWorkerMarker, 'live');
+          const pending = scenario === 'update-task'
+            ? await updateTask(teamName, initial.id, { status: 'pending' }, cwd)
+            : await createTask(teamName, { subject: 'Follow-up', description: 'New work', status: 'pending' }, cwd);
+          assert.ok(pending);
+        } finally {
+          resumeScan();
+          snapshot = await monitor;
+        }
+
+        assert.ok(snapshot);
+        const { items, ...counts } = snapshot.tasks;
+        const persistedTasks = await listTasks(teamName, cwd);
+        const completed = scenario === 'update-task' ? 0 : 1;
+        assert.deepEqual({ phase: snapshot.phase, counts }, {
+          phase: 'team-exec',
+          counts: { total: completed + 1, pending: 1, in_progress: 0, blocked: 0, completed, failed: 0 },
+        });
+        assert.deepEqual(items, persistedTasks);
+        assert.equal(snapshot.allTasksTerminal, false);
+        if (workerReappears) assert.equal(snapshot.workers[0]?.alive, true);
+        assert.equal((await readTeamPhase(teamName, cwd))?.current_phase, 'team-exec');
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        if (originalHerdrBin === undefined) delete process.env.HERDR_BIN_PATH;
+        else process.env.HERDR_BIN_PATH = originalHerdrBin;
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('monitorTeam preserves an owned pending startup inbox before the first claim', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-runtime-pending-inbox-'));
     try {
@@ -9002,7 +9094,7 @@ esac
       const eventLogPath = join(cwd, '.omx', 'state', 'team', 'team-ack-evt', 'events', 'events.ndjson');
       assert.ok(existsSync(eventLogPath), 'event log should exist');
       const raw = await readFile(eventLogPath, 'utf-8');
-      const events = raw.trim().split('\n').map(line => JSON.parse(line));
+      const events = raw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const ackEvents = events.filter((e: { type: string }) => e.type === 'shutdown_ack');
       assert.equal(ackEvents.length, 1, 'should have exactly one shutdown_ack event');
       assert.equal(ackEvents[0].worker, 'worker-1');
@@ -14486,8 +14578,7 @@ esac
       // Establish a baseline snapshot (task is pending).
       await monitorTeam('team-no-dup', cwd);
 
-      // Complete the task via the claim-safe path — this emits the first task_completed event
-      // and records the task ID in the monitor snapshot.
+      // Complete the task via the claim-safe path, which appends task_completed.
       const claim = await claimTask('team-no-dup', t.id, 'worker-1', null, cwd);
       assert.ok(claim.ok);
       if (!claim.ok) throw new Error('claim failed');

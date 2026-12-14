@@ -18,6 +18,7 @@ export interface TeamConfig {
   max_workers: number;
   workers: WorkerInfo[];
   created_at: string;
+  team_instance_id?: string;
   tmux_session: string;
   next_task_id: number;
   leader_cwd?: string;
@@ -129,6 +130,7 @@ export interface TeamTask {
   lane?: string;
   allocation_reason?: string;
   version?: number;
+  terminal_version?: number;
   claim?: TeamTaskClaim;
   created_at: string;
   completed_at?: string;
@@ -237,6 +239,7 @@ export interface TeamManifestV2 {
   workers: WorkerInfo[];
   next_task_id: number;
   created_at: string;
+  team_instance_id?: string;
   leader_cwd?: string;
   team_state_root?: string;
   workspace_mode?: 'single' | 'worktree';
@@ -360,7 +363,7 @@ export interface TeamMonitorSnapshotState {
   workerTurnCountByName: Record<string, number>;
   workerTaskIdByName: Record<string, string>;
   mailboxNotifiedByMessageId: Record<string, string>;
-  completedEventTaskIds: Record<string, boolean>;
+  completedEventTaskIds?: Record<string, boolean>;
   monitorTimings?: {
     list_tasks_ms: number;
     worker_scan_ms: number;

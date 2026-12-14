@@ -2,7 +2,7 @@
  * omx supervision [<user-prompt>] — live-session health checks and triage (Refs #4217, PR 1).
  *
  * Pipeline: discover sessions -> collect ONE snapshot -> run pure checks ->
- * (optional) spark analysis lanes -> triage P0-P3 -> report/drafts -> (optional) --file.
+ * (optional) spark analysis lanes -> triage P0-P3 -> report/drafts -> (optional) --publish-issues.
  * Every check is a pure function of the injected snapshot so it can be unit-tested;
  * Checks are a registry keyed by stable ids (supervision-registry.ts); the past issues each id
  * was derived from are per-user history data (supervision-history.iqdoctor.ts), not check logic.
@@ -10,11 +10,13 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, readlinkSync, statSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, readlinkSync, statSync } from 'node:fs';
+import type { Dirent } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { redactAuthSecrets } from '../auth/redact.js';
+import { safeJsonParse } from '../utils/safe-json.js';
 import { getSparkDefaultModel } from '../config/models.js';
 import { LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, resolveNativeSubagentSupportStatus } from '../leader/contract.js';
 import { isHudWatchPane, parseTmuxPaneSnapshot, readHudPaneOwner, TMUX_PANE_FIELD_SEPARATOR } from '../hud/tmux.js';
@@ -36,7 +38,16 @@ import { IQDOCTOR_HISTORY } from './supervision-history.iqdoctor.js';
 import { codexReviewLoopCommand } from './supervision-codex-review.js';
 import { checkNativeAgentConfigDrift, checkPluginVersionDiagnostics, resolveDoctorPaths, resolveDoctorScope } from './doctor.js';
 
-export const CODEX_REVIEW_LOOP_USAGE = 'omx supervision codex-review-loop [--repo owner/name] [--post] [--watch <seconds>]';
+export const CODEX_REVIEW_LOOP_USAGE = 'omx supervision codex-review-loop [--repo owner/name] [--post-codex-review-comment] [--repeat-every-seconds <n>]';
+export const CODEX_REVIEW_LOOP_HELP = `codex-review-loop scans open GitHub PRs once in dry-run mode by default.
+  --post-codex-review-comment  Post an @codex review comment on eligible PRs as your gh user.
+  --repeat-every-seconds <n>   Wait n seconds between scans (0 = once). Does not enable posting.
+Deprecated aliases (supported through the next minor release):
+  --post = --post-codex-review-comment; --watch = --repeat-every-seconds
+
+Examples:
+  omx supervision codex-review-loop                              # preview only
+  omx supervision codex-review-loop --post-codex-review-comment  # submit GitHub comments`;
 export const SUPERVISION_REPO = 'Yeachan-Heo/oh-my-codex';
 export const SUPERVISION_MARKER_PREFIX = 'omx-supervision:fingerprint=';
 export const DEFAULT_WINDOW_SECONDS = 10;
@@ -49,7 +60,7 @@ Usage:
   omx supervision [options] [<user-prompt>]
   ${CODEX_REVIEW_LOOP_USAGE}
 
-Inspects all discovered active OMX sessions, including sessions in other projects.
+By default, inspects all discovered active OMX sessions, including sessions in other projects.
 When none are active, it inspects the most recent session if available. It runs
 health checks, ranks findings P0-P3, and writes a report and issue drafts to
 .omx/supervision/<timestamp>/.
@@ -62,23 +73,36 @@ directories, workflow status, and friction details. The summary also includes
 sampled OMX and HUD process IDs, types, CPU use, and memory use.
 
 Options:
-  --window <seconds>   CPU sampling window for omx / hud --watch processes (default ${DEFAULT_WINDOW_SECONDS})
+  --omx-session-id <id>  Inspect one active OMX runtime session ID exactly, not a Codex
+                         conversation or rollout ID. No fallback. Host-wide checks still run.
+  --cpu-sampling-seconds <n>
+                       Sample CPU usage of omx and HUD watchers for n seconds (default ${DEFAULT_WINDOW_SECONDS})
   --no-analyze         Skip model analysis. GitHub still receives finding fingerprints
                        for duplicate lookup.
-  --file               Publish P0/P1 findings without a duplicate to the public ${SUPERVISION_REPO} repo
+  --publish-issues     Open public GitHub issues for non-duplicate P0/P1 findings in ${SUPERVISION_REPO}
                        without prompting for draft review
   --json               Print the machine-readable report on stdout
   --help, -h           Show this help
+Deprecated aliases (supported through the next minor release):
+  --window = --cpu-sampling-seconds; --file = --publish-issues
 
-<user-prompt> is free-form text describing the problem.
+Examples:
+  omx supervision --cpu-sampling-seconds 5  # local report and drafts, no GitHub writes
+  omx supervision --publish-issues          # also open eligible public issues
+  omx supervision "HUD is slow"
+  omx supervision --omx-session-id omx-123 "HUD is slow"
+
+<user-prompt> is free-form text describing the problem, never a selector.
 Use -- to end options when the prompt itself starts with a dash.
 Exit code is 1 when any check fails.
 
 Keep terminal output, report.md, report.json, and the evidence bundle local.
-With --file, supervision builds a fresh issue body from the problem description,
+With --publish-issues, supervision builds a fresh issue body from the problem description,
 finding evidence, session metadata, and any analysis output. It ignores edits to
-saved drafts. To review and redact an issue before sharing, run without --file,
+saved drafts. To review and redact an issue before sharing, run without --publish-issues,
 edit the relevant file in drafts/, and submit it manually.
+
+${CODEX_REVIEW_LOOP_HELP}
 `;
 
 // ---------------------------------------------------------------------------
@@ -90,6 +114,7 @@ export type Priority = 'P0' | 'P1' | 'P2' | 'P3';
 export type { CheckArea, Severity };
 
 export interface SupervisionOptions {
+  omxSessionId?: string;
   windowSeconds: number;
   analyze: boolean;
   file: boolean;
@@ -133,6 +158,7 @@ export interface SessionSelection {
   mode: 'active' | 'fallback-recent' | 'none';
   reason: string;
   candidates: SessionCandidate[];
+  conflicts?: string[];
 }
 
 export interface ModeStateRecord {
@@ -282,14 +308,21 @@ export function parseSupervisionArgs(args: readonly string[]): SupervisionOption
       options.help = true;
     } else if (token === '--json') {
       options.json = true;
-    } else if (token === '--file') {
+    } else if (token === '--publish-issues' || token === '--file') {
       options.file = true;
     } else if (token === '--no-analyze') {
       options.analyze = false;
-    } else if (token === '--window' || token.startsWith('--window=')) {
-      const raw = token === '--window' ? args[++i] : token.slice('--window='.length);
+    } else if (token === '--omx-session-id' || token.startsWith('--omx-session-id=')) {
+      const id = token === '--omx-session-id' ? args[++i] : token.slice('--omx-session-id='.length);
+      if (!id || id.startsWith('-') || /\s/.test(id) || options.omxSessionId !== undefined) {
+        throw new Error('--omx-session-id expects exactly one OMX runtime session ID');
+      }
+      options.omxSessionId = id;
+    } else if (/^--(cpu-sampling-seconds|window)(=|$)/.test(token)) {
+      const [flag] = token.split('=', 1);
+      const raw = token === flag ? args[++i] : token.slice(flag.length + 1);
       if (raw === undefined || !/^\d+(\.\d+)?$/.test(raw) || Number(raw) <= 0 || Number(raw) > 3600) {
-        throw new Error(`--window expects seconds between 0 and 3600, got: ${raw ?? '(missing)'}`);
+        throw new Error(`${flag} expects seconds between 0 and 3600, got: ${raw ?? '(missing)'}`);
       }
       options.windowSeconds = Number(raw);
     } else {
@@ -326,13 +359,19 @@ function activityMs(candidate: SessionCandidate): number {
   return Math.max(candidate.stateMtimeMs, candidate.rolloutMtimeMs ?? 0);
 }
 
-export function selectSession(candidates: readonly SessionCandidate[], requestedSessionId?: string): SessionSelection {
-  const sorted = [...candidates].sort((a, b) => activityMs(b) - activityMs(a));
-  if (requestedSessionId) {
-    const match = sorted.find((candidate) => candidate.sessionId === requestedSessionId);
-    if (match) {
-      return { selected: match, mode: match.pidAlive ? 'active' : 'fallback-recent', reason: `session ${match.sessionId} requested explicitly`, candidates: sorted };
+export function selectSession(candidates: readonly SessionCandidate[], requestedSessionId?: string, conflicts: readonly string[] = []): SessionSelection {
+  const sorted = [...candidates].sort((a, b) => activityMs(b) - activityMs(a) || a.stateDir.localeCompare(b.stateDir));
+  if (requestedSessionId !== undefined) {
+    const matches = sorted.filter((candidate) => candidate.sessionId === requestedSessionId);
+    const target = `--omx-session-id ${requestedSessionId}`;
+    if (matches.length > 1 || conflicts.some((entry) => entry.startsWith(`${requestedSessionId}: `))) {
+      throw new Error(`${target} is ambiguous; resolve conflicting OMX session pointers before retrying.`);
     }
+    const match = matches[0];
+    if (!match?.pidAlive) {
+      throw new Error(`${target} not found among active sessions; check the OMX runtime session ID in session.json.`);
+    }
+    return { selected: match, mode: 'active', reason: `session ${match.sessionId} requested explicitly`, candidates: matches };
   }
   const active = sorted.filter((candidate) => candidate.pidAlive);
   if (active.length > 0) {
@@ -340,8 +379,20 @@ export function selectSession(candidates: readonly SessionCandidate[], requested
     return {
       selected,
       mode: 'active',
-      reason: `${active.length} active session(s); chose ${selected.sessionId} (owner pid ${selected.pid} alive, most recent activity)`,
+      reason: `${active.length} active session(s); chose ${selected.sessionId} (owner pid ${selected.pid} alive, most recent activity)${conflicts.length > 0 ? `; ${conflicts.length} session identity conflict(s) excluded` : ''}`,
       candidates: sorted,
+      ...(conflicts.length > 0 ? { conflicts: [...conflicts] } : {}),
+    };
+  }
+  // A conflicting live pointer is not evidence that the owner is dead. Do not
+  // silently downgrade that unresolved identity to a stale fallback.
+  if (conflicts.length > 0) {
+    return {
+      selected: null,
+      mode: 'none',
+      reason: `no unambiguous live session; conflicting live pointers excluded: ${conflicts.join('; ')}`,
+      candidates: sorted,
+      conflicts: [...conflicts],
     };
   }
   if (sorted.length > 0) {
@@ -408,7 +459,7 @@ const hudProcs = (snapshot: SupervisionSnapshot) => snapshot.processes.filter((p
  * and no per-session state. These checks produce identical findings across sessions
  * when run against the same snapshot and should be consolidated.
  */
-const HOST_WIDE_CHECKS = new Set<string>([
+export const HOST_WIDE_CHECKS = new Set<string>([
   'hud-cpu-load',
   'hud-duplicate-panes',
   'process-rss',
@@ -784,7 +835,7 @@ export function consolidateFindingsByFingerprint(findings: Finding[]): { consoli
 
   const consolidated: Finding[] = [];
   const wasConsolidated = new Map<Finding, boolean>();
-  
+
   for (const [, groupedFindings] of byFingerprint) {
     if (groupedFindings.length === 1) {
       consolidated.push(groupedFindings[0]);
@@ -796,7 +847,7 @@ export function consolidateFindingsByFingerprint(findings: Finding[]): { consoli
         .filter((f) => f.sessionId)
         .map((f) => f.sessionId!)
         .filter((s, i, arr) => arr.indexOf(s) === i); // unique sessions
-      
+
       // Add affected sessions info to evidence
       const seen = new Set(primary.evidence);
       const secondaryEvidence = groupedFindings.slice(1).flatMap((f) => f.evidence.filter((line) => {
@@ -811,10 +862,10 @@ export function consolidateFindingsByFingerprint(findings: Finding[]): { consoli
           ? [`Also observed in sessions: ${affectedSessions.join(', ')}`]
           : []),
       ];
-      
+
       const consolidatedFinding = { ...primary, evidence: consolidatedEvidence };
       consolidated.push(consolidatedFinding);
-      
+
       // Mark all findings in this group as consolidated
       wasConsolidated.set(primary, true);
       for (let i = 1; i < groupedFindings.length; i++) {
@@ -910,6 +961,7 @@ export function buildLanePrompt(lane: { id: string; findings: readonly Finding[]
     ...lane.findings.map((finding) => {
       const findingHeader = [`- [${finding.priority}] ${finding.id} (${finding.status}) \u2014 past issues ${finding.sources.map((s) => `#${s}`).join(' ')}`];
       if (finding.sessionId) findingHeader.push(`(session: ${finding.sessionId})`);
+      else if (HOST_WIDE_CHECKS.has(finding.id)) findingHeader.push('(host-wide)');
       const indentedEvidence = finding.evidence.map((line) => `    ${line}`);
       return [findingHeader.join(' '), ...indentedEvidence].join('\n');
     }),
@@ -1156,8 +1208,7 @@ export function rolloutCwd(path: string): string | null {
   }
 }
 
-function readCandidate(cwd: string, omxRoot: string | undefined, rolloutMtimeMs: number | null, source: string): SessionCandidate | null {
-  const stateDir = omxRoot ? stateDirForRoot(omxRoot) : getBaseStateDir(cwd, {});
+function readCandidateFromStateDir(stateDir: string, cwd: string, rolloutMtimeMs: number | null, source: string): SessionCandidate | null {
   const sessionPath = join(stateDir, 'session.json');
   const raw = readJson(sessionPath);
   if (!raw || typeof raw.session_id !== 'string') return null;
@@ -1177,13 +1228,72 @@ function readCandidate(cwd: string, omxRoot: string | undefined, rolloutMtimeMs:
   };
 }
 
-function discoverCandidates(cwd: string, processes: readonly ProcSample[], panes: readonly TmuxPaneSnapshot[]): SessionCandidate[] {
-  const byId = new Map<string, SessionCandidate>();
+function readCandidate(cwd: string, omxRoot: string | undefined, rolloutMtimeMs: number | null, source: string): SessionCandidate | null {
+  const stateDir = omxRoot ? stateDirForRoot(omxRoot) : getBaseStateDir(cwd, {});
+  return readCandidateFromStateDir(stateDir, cwd, rolloutMtimeMs, source);
+}
+
+function canonicalStateDir(stateDir: string): string {
+  try {
+    return realpathSync(stateDir);
+  } catch {
+    return stateDir;
+  }
+}
+
+/** Find session pointers only in the known ~/.omx/projects subtree; do not follow symlinks. */
+function projectPointerStateDirs(projectsRoot: string): string[] {
+  const found: string[] = [];
+  const visit = (dir: string): void => {
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      // These subtrees cannot contain canonical worktree roots and can be large.
+      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      const child = join(dir, entry.name);
+      if (entry.name === '.omx') {
+        const stateDir = join(child, 'state');
+        try {
+          // lstat on session.json alone would still follow a symlinked parent.
+          if (lstatSync(stateDir).isDirectory() && lstatSync(join(stateDir, 'session.json')).isFile()) found.push(stateDir);
+        } catch {
+          // Partial or stale roots are not candidate pointers.
+        }
+        continue;
+      }
+      visit(child);
+    }
+  };
+  try {
+    if (lstatSync(projectsRoot).isDirectory()) visit(projectsRoot);
+  } catch {
+    // The default centralized project-state root is optional.
+  }
+  return found.sort((a, b) => a.localeCompare(b));
+}
+
+export interface CandidateDiscovery {
+  candidates: SessionCandidate[];
+  conflicts: string[];
+}
+
+export function discoverCandidates(cwd: string, processes: readonly ProcSample[], panes: readonly TmuxPaneSnapshot[], requestedSessionId?: string): CandidateDiscovery {
+  const byPointer = new Map<string, SessionCandidate>();
   const add = (candidate: SessionCandidate | null) => {
-    if (!candidate) return;
-    const existing = byId.get(candidate.sessionId);
-    if (existing) existing.sources.push(...candidate.sources);
-    else byId.set(candidate.sessionId, candidate);
+    if (!candidate || (requestedSessionId !== undefined && candidate.sessionId !== requestedSessionId)) return;
+    const pointerKey = `${canonicalStateDir(candidate.stateDir)}\0${candidate.pid ?? ''}`;
+    const existing = byPointer.get(pointerKey);
+    if (existing) {
+      existing.sources.push(...candidate.sources);
+      existing.rolloutMtimeMs = Math.max(existing.rolloutMtimeMs ?? 0, candidate.rolloutMtimeMs ?? 0) || null;
+    } else {
+      byPointer.set(pointerKey, candidate);
+    }
   };
   add(readCandidate(cwd, undefined, null, 'supervision cwd'));
   for (const proc of processes) {
@@ -1197,7 +1307,43 @@ function discoverCandidates(cwd: string, processes: readonly ProcSample[], panes
     const rolloutDir = rolloutCwd(rollout.path);
     if (rolloutDir) add(readCandidate(rolloutDir, undefined, rollout.mtimeMs, `rollout ${rollout.path.split('/').pop()}`));
   }
-  return [...byId.values()];
+
+  // Known centralized worktree pointers are authoritative even when /proc,
+  // tmux, and worktree-local pointers are all unavailable.
+  const stateDirs = new Set([getBaseStateDir(cwd), ...projectPointerStateDirs(join(homedir(), '.omx', 'projects'))]);
+  for (const stateDir of stateDirs) add(readCandidateFromStateDir(stateDir, cwd, null, `session pointer ${join(stateDir, 'session.json')}`));
+
+  const groups = new Map<string, SessionCandidate[]>();
+  for (const candidate of byPointer.values()) {
+    groups.set(candidate.sessionId, [...(groups.get(candidate.sessionId) ?? []), candidate]);
+  }
+  const candidates: SessionCandidate[] = [];
+  const conflicts: string[] = [];
+  for (const [sessionId, group] of groups) {
+    const live = group.filter((candidate) => candidate.pidAlive);
+    const distinctLiveOwners = new Map<string, SessionCandidate>();
+    for (const candidate of live) {
+      const ownerKey = `${canonicalStateDir(candidate.stateDir)}\0${candidate.pid ?? ''}`;
+      distinctLiveOwners.set(ownerKey, candidate);
+    }
+    if (distinctLiveOwners.size > 1) {
+      const descriptions = [...distinctLiveOwners.values()]
+        .map((candidate) => `${canonicalStateDir(candidate.stateDir)} (pid ${candidate.pid ?? 'missing'})`)
+        .sort();
+      conflicts.push(`${sessionId}: ${descriptions.join(' vs ')}`);
+      continue;
+    }
+    if (distinctLiveOwners.size === 1) {
+      candidates.push([...distinctLiveOwners.values()][0] as SessionCandidate);
+      continue;
+    }
+    const stale = [...group].sort((a, b) => activityMs(b) - activityMs(a) || canonicalStateDir(a.stateDir).localeCompare(canonicalStateDir(b.stateDir)));
+    if (stale[0]) candidates.push(stale[0]);
+  }
+  return {
+    candidates: candidates.sort((a, b) => activityMs(b) - activityMs(a) || a.stateDir.localeCompare(b.stateDir)),
+    conflicts: conflicts.sort(),
+  };
 }
 
 export function collectStateFiles(stateDir: string, sessionId: string): ModeStateRecord[] {
@@ -1260,7 +1406,7 @@ async function collectCanonicalSkills(stateDir: string, sessionId: string): Prom
   }
 }
 
-function collectTeamPhases(stateDir: string): SupervisionSnapshot['state']['teamPhases'] {
+function collectTeamPhases(stateDir: string, leaderSessionId?: string): SupervisionSnapshot['state']['teamPhases'] {
   const out: SupervisionSnapshot['state']['teamPhases'] = [];
   let names: string[] = [];
   try {
@@ -1269,7 +1415,12 @@ function collectTeamPhases(stateDir: string): SupervisionSnapshot['state']['team
     return out;
   }
   for (const name of names.slice(0, 50)) {
-    const path = join(stateDir, 'team', name, 'phase.json');
+    const dir = join(stateDir, 'team', name);
+    if (leaderSessionId !== undefined) {
+      const leader = readJson(join(dir, 'manifest.v2.json'))?.leader as { session_id?: unknown } | undefined;
+      if (leader?.session_id !== leaderSessionId) continue;
+    }
+    const path = join(dir, 'phase.json');
     const data = readJson(path);
     if (!data) continue;
     const raw = Array.isArray(data.transitions) ? data.transitions : [];
@@ -1314,6 +1465,13 @@ export async function collectSnapshotForSession(options: SupervisionOptions, inv
       let dispatchErrors = 0;
       for (const line of readFileSync(path, 'utf-8').split('\n')) {
         if (!/native_hook_dispatch_error|invalid[ _-]json/i.test(line)) continue;
+        if (options.omxSessionId !== undefined) {
+          const record = safeJsonParse<{ session_id?: unknown; thread_id?: unknown } | null>(line, null);
+          const owned = [record?.session_id, record?.thread_id].some(
+            id => typeof id === 'string' && (id === options.omxSessionId || id === selected?.codexSessionId),
+          );
+          if (!owned) continue;
+        }
         dispatchErrors += 1;
         if (samples.length < 3) samples.push(line.slice(0, 200));
       }
@@ -1367,7 +1525,7 @@ export async function collectSnapshotForSession(options: SupervisionOptions, inv
       nativeStop: stateDir ? readJson(join(stateDir, 'native-stop-state.json')) : null,
       supportBlockers,
       canonicalSkills: stateDir && selected ? await collectCanonicalSkills(stateDir, selected.sessionId) : [],
-      teamPhases: stateDir ? collectTeamPhases(stateDir) : [],
+      teamPhases: stateDir ? collectTeamPhases(stateDir, options.omxSessionId) : [],
       subagentTracking: stateDir ? (readJson(join(stateDir, 'subagent-tracking.json')) as SubagentTrackingState | null) : null,
       sizes: { stateBytes: stateSize.bytes, logsBytes: logsSize.bytes, rolloutBytes: rolloutSize.bytes, rolloutScanTruncated: rolloutSize.truncated },
       hookLog,
@@ -1380,31 +1538,40 @@ export async function collectSnapshotForSession(options: SupervisionOptions, inv
 
 export async function collectSnapshot(options: SupervisionOptions, cwd: string): Promise<SupervisionSnapshot> {
   const [processes, tmux] = await Promise.all([sampleProcesses(options.windowSeconds), Promise.resolve(listTmuxPanes())]);
-  const candidates = discoverCandidates(cwd, processes, tmux.panes);
-  const selection = selectSession(candidates);
+  const discovery = discoverCandidates(cwd, processes, tmux.panes, options.omxSessionId);
+  const selection = selectSession(discovery.candidates, options.omxSessionId, discovery.conflicts);
   return collectSnapshotForSession(options, cwd, processes, tmux, selection);
 }
 
 // Helper to create snapshots for all active sessions (for multi-session reporting)
 async function collectSnapshotsForAllActiveSessions(options: SupervisionOptions, cwd: string, processes: readonly ProcSample[], tmux: { panes: TmuxPaneSnapshot[]; available: boolean }): Promise<Map<string, SupervisionSnapshot>> {
-  const candidates = discoverCandidates(cwd, processes, tmux.panes);
-  const selection = selectSession(candidates);
+  const discovery = discoverCandidates(cwd, processes, tmux.panes, options.omxSessionId);
+  const selection = selectSession(discovery.candidates, options.omxSessionId, discovery.conflicts);
   const snapshots = new Map<string, SupervisionSnapshot>();
-  
+
   // Create snapshots for all active sessions
   const activeCandidates = selection.candidates.filter((c) => c.pidAlive);
   for (const sessionCandidate of activeCandidates) {
-    const sessionSelection = { selected: sessionCandidate, mode: 'active' as const, reason: `session ${sessionCandidate.sessionId}`, candidates: selection.candidates };
+    const conflictReason = selection.conflicts?.length
+      ? `; conflicting live pointers excluded: ${selection.conflicts.join('; ')}`
+      : '';
+    const sessionSelection = {
+      selected: sessionCandidate,
+      mode: 'active' as const,
+      reason: options.omxSessionId ? selection.reason : `session ${sessionCandidate.sessionId}${conflictReason}`,
+      candidates: selection.candidates,
+      ...(selection.conflicts ? { conflicts: [...selection.conflicts] } : {}),
+    };
     const snapshot = await collectSnapshotForSession(options, cwd, processes, tmux, sessionSelection);
     snapshots.set(sessionCandidate.sessionId, snapshot);
   }
-  
+
   // If no active sessions, include the fallback (most recent)
   if (snapshots.size === 0 && selection.selected) {
     const snapshot = await collectSnapshotForSession(options, cwd, processes, tmux, selection);
     snapshots.set(selection.selected.sessionId, snapshot);
   }
-  
+
   return snapshots;
 }
 
@@ -1413,6 +1580,7 @@ async function collectSnapshotsForAllActiveSessions(options: SupervisionOptions,
 // ---------------------------------------------------------------------------
 
 export interface SupervisionReport {
+  scope?: 'exact' | 'all-active';
   generatedAt: string;
   prompt: string;
   session: { mode: SessionSelection['mode']; reason: string; sessionId: string | null; cwd: string | null; fallback: boolean };
@@ -1433,38 +1601,128 @@ export function renderReportMarkdown(report: SupervisionReport): string {
     `Generated by \`omx supervision\` (Refs #4217). Keep this diagnostic report local.`,
     'Before sharing a finding, review its issue draft in `drafts/` and remove sensitive details.',
     '',
-    `Session: ${report.session.sessionId ?? 'none'} (${report.session.mode})`,
-    `Selection: ${report.session.reason}`,
-    ...(report.session.fallback ? ['**No active session — this report covers the most recent session, not a live one.**'] : []),
-    ...(report.prompt ? ['', `User account: ${report.prompt}`] : []),
-    '',
-    '## Checks',
-    ...report.checks.map((check) => {
-      const isSecondary = check.sessionId && check.sessionId !== report.session.sessionId;
-      const sessionAttr = isSecondary ? ` (session: ${check.sessionId})` : '';
-      return `- ${check.status.toUpperCase().padEnd(4)} \`${check.id}\`${sessionAttr} — ${(check.evidence[0] ?? '').slice(0, 160)}`;
-    }),
-    '',
-    '## Findings',
-    ...(report.findings.length === 0 ? ['None.'] : report.findings.flatMap((finding) => {
-      const isSecondary = finding.sessionId && finding.sessionId !== report.session.sessionId;
-      const sessionAttr = isSecondary ? `\n- session: ${finding.sessionId}` : '';
-      return [
-        `### ${finding.priority} \`${finding.id}\` (${finding.status}, score ${finding.score})`,
-        finding.title,
-        ...finding.evidence.map((line) => `- ${line}`),
-        `- past issues: ${finding.sources.map((s) => `#${s}`).join(', ')}`,
-        `- fingerprint: ${finding.fingerprint} (${finding.dedupe}${finding.duplicate ? `: ${finding.duplicate.url}` : ''})${sessionAttr}`,
-        '',
-      ];
-    })),
   ];
+
+  // Add session selection summary
+  lines.push(report.scope === 'exact' ? `Scope: exact OMX session ${report.session.sessionId}` : 'Scope: all active OMX sessions');
+  lines.push(`Session: ${report.session.sessionId ?? 'none'} (${report.session.mode})`);
+  lines.push(`Selection: ${report.session.reason}`);
+  if (report.session.fallback) {
+    lines.push('**No active session — this report covers the most recent session, not a live one.**');
+  }
+  if (report.prompt) lines.push(`User account: ${report.prompt}`);
+  lines.push('');
+
+  // Group checks and findings by session, and separately by host-wide
+  const checksBySession = new Map<string | undefined, CheckResult[]>();
+  const findingsBySession = new Map<string | undefined, Finding[]>();
+
+  for (const check of report.checks) {
+    const sessionId = check.sessionId;
+    if (!checksBySession.has(sessionId)) {
+      checksBySession.set(sessionId, []);
+    }
+    checksBySession.get(sessionId)!.push(check);
+  }
+
+  for (const finding of report.findings) {
+    const sessionId = finding.sessionId;
+    if (!findingsBySession.has(sessionId)) {
+      findingsBySession.set(sessionId, []);
+    }
+    findingsBySession.get(sessionId)!.push(finding);
+  }
+
+  // Collect all unique session IDs (excluding undefined for host-wide)
+  const sessionIds = new Set(checksBySession.keys());
+  for (const sessionId of findingsBySession.keys()) {
+    sessionIds.add(sessionId);
+  }
+
+  // Separate host-wide (undefined) from session-scoped
+  const hostWideSessionId = undefined;
+  const selectedSessionId = report.session.sessionId;
+  const sessionIdsSorted = Array.from(sessionIds)
+    .filter((id) => id !== undefined)
+    .sort((a, b) => {
+      // Put selected session first, then others in original order
+      if (a === selectedSessionId) return -1;
+      if (b === selectedSessionId) return 1;
+      return 0;
+    });
+
+  // Render session-scoped sections first
+  for (const sessionId of sessionIdsSorted) {
+    lines.push(`## Session: \`${sessionId}\``);
+    lines.push('');
+
+    // Render session checks
+    const sessionChecks = checksBySession.get(sessionId) ?? [];
+    if (sessionChecks.length > 0) {
+      lines.push('### Checks');
+      for (const check of sessionChecks) {
+        lines.push(`- ${check.status.toUpperCase().padEnd(4)} \`${check.id}\` — ${(check.evidence[0] ?? '').slice(0, 160)}`);
+      }
+      lines.push('');
+    }
+
+    // Render session findings
+    const sessionFindings = findingsBySession.get(sessionId) ?? [];
+    if (sessionFindings.length > 0) {
+      lines.push('### Findings');
+      for (const finding of sessionFindings) {
+        lines.push(`#### ${finding.priority} \`${finding.id}\` (${finding.status}, score ${finding.score})`);
+        lines.push(finding.title);
+        for (const line of finding.evidence) lines.push(`- ${line}`);
+        lines.push(`- past issues: ${finding.sources.map((s) => `#${s}`).join(', ')}`);
+        lines.push(`- fingerprint: ${finding.fingerprint} (${finding.dedupe}${finding.duplicate ? `: ${finding.duplicate.url}` : ''})`);
+        lines.push('');
+      }
+    } else if (sessionChecks.length === 0) {
+      lines.push('No checks or findings for this session.');
+      lines.push('');
+    }
+  }
+
+  // Render host-wide section if present
+  const hostWideChecks = checksBySession.get(hostWideSessionId) ?? [];
+  const hostWideFindings = findingsBySession.get(hostWideSessionId) ?? [];
+
+  if (hostWideChecks.length > 0 || hostWideFindings.length > 0) {
+    lines.push('## Host-wide observations');
+    lines.push('');
+
+    if (hostWideChecks.length > 0) {
+      lines.push('### Checks');
+      for (const check of hostWideChecks) {
+        lines.push(`- ${check.status.toUpperCase().padEnd(4)} \`${check.id}\` — ${(check.evidence[0] ?? '').slice(0, 160)}`);
+      }
+      lines.push('');
+    }
+
+    if (hostWideFindings.length > 0) {
+      lines.push('### Findings');
+      for (const finding of hostWideFindings) {
+        lines.push(`#### ${finding.priority} \`${finding.id}\` (${finding.status}, score ${finding.score})`);
+        lines.push(finding.title);
+        for (const line of finding.evidence) lines.push(`- ${line}`);
+        lines.push(`- past issues: ${finding.sources.map((s) => `#${s}`).join(', ')}`);
+        lines.push(`- fingerprint: ${finding.fingerprint} (${finding.dedupe}${finding.duplicate ? `: ${finding.duplicate.url}` : ''})`);
+        lines.push('');
+      }
+    }
+  }
+
+  // Analysis lanes
   if (report.lanes.length > 0) {
     lines.push('## Analysis lanes');
     for (const lane of report.lanes) lines.push(`### ${lane.id} (${lane.ok ? 'ok' : 'failed'})`, lane.ok ? lane.output : `error: ${lane.error ?? 'unknown'}\n${lane.output}`, '');
   }
+
+  // Filed issues and skipped
   if (report.filed.length > 0) lines.push('## Filed issues', ...report.filed.map((item) => `- ${item.fingerprint}: ${item.url}`), '');
   if (report.fileSkipped.length > 0) lines.push('## Not filed', ...report.fileSkipped.map((item) => `- ${item.fingerprint}: ${item.reason}`), '');
+
   return lines.join('\n');
 }
 
@@ -1492,24 +1750,79 @@ export const defaultSupervisionDeps: SupervisionDeps = {
   now: () => new Date(),
 };
 
+// Host checks need the original samples, but other sessions' command lines and
+// pane metadata do not belong in a targeted bundle or its analysis summary.
+function exactEvidence(bundle: EvidenceBundle, id: string): EvidenceBundle {
+  const source = bundle.snapshots?.get(id) ?? bundle.snapshot;
+  const selected = source.selection.selected;
+  if (selected?.sessionId !== id || !selected.pidAlive) {
+    throw new Error(`--omx-session-id ${id} could not be resolved to an active OMX snapshot.`);
+  }
+  // Both files are project-wide. Stop can also use the linked native ID.
+  const { nativeStop, subagentTracking } = source.state;
+  const guards = nativeStop?.sessions;
+  const snapshot = {
+    ...source,
+    state: {
+      ...source.state,
+      nativeStop: guards && typeof guards === 'object' ? {
+        sessions: Object.fromEntries(Object.entries(guards).filter(([key]) => key === id || key === selected.codexSessionId)),
+      } : null,
+      subagentTracking: subagentTracking?.sessions ? {
+        ...subagentTracking,
+        sessions: Object.fromEntries(Object.entries(subagentTracking.sessions).filter(([key]) => key === id)),
+      } : null,
+    },
+    selection: selectSession([selected], id, source.selection.conflicts),
+    processes: source.processes.filter((proc) => proc.sessionId ? proc.sessionId === id : proc.pid === selected.pid),
+    panes: source.panes.filter((pane) => pane.paneId === selected.tmuxPaneId || readHudPaneOwner(pane).sessionId === id),
+  };
+  return { ...toEvidenceBundle(snapshot), snapshots: new Map([[id, snapshot]]) };
+}
+
 export async function runSupervision(options: SupervisionOptions, cwd: string, deps: SupervisionDeps = defaultSupervisionDeps): Promise<SupervisionReport> {
-  const evidence = await deps.collect(options, cwd);
+  const collected = await deps.collect(options, cwd);
+  const evidence = options.omxSessionId ? exactEvidence(collected, options.omxSessionId) : collected;
   const snapshot = evidence.snapshot;
-  
+
   // Collect findings from all active sessions
   let allChecks: CheckResult[] = [];
-  const snapshots = (evidence.snapshots && evidence.snapshots.size > 0) ? evidence.snapshots : new Map([[snapshot.selection.selected?.sessionId ?? 'default', snapshot]]);
-  
-  for (const [sessionId, sessionSnapshot] of snapshots) {
-    const sessionChecks = evaluateChecks(sessionSnapshot, SUPERVISION_CHECKS, deps.history ?? IQDOCTOR_HISTORY);
-    // Tag each check result with the session ID
+  const snapshotEntries: Array<[string | undefined, SupervisionSnapshot]> = evidence.snapshots && evidence.snapshots.size > 0
+    ? [...evidence.snapshots.entries()]
+    : snapshot.selection.selected
+      ? [[snapshot.selection.selected.sessionId, snapshot]]
+      : [[undefined, snapshot]];
+  const snapshotsBySession = new Map(snapshotEntries.filter((entry): entry is [string, SupervisionSnapshot] => Boolean(entry[0])));
+
+  // Split checks into host-wide and session-scoped
+  const sessionScopedChecks = SUPERVISION_CHECKS.filter((check) => !HOST_WIDE_CHECKS.has(check.id));
+  const hostWideChecks = SUPERVISION_CHECKS.filter((check) => HOST_WIDE_CHECKS.has(check.id));
+
+  // Run host-wide checks once against the first snapshot (prefer active session, fallback to most recent)
+  let hostWideResults: CheckResult[] = [];
+  const hostWideSnapshot = collected.snapshot;
+  if (hostWideSnapshot && hostWideChecks.length > 0) {
+    hostWideResults = evaluateChecks(hostWideSnapshot, hostWideChecks, deps.history ?? IQDOCTOR_HISTORY);
+    // Host-wide checks do not get a sessionId assignment
+  }
+  allChecks.push(...hostWideResults);
+
+  // Run session-scoped checks for each session and assign sessionId
+  for (const [sessionId, sessionSnapshot] of snapshotEntries) {
+    const sessionChecks = evaluateChecks(sessionSnapshot, sessionScopedChecks, deps.history ?? IQDOCTOR_HISTORY);
+    // Assign sessionId to session-scoped checks
     for (const check of sessionChecks) {
-      check.sessionId = sessionId;
+      if (sessionId) {
+        check.sessionId = sessionId;
+      } else if (snapshot.selection.selected) {
+        // When no active session in this snapshot but there's a selected/fallback session, use it
+        check.sessionId = snapshot.selection.selected.sessionId;
+      }
     }
     allChecks.push(...sessionChecks);
   }
   const checks = allChecks;
-  
+
   let findings = triage(allChecks);
   // Consolidate host-wide findings that appear in multiple sessions with the same fingerprint
   // Session-scoped findings remain separate with their own drafts
@@ -1534,6 +1847,7 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
   const selected = snapshot.selection.selected;
   const outputDir = join(cwd, '.omx', 'supervision', timestampSlug(generatedAt));
   const report: SupervisionReport = {
+    scope: options.omxSessionId ? 'exact' : 'all-active',
     generatedAt: generatedAt.toISOString(),
     prompt: options.prompt,
     session: { mode: snapshot.selection.mode, reason: snapshot.selection.reason, sessionId: selected?.sessionId ?? null, cwd: selected?.cwd ?? null, fallback: snapshot.selection.mode === 'fallback-recent' },
@@ -1548,14 +1862,42 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
   };
 
   const context = { prompt: options.prompt, version: deps.version(), selection: snapshot.selection, platform: snapshot.platform };
+  const draftContext = (finding: Finding) => {
+    const own = finding.sessionId ? snapshotsBySession.get(finding.sessionId) : undefined;
+    if (own) return { ...context, selection: own.selection };
+    if (!snapshot.selection.selected && snapshot.selection.conflicts?.length) {
+      return {
+        ...context,
+        selection: {
+          ...snapshot.selection,
+          selected: null,
+          mode: 'none' as const,
+          reason: 'no unambiguous session selected; evidence remains unassociated',
+        },
+      };
+    }
+    if (snapshot.selection.selected && HOST_WIDE_CHECKS.has(finding.id)) {
+      return {
+        ...context,
+        selection: {
+          ...snapshot.selection,
+          selected: null,
+          mode: 'none' as const,
+          reason: snapshot.selection.mode === 'fallback-recent'
+            ? 'host-wide evidence is not attributed to the stale fallback session'
+            : 'host-wide evidence is not attributed to a session',
+        },
+      };
+    }
+    return context;
+  };
   await mkdir(join(outputDir, 'drafts'), { recursive: true });
   await mkdir(join(outputDir, 'evidence'), { recursive: true });
   // Convert evidence bundle to serializable format (Maps become objects)
   const serializableEvidence = { ...evidence, snapshots: evidence.snapshots ? Object.fromEntries(evidence.snapshots) : undefined };
   await writeFile(join(outputDir, 'evidence', 'bundle.json'), `${JSON.stringify(serializableEvidence, null, 2)}\n`);
   const drafts = findings.map((finding) => {
-    const own = finding.sessionId ? snapshots.get(finding.sessionId) : undefined;
-    return { finding, draft: buildIssueDraft(finding, own ? { ...context, selection: own.selection } : context) };
+    return { finding, draft: buildIssueDraft(finding, draftContext(finding)) };
   });
   for (const { finding, draft } of drafts) {
     await writeFile(join(outputDir, 'drafts', `${[finding.priority, finding.id, finding.fingerprint, finding.sessionId].filter(Boolean).join('-')}.md`), `# ${draft.title}\n\n${draft.body}\n`);
@@ -1567,13 +1909,12 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
     const { consolidated: consolidatedForFiling } = consolidateFindingsByFingerprint(fileableFindings);
     const consolidatedDrafts = consolidatedForFiling.map((finding) => {
       // Use primary session's context if available, otherwise fall back to default context
-      const own = finding.sessionId ? snapshots.get(finding.sessionId) : undefined;
-      return { finding, draft: buildIssueDraft(finding, own ? { ...context, selection: own.selection } : context) };
+      return { finding, draft: buildIssueDraft(finding, draftContext(finding)) };
     });
-    
+
     // Track which fingerprints were filed successfully
     const filed = new Set<string>();
-    
+
     // Process consolidated findings for filing
     for (const { finding, draft } of consolidatedDrafts) {
       if (finding.dedupe === 'duplicate') {
@@ -1590,7 +1931,7 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
         }
       }
     }
-    
+
     // Mark consolidated findings that weren't the primary as "already filed"
     // Group original findings by fingerprint to find non-primary ones
     const byFingerprint = new Map<string, Finding[]>();
@@ -1600,7 +1941,7 @@ export async function runSupervision(options: SupervisionOptions, cwd: string, d
       }
       byFingerprint.get(finding.fingerprint)!.push(finding);
     }
-    
+
     // For each fingerprint that was filed, mark all non-primary findings as already filed
     for (const [fingerprint, findingsForFp] of byFingerprint) {
       if (filed.has(fingerprint) && findingsForFp.length > 1) {

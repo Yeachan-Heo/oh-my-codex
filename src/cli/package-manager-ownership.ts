@@ -253,7 +253,10 @@ function resolveInstalledBunCommand(dependencies: Pick<PackageManagerOwnershipDe
 
 function transactionEnvironment(source: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {};
-  for (const key of ['CODEX_HOME', 'HOME', 'PATH', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'USERPROFILE', 'BUN_INSTALL']) {
+  // Preserve npm's selected prefix so isolated global installs can validate
+  // and update their own package root. Ownership validation rechecks both the
+  // npm prefix and the package path before any install transaction proceeds.
+  for (const key of ['CODEX_HOME', 'HOME', 'PATH', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'USERPROFILE', 'BUN_INSTALL', 'NPM_CONFIG_PREFIX', 'npm_config_prefix']) {
     if (source?.[key]) environment[key] = source[key];
   }
   return environment;

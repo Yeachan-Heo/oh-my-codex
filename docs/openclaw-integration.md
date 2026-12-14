@@ -206,6 +206,9 @@ message/webhook forwarding), e.g. for `#omc-dev`.
 > Command gateway timeout precedence: `gateways.<name>.timeout` > `OMX_OPENCLAW_COMMAND_TIMEOUT_MS` > `5000`.
 > For `clawdbot agent` workflows, use `120000` (2 minutes) to avoid premature timeout.
 >
+> On POSIX, the gateway waits for residual process-group cleanup before returning.
+> It sends `SIGTERM` and escalates to `SIGKILL` if the group survives the one-second grace period.
+>
 > **Production best practices:**
 > - Use `|| true` at the end of the command to prevent OMX hook failures from blocking sessions
 > - Use `.jsonl` extension with append (`>>`) for structured log aggregation

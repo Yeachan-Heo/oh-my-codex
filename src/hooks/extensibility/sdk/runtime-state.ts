@@ -9,7 +9,7 @@ import type {
   HookPluginSdk,
 } from '../types.js';
 import { omxRootStateFilePath } from './paths.js';
-import { getReadScopedStateFilePaths, normalizeSessionId, readSessionMetadataFromBaseStateDir } from '../../../mcp/state-paths.js';
+import { getBaseStateDir, getReadScopedStateFilePaths, normalizeSessionId, readSessionMetadataFromBaseStateDir } from '../../../mcp/state-paths.js';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -87,7 +87,7 @@ export function createHookPluginOmxApi(cwd: string, stateRoot?: string, requeste
     },
     notifyFallback: {
       read: () => readOmxStateFile<HookPluginOmxNotifyFallbackState>(
-        omxRootStateFilePath(cwd, 'notify-fallback-state.json', stateRoot),
+        join(stateRoot ?? getBaseStateDir(cwd), 'notify-fallback-state.json'),
       ),
     },
     updateCheck: {

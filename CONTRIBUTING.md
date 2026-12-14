@@ -6,6 +6,7 @@ Thanks for contributing.
 
 - Node.js >= 20
 - npm
+- Stable Rust with `cargo` on `PATH` so `npm test` can build `omx-runtime`
 
 ```bash
 npm install

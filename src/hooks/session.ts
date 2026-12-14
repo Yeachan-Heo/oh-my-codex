@@ -438,6 +438,8 @@ export interface SessionStaleCheckOptions {
 export interface SessionStartOptions {
   pid?: number;
   platform?: NodeJS.Platform;
+  /** A standalone Desktop start may refresh only its own live native process binding. */
+  requireMatchingNativeOwner?: boolean;
   /** @internal Scoped deterministic regular-file fsync seam. */
   regularFileSync?: (platform: NodeJS.Platform) => Promise<void>;
   nativeSessionId?: string;
@@ -1068,8 +1070,11 @@ export function classifyRecordedIdentity(
   } catch {
     return { status: 'identity-unavailable' };
   }
-  if (probe === 'dead') return { status: 'gone' };
-  if (probe !== 'alive') return { status: 'identity-unavailable' };
+  if (probe !== 'alive') {
+    // A pid seen dead or unknown may be reused; never serve its old observation again.
+    processObservationCache.delete(cacheKey(pid, recorded));
+    return { status: probe === 'dead' ? 'gone' : 'identity-unavailable' };
+  }
 
   const { comparison: first } = safeObserveAndCompare(provider, pid, runtimePlatform, recorded, transactionDependencies.nowMs);
   if (first === 'birth-mismatch-retryable') {
@@ -3825,7 +3830,8 @@ function reconcileNativeTransition(
     }
 
     const existingNativeSessionId = normalizeSessionId(existing.native_session_id);
-    if (existingNativeSessionId && existingNativeSessionId !== nativeSessionId) {
+    if ((existingNativeSessionId && existingNativeSessionId !== nativeSessionId)
+      || (options.requireMatchingNativeOwner && (existingNativeSessionId !== nativeSessionId || existing.pid !== pid))) {
       throw ownerConflictAbort(context, nativeSessionId, existing);
     }
 

@@ -5,6 +5,7 @@ import { appendFile, mkdir, open, readFile, readdir, stat, writeFile } from 'fs/
 import { dirname, join, resolve } from 'path';
 import { homedir } from 'os';
 import { StringDecoder } from 'string_decoder';
+import { getBaseStateDir } from '../mcp/state-paths.js';
 import {
   buildOperationalContext,
   classifyExecCommand,
@@ -31,7 +32,7 @@ const maxFileAgeMs = Math.max(10_000, asNumber(argValue('--file-age-ms', process
 const runtimeRoot = resolve(process.env.OMX_ROOT || process.env.OMX_STATE_ROOT || cwd);
 const omxDir = join(runtimeRoot, '.omx');
 const logsDir = join(omxDir, 'logs');
-const stateDir = join(omxDir, 'state');
+const stateDir = getBaseStateDir(cwd);
 const watcherStatePath = join(stateDir, 'hook-derived-watcher-state.json');
 const logPath = join(logsDir, `hook-derived-watcher-${new Date().toISOString().split('T')[0]}.jsonl`);
 

@@ -2,8 +2,368 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.67] - 2026-12-12
+
+### Changed
+
+- GPT-6.3 Astra is the built-in frontier model for Planner, Architect, and Critic. GPT-6.2 Astra remains available as an explicit model choice. See [frontier model compatibility](./docs/reference/omx-config-schema-routing.md#frontier-model-compatibility) for older Codex clients.
+
+### Added
+
+- Per-turn session execution profiling, including tool-call counts and tool time (#4289).
+
+### Fixed
+
+- Session search honors `--context 0` without substituting the default context length (#4457).
+- Session search and friction match the current directory exactly instead of including sibling path prefixes; explicit project fragments retain substring matching (#4460).
+- The concurrent MDM test fixture uses four exclusive capture slots without changing the exact-four invariant (#4458).
+
+### Contributors
+
+Thanks to @hiSandog, @Oscar-Williams, @ev78394, and @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.66...v0.22.67
+
+## [0.22.66] - 2026-12-12
+
+### Fixed
+
+- Task sizing and team decomposition now count Han, Hiragana, and Katakana characters individually, preserving embedded Latin words ([#4456](https://github.com/Yeachan-Heo/oh-my-codex/pull/4456)). Korean and other non-CJK tokens retain whitespace-based counting. Triage routing is unchanged.
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.65...v0.22.66
+
+## [0.22.65] - 2026-12-12
+
+Patch release includes Desktop OMX hook dispatch, native child reopen preservation, and HTML entity decoding fixes.
+
+### Fixed
+
+- **FIX(HOOKS): DISPATCH DESKTOP OMX HOOKS AND PRESERVE NATIVE CHILD REOPEN (#4445):** Native OMX plugin dispatches hooks from Desktop standalone Codex chats with workspace pointer validation; saved child subagent records are restored and resumed correctly across Codex mode transitions. Contributor: @ev78394.
+- **FIX(URL-READER): DECODE HTML ENTITIES ONLY ONCE (#4452):** HTML entity decoding no longer applies multiple passes, fixing duplicated entity sequences like `&amp;lt;` shown as `<` instead of `&lt;`. First contribution: @cleoanka.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.64...v0.22.65
+
+## [0.22.64] - 2026-12-12
+
+Patch release includes question-prompt return targeting, a single plugin-mode AGENTS.md confirmation, an npm publish CI gate, and smoke-test docs.
+
+### Fixed
+
+- **FIX(QUESTION): PREFER HUD LEADER RETURN PANE (#4447):** Question prompts return to and size against the HUD leader pane when no explicit return pane is set; explicit `OMX_QUESTION_RETURN_PANE` overrides still win. Contributor: @iqdoctor.
+- **FIX(CLI): DEDUPLICATE PLUGIN AGENTS.MD CONFIRMATION (#4448):** Plugin-mode `omx setup`/`omx update` asks once before replacing changed AGENTS.md defaults instead of asking twice; fixes #4446. Contributor: @iqdoctor.
+
+### Changed
+
+- **CI(NPM): VERIFY EXACT RELEASE CANDIDATE BEFORE TRUSTED PUBLISH (#4436):** npm trusted publishing now requires passing CI evidence for the exact release tag and commit, and is skipped if that verification fails. Contributor: @wufei-png.
+- **DOCS: CLARIFY STATE ISOLATION FOR OMX EXEC SMOKE TESTS (#4440):** Troubleshooting documents an isolated `omx exec` smoke test with a fresh `OMX_ROOT`, avoiding `session_pointer_owner_conflict` when another session owns the state root. Contributor: @ev78394.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.63...v0.22.64
+
+## [0.22.63] - 2026-12-10
+
+Patch release includes runtime performance improvements, CLI cleanup, and test portability fixes.
+
+### Changed
+
+- **PERF(RUNTIME): AVOID REDUNDANT PERSISTENCE FOR DISPATCH RECORD READS (#4430):** `omx team monitor` avoids redundant persistence store accesses when reading dispatch records for the same session. Contributor: @wufei-png.
+- **REFACTOR(CLI): REMOVE UNUSED PROJECT RUNTIME AUTH WRITEBACK (#4432):** Project launch cleanup no longer creates the project `.codex` directory or scans the runtime home for an empty auth allowlist; credentials still never reach the project. Contributor: @wufei-png.
+
+### Fixed
+
+- **TEST(CLI): MAKE THE STOP HOOK EXIT FIXTURE PORTABLE (#4433):** Stop hook exit fixtures now work correctly on systems with non-standard shell configurations. Contributor: @wufei-png.
+- **TEST(TEAM): AWAIT CONCURRENT MAILBOX SENDS BEFORE CLEANUP (#4434):** Team tests now await all concurrent mailbox sends before cleanup to prevent test flakiness. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.62...v0.22.63
+
+## [0.22.62] - 2026-12-10
+
+Patch release includes multiline value handling in top-level TOML string helpers.
+
+### Fixed
+
+- **FIX(UTILS): HANDLE MULTILINE VALUES IN TOP-LEVEL TOML STRING HELPERS (#4428):** Replacing an existing triple-quoted top-level value (for example developer_instructions or model) in config.toml no longer leaves orphaned body lines that corrupt the file; reading such values matches TOML.parse, including U+2028/U+2029 characters. First contribution: @xiaobai-Lethe.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.61...v0.22.62
+
+## [0.22.61] - 2026-12-10
+
+Patch release includes terminal reconciliation in monitor timings, packed install verification before GitHub release publication, and Node bridge regressions on Rust runtime changes.
+
+### Fixed
+
+- **FIX(TEAM): INCLUDE TERMINAL RECONCILIATION IN MONITOR TIMINGS (#4423):** `omx team monitor` total_ms and list_tasks_ms now include the final task/membership barrier, terminal event reconciliation and receipt read. Contributor: @wufei-png.
+
+### Changed
+
+- **CI(RELEASE): VERIFY PACKED INSTALL BEFORE PUBLISHING GITHUB RELEASES (#4426):** The release workflow now runs the packed global install smoke against the verified asset bundle before the GitHub Release becomes public; publish is the only job with contents: write. Contributor: @wufei-png.
+- **CI: RUN NODE BRIDGE REGRESSIONS ON RUST RUNTIME CHANGES (#4424):** CI now includes Node bridge regression tests when runtime components change. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.60...v0.22.61
+
+## [0.22.60] - 2026-12-10
+
+Patch release includes preserve newer delivery receipts across monitor polls.
+
+### Fixed
+
+- **FIX(TEAM): PRESERVE NEWER DELIVERY RECEIPTS ACROSS MONITOR POLLS (#4417):** `omx team monitor` no longer loses a worker's delivery receipt when overlapping monitor polls integrate the same worker, so delivered commits are not retried and the team does not stall in `team-fix`. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.59...v0.22.60
+
+## [0.22.59] - 2026-12-10
+
+Patch release includes plugin state locking simplification.
+
+### Fixed
+
+- **REFACTOR(HOOKS): SIMPLIFY PLUGIN STATE LOCKING (#4389):** `omx setup` plugin state mutations use the existing sync cross-process lock, dropping the async lock variant while restoring the subagent tracker ownership check and full write before publish. Follow-up to #4359; addresses #3491. Contributor: @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.58...v0.22.59
+
+## [0.22.58] - 2026-12-09
+
+Patch release includes team awaiter cursor preservation and Node test force-exit fixes.
+
+### Fixed
+
+- **FIX(TEAM): PRESERVE THE EMPTY CURSOR WHEN AWAITING THE FIRST EVENT (#4415):** `omx team await` on an empty event log no longer skips the first wakeable event and times out with that event's id as the cursor. Contributor: @wufei-png.
+- **FIX(TEST): WAIT FOR COMPLETED NODE TEST RESULTS BEFORE REPORTING SUCCESS (#4416):** The force-exit test runner now uses Node's --test-force-exit and the real exit status instead of TAP heuristics, so a later failing assertion can no longer be reported as success. OMX_NODE_TEST_FORCE_EXIT_GRACE_MS is removed. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.57...v0.22.58
+
+## [0.22.57] - 2026-12-09
+
+Patch release includes ultragoal steer target goal ID support.
+
+### Fixed
+
+- **FIX(ULTRAGOAL): ACCEPT --TARGET-GOAL-IDS IN STEER (#4411):** `omx ultragoal steer --target-goal-ids a,b` now works as advertised in its usage, behaving like directive JSON targetGoalIds; every id is kept and an unknown id rejects the whole mutation by id. Contributor: @imssurya (first contribution).
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.56...v0.22.57
+
+## [0.22.56] - 2026-12-09
+
+Patch release includes IPv4-in-IPv6 loopback screening and TOML surrogate escape preservation.
+
+### Fixed
+
+- **FIX(URL-READER): SCREEN EVERY IPV4-EMBEDDING IPV6 FORM BY ITS IPV4 ADDRESS (#4408):** `omx url read` now blocks loopback/private/metadata targets wrapped as IPv4-compatible (::a.b.c.d), NAT64 (64:ff9b::a.b.c.d) and RFC 6145 IPv4-translatable (::ffff:0:a.b.c.d) IPv6 addresses. Contributor: @doufuchuan.
+- **FIX(UTILS): KEEP SURROGATE ESCAPES VERBATIM WHEN READING TOP-LEVEL TOML STRINGS (#4407):** \\uD800-\\uDFFF escapes are no longer decoded into lone surrogates that would silently become U+FFFD on write. Contributor: @doufuchuan.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.55...v0.22.56
+
+## [0.22.55] - 2026-12-09
+
+Patch release includes separate host-wide and per-session supervision report sections.
+
+### Fixed
+
+- **FIX(SUPERVISION): SEPARATE HOST-WIDE AND PER-SESSION REPORT SECTIONS (#4404):** `omx supervision` report.md now gives each active session its own section, runs host-wide process/tmux checks once in a labelled host-wide section instead of repeating them per session, keeps finding fingerprint/dedupe/past-issue details, and keeps session-scoped checks under the selected session in the no-active-session fallback. Fixes #4403, reported by @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.54...v0.22.55
+
+## [0.22.54] - 2026-12-09
+
+Patch release includes project trust preservation across session exits and OMX root ancestors coverage.
+
+### Fixed
+
+- **FIX(CONFIG): PRESERVE PROJECT TRUST ACROSS SESSION EXITS (#4384):** Concurrent sessions no longer lose each other's project/hook trust decisions on exit; the launch trust baseline is kept in the existing seeded-runtime-auth.json manifest and a pre-upgrade runtime without a baseline warns and skips writeback. Contributor: @wufei-png.
+
+### Testing
+
+- **TEST(CLI): COVER MISSING OMX ROOT ANCESTORS FOR RUNTIME SHIM (#4396):** Added tests for coverage of missing OMX root ancestors for runtime shim. Contributor: @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.53...v0.22.54
+
+## [0.22.53] - 2026-12-09
+
+Patch release includes OMX_ROOT directory creation for nested missing parent directories.
+
+### Fixed
+
+- **FIX(RUNTIME): LAUNCH WITH CUSTOM OMX_ROOT NESTED UNDER MISSING DIRECTORIES (#4395):** Launching with a custom OMX_ROOT nested under missing directories no longer fails with ENOENT; the runtime command shim now creates missing ancestors while managed .omx/runtime/bin directories still reject symlinks and non-directories. Fixes #4393, reported by @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.52...v0.22.53
+
+## [0.22.52] - 2026-12-09
+
+Patch release includes terminal task event reconciliation after partial failures and plugin runner cleanup on hook timeouts.
+
+### Fixed
+
+- **FIX(TEAM): TERMINAL TASK EVENTS RECONCILED AFTER PARTIAL FAILURES (#4379):** Team terminal task events are reconciled after partial failures (failed event appends, unreadable event logs, failed snapshot reads/writes, reopen after a failed first append, legacy UUID events), so each terminal task publishes exactly one event and waiters are not stranded. Contributor: @wufei-png.
+- **FIX(HOOK): PLUGIN RUNNER CLEANUP ON TIMEOUT (#4382):** Hook plugin timeouts reap the plugin runner before killing its process group, cleaning up the plugin's owned descendants. Contributor: @wufei-png.
+
+### Maintenance
+
+- **CI: COMPILED NODE TESTS REQUIRE GROUPED MATRIX JOB (#4381):** CI now requires every compiled Node test to belong to a grouped matrix job.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.51...v0.22.52
+
+## [0.22.51] - 2026-12-08
+
+Patch release includes top-level TOML string read escape handling, MCP diagnostics reporting, runtime scoped mailbox indexing, and launch config repair atomicity.
+
+### Fixed
+
+- **FIX(TOML): TOP-LEVEL TOML STRING READS DECODE BASIC-STRING ESCAPES (#4375):** Top-level TOML string reads now decode basic-string escapes (\\, \", \n, \t, \uXXXX etc.) and writes escape control characters, so read/upsert round-trips no longer double-escape values like Windows paths shown by `omx reasoning`/`omx auth`. Contributor: @doufuchuan (first contribution).
+- **FIX(CODE-INTEL): MCP DIAGNOSTICS REPORT BACKEND FAILURES (#4377):** Code-intel MCP diagnostics now report backend failures (tsc/LSP errors) instead of silently returning empty diagnostics. Contributor: @wufei-png.
+- **FIX(RUNTIME): SCOPED MAILBOX HISTORY INDEXING (#4378):** omx-runtime indexes scoped mailbox history lookups (perf, no behavior change). Contributor: @wufei-png.
+- **FIX(LAUNCH-CONFIG): ATOMIC REPAIR SERIALIZATION AND VALIDATION (#4367):** Launch config repair serializes writes to each Codex config.toml under a lock, recomputes from the current file, validates the baseline and publishes by atomic rename only when a fix remains, so concurrent model/MCP/trust edits are no longer erased; setup and uninstall use the same lock. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.50...v0.22.51
+
+## [0.22.50] - 2026-12-08
+
+Patch release includes runProcessTreeWithTimeout refinement, agent role resolution in ask, and task dependency validation.
+
+### Fixed
+
+- **RUNPROCESSTREEWITHTIMEOUT WAITS FOR RESIDUAL PROCESS GROUP CLEANUP (#4369):** The `runProcessTreeWithTimeout` function now waits for the residual process group to be cleaned up (TERM-resistant descendants are swept with the configured signal at exit) before resolving, so callers no longer exit leaving live descendants. Contributor: @wufei-png.
+- **FIX(ASK): RESOLVE AGENT ROLES IN PLUGIN INSTALLATIONS (#4370):** `omx ask --agent-prompt` resolves agent roles from plugin installations and scoped Markdown/native overrides, and reports unknown roles or empty/invalid overrides before launching a provider. Contributor: @wufei-png.
+- **FIX(TEAM): VALIDATE TASK DEPENDENCIES BEFORE CREATION (#4371):** Team task creation validates task dependencies (unknown or invalid dependency IDs are rejected) before the task is created. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.49...v0.22.50
+
+## [0.22.49] - 2026-12-08
+
+Patch release includes post-launch cleanup isolation and atomic lifecycle hook dispatch.
+
+### Fixed
+
+- **POST-LAUNCH CLEANUP TEARS DOWN ONLY ITS OWN WATCHERS (#4363):** A finishing launch now tears down only the watchers its own launch started (each launch records its session, launch lineage and process birth identity), so a finishing launch no longer kills the notify-fallback and derived-event watchers of a newer launch that bound the same state directory. Contributor: @wufei-png.
+- **ATOMIC LIFECYCLE HOOK DISPATCH CLAIMS (#4365):** Native lifecycle hook dispatches (session-start, stop, session-end, keyword-detector) are claimed atomically in the cross-process receipt ledger before plugins run, so concurrent deliveries of the same event run plugins once, while different sessions/turns/contexts get independent claims and failed dispatches stay retryable. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.48...v0.22.49
+
+## [0.22.48] - 2026-12-08
+
+Patch release includes atomic temp file + fsync + rename for event log durability.
+
+### Fixed
+
+- **PRESERVE EVENT LOG DURABILITY WITH ATOMIC RENAME (#4362):** omx-runtime now publishes snapshot, dispatch ID ledger, events, mailbox and dispatch JSON via a unique same-directory temp file + fsync + atomic rename, preserving Unix modes, so a failed write can no longer truncate the event log and block Team retry/event replay. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.47...v0.22.48
+
+## [0.22.47] - 2026-12-08
+
+Patch release includes mission resume/rerun validation, team monitor terminal phase atomicity, and Hook Plugin SDK serialization.
+
+### Fixed
+
+- **VALIDATE INPUT PATH ON MISSION RESUME/RERUN (#4357):** The `omx mission resume` and `omx mission rerun` commands now verify the saved absolute input_path and refuse a mismatched input (previously a same-basename file could execute another mission's saved tasks and report success). Summaries without a recorded absolute input_path need a fresh plan. Contributor: @wufei-png.
+- **PUBLISH TERMINAL PHASE AFTER MEMBERSHIP UPDATE (#4358):** Team monitor re-reads tasks and worker membership under the membership barrier before publishing a terminal phase, so a follow-up task added during the worker scan no longer lets runtime-cli exit as complete with pending work. Contributor: @wufei-png.
+- **SERIALIZE HOOK PLUGIN SDK STATE OPERATIONS (#4359):** Hook Plugin SDK state.write/delete/clear are serialized across processes under the per-file lock and published by atomic rename (no lost keys; malformed data.json is rejected instead of overwritten; symlinks rejected; permissions preserved). Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.46...v0.22.47
+
 ## [Unreleased]
 
+
+## [0.22.46] - 2026-12-08
+
+Patch release includes answer settle delay increase and dependency updates.
+
+### Fixed
+
+- **INCREASE ANSWER SETTLE DELAY TO 250MS (#4352):** Question answers now wait 250 ms (was 200 ms) before the named Enter submit, giving more margin over Codex's 120 ms paste-burst window. Contributor: @iqdoctor.
+
+### Changed
+
+- **UPGRADE WINDOWS-SYS TO 0.101.0 (#4353):** Updated windows-sys from 0.61.2 to 0.101.0 in omx-runtime. Contributor: @iqdoctor.
+- **UPGRADE BIOMEJS TO 2.6.10 (#4354):** Updated @biomejs/biome from 2.6.9 to 2.6.10 (dev). Contributor: @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.45...v0.22.46
+
+## [0.22.45] - 2026-12-08
+
+Patch release includes discovery of active OMX supervision sessions.
+
+### Fixed
+
+- **DISCOVER ACTIVE OMX SUPERVISION SESSIONS (#4349):** The `omx supervision` command now discovers live OMX sessions from the centralized project state roots (~/.omx/projects/**/.omx/state/session.json) with recorded-owner liveness, so it works on macOS without /proc and for sessions without a HUD; tmux, process and Session Scout data are only corroboration; conflicting live pointers are excluded instead of falling back to a stale session; host-wide findings are no longer attributed to a stale fallback session. Contributor: @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.44...v0.22.45
+
+## [0.22.44] - 2026-12-07
+
+Patch release includes complete expired notepad entry pruning.
+
+### Fixed
+
+- **PRUNE COMPLETE EXPIRED NOTEPAD ENTRIES (#4346):** The `notepad_prune` function now removes the whole entry (from its timestamp line to the next timestamp), counts each entry once, and keeps free text before the first timestamp plus the Priority and Manual sections untouched. Contributor: @wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.43...v0.22.44
+
+## [0.22.43] - 2026-12-07
+
+Patch release includes ralplan Architect feedback loop refinement.
+
+### Fixed
+
+- **LOOP BACK TO PLANNER ON ARCHITECT ITERATE/REJECT (FIXES #4342) (#4343):** The $ralplan skill now sends the plan back to the Planner when the Architect returns ITERATE or REJECT and then returns it for Architect review, within the same 5-iteration cap; a resumed Ralplan/Autopilot run in that state now revises the plan instead of stalling. Contributor: @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.42...v0.22.43
+
+## [0.22.42] - 2026-12-07
+
+Patch release includes npm prefix preservation and documentation updates.
+
+### Fixed
+
+- **PRESERVE NPM PREFIX IN INSTALL TRANSACTIONS (#4303):** OMX install and update transactions now forward `NPM_CONFIG_PREFIX` and lowercase `npm_config_prefix` environment variables when set, ensuring ownership checks and npm operations target the selected global prefix. Contributor: @iqdoctor.
+
+### Changed
+
+- **ROUTE BULK READ-ONLY GITHUB MCP LOOKUPS THROUGH ONE EXPLORE SUBAGENT PASS IN THE AGENTS TEMPLATES (#4337):** Documentation updated to route bulk read-only GitHub MCP lookups through the explore subagent pass in the AGENTS templates. Contributor: @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.41...v0.22.42
+
+## [0.22.41] - 2026-12-07
+
+Patch release includes performance optimization for stalled HUD turns and auto-nudge behavior.
+
+### Changed
+
+- **EVALUATE EACH STALLED HUD TURN ONCE (#4333):** The notify-fallback watcher no longer re-runs the auto-nudge tmux probes every tick for an idle stalled HUD turn; an unchanged declined turn is re-checked at most once every 60 s, and never again after a nudge was sent. Measured on Linux: ~760 tmux child spawns per minute down to 0 steady, watcher CPU 3.57% -> 0.83%.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.40...v0.22.41
+
+## [0.22.40] - 2026-12-07
+
+Patch release includes question answer submission timing improvements and documentation updates.
+
+### Fixed
+
+- **WAIT BEFORE SUBMITTING RETURNED ANSWERS (#4328):** Question answers are now inserted, then submitted with one named Enter after a 200 ms settle delay so they no longer stay as unsent drafts. Contributor: @iqdoctor.
+
+### Changed
+
+- **KEEP $OH-MY-CODEX LITERAL IN TMUX PROMPTS (#4305):** Documentation updated to keep `$oh-my-codex` literal in tmux prompt examples. Contributor: @iqdoctor.
+- **LIST CARGO AS A PREREQUISITE FOR NPM TEST (#4325):** Documentation updated to list Cargo as a prerequisite for npm test. Contributor: @wufei-png (first contribution).
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.39...v0.22.40
+
+## [0.22.39] - 2026-12-06
+
+Patch release includes HUD performance optimization for macOS and Windows ARM64 build support.
+
+### Added
+
+- **ADD WINDOWS ARM64 (AARCH64-PC-WINDOWS-MSVC) BUILD AND PUBLISH OF NATIVE BINARIES (#4297):** Release assets now include Windows ARM64 binaries, expanding platform coverage from 57 to 65 release assets. Contributor: @MugundanMCW.
+
+### Changed
+
+- **SKIP SPAWNING OMX-RUNTIME PROCESS-IDENTITY PROBE ON EVERY HUD TICK ON MACOS (REFS #4215) (#4316):** HUD now caches the per-pid+recorded-identity observation for 30 seconds in the `omx hud --watch` process. All other callers continue to observe fresh identity states, eliminating redundant runtime spawns during active watch mode while keeping the runtime boundary fully visible outside HUD watch.
+- **DROP THE CACHED PROCESS OBSERVATION WHEN THE PID PROBE REPORTS DEAD (REFS #4215) (#4322):** A pid seen dead or unknown is re-observed on its next HUD read, so a reused pid within the 30-second cache window is never classified as the original owner.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.38...v0.22.39
 
 ## [0.22.38] - 2026-12-06
 

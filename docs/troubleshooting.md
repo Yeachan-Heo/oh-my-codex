@@ -6,6 +6,20 @@ Use this page when OMX appears installed but real Codex execution still fails.
 
 `question_submit_lock_recovery_required:<path>` means an abandoned question submit lock was preserved to avoid overwriting an in-flight answer. A live owner's lock is retained even when it is old. Confirm that no question command or renderer is using the reported lock, then remove that specific lock directory and retry. Do not remove a lock while its owner is still running.
 
+## HUD authority files exist but watcher state looks missing
+
+Check the HUD's working directory and launch environment before assuming the watcher stopped. The HUD and notify-fallback watcher can write to different directories:
+
+| What to inspect | Where to look |
+| --- | --- |
+| HUD authority owner and cooldown (`notify-fallback-authority-owner.json` and `notify-fallback-authority-state.json`) | `.omx/state` under the HUD working directory, regardless of root overrides |
+| Watcher runtime state and logs | `.omx/state` and `.omx/logs` under `OMX_ROOT`, falling back to `OMX_STATE_ROOT`, then the watcher working directory |
+| Watcher polling activity (`notify-fallback-state.json`) | `OMX_TEAM_STATE_ROOT` directly, then `.omx/state` under `OMX_ROOT` or `OMX_STATE_ROOT`, in that order. With no root overrides, see below. |
+
+With no root overrides, the watcher checks `.omx/state/session.json` in its working directory and ancestors for a valid match to `OMX_SESSION_ID`. A unique match puts the polling file beside that `session.json`. Without a match or session ID, look in `.omx/state` under the watcher working directory.
+
+For example, with the HUD in `/work`, `OMX_ROOT=/run/project` and `OMX_TEAM_STATE_ROOT=/shared/state`, check `/work/.omx/state` for the authority files, `/run/project/.omx/logs` for logs and `/shared/state/notify-fallback-state.json` for polling activity. Only the team override names the state directory itself.
+
 ## Install success vs real execution success
 
 `omx setup` and `omx doctor` validate OMX's local install surface: prompts, skills, AGENTS scaffolding, config files, hooks, and runtime prerequisites. They do not guarantee that the active Codex profile can authenticate and complete a model request.
@@ -26,6 +40,43 @@ Treat the boundary this way:
 - `omx doctor` green: install and local runtime wiring look sane.
 - `codex login status` green: the active Codex profile can see login state.
 - `omx exec ...` returns `OMX-EXEC-OK`: real execution, auth, provider routing, and current working-directory assumptions are working together.
+
+## Session pointer conflict during a smoke test
+
+`session_pointer_owner_conflict` means OMX refused to start a second session under the selected state root. Keep the existing session and its pointer intact. The `-C` option sets the Codex working directory. OMX selects its launch context before Codex starts, using the shell's working directory and any state root override.
+
+Open a new terminal directly, outside any active OMX session or Team worker. A subshell started from a worker can inherit its identity and update the existing Team's state. Use the intended Codex profile and launch directory so OMX resolves the setup you want to check.
+
+Use a fresh `OMX_ROOT` for the smoke test. If `OMX_MCP_WORKDIR_ROOTS` is set, choose a fresh root inside one of its allowed directories and keep the allowlist in effect. On macOS and Linux, set `TMPDIR` to an existing allowed directory if the system temp directory is outside the allowlist, then run:
+
+```sh
+(
+  smoke_root=$(mktemp -d "${TMPDIR:-/tmp}/omx-smoke.XXXXXX") || exit 1
+  printf 'OMX smoke state root: %s\n' "$smoke_root"
+  env -u CODEX_SESSION_ID -u CODEX_THREAD_ID -u OMX_SESSION_ID \
+    -u OMX_STATE_ROOT -u OMX_TEAM_STATE_ROOT -u OMX_TEAM_LEADER_CWD \
+    -u OMX_TEAM_INTERNAL_WORKER -u OMX_TEAM_WORKER OMX_ROOT="$smoke_root" \
+    omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"
+)
+```
+
+On Windows, clear the session and Team variables listed after `env` above in the new terminal. For each variable, replace `NAME` with its name in `Remove-Item Env:NAME -ErrorAction SilentlyContinue` (PowerShell) or `set NAME=` (Command Prompt). Use the [Windows syntax for `OMX_ROOT`](../README.md#concurrent-standard-conversations) to set the fresh root, then run `omx exec --skip-git-repo-check -C . "Reply with exactly OMX-EXEC-OK"` from the intended launch directory.
+
+Check for exit status 0 and a final reply of `OMX-EXEC-OK`.
+
+## Config repair and concurrent edits
+
+Launch repair checks the selected `config.toml` for the retired `[mcp_servers.omx_team_run]` table, duplicate `[tui]` tables, and missing launcher-backed MCP startup timeouts. A healthy configuration is left in place.
+
+Launch repair, setup, uninstall, and other OMX config writers use a shared lock for the same file. Under the lock, repair recalculates against the current configuration and atomically replaces the file only when a fix remains. Setup aborts if the config it planned from has changed. Rerunning setup plans against the latest file.
+
+In project scope, the runtime manifest records the starting project and hook trust state. On exit, OMX applies that session's trust edits under the config lock. If the saved value of an entry differs from its starting value, OMX keeps the saved value. When a runtime config exists without a saved baseline, cleanup warns and skips trust writeback.
+
+On POSIX systems, single-file updates use `cp -p` to carry ownership and permission metadata into the replacement. A linked config is updated at its target and keeps the link in place.
+
+On Windows, single-file updates stage replacements with the existing file's discretionary access control list (DACL) and ownership. OMX checks these before writing the staged config and again before replacement. If Windows cannot preserve these permissions, the update stops and leaves `config.toml` in place.
+
+This coordination applies to writers using the OMX lock protocol. Codex and external editors can still change the file between OMX's final baseline check and replacement.
 
 ## AGENTS.md exists, but doctor says the OMX contract is missing
 
@@ -94,9 +145,9 @@ Do not force-shutdown a team that may still have useful live panes or worker sta
 
 ## Team operation reports `team_lock_recovery_required`
 
-Team membership, scaling, task-claim, mailbox, and shared dispatch locks are no longer deleted automatically based on age. Concurrent recovery could otherwise delete a replacement lock and silently overwrite task data. A live owner is preserved even when its lease timestamp is old.
+Stale Team membership, scaling, task-claim, mailbox, shared dispatch, and leader worktree integration locks require manual recovery. Concurrent recovery could otherwise delete a replacement lock while another process is using it. A live owner is preserved even when its lease timestamp is old.
 
-If an operation reports `team_lock_recovery_required:<path>`, stop retries and inspect the exact lock directory and its `owner` file. Confirm the recorded process and all operations using that team/state root have stopped before manually removing only that lock directory, then retry the operation. Unknown, malformed, or partially initialized owners require the same confirmation; an old timestamp alone is not proof that an operation has stopped. Process crashes can leave locks requiring this manual recovery.
+If an operation reports `team_lock_recovery_required:<path>`, stop retries and inspect the exact lock directory and its `owner` file. Confirm the recorded process and all operations using the affected Team state root or leader worktree have stopped before manually removing only that lock directory, then retry the operation. Unknown, malformed, or partially initialized owners require the same confirmation. Process crashes can leave locks requiring this manual recovery.
 
 ## `.omx-state-locks/` and `.omx-state-locks.identity.json` persist in the workspace
 

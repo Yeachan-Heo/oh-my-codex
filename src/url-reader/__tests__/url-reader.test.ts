@@ -50,6 +50,22 @@ describe("readUrl", () => {
 		assert.doesNotMatch(result.snippet ?? "", /ignore/);
 	});
 
+	it("decodes HTML entities only once", async () => {
+		const result = await readUrl("http://example.test/escaped", {
+			resolveHostname: publicResolver,
+			fetch: async () =>
+				response({
+					url: "http://example.test/escaped",
+					bodyText:
+						"<html><head><title>Use &amp;lt;div&amp;gt; tags</title></head><body><p>Escaped &amp;quot;quotes&amp;quot;</p></body></html>",
+				}),
+		});
+
+		assert.equal(result.verdict, "ok");
+		assert.equal(result.title, "Use &lt;div&gt; tags");
+		assert.match(result.snippet ?? "", /Escaped &quot;quotes&quot;/);
+	});
+
 	it("classifies challenge-like responses as blocked", async () => {
 		const result = await readUrl("http://example.test/protected", {
 			resolveHostname: publicResolver,
@@ -208,6 +224,12 @@ describe("readUrl", () => {
 			"http://[::ffff:10.0.0.5]/secret",
 			"http://[::ffff:127.0.0.1]/secret",
 			"http://[::ffff:169.254.169.254]/secret",
+			"http://[::10.0.0.1]/secret",
+			"http://[::127.0.0.1]/secret",
+			"http://[64:ff9b::10.0.0.1]/secret",
+			"http://[64:ff9b::169.254.169.254]/secret",
+			"http://[::ffff:0:127.0.0.1]/secret",
+			"http://[::ffff:0:169.254.169.254]/secret",
 		];
 
 		for (const url of unsafeUrls) {
@@ -222,6 +244,22 @@ describe("readUrl", () => {
 			assert.equal(result.verdict, "blocked", url);
 			assert.ok(result.signals.includes("unsafe-address"), url);
 			assert.equal(fetched, false, url);
+		}
+	});
+
+	it("allows IPv4-embedding IPv6 literals that carry a public address", async () => {
+		const publicUrls = [
+			"http://[::808:808]/",
+			"http://[::ffff:8.8.8.8]/",
+			"http://[64:ff9b::808:808]/",
+		];
+
+		for (const url of publicUrls) {
+			const result = await readUrl(url, {
+				fetch: async (requested) => response({ url: requested }),
+			});
+
+			assert.equal(result.verdict, "ok", url);
 		}
 	});
 
@@ -522,5 +560,130 @@ describe("readUrl", () => {
 			assert.ok(result.signals.includes("unsafe-address"), address);
 			assert.deepEqual(fetched, ["http://93.184.216.34/start"], address);
 		}
+	});
+
+	it("keeps ok verdict and logical final_url when fetch reports the pinned IP URL", async () => {
+		const result = await readUrl("http://example.test:8080/page#section", {
+			resolveHostname: async () => ["93.184.216.34"],
+			fetch: async (url) => {
+				const withoutHash = new URL(url);
+				withoutHash.hash = "";
+				return response({
+					url: withoutHash.toString(),
+					bodyText: "<title>Pinned OK</title><body>Content</body>",
+				});
+			},
+		});
+
+		assert.equal(result.verdict, "ok");
+		assert.equal(result.redirected, false);
+		assert.equal(result.final_url, "http://example.test:8080/page#section");
+		assert.equal(result.title, "Pinned OK");
+	});
+
+	it("reports the logical redirect destination URL and resolves each redirect hostname only once", async () => {
+		const resolvedHosts: string[] = [];
+		const fetched: string[] = [];
+		const result = await readUrl("http://example.test/start", {
+			resolveHostname: async (hostname) => {
+				resolvedHosts.push(hostname);
+				if (hostname === "redirect.example.test") {
+					// Simulate DNS rebinding on a second lookup to prove each hop is resolved once.
+					return resolvedHosts.filter((h) => h === hostname).length === 1
+						? ["93.184.216.35"]
+						: ["127.0.0.1"];
+				}
+				return ["93.184.216.34"];
+			},
+			fetch: async (url) => {
+				fetched.push(url);
+				if (fetched.length === 1) {
+					return response({
+						status: 302,
+						statusText: "Found",
+						url,
+						headers: {
+							get: (name: string) =>
+								name.toLowerCase() === "location"
+									? "http://redirect.example.test/final"
+									: null,
+						},
+					});
+				}
+				return response({ url, bodyText: "<title>Final</title>" });
+			},
+		});
+
+		assert.equal(result.verdict, "redirect");
+		assert.equal(result.redirected, true);
+		assert.equal(result.final_url, "http://redirect.example.test/final");
+		assert.deepEqual(resolvedHosts, ["example.test", "redirect.example.test"]);
+		assert.deepEqual(fetched, [
+			"http://93.184.216.34/start",
+			"http://93.184.216.35/final",
+		]);
+	});
+
+	it("does not resolve redirect targets beyond maxRedirects", async () => {
+		const resolvedHosts: string[] = [];
+		const result = await readUrl("http://example.test/hop-0", {
+			maxRedirects: 1,
+			resolveHostname: async (hostname) => {
+				resolvedHosts.push(hostname);
+				return ["93.184.216.34"];
+			},
+			fetch: async (url) => {
+				const nextHop = url.endsWith("/hop-0")
+					? "http://hop1.example.test/hop-1"
+					: "http://hop2.example.test/hop-2";
+				return response({
+					status: 302,
+					statusText: "Found",
+					url,
+					headers: {
+						get: (name: string) =>
+							name.toLowerCase() === "location" ? nextHop : null,
+					},
+				});
+			},
+		});
+
+		assert.equal(result.verdict, "blocked");
+		assert.ok(result.signals.includes("too-many-redirects"));
+		assert.deepEqual(resolvedHosts, ["example.test", "hop1.example.test"]);
+	});
+
+	it("preserves original input_url when a redirect Location header is invalid", async () => {
+		const result = await readUrl("http://example.test/start", {
+			resolveHostname: publicResolver,
+			fetch: async (url) => {
+				if (url.endsWith("/start")) {
+					return response({
+						status: 302,
+						statusText: "Found",
+						url,
+						headers: {
+							get: (name: string) =>
+								name.toLowerCase() === "location"
+									? "http://hop1.example.test/next"
+									: null,
+						},
+					});
+				}
+				return response({
+					status: 302,
+					statusText: "Found",
+					url,
+					headers: {
+						get: (name: string) =>
+							name.toLowerCase() === "location" ? "http://[::1" : null,
+					},
+				});
+			},
+		});
+
+		assert.equal(result.verdict, "blocked");
+		assert.ok(result.signals.includes("unsafe-redirect-url"));
+		assert.equal(result.input_url, "http://example.test/start");
 	});
 });

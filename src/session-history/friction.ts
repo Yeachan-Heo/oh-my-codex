@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { discoverProjectRuntimeCodexHomes } from '../cli/project-runtime-codex-homes.js';
 import { codexHome } from '../utils/paths.js';
 import { parseSinceSpec } from './search.js';
+import { createProjectFilter, matchesFilter, type ProjectFilter } from './filters.js';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -148,24 +149,6 @@ function extractRecordTimestamp(parsed: JsonRecord | null): number | null {
   return null;
 }
 
-function normalizeProjectFilter(project: string | undefined, cwd: string): string | undefined {
-  if (!project) return undefined;
-  const trimmed = project.trim();
-  if (trimmed === '' || trimmed === 'all') return undefined;
-  if (trimmed === 'current') return cwd;
-  return trimmed;
-}
-
-function normalizeDarwinPathAlias(value: string): string {
-  return process.platform === 'darwin' ? value.replaceAll('/private/var/', '/var/') : value;
-}
-
-function matchesFilter(value: string | null, filter: string | undefined): boolean {
-  if (!filter) return true;
-  if (!value) return false;
-  return normalizeDarwinPathAlias(value).toLowerCase().includes(normalizeDarwinPathAlias(filter).toLowerCase());
-}
-
 function stableHash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
 }
@@ -278,7 +261,7 @@ function buildRisks(input: {
   return risks;
 }
 
-async function inspectRolloutFile(filePath: string, source: ResolvedCodexHomeSource, options: { now: number; projectFilter?: string; session?: string; sinceCutoff: number | null }): Promise<SessionFrictionSessionReport | null> {
+async function inspectRolloutFile(filePath: string, source: ResolvedCodexHomeSource, options: { now: number; projectFilter: ProjectFilter; session?: string; sinceCutoff: number | null }): Promise<SessionFrictionSessionReport | null> {
   const fileStat = await stat(filePath).catch(() => null);
   if (!fileStat) return null;
   if (options.sinceCutoff != null && fileStat.mtimeMs < options.sinceCutoff) return null;
@@ -308,7 +291,7 @@ async function inspectRolloutFile(filePath: string, source: ResolvedCodexHomeSou
       if (records === 1) {
         meta = extractSessionMeta(parsed) ?? { sessionId: filePath.split('rollout-')[1]?.replace(/\.jsonl$/, '') ?? basename(filePath, '.jsonl'), timestamp: null, cwd: null };
         if (!matchesFilter(meta.sessionId, options.session)) return null;
-        if (!matchesFilter(meta.cwd, options.projectFilter)) return null;
+        if (!await options.projectFilter(meta.cwd)) return null;
       }
 
       const timestamp = extractRecordTimestamp(parsed);
@@ -404,7 +387,7 @@ export async function buildSessionFrictionReport(options: SessionFrictionOptions
   const now = options.now ?? Date.now();
   const limit = clampLimit(options.limit);
   const sinceCutoff = parseSinceSpec(options.since ?? DEFAULT_SINCE, now);
-  const projectFilter = normalizeProjectFilter(options.project ?? 'current', cwd);
+  const projectFilter = createProjectFilter((options.project ?? 'current').trim(), cwd);
   const sources = await resolveCodexHomeSources({ cwd, codexHomeDir: options.codexHomeDir, codexHomeDirs: options.codexHomeDirs });
   const sessions: SessionFrictionSessionReport[] = [];
   const sourceReports: SessionFrictionSourceReport[] = [];

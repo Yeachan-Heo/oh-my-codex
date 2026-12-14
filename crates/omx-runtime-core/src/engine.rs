@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::fmt;
-use std::io::Write;
+use std::fs::File;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
@@ -320,40 +322,50 @@ impl RuntimeEngine {
     }
 
     pub fn persist(&self) -> Result<(), EngineError> {
-        let dir = self.state_dir.as_ref().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "no state_dir configured")
-        })?;
+        self.persist_state(false)
+    }
+
+    /// Refresh projections after a CaptureSnapshot command without compaction.
+    pub fn persist_snapshot_refresh(&self) -> Result<(), EngineError> {
+        self.persist_state(true)
+    }
+
+    fn persist_state(&self, reuse_current: bool) -> Result<(), EngineError> {
+        let dir = self.state_dir()?;
         std::fs::create_dir_all(dir)?;
+        let _lock = lock_engine_for_write(dir)?;
+        let snapshot = self.snapshot();
+        let ledger = DispatchSeenLedgerV2 {
+            schema_version: DISPATCH_SEEN_LEDGER_SCHEMA_VERSION,
+            ledger_epoch: DISPATCH_SEEN_LEDGER_EPOCH,
+            request_ids: self.seen_dispatch_ids.iter().cloned().collect(),
+        };
 
-        let lock_file = std::fs::File::create(dir.join("engine.lock"))?;
-        FileExt::lock_exclusive(&lock_file)?;
+        publish_json(dir, "snapshot.json", &snapshot, reuse_current)?;
 
-        let snapshot_json = serde_json::to_string_pretty(&self.snapshot())?;
-        std::fs::write(dir.join("snapshot.json"), snapshot_json)?;
+        // Commit permanent dispatch IDs before events can be removed.
+        // Interrupted writes may retain extra IDs and must prevent their reuse.
+        publish_json(dir, DISPATCH_SEEN_LEDGER_FILE, &ledger, reuse_current)?;
 
-        // Publish the permanent dispatch identity ledger before any compaction/removal
-        // can make its corresponding events unavailable. A crash can conservatively
-        // retain extra IDs, but can never make an accepted ID reusable.
-        persist_dispatch_seen_ledger(dir, &self.seen_dispatch_ids)?;
-
-        let events_json = serde_json::to_string_pretty(&self.event_log)?;
-        std::fs::write(dir.join("events.json"), events_json)?;
-
-        let mailbox_json = serde_json::to_string_pretty(&self.mailbox)?;
-        std::fs::write(dir.join("mailbox.json"), mailbox_json)?;
-        let dispatch_json = serde_json::to_string_pretty(&self.dispatch)?;
-        std::fs::write(dir.join("dispatch.json"), dispatch_json)?;
-
-        drop(lock_file);
-        Ok(())
+        publish_json(dir, "events.json", &self.event_log, reuse_current)?;
+        publish_json(dir, "mailbox.json", &self.mailbox, reuse_current)?;
+        // Publish replayed dispatch timestamps and sync the directory even when
+        // a previous rename is visible after a directory sync error.
+        publish_json(dir, "dispatch.json", &self.dispatch, false)
     }
 
     /// Write compatibility view files for legacy TS readers (team/doctor/HUD).
-    /// Writes individual section files alongside the main snapshot.
     pub fn write_compatibility_view(&self) -> Result<(), EngineError> {
-        let dir = self.state_dir.as_ref().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::NotFound, "no state_dir configured")
-        })?;
+        self.write_snapshot_sections()?;
+        let dir = self.state_dir()?;
+        let _lock = lock_engine_for_write(dir)?;
+        publish_json(dir, "dispatch.json", &self.dispatch, false)?;
+        publish_json(dir, "mailbox.json", &self.mailbox, false)
+    }
+
+    /// Write individual snapshot sections. `persist` publishes mailbox and dispatch.
+    pub fn write_snapshot_sections(&self) -> Result<(), EngineError> {
+        let dir = self.state_dir()?;
         std::fs::create_dir_all(dir)?;
 
         let snapshot = self.snapshot();
@@ -371,15 +383,13 @@ impl RuntimeEngine {
         let replay_json = serde_json::to_string_pretty(&snapshot.replay)?;
         std::fs::write(dir.join("replay.json"), replay_json)?;
 
-        // Write dispatch records for team status readers
-        let dispatch_json = serde_json::to_string_pretty(&self.dispatch)?;
-        std::fs::write(dir.join("dispatch.json"), dispatch_json)?;
-
-        // Write mailbox records
-        let mailbox_json = serde_json::to_string_pretty(&self.mailbox)?;
-        std::fs::write(dir.join("mailbox.json"), mailbox_json)?;
-
         Ok(())
+    }
+
+    fn state_dir(&self) -> Result<&Path, EngineError> {
+        self.state_dir.as_deref().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, "no state_dir configured").into()
+        })
     }
 
     pub fn load(state_dir: impl Into<PathBuf>) -> Result<Self, EngineError> {
@@ -420,10 +430,14 @@ impl RuntimeEngine {
         drop(lock_file);
 
         let mut engine = Self::new().with_state_dir(&dir);
-        // Replay all events to rebuild state. Duplicate/out-of-order dispatch history
-        // is rejected by replay, rather than silently repaired.
+        let has_mailbox_projection = mailbox.is_some();
+        if let Some(mut mailbox) = mailbox {
+            recover_mailbox_bodies(&mut mailbox, &mut events);
+            engine.mailbox = mailbox;
+        }
+        // Replay events in order. Duplicate/out-of-order dispatch history is rejected.
         for event in &events {
-            replay_event(&mut engine, event)?;
+            replay_event(&mut engine, event, has_mailbox_projection)?;
         }
         let authoritative_dispatch_ids = collect_legacy_dispatch_ids(&events)?;
         if !authoritative_dispatch_ids.is_subset(&ledger)
@@ -439,62 +453,6 @@ impl RuntimeEngine {
             .dispatch
             .recover_pending_hook_attempts(&dispatch_projection);
 
-        if let Some(mut mailbox_state) = mailbox {
-            let mut body_by_message = std::collections::HashMap::new();
-            for record in mailbox_state.records() {
-                body_by_message
-                    .entry((record.team_name.clone(), record.message_id.clone()))
-                    .and_modify(|body| *body = None)
-                    .or_insert(Some(record.body.clone()));
-            }
-
-            for event in &mut events {
-                if let RuntimeEvent::MailboxMessageCreated {
-                    team_name,
-                    message_id,
-                    body,
-                    ..
-                } = event
-                {
-                    if body.is_none() {
-                        if let Some(Some(record_body)) =
-                            body_by_message.get(&(team_name.clone(), message_id.clone()))
-                        {
-                            if !record_body.is_empty() {
-                                *body = Some(record_body.clone());
-                            }
-                        }
-                    }
-                    if let Some(body) = body.as_deref() {
-                        mailbox_state.recover_body(team_name.as_deref(), message_id, body);
-                    }
-                }
-            }
-            engine.mailbox = mailbox_state;
-            for event in &events {
-                match event {
-                    RuntimeEvent::MailboxMessageCreated {
-                        team_name,
-                        message_id,
-                        ..
-                    } if !engine.mailbox.records().iter().any(|record| {
-                        record.message_id == *message_id
-                            && record.team_name.as_deref() == team_name.as_deref()
-                    }) =>
-                    {
-                        replay_event(&mut engine, event)?
-                    }
-                    RuntimeEvent::MailboxNotified { .. }
-                    | RuntimeEvent::MailboxDelivered { .. }
-                        if !mailbox_acknowledgement_is_reflected(&engine.mailbox, event) =>
-                    {
-                        replay_event(&mut engine, event)?;
-                    }
-                    _ => {}
-                }
-            }
-        }
-
         engine.event_log = events;
         Ok(engine)
     }
@@ -506,24 +464,85 @@ impl Default for RuntimeEngine {
     }
 }
 
-fn persist_dispatch_seen_ledger(
+fn lock_engine_for_write(dir: &Path) -> io::Result<File> {
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("engine.lock"))?;
+    FileExt::lock_exclusive(&lock)?;
+    Ok(lock)
+}
+
+fn publish_json(
     dir: &Path,
-    seen_dispatch_ids: &BTreeSet<String>,
+    filename: &str,
+    value: &impl Serialize,
+    reuse_current: bool,
 ) -> Result<(), EngineError> {
-    let ledger = DispatchSeenLedgerV2 {
-        schema_version: DISPATCH_SEEN_LEDGER_SCHEMA_VERSION,
-        ledger_epoch: DISPATCH_SEEN_LEDGER_EPOCH,
-        request_ids: seen_dispatch_ids.iter().cloned().collect(),
+    static TEMP_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+    let json = serde_json::to_vec_pretty(value)?;
+    let destination = dir.join(filename);
+    if reuse_current {
+        if let Some(file) = open_matching_file(&destination, &json) {
+            // Older runtimes wrote in place. Matching bytes still need a file sync.
+            file.sync_all()?;
+            return Ok(());
+        }
+    }
+    let pid = std::process::id();
+    let mut options = File::options();
+    options.write(true).create_new(true);
+
+    #[cfg(unix)]
+    let permissions = match destination.metadata() {
+        Ok(metadata) if metadata.is_file() => {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+            Some(metadata.permissions())
+        }
+        Ok(_) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
     };
-    let path = dir.join(DISPATCH_SEEN_LEDGER_FILE);
-    let temporary_path = dir.join(format!("{DISPATCH_SEEN_LEDGER_FILE}.tmp"));
-    let json = serde_json::to_vec_pretty(&ledger)?;
-    let mut temporary_file = std::fs::File::create(&temporary_path)?;
-    temporary_file.write_all(&json)?;
-    temporary_file.sync_all()?;
-    std::fs::rename(temporary_path, path)?;
-    sync_directory(dir)?;
-    Ok(())
+
+    let (temporary_path, mut file) = loop {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{filename}.tmp-{pid}-{sequence}"));
+        match options.open(&path) {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+
+    let written = (|| {
+        file.write_all(&json)?;
+        #[cfg(unix)]
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.sync_all()
+    })();
+    // Close the temporary file before replacing the destination on Windows.
+    drop(file);
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temporary_path, destination)) {
+        let _ = std::fs::remove_file(&temporary_path);
+        return Err(error.into());
+    }
+    sync_directory(dir)
+}
+
+fn open_matching_file(path: &Path, expected: &[u8]) -> Option<File> {
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file() || metadata.len() != expected.len() as u64 {
+        return None;
+    }
+    // Open for writing as well so the matched handle can be synced on Windows.
+    let mut file = File::options().read(true).write(true).open(path).ok()?;
+    let mut bytes = Vec::with_capacity(expected.len());
+    file.read_to_end(&mut bytes).ok()?;
+    (bytes == expected).then_some(file)
 }
 
 fn parse_dispatch_seen_ledger(json: &str) -> Result<BTreeSet<String>, EngineError> {
@@ -658,7 +677,39 @@ fn replay_dispatch_event(
     }
 }
 
-fn replay_event(engine: &mut RuntimeEngine, event: &RuntimeEvent) -> Result<(), DispatchError> {
+fn recover_mailbox_bodies(mailbox: &mut MailboxLog, events: &mut [RuntimeEvent]) {
+    // Legacy events may only recover bodies from the original projection.
+    for event in events.iter_mut() {
+        if let RuntimeEvent::MailboxMessageCreated {
+            team_name,
+            message_id,
+            body: body @ None,
+            ..
+        } = event
+        {
+            *body = mailbox
+                .recoverable_body(team_name.as_deref(), message_id)
+                .map(str::to_owned);
+        }
+    }
+    for event in events {
+        if let RuntimeEvent::MailboxMessageCreated {
+            team_name,
+            message_id,
+            body: Some(body),
+            ..
+        } = event
+        {
+            mailbox.recover_body(team_name.as_deref(), message_id, body);
+        }
+    }
+}
+
+fn replay_event(
+    engine: &mut RuntimeEngine,
+    event: &RuntimeEvent,
+    has_mailbox_projection: bool,
+) -> Result<(), DispatchError> {
     match event {
         RuntimeEvent::AuthorityAcquired {
             owner,
@@ -684,110 +735,39 @@ fn replay_event(engine: &mut RuntimeEngine, event: &RuntimeEvent) -> Result<(), 
             to_worker,
             body,
         } => {
-            engine.mailbox.replay_create(
-                team_name.clone(),
-                message_id,
-                from_worker,
-                to_worker,
-                body.as_deref().unwrap_or(""),
-            );
+            if !has_mailbox_projection || !engine.mailbox.contains(team_name.as_deref(), message_id)
+            {
+                engine.mailbox.replay_create(
+                    team_name.clone(),
+                    message_id,
+                    from_worker,
+                    to_worker,
+                    body.as_deref().unwrap_or(""),
+                );
+            }
         }
         RuntimeEvent::MailboxNotified {
             message_id,
             team_name,
+        } => {
+            engine.mailbox.replay_notified(
+                message_id,
+                team_name.as_deref(),
+                has_mailbox_projection,
+            );
         }
-        | RuntimeEvent::MailboxDelivered {
+        RuntimeEvent::MailboxDelivered {
             message_id,
             team_name,
         } => {
-            // Older acknowledgement events have no scope and are safe only for a unique ID.
-            let replay_team = team_name.clone().or_else(|| {
-                let mut records = engine
-                    .mailbox
-                    .records()
-                    .iter()
-                    .filter(|record| record.message_id == *message_id);
-                let first = records.next()?;
-                if records.next().is_none() {
-                    first.team_name.clone()
-                } else {
-                    None
-                }
-            });
-            if matches!(event, RuntimeEvent::MailboxNotified { .. }) {
-                let _ = engine
-                    .mailbox
-                    .mark_notified(message_id, replay_team.as_deref());
-            } else {
-                let _ = engine
-                    .mailbox
-                    .mark_delivered(message_id, replay_team.as_deref());
-            }
+            engine
+                .mailbox
+                .replay_delivered(message_id, team_name.as_deref());
         }
         RuntimeEvent::DispatchRecordsRemoved { .. } | RuntimeEvent::SnapshotCaptured => {}
         event => replay_dispatch_event(&mut engine.dispatch, event)?,
     }
     Ok(())
-}
-
-fn mailbox_acknowledgement_is_reflected(mailbox: &MailboxLog, event: &RuntimeEvent) -> bool {
-    let (message_id, team_name, delivered) = match event {
-        RuntimeEvent::MailboxNotified {
-            message_id,
-            team_name,
-        } => (message_id.as_str(), team_name.as_deref(), false),
-        RuntimeEvent::MailboxDelivered {
-            message_id,
-            team_name,
-        } => (message_id.as_str(), team_name.as_deref(), true),
-        _ => return false,
-    };
-
-    let record = if let Some(team_name) = team_name {
-        let mut scoped = mailbox.records().iter().filter(|record| {
-            record.message_id == message_id && record.team_name.as_deref() == Some(team_name)
-        });
-        match scoped.next() {
-            Some(record) => {
-                if scoped.next().is_none() {
-                    Some(record)
-                } else {
-                    None
-                }
-            }
-            None => {
-                let mut matches = mailbox
-                    .records()
-                    .iter()
-                    .filter(|record| record.message_id == message_id);
-                let first = matches.next();
-                if matches.next().is_none() {
-                    first.filter(|record| record.team_name.is_none())
-                } else {
-                    None
-                }
-            }
-        }
-    } else {
-        let mut matches = mailbox
-            .records()
-            .iter()
-            .filter(|record| record.message_id == message_id);
-        let first = matches.next();
-        if matches.next().is_none() {
-            first
-        } else {
-            None
-        }
-    };
-
-    record.is_some_and(|record| {
-        if delivered {
-            record.delivered_at.is_some()
-        } else {
-            record.notified_at.is_some() || record.delivered_at.is_some()
-        }
-    })
 }
 
 pub fn derive_readiness(
@@ -1022,7 +1002,7 @@ mod tests {
                 to_worker: "worker-1".into(),
                 body: Some("payload".into()),
             };
-            replay_event(&mut engine, &event).unwrap();
+            replay_event(&mut engine, &event, false).unwrap();
             engine.event_log.push(event);
         }
         engine
@@ -1070,7 +1050,7 @@ mod tests {
                     "event": event, "message_id": "legacy-event"
                 }))
                 .unwrap();
-                replay_event(&mut engine, &event).unwrap();
+                replay_event(&mut engine, &event, false).unwrap();
             }
             for record in engine.mailbox.records() {
                 assert_eq!(record.notified_at.is_some(), scopes.len() == 1);
@@ -1226,6 +1206,71 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_replay_resolves_collisions_in_event_order() {
+        let dir =
+            std::env::temp_dir().join(format!("omx-mailbox-replay-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engine = RuntimeEngine::new().with_state_dir(&dir);
+        let created = |team: &str, body: &str| RuntimeEvent::MailboxMessageCreated {
+            team_name: Some(team.into()),
+            message_id: "shared".into(),
+            from_worker: "leader-fixed".into(),
+            to_worker: "worker-1".into(),
+            body: Some(body.into()),
+        };
+        let notified = |team: Option<&str>| RuntimeEvent::MailboxNotified {
+            team_name: team.map(String::from),
+            message_id: "shared".into(),
+        };
+        let delivered = |team: Option<&str>| RuntimeEvent::MailboxDelivered {
+            team_name: team.map(String::from),
+            message_id: "shared".into(),
+        };
+        engine.event_log = vec![
+            delivered(None),
+            created("alpha", "first"),
+            notified(None),
+            created("beta", "second"),
+            delivered(None),
+            delivered(Some("beta")),
+            notified(Some("beta")),
+            created("beta", "duplicate"),
+            delivered(Some("beta")),
+        ];
+        engine.persist().unwrap();
+
+        for has_projection in [true, false] {
+            if !has_projection {
+                std::fs::remove_file(dir.join("mailbox.json")).unwrap();
+            }
+            let loaded = RuntimeEngine::load(&dir).unwrap();
+            assert_eq!(loaded.event_log(), engine.event_log());
+            let records: Vec<_> = loaded
+                .mailbox
+                .records()
+                .iter()
+                .map(|record| {
+                    (
+                        record.team_name.as_deref(),
+                        record.body.as_str(),
+                        record.notified_at.is_some(),
+                        record.delivered_at.is_some(),
+                    )
+                })
+                .collect();
+            let mut expected = vec![
+                (Some("alpha"), "first", true, false),
+                (Some("beta"), "second", false, true),
+            ];
+            if !has_projection {
+                expected.push((Some("beta"), "duplicate", false, false));
+            }
+            assert_eq!(records, expected);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn persist_and_load_round_trip_preserves_mailbox_body() {
         let dir = std::env::temp_dir().join("omx-runtime-test-mailbox-body");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1324,16 +1369,17 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let created = |body| RuntimeEvent::MailboxMessageCreated {
+            team_name: Some("alpha".into()),
+            message_id: "msg-scoped".into(),
+            from_worker: "worker-1".into(),
+            to_worker: "leader-fixed".into(),
+            body,
+        };
         std::fs::write(
             dir.join("events.json"),
-            serde_json::to_string_pretty(&vec![RuntimeEvent::MailboxMessageCreated {
-                team_name: Some("alpha".into()),
-                message_id: "msg-scoped".into(),
-                from_worker: "worker-1".into(),
-                to_worker: "leader-fixed".into(),
-                body: Some("event body".into()),
-            }])
-            .unwrap(),
+            serde_json::to_string_pretty(&[created(Some("event body".into())), created(None)])
+                .unwrap(),
         )
         .unwrap();
         std::fs::write(
@@ -1361,6 +1407,10 @@ mod tests {
         std::fs::write(dir.join("engine.lock"), "").unwrap();
 
         let loaded = RuntimeEngine::load(&dir).unwrap();
+        assert!(matches!(
+            loaded.event_log()[1],
+            RuntimeEvent::MailboxMessageCreated { body: None, .. }
+        ));
         loaded.persist().unwrap();
         let mailbox_json = std::fs::read_to_string(dir.join("mailbox.json")).unwrap();
         let mailbox: serde_json::Value = serde_json::from_str(&mailbox_json).unwrap();
@@ -1426,7 +1476,7 @@ mod tests {
                 to_worker: "worker-1".into(),
                 body: Some(body.into()),
             };
-            replay_event(&mut engine, &event).unwrap();
+            replay_event(&mut engine, &event, false).unwrap();
             engine.event_log.push(event);
         }
         engine.persist().unwrap();

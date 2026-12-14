@@ -1,32 +1,25 @@
-# oh-my-codex v0.22.38
+# oh-my-codex v0.22.67
 
-## Summary
+Released: 2026-12-12
 
-Patch release includes runtime binary lookup performance improvement.
+## Highlights
 
-## Key Improvements
-
-### Runtime Performance
-- **STOP RE-HASHING OMX-RUNTIME ON EVERY RUNTIME BINARY LOOKUP (REFS #4215) (#4315):** OMX runtime now memoizes the verified-binary SHA256 per binary stat identity and expected digest, eliminating redundant full-binary hashes on macOS HUD performance-sensitive paths. The sidecar is still re-read on every call; only the cryptographic hash is cached.
-
-## Runtime Behavior
-
-- **Binary Hash Memoization:** Runtime eliminates repeated cryptographic hashes on binary lookups, improving performance on systems with slow I/O for large binaries.
+- Per-turn session execution profiling exposes tool-call counts and tool time (#4289).
+- Session search honors `--context 0` (#4457).
+- Search and friction match the current directory exactly, excluding sibling path prefixes (#4460).
+- GPT-6.3 Astra becomes the frontier default for Planner, Architect, and Critic (#4444).
+- A test-only concurrent MDM fixture repair preserves the exact-four capture invariant (#4458).
 
 ## Compatibility
 
-No breaking changes. Release-coupled metadata (`package.json`, `package-lock.json`, Cargo workspace, and plugin metadata) all report `0.22.38`.
+GPT-6.2 Astra remains selectable through explicit model overrides. Explicit project fragments retain substring matching; exact matching applies to the current-directory selection.
 
 ## Verification
 
-- Dev CI gate on candidate commit verified.
-- Release branch merged to main with two-parent merge commit.
+Dev CI passed for candidate `061adc3c57c845a12b54d89175080bd7a500cffe`. Release checks and publication must complete separately.
 
 ## Contributors
 
-Thanks to contributors for runtime performance improvements.
+Thanks to @hiSandog, @Oscar-Williams, @ev78394, and @Yeachan-Heo.
 
-**Full Changelog**: [`v0.22.37...v0.22.38`](https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.37...v0.22.38)
-
-—
-*[Release brought to you by ev78394 and the OMX team]*
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.66...v0.22.67

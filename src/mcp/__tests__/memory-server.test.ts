@@ -1,7 +1,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+const previous = process.env.OMX_MEMORY_SERVER_DISABLE_AUTO_START;
+process.env.OMX_MEMORY_SERVER_DISABLE_AUTO_START = '1';
+const { handleMemoryToolCall } = await import('../memory-server.js');
+if (previous === undefined) delete process.env.OMX_MEMORY_SERVER_DISABLE_AUTO_START;
+else process.env.OMX_MEMORY_SERVER_DISABLE_AUTO_START = previous;
 
 const REQUIRED_TOOLS = [
   'project_memory_read',
@@ -37,4 +44,46 @@ describe('mcp/memory-server module contract', () => {
     assert.doesNotMatch(src, /new StdioServerTransport\(\)/);
     assert.doesNotMatch(src, /server\.connect\(transport\)\.catch\(console\.error\);/);
   });
+});
+
+it('prunes complete expired working entries and preserves the rest of the notepad', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'omx-notepad-prune-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await handleMemoryToolCall({
+      params: { name, arguments: { workingDirectory: cwd, ...args } },
+    });
+    assert.equal('isError' in result && result.isError, false, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+
+  const expired = '[2000-01-01T00:00:00Z]';
+  const recent = `[${new Date().toISOString()}] Recent title\n\nRecent paragraph`;
+  const legacy = 'Legacy free text\nAnother legacy line';
+  const priority = `${expired} Keep priority\nPriority detail`;
+  const manual = `${expired} Keep manual\nManual detail`;
+  await mkdir(join(cwd, '.omx'));
+  await writeFile(join(cwd, '.omx', 'notepad.md'), [
+    '## PRIORITY',
+    priority,
+    '## WORKING MEMORY',
+    legacy,
+    `${expired} First expired title\nExpired detail\n\nExpired paragraph`,
+    recent,
+    `${expired} Last expired title\nLast expired detail`,
+    '## MANUAL',
+    manual,
+    '',
+  ].join('\n'));
+
+  assert.deepEqual(await call('notepad_prune', { daysOld: 7 }), { pruned: 2, remaining: 1 });
+  assert.deepEqual(await call('notepad_read', { section: 'working memory' }), {
+    section: 'working memory',
+    content: `${legacy}\n${recent}`,
+  });
+  assert.deepEqual(await call('notepad_read', { section: 'priority' }), { section: 'priority', content: priority });
+  assert.deepEqual(await call('notepad_read', { section: 'manual' }), { section: 'manual', content: manual });
+  const prunedNotepad = await call('notepad_read');
+  assert.deepEqual(await call('notepad_prune', { daysOld: 7 }), { pruned: 0, remaining: 1 });
+  assert.deepEqual(await call('notepad_read'), prunedNotepad);
 });

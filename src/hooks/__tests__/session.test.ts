@@ -1040,6 +1040,37 @@ describe('process observation cache (HUD read path)', () => {
     __disableProcessObservationCacheForTests();
   });
 
+  it('drops the cached observation once the pid is seen dead, so a reused pid is re-observed', async () => {
+    const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
+    __enableProcessObservationCacheForTests();
+    try {
+      const pid = 12346;
+      let probe: PidProbeResult = 'alive';
+      let birth = '100';
+      let callCount = 0;
+      const recorded: Pick<ProcessIdentity, 'platform' | 'birth' | 'cmdline_hash'> = { platform: 'darwin', birth: '100' };
+      const provider = {
+        probePid: (): PidProbeResult => probe,
+        observeProcess: (): ProcessObservation => {
+          callCount += 1;
+          return { kind: 'identity', identity: { platform: 'darwin', birth } };
+        },
+      };
+
+      assert.equal(classifyRecordedIdentity(recorded, 'darwin', provider, pid).status, 'match');
+      probe = 'dead';
+      assert.equal(classifyRecordedIdentity(recorded, 'darwin', provider, pid).status, 'gone');
+
+      // The pid is reused by a different process within the cache TTL.
+      probe = 'alive';
+      birth = '200';
+      assert.equal(classifyRecordedIdentity(recorded, 'darwin', provider, pid).status, 'birth-mismatch');
+      assert.equal(callCount, 3);
+    } finally {
+      __disableProcessObservationCacheForTests();
+    }
+  });
+
   it('expires cache after 30 seconds (cache enabled)', async () => {
     const { __enableProcessObservationCacheForTests, __disableProcessObservationCacheForTests } = await import('../session.js');
     __enableProcessObservationCacheForTests();

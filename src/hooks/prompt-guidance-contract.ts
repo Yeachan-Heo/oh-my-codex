@@ -29,6 +29,7 @@ const ROOT_TEMPLATE_PATTERNS = [
   rx('Leader responsibilities'),
   rx('Worker responsibilities'),
   rx('Route to `explore` for repo-local file / symbol / pattern / relationship lookup'),
+  rx('For a task needing several independent, read-only GitHub MCP lookups.*delegate one bounded collection pass to an `explore` subagent'),
   rx('explore` owns facts about this repo'),
   rx('Route to `researcher` when the main need is official docs'),
   rx('technology is already chosen'),

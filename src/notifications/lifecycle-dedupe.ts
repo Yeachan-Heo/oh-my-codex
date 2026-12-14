@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { withCrossProcessFileLockSync } from '../subagents/tracker.js';
@@ -115,66 +115,19 @@ function shouldSendFingerprint(
   return nowMs - previousMs >= LIFECYCLE_DEDUPE_WINDOW_MS;
 }
 
-function pruneExpiredChildTurnEntries(
+function getHookEventEntryKey(eventKey: string, fingerprint: string): string {
+  if (eventKey.startsWith('subagent-stop:')) return eventKey;
+  return `${eventKey}:${createHash('sha256').update(fingerprint).digest('hex')}`;
+}
+
+function pruneExpiredHookEntries(
   hookEvents: Record<string, LifecycleDedupeEntry>,
   nowMs: number,
 ): void {
   for (const [key, entry] of Object.entries(hookEvents)) {
-    if (!key.startsWith('subagent-stop:')) continue;
-    if (entry?.claimId) {
-      const claimedAtMs = Date.parse(entry.claimedAt ?? '');
-      if (!Number.isFinite(claimedAtMs) || nowMs - claimedAtMs >= LIFECYCLE_HOOK_CLAIM_WINDOW_MS) delete hookEvents[key];
-      continue;
-    }
-    const sentAtMs = Date.parse(entry?.sentAt ?? '');
-    if (!Number.isFinite(sentAtMs) || nowMs - sentAtMs >= LIFECYCLE_DEDUPE_WINDOW_MS) delete hookEvents[key];
-  }
-}
-
-function shouldSendScopedLifecycleBroadcast(
-  stateDir: string,
-  sessionId: string | undefined,
-  bucket: 'events' | 'hookEvents',
-  eventKey: string,
-  fingerprint: string,
-  nowMs: number = Date.now(),
-): boolean {
-  if (!sessionId || !stateDir) return true;
-
-  const path = getStatePath(stateDir, sessionId);
-  const state = readState(path);
-  const bucketState = readBucketState(state, bucket);
-  return shouldSendFingerprint(bucketState?.[eventKey], fingerprint, nowMs);
-}
-
-function recordScopedLifecycleBroadcastSent(
-  stateDir: string,
-  sessionId: string | undefined,
-  bucket: 'events' | 'hookEvents',
-  eventKey: string,
-  fingerprint: string,
-  nowMs: number = Date.now(),
-): void {
-  if (!sessionId || !stateDir) return;
-
-  const path = getStatePath(stateDir, sessionId);
-  try {
-    withCrossProcessFileLockSync(path, (lock) => {
-      const state = readState(path);
-      const bucketState = readBucketState(state, bucket);
-      if (bucket === 'hookEvents') {
-        pruneExpiredChildTurnEntries(bucketState, nowMs);
-      }
-      bucketState[eventKey] = {
-        fingerprint,
-        sentAt: new Date(nowMs).toISOString(),
-      };
-      state[bucket] = bucketState;
-      lock.assertOwnership();
-      writeState(path, state, lock.publish);
-    });
-  } catch {
-    // Lifecycle receipts are best effort; lock failure must not break hook dispatch.
+    const timestamp = Date.parse((entry?.claimId ? entry.claimedAt : entry?.sentAt) ?? '');
+    const windowMs = entry?.claimId ? LIFECYCLE_HOOK_CLAIM_WINDOW_MS : LIFECYCLE_DEDUPE_WINDOW_MS;
+    if (!Number.isFinite(timestamp) || nowMs - timestamp >= windowMs) delete hookEvents[key];
   }
 }
 
@@ -187,15 +140,11 @@ export function shouldSendLifecycleNotification(
   payload: FullNotificationPayload,
   nowMs: number = Date.now(),
 ): boolean {
-  if (!shouldDedupeLifecycleNotification(payload.event)) return true;
-  return shouldSendScopedLifecycleBroadcast(
-    stateDir,
-    payload.sessionId,
-    'events',
-    payload.event,
-    normalizeFingerprint(payload),
-    nowMs,
-  );
+  if (!payload.sessionId || !stateDir || !shouldDedupeLifecycleNotification(payload.event)) return true;
+
+  const state = readState(getStatePath(stateDir, payload.sessionId));
+  const events = readBucketState(state, 'events');
+  return shouldSendFingerprint(events[payload.event], normalizeFingerprint(payload), nowMs);
 }
 
 export function recordLifecycleNotificationSent(
@@ -203,32 +152,24 @@ export function recordLifecycleNotificationSent(
   payload: FullNotificationPayload,
   nowMs: number = Date.now(),
 ): void {
-  if (!shouldDedupeLifecycleNotification(payload.event)) return;
-  recordScopedLifecycleBroadcastSent(
-    stateDir,
-    payload.sessionId,
-    'events',
-    payload.event,
-    normalizeFingerprint(payload),
-    nowMs,
-  );
-}
+  if (!payload.sessionId || !stateDir || !shouldDedupeLifecycleNotification(payload.event)) return;
 
-export function shouldSendLifecycleHookBroadcast(
-  stateDir: string,
-  sessionId: string | undefined,
-  eventKey: string,
-  fingerprint: string,
-  nowMs: number = Date.now(),
-): boolean {
-  return shouldSendScopedLifecycleBroadcast(
-    stateDir,
-    sessionId,
-    'hookEvents',
-    eventKey,
-    fingerprint,
-    nowMs,
-  );
+  const path = getStatePath(stateDir, payload.sessionId);
+  try {
+    withCrossProcessFileLockSync(path, (lock) => {
+      const state = readState(path);
+      const events = readBucketState(state, 'events');
+      events[payload.event] = {
+        fingerprint: normalizeFingerprint(payload),
+        sentAt: new Date(nowMs).toISOString(),
+      };
+      state.events = events;
+      lock.assertOwnership();
+      writeState(path, state, lock.publish);
+    });
+  } catch {
+    // Lifecycle notification receipts are best effort.
+  }
 }
 
 export function claimLifecycleHookBroadcast(
@@ -241,24 +182,21 @@ export function claimLifecycleHookBroadcast(
   if (!sessionId || !stateDir) return { acquired: true };
 
   const path = getStatePath(stateDir, sessionId);
+  const entryKey = getHookEventEntryKey(eventKey, fingerprint);
   const claimId = randomUUID();
   try {
     return withCrossProcessFileLockSync(path, (lock) => {
       const state = readStateFromDisk(path);
       if (!state) return { acquired: false, reason: 'unavailable' };
       const hookEvents = readBucketState(state, 'hookEvents');
-      pruneExpiredChildTurnEntries(hookEvents, nowMs);
-      const previous = hookEvents[eventKey];
-      if (previous?.claimId) {
-        const claimedAtMs = Date.parse(previous.claimedAt ?? '');
-        if (Number.isFinite(claimedAtMs) && nowMs - claimedAtMs < LIFECYCLE_HOOK_CLAIM_WINDOW_MS) {
-          return { acquired: false, reason: 'duplicate' };
-        }
-      } else if (!shouldSendFingerprint(previous, fingerprint, nowMs)) {
+      pruneExpiredHookEntries(hookEvents, nowMs);
+      // Older versions stored the most recent successful receipt under the bare event name.
+      const previous = hookEvents[entryKey] ?? hookEvents[eventKey];
+      if (previous?.claimId || !shouldSendFingerprint(previous, fingerprint, nowMs)) {
         return { acquired: false, reason: 'duplicate' };
       }
 
-      hookEvents[eventKey] = {
+      hookEvents[entryKey] = {
         fingerprint,
         claimId,
         claimedAt: new Date(nowMs).toISOString(),
@@ -269,7 +207,6 @@ export function claimLifecycleHookBroadcast(
       return { acquired: true, claimId };
     });
   } catch {
-    // Do not run side-effecting hooks without an atomic child-completion claim.
     return { acquired: false, reason: 'unavailable' };
   }
 }
@@ -285,14 +222,15 @@ export function renewLifecycleHookBroadcastClaim(
   if (!sessionId || !stateDir || !claimId) return false;
 
   const path = getStatePath(stateDir, sessionId);
+  const entryKey = getHookEventEntryKey(eventKey, fingerprint);
   try {
     return withCrossProcessFileLockSync(path, (lock) => {
       const state = readStateFromDisk(path);
       if (!state) return false;
       const hookEvents = readBucketState(state, 'hookEvents');
-      const previous = hookEvents[eventKey];
+      const previous = hookEvents[entryKey];
       if (previous?.claimId !== claimId || previous.fingerprint !== fingerprint) return false;
-      hookEvents[eventKey] = {
+      hookEvents[entryKey] = {
         ...previous,
         claimedAt: new Date(nowMs).toISOString(),
       };
@@ -316,18 +254,19 @@ export function completeLifecycleHookBroadcast(
   if (!sessionId || !stateDir || !claimId) return;
 
   const path = getStatePath(stateDir, sessionId);
+  const entryKey = getHookEventEntryKey(eventKey, fingerprint);
   try {
     withCrossProcessFileLockSync(path, (lock) => {
       const state = readState(path);
       const hookEvents = readBucketState(state, 'hookEvents');
-      const previous = hookEvents[eventKey];
+      const previous = hookEvents[entryKey];
       if (previous?.claimId !== claimId || previous.fingerprint !== fingerprint) return;
-      hookEvents[eventKey] = {
+      hookEvents[entryKey] = {
         fingerprint,
         sentAt: new Date(nowMs).toISOString(),
       };
       state.hookEvents = hookEvents;
-      pruneExpiredChildTurnEntries(hookEvents, nowMs);
+      pruneExpiredHookEntries(hookEvents, nowMs);
       lock.assertOwnership();
       writeState(path, state, lock.publish);
     });
@@ -347,37 +286,21 @@ export function releaseLifecycleHookBroadcast(
   if (!sessionId || !stateDir || !claimId) return;
 
   const path = getStatePath(stateDir, sessionId);
+  const entryKey = getHookEventEntryKey(eventKey, fingerprint);
   try {
     withCrossProcessFileLockSync(path, (lock) => {
       const state = readState(path);
       const hookEvents = readBucketState(state, 'hookEvents');
-      const previous = hookEvents[eventKey];
+      const previous = hookEvents[entryKey];
       if (previous?.claimId !== claimId || previous.fingerprint !== fingerprint) return;
-      delete hookEvents[eventKey];
+      delete hookEvents[entryKey];
+      pruneExpiredHookEntries(hookEvents, nowMs);
       if (Object.keys(hookEvents).length > 0) state.hookEvents = hookEvents;
       else delete state.hookEvents;
-      pruneExpiredChildTurnEntries(hookEvents, nowMs);
       lock.assertOwnership();
       writeState(path, state, lock.publish);
     });
   } catch {
     // Lifecycle receipts are best effort; lock failure must not break hook dispatch.
   }
-}
-
-export function recordLifecycleHookBroadcastSent(
-  stateDir: string,
-  sessionId: string | undefined,
-  eventKey: string,
-  fingerprint: string,
-  nowMs: number = Date.now(),
-): void {
-  recordScopedLifecycleBroadcastSent(
-    stateDir,
-    sessionId,
-    'hookEvents',
-    eventKey,
-    fingerprint,
-    nowMs,
-  );
 }

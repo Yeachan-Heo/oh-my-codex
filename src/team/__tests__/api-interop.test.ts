@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, rm, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, rm, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -827,11 +827,104 @@ describe('executeTeamApiOperation: create-task', () => {
         team_name: 'create-tsk-opt',
         subject: 'Owned task',
         description: 'Has owner',
-        owner: 'worker-1',
+        owner: 'worker-3',
         blocked_by: ['999'],
         requires_code_change: true,
       }, cwd);
-      assert.equal(result.ok, true);
+      assert.ok(result.ok);
+      const task = await readTask('create-tsk-opt', '1', cwd);
+      assert.equal(task?.owner, 'worker-3');
+      assert.deepEqual(task?.blocked_by, ['999']);
+      assert.deepEqual(task?.depends_on, ['999']);
+      assert.equal(task?.requires_code_change, true);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('rejects the same malformed blocked_by values as update-task without writes', async () => {
+    const team_name = 'create-tsk-invalid-deps';
+    const { cwd, cleanup } = await setupTeam(team_name);
+    try {
+      const task = await createTask(team_name, {
+        subject: 'Existing task', description: 'Keep existing bytes', status: 'pending', depends_on: ['999'],
+      }, cwd);
+      const root = join(cwd, '.omx', 'state', 'team', team_name);
+      const tasksDir = join(root, 'tasks');
+      const taskFile = `task-${task.id}.json`;
+      const paths = [join(root, 'config.json'), join(root, 'manifest.v2.json'), join(tasksDir, taskFile)];
+      const before = await Promise.all(paths.map((path) => readFile(path)));
+
+      for (const [blocked_by, message] of [
+        ['1', /must be an array/],
+        [{ length: 0 }, /must be an array/],
+        [null, /must be an array/],
+        [[1], /entries must be strings/],
+        [['abc'], /invalid task ID/],
+      ] as const) {
+        const created = await executeTeamApiOperation('create-task', {
+          team_name, subject: 'Invalid task', description: 'Reject invalid dependencies', blocked_by,
+        }, cwd);
+        const updated = await executeTeamApiOperation('update-task', {
+          team_name, task_id: task.id, blocked_by,
+        }, cwd);
+        assert.ok(!created.ok, JSON.stringify(created));
+        assert.ok(!updated.ok, JSON.stringify(updated));
+        assert.equal(created.error.code, 'invalid_input');
+        assert.match(created.error.message, message);
+        assert.deepEqual(created.error, updated.error);
+      }
+
+      assert.deepEqual(await readdir(tasksDir), [taskFile]);
+      assert.deepEqual(await Promise.all(paths.map((path) => readFile(path))), before);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it('keeps future IDs and cycles blocked until a prerequisite completes', async () => {
+    const team_name = 'create-tsk-schedule';
+    const { cwd, cleanup } = await setupTeam(team_name);
+    try {
+      const create = (subject: string, blocked_by: string[]) => executeTeamApiOperation('create-task', {
+        team_name, subject, description: 'Verify task readiness', blocked_by,
+      }, cwd);
+      const claim = (task_id: string) => executeTeamApiOperation('claim-task', {
+        team_name, task_id, worker: 'worker-1',
+      }, cwd);
+      const dependent = await create('Dependent', [' 2 ']);
+      assert.ok(dependent.ok);
+      assert.deepEqual((await readTask(team_name, '1', cwd))?.depends_on, ['2']);
+      const blocked = await claim('1');
+      assert.ok(blocked.ok);
+      assert.deepEqual(blocked.data, { ok: false, error: 'blocked_dependency', dependencies: ['2'] });
+
+      const prerequisite = await create('Prerequisite', []);
+      assert.ok(prerequisite.ok);
+      assert.deepEqual((await readTask(team_name, '2', cwd))?.depends_on, []);
+
+      const cycle = await executeTeamApiOperation('update-task', { team_name, task_id: '2', blocked_by: [' 1 '] }, cwd);
+      assert.ok(cycle.ok);
+      const cycleBlocked = await claim('2');
+      assert.ok(cycleBlocked.ok);
+      assert.deepEqual(cycleBlocked.data, { ok: false, error: 'blocked_dependency', dependencies: ['1'] });
+      assert.deepEqual(await claim('1'), blocked);
+
+      const cleared = await executeTeamApiOperation('update-task', { team_name, task_id: '2', blocked_by: [] }, cwd);
+      assert.ok(cleared.ok);
+      const claimedPrerequisite = await claim('2');
+      assert.ok(claimedPrerequisite.ok && claimedPrerequisite.data.ok === true);
+      const completed = await executeTeamApiOperation('transition-task-status', {
+        team_name, task_id: '2', from: 'in_progress', to: 'completed', claim_token: claimedPrerequisite.data.claimToken,
+      }, cwd);
+      assert.ok(completed.ok && completed.data.ok === true);
+
+      const claimedDependent = await claim('1');
+      assert.ok(claimedDependent.ok && claimedDependent.data.ok === true);
+      const task = await readTask(team_name, '1', cwd);
+      assert.equal(task?.status, 'in_progress');
+      assert.equal(task?.owner, 'worker-1');
+      assert.deepEqual(task?.depends_on, ['2']);
     } finally {
       await cleanup();
     }

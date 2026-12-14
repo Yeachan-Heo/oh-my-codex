@@ -12,7 +12,12 @@ describe('foreground isolation contract for hook background helpers', () => {
 
   it('keeps hook plugin runner subprocesses hidden while capturing output', async () => {
     const source = await readFile(join(process.cwd(), 'dist', 'hooks', 'extensibility', 'dispatcher.js'), 'utf-8');
-    assert.match(source, /stdio:\s*\[\s*['"]pipe['"],\s*['"]pipe['"],\s*['"]pipe['"]\s*\]/);
+    const standardPipes = String.raw`\[\s*['"]pipe['"],\s*['"]pipe['"],\s*['"]pipe['"]`;
+    // The POSIX launcher adds a control pipe after stdin, stdout and stderr.
+    assert.match(
+      source,
+      new RegExp(String.raw`stdio:\s*\w+\s*\?\s*${standardPipes},\s*['"]ipc['"]\s*\]\s*:\s*${standardPipes}\s*\]`),
+    );
     assert.match(source, /windowsHide:\s*true/);
   });
 

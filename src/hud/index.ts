@@ -303,6 +303,8 @@ export async function runWatchMode(
   let stopped = false;
   let timer: ReturnType<typeof setInterval> | undefined;
   let lastDesiredHeight: number | undefined;
+  let lastPublishedLine: string | undefined;
+  const invalidateLine = () => { lastPublishedLine = undefined; };
   let resolveDone: () => void = () => {};
   const done = new Promise<void>((resolve) => {
     resolveDone = resolve;
@@ -328,6 +330,7 @@ export async function runWatchMode(
     // timeout disappears when the watcher exits, including on owner loss.
     repairController.abort();
     if (timer) dependencies.clearIntervalFn(timer);
+    process.stdout.off('resize', invalidateLine);
     unregisterSigint?.();
     unregisterSigint = undefined;
     dependencies.writeStdout('\x1b[?25h\x1b[2J\x1b[H');
@@ -357,8 +360,9 @@ export async function runWatchMode(
       // target would allow repairs even though that probe cannot track it.
       const leaderPaneId = parseCanonicalTmuxPaneId(dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]) ?? undefined;
       const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
-      const ownedWatcher = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
-        && leaderPaneId && leaderPaneId !== dependencies.env.TMUX_PANE?.trim());
+      const hudPaneId = dependencies.env.TMUX_PANE?.trim();
+      const markedOwned = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1');
+      const ownedWatcher = markedOwned && Boolean(leaderPaneId && leaderPaneId !== hudPaneId);
       let exactOwner = ownedWatcher
         ? dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '')
         : 'current';
@@ -380,7 +384,7 @@ export async function runWatchMode(
         // Fail-open: an unknown attachment answer renders.
         attached = true;
       }
-      const hudPaneId = dependencies.env.TMUX_PANE?.trim();
+      if (!attached) invalidateLine();
       const ownedHudPane = ownedWatcher && Boolean(hudPaneId?.startsWith('%'));
       let desiredHeight: number;
       let ctx: HudRenderContext | undefined;
@@ -521,6 +525,9 @@ export async function runWatchMode(
         const clearFrame = ownedHudPane && changingHeight
           ? '\x1b[3J\x1b[2J\x1b[H'
           : '\x1b[2J\x1b[H';
+        // Skip only redundant terminal writes, never layout or authority checks.
+        // Suppressing duplicate stdout writes doesn't require leader mutation authority.
+        const reusable = markedOwned && hudPaneId?.startsWith('%') && attached && process.stdout.isTTY && !line.includes('\n');
         if (changingHeight) {
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.
@@ -541,9 +548,13 @@ export async function runWatchMode(
           }
           lastDesiredHeight = maxLines;
           dependencies.writeStdout(`\x1b[H${line}\x1b[K\x1b[J`);
-        } else {
-          dependencies.writeStdout(`${clearFrame}${line}\x1b[K\x1b[J`);
+        } else if (!reusable || line !== lastPublishedLine) {
+          // Overwrite a single status line before erasing its stale tail. Multiline
+          // frames still need a pre-clear for rows that shrink before a newline.
+          const prefix = line.includes('\n') ? clearFrame : '\x1b[H';
+          dependencies.writeStdout(`${prefix}${line}\x1b[K\x1b[J`);
         }
+        lastPublishedLine = reusable ? line : undefined;
         firstRender = false;
         renderedThisTick = 'rendered';
       }
@@ -586,6 +597,7 @@ export async function runWatchMode(
           if (stopped) return;
           const message = authorityError instanceof Error ? authorityError.message : String(authorityError);
           dependencies.writeStderr(`HUD watch authority tick failed: ${message}\n`);
+          invalidateLine(); // stderr can scroll the HUD off the shared terminal.
         }
       }
     } catch (error) {
@@ -607,6 +619,7 @@ export async function runWatchMode(
   };
 
   unregisterSigint = dependencies.registerSigint(stop);
+  process.stdout.on('resize', invalidateLine);
   timer = dependencies.setIntervalFn(() => {
     void renderTick();
   }, 1000);

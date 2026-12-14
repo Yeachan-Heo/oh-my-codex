@@ -11,7 +11,7 @@ import { sanitizeTeamName } from '../team/tmux-session.js';
 import { readTeamEvents, waitForTeamEvent } from '../team/state/events.js';
 import type { TeamEvent } from '../team/state.js';
 import { isGitRepository, parseWorktreeMode, type WorktreeMode } from '../team/worktree.js';
-import { classifyTaskSize } from '../hooks/task-size-detector.js';
+import { classifyTaskSize, countWords } from '../hooks/task-size-detector.js';
 import {
   readApprovedExecutionLaunchHintOutcome,
   type ApprovedExecutionLaunchHint,
@@ -1124,10 +1124,6 @@ const FILE_REFERENCE_PATTERN = /(?:^|[\s`'"])([A-Za-z0-9_./-]+\.[A-Za-z0-9]+)(?=
 const CODE_SYMBOL_PATTERN = /[`'][A-Za-z_][A-Za-z0-9_.-]*[`']/g;
 const PARALLELIZATION_SIGNAL = /\b(?:acceptance criteria|cross[\s-]cutting|independent|in parallel|separately|verification|verify|tests?|docs?|documentation|benchmarks?|migration|rollout)\b/i;
 
-function countWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
-}
-
 function countDistinctMatches(text: string, pattern: RegExp): number {
   const matches = new Set<string>();
   for (const match of text.matchAll(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`))) {
@@ -1690,7 +1686,8 @@ export async function teamCommand(args: string[], _options: TeamCliOptions = {})
               : { status: 'timeout' as const, cursor: baselineCursor };
           })
           : await waitForTeamEvent(resolvedName, cwd, {
-            afterEventId: baselineCursor || undefined,
+            // The captured empty cursor marks the start of the log.
+            afterEventId: baselineCursor,
             timeoutMs,
             pollMs: 100,
             wakeableOnly: true,

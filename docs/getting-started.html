@@ -55,6 +55,7 @@ npm install -g oh-my-codex</code></pre>
       <pre><code>omx doctor
 codex login status
 omx exec --skip-git-repo-check -C . &quot;Reply with exactly OMX-EXEC-OK&quot;</code></pre>
+      <p>If another OMX session owns the state root, follow the <a href="./troubleshooting.md#session-pointer-conflict-during-a-smoke-test">isolated smoke test</a> from the same launch directory. <code>-C</code> sets the Codex working directory. Use a fresh <code>OMX_ROOT</code> for the smoke test's session state.</p>
 
       <h2>Recommended Launch</h2>
       <p>Run <code>omx</code> from the directory where you ran the setup checks. For project-scope setup in a separate worktree, create or enter the target worktree first, run project setup and repeat the checks there, then launch with <code>omx</code> from that worktree. A new worktree starts from committed Git files, so local project guidance and generated hook files may be absent.</p>
@@ -102,6 +103,7 @@ OMX_MODEL_INSTRUCTIONS_FILE=/path/to/instructions.md omx</code></pre>
           <tr><td>Skills not loading</td><td>In plugin mode, check that the launch profile discovers the OMX plugin and its skills. In legacy mode, check the standalone skill files for the intended scope. See <a href="./troubleshooting.md#install-success-vs-real-execution-success">the setup and launch checks</a>.</td></tr>
           <tr><td>Doctor reports config issues</td><td>Run <code>omx doctor</code> and apply the suggested fixes.</td></tr>
           <tr><td>Doctor is green but execution fails</td><td>Run <code>codex login status</code> and <code>omx exec --skip-git-repo-check -C . &quot;Reply with exactly OMX-EXEC-OK&quot;</code> from the same shell/profile. A green doctor is install evidence, not proof of authenticated model execution.</td></tr>
+          <tr><td>Session pointer conflict during the smoke test</td><td>Preserve the existing session and use a <a href="./troubleshooting.md#session-pointer-conflict-during-a-smoke-test">fresh OMX state root</a> for the test.</td></tr>
           <tr><td>Custom or profile HOME cannot authenticate</td><td>Check the active <code>~/.codex</code> or <code>CODEX_HOME</code>. Containers, profile shells, and service users may not see the same auth/config as your normal user home.</td></tr>
           <tr><td>Local proxy or compatible endpoint returns 401</td><td>If you use a proxy, verify the active <code>~/.codex/config.toml</code> contains the expected <code>openai_base_url</code>. Proxy keys sent to the wrong endpoint can look like missing bearer auth or an incorrect API key.</td></tr>
           <tr><td><code>omx doctor --team</code> sees a dead tmux team</td><td>If the team is intentionally abandoned, run <code>omx team shutdown &lt;team-name&gt; --force --confirm-issues</code>, then <code>omx cancel</code>, then <code>omx doctor --team</code>.</td></tr>

@@ -46,6 +46,21 @@ describe('HUD owner liveness', () => {
     });
   }
 
+  it('reuses usable and indeterminate owner observations only for the current tick', async () => {
+    const statuses = ['usable', 'identity-indeterminate', 'identity-indeterminate', 'stale-dead'] as const;
+    let reads = 0;
+    let classifications = 0;
+    const alive = createHudOwnerAliveProbe(env, {
+      execTmuxSync: () => '%1\t0\n%2\t0',
+      readPointer: async () => ({ status: statuses[reads++], state }),
+      classify: () => { classifications++; return statuses[reads - 1]; },
+    });
+    for (let tick = 0; tick < 3; tick++) assert.equal(await alive('/tmp'), true);
+    assert.equal(classifications, 0);
+    assert.equal(await alive('/tmp'), false);
+    assert.equal(reads, 4);
+  });
+
   it('retains the exact owner across pointer deletion/replacement and detects its death', async () => {
     let pointer: SessionPointerReadResult = { status: 'usable', state };
     let status: 'usable' | 'stale-dead' | 'identity-indeterminate' = 'usable';

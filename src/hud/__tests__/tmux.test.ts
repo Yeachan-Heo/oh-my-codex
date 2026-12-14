@@ -321,9 +321,19 @@ describe('HUD resize hook helpers', () => {
 
     try {
       mkdirSync(binDir);
-      writeFileSync(join(binDir, 'sleep'), '#!/bin/sh\nprintf "%s\\n" "$$" >> "$OMX_TEST_SLEEP_PIDS"\nexec /bin/sleep "$@"\n', { mode: 0o755 });
-      const command = buildPosixHudReconcileSupervisorCommand('/bin/sleep 0.1', 10_000);
-      const result = spawnSync('/bin/sh', ['-c', `(${command}) >/dev/null 2>&1 || true`], {
+      // Simulate startup slower than the old 100 ms reconciliation fixture.
+      writeFileSync(join(binDir, 'sleep'), '#!/bin/sh\n/bin/sleep 0.2\nprintf "%s\\n" "$$" >> "$OMX_TEST_SLEEP_PIDS"\nexec /bin/sleep "$@"\n', { mode: 0o755 });
+      // The supervisor's ready FIFO signals fork, not execution of the sleep wrapper.
+      const reconcile = `(
+        retries=100
+        until [ -s "$OMX_TEST_SLEEP_PIDS" ]; do
+          [ "$retries" -gt 0 ] || exit 1
+          retries=$((retries - 1))
+          /bin/sleep 0.02
+        done
+      )`;
+      const command = buildPosixHudReconcileSupervisorCommand(reconcile, 10_000);
+      const result = spawnSync('/bin/sh', ['-c', command], {
         encoding: 'utf8',
         env: {
           ...process.env,
@@ -334,7 +344,7 @@ describe('HUD resize hook helpers', () => {
       });
 
       assert.equal(result.error, undefined);
-      assert.equal(result.status, 0);
+      assert.equal(result.status, 0, result.stderr);
       assert.ok(existsSync(sleepPidPath), 'the watchdog started its sleep process');
       const sleepPid = Number(readFileSync(sleepPidPath, 'utf8').trim());
       assert.ok(Number.isSafeInteger(sleepPid) && sleepPid > 0);

@@ -104,11 +104,27 @@ const LARGE_TASK_SIGNALS = [
   /\bbuild\s+(a\s+)?(complete|full|new)\b/i,
 ];
 
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+
 /**
- * Count words in a prompt (splits on whitespace).
+ * Count words in a prompt. Chinese and Japanese are written without spaces, so
+ * each Han/Hiragana/Katakana character counts as one word, and each run of other
+ * letters or digits between them counts as one more word. Korean separates words
+ * with spaces, so it is counted like Latin text.
  */
 export function countWords(text: string): number {
-  return text.trim().split(/\s+/).filter(Boolean).length;
+  let total = 0;
+  for (const token of text.trim().split(/\s+/)) {
+    if (!token) continue;
+    const cjk = token.match(CJK_CHAR)?.length ?? 0;
+    if (cjk === 0) {
+      total += 1;
+      continue;
+    }
+    const otherWords = token.split(CJK_CHAR).filter((part) => /[\p{L}\p{N}]/u.test(part));
+    total += cjk + otherWords.length;
+  }
+  return total;
 }
 
 /**
@@ -136,7 +152,14 @@ export function hasSmallTaskSignals(text: string): boolean {
  * Check for large task signal patterns (architecture, refactor, entire codebase, etc.)
  */
 export function hasLargeTaskSignals(text: string): boolean {
-  return LARGE_TASK_SIGNALS.some(pattern => pattern.test(text));
+  if (LARGE_TASK_SIGNALS.some(pattern => pattern.test(text))) return true;
+  // An excluded action is not requested scope. Stop at clause boundaries
+  // so a later positive request can still supply the signal.
+  const requested = text
+    // Japanese negation follows the action. Remove only that action.
+    .replace(/(?:リファクタリング|エンドツーエンド(?:テスト)?)(?:は|を|も)?(?:不要|なし|抜き|(?:追加|実装|実施)?(?:しない|せず|しなく|しません))/g, ' ')
+    .replace(/(?:不要|不用|无需|無需|不需要|请勿|請勿)[^，,。；;！？!?\n]*/g, ' ');
+  return /重[构構]|端到端|リファクタリング|エンドツーエンド/.test(requested);
 }
 
 /**

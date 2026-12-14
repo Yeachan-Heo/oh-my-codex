@@ -195,7 +195,7 @@ describe('notify-hook all-workers-idle notification', () => {
       const eventsPath = join(teamDir, 'events', 'events.ndjson');
       assert.ok(existsSync(eventsPath), 'events.ndjson should exist after deferred notification');
       const eventsContent = await readFile(eventsPath, 'utf-8');
-      const events = eventsContent.trim().split('\n').map(line => JSON.parse(line));
+      const events = eventsContent.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const deferredEvent = events.find((e: { type: string; reason?: string }) =>
         e.type === 'leader_notification_deferred' && e.reason === 'leader_pane_missing_no_injection');
       assert.ok(deferredEvent, 'should emit leader_notification_deferred with missing-pane reason');
@@ -823,7 +823,7 @@ exit 0
       const eventsPath = join(eventsDir, 'events.ndjson');
       assert.ok(existsSync(eventsPath), 'events.ndjson should exist after notification');
       const content = await readFile(eventsPath, 'utf-8');
-      const events = content.trim().split('\n').map(line => JSON.parse(line));
+      const events = content.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
       const idleEvent = events.find((e: { type: string; orchestration_intent?: string }) => e.type === 'all_workers_idle');
       assert.ok(idleEvent, 'should have an all_workers_idle event');
       assert.equal(idleEvent.team, teamName);

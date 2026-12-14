@@ -1,7 +1,9 @@
 import { spawn } from "child_process";
+import { once } from "events";
 import { existsSync } from "fs";
 import { appendFile, mkdir } from "fs/promises";
 import { join } from "path";
+import { setTimeout as delay } from "timers/promises";
 import { getPackageRoot } from "../../utils/package.js";
 import { omxRoot } from "../../utils/paths.js";
 import { getBaseStateDir } from "../../mcp/state-paths.js";
@@ -10,9 +12,7 @@ import {
 	completeLifecycleHookBroadcast,
 	createLifecycleBroadcastFingerprint,
 	renewLifecycleHookBroadcastClaim,
-	recordLifecycleHookBroadcastSent,
 	releaseLifecycleHookBroadcast,
-	shouldSendLifecycleHookBroadcast,
 } from "../../notifications/lifecycle-dedupe.js";
 import {
 	discoverHookPlugins,
@@ -34,8 +34,11 @@ interface RunnerResult {
 }
 
 const RESULT_PREFIX = "__OMX_PLUGIN_RESULT__ ";
-const RUNNER_SIGKILL_GRACE_MS = 250;
-const CHILD_COMPLETION_CLAIM_RENEW_INTERVAL_MS = 15_000;
+const RUNNER_SIGTERM_GRACE_MS = 250;
+const RUNNER_GROUP_EXIT_WAIT_MS = 250;
+const RUNNER_GROUP_POLL_MS = 25;
+const LIFECYCLE_CLAIM_RENEW_INTERVAL_MS = 15_000;
+const DEDUPED_NATIVE_SESSION_EVENTS = new Set(["session-start", "stop", "session-end", "keyword-detector"]);
 
 function hooksLogPath(cwd: string): string {
 	const day = new Date().toISOString().slice(0, 10);
@@ -64,6 +67,21 @@ function isTeamWorker(env: NodeJS.ProcessEnv): boolean {
 	);
 }
 
+async function waitForRunnerGroupExit(pid: number): Promise<void> {
+	const deadline = performance.now() + RUNNER_SIGTERM_GRACE_MS + RUNNER_GROUP_EXIT_WAIT_MS;
+	for (;;) {
+		try {
+			process.kill(-pid, 0);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+		}
+		// Unreaped group members may keep the group visible after they exit.
+		const remainingMs = deadline - performance.now();
+		if (remainingMs <= 0) return;
+		await delay(Math.min(RUNNER_GROUP_POLL_MS, remainingMs));
+	}
+}
+
 async function runPluginRunner(
 	plugin: { id: string; path: string; file: string },
 	event: HookEventEnvelope,
@@ -71,13 +89,13 @@ async function runPluginRunner(
 	sideEffectsEnabled: boolean,
 ): Promise<HookPluginDispatchResult> {
 	const started = Date.now();
-	const runnerPath = join(
+	const runnerDir = join(
 		getPackageRoot(),
 		"dist",
 		"hooks",
 		"extensibility",
-		"plugin-runner.js",
 	);
+	const runnerPath = join(runnerDir, "plugin-runner.js");
 	const timeoutMs =
 		options.timeoutMs ?? resolveHookPluginTimeoutMs(options.env);
 
@@ -98,89 +116,81 @@ async function runPluginRunner(
 	}
 
 	return await new Promise<HookPluginDispatchResult>((resolve) => {
-		const child = spawn(process.execPath, [runnerPath], {
+		const ownsProcessGroup = process.platform !== "win32";
+		const args = ownsProcessGroup
+			? [join(runnerDir, "plugin-runner-supervisor.js"), runnerPath, String(RUNNER_SIGTERM_GRACE_MS)]
+			: [runnerPath];
+		const env = { ...process.env, ...options.env };
+		const child = spawn(process.execPath, args, {
 			cwd: options.cwd,
-			stdio: ["pipe", "pipe", "pipe"],
+			detached: ownsProcessGroup,
+			stdio: ownsProcessGroup ? ["pipe", "pipe", "pipe", "ipc"] : ["pipe", "pipe", "pipe"],
 			windowsHide: true,
-			env: {
-				...process.env,
-				...(options.env || {}),
-			},
+			// The supervisor forwards NODE_OPTIONS to the runner on startup.
+			env: ownsProcessGroup ? { ...env, NODE_OPTIONS: undefined } : env,
 		});
 
 		let stdout = "";
 		let stderr = "";
-		let done = false;
 		let timedOut = false;
-		let sigkillTimer: NodeJS.Timeout | undefined;
 
-		const onStdoutData = (chunk: Buffer) => {
-			stdout += chunk.toString();
+		const onStdoutData = (chunk: string) => {
+			if (!timedOut) stdout += chunk;
 		};
-		const onStderrData = (chunk: Buffer) => {
-			stderr += chunk.toString();
+		const onStderrData = (chunk: string) => {
+			if (!timedOut) stderr += chunk;
 		};
-		let onError: ((error: Error) => void) | undefined;
-		let onClose: (() => void) | undefined;
-		const cleanup = (clearSigkillTimer = true) => {
+		const settle = (result: HookPluginDispatchResult) => {
 			clearTimeout(timer);
-			if (clearSigkillTimer && sigkillTimer) {
-				clearTimeout(sigkillTimer);
-				sigkillTimer = undefined;
-			}
-			child.stdout.off("data", onStdoutData);
-			child.stderr.off("data", onStderrData);
-			if (onError) child.off("error", onError);
-			if (onClose) child.off("close", onClose);
-		};
-
-		const settle = (
-			result: HookPluginDispatchResult,
-			clearSigkillTimer = true,
-		) => {
-			if (done) return;
-			done = true;
-			cleanup(clearSigkillTimer);
+			child.stdout?.off("data", onStdoutData);
+			child.stderr?.off("data", onStderrData);
+			child.off("error", onError);
+			child.off("close", onClose);
 			resolve(result);
 		};
 
-		const timer = setTimeout(() => {
+		const timer = setTimeout(async () => {
 			timedOut = true;
-			try {
-				child.kill("SIGTERM");
-			} catch {
-				// Ignore if process already exited.
-			}
-			sigkillTimer = setTimeout(() => {
-				sigkillTimer = undefined;
-				try {
-					child.kill("SIGKILL");
-				} catch {
-					// Ignore if process already exited.
-				}
-			}, RUNNER_SIGKILL_GRACE_MS);
-
 			const duration = Date.now() - started;
-			settle(
-				{
-					plugin: plugin.id,
-					path: plugin.path,
-					file: plugin.file,
-					plugin_id: plugin.id,
-					ok: false,
-					status: "timeout",
-					reason: "timeout",
-					durationMs: duration,
-					duration_ms: duration,
-				},
-				false,
-			);
+			if (ownsProcessGroup && child.pid !== undefined) {
+				// Signal through the supervisor, which stays in the group.
+				// A numeric PGID can be reused after the group disappears.
+				if (child.connected) child.disconnect();
+				await waitForRunnerGroupExit(child.pid);
+				child.stdin?.destroy();
+				child.stdout?.destroy();
+				child.stderr?.destroy();
+				child.unref();
+			} else {
+				// Windows signals the direct runner.
+				const killRunner = (signal: NodeJS.Signals) => {
+					try {
+						child.kill(signal);
+					} catch {
+						// Ignore if the runner already exited.
+					}
+				};
+				killRunner("SIGTERM");
+				setTimeout(() => killRunner("SIGKILL"), RUNNER_SIGTERM_GRACE_MS);
+			}
+			settle({
+				plugin: plugin.id,
+				path: plugin.path,
+				file: plugin.file,
+				plugin_id: plugin.id,
+				ok: false,
+				status: "timeout",
+				reason: "timeout",
+				durationMs: duration,
+				duration_ms: duration,
+			});
 		}, timeoutMs);
 
-		child.stdout.on("data", onStdoutData);
-		child.stderr.on("data", onStderrData);
+		child.stdout?.setEncoding("utf8").on("data", onStdoutData);
+		child.stderr?.setEncoding("utf8").on("data", onStderrData);
 
-		onError = (error) => {
+		const onError = (error: Error) => {
+			if (timedOut) return;
 			const duration = Date.now() - started;
 			settle({
 				plugin: plugin.id,
@@ -197,24 +207,26 @@ async function runPluginRunner(
 		};
 		child.on("error", onError);
 
-		onClose = () => {
-			if (done) return;
-			const duration = Date.now() - started;
+		if (ownsProcessGroup && child.stdout && child.stderr) {
+			// The runner may close its stdio early, and descendants may
+			// keep it open. Check for both runner exit and drained output.
+			void Promise.all([
+				once(child, "message"),
+				once(child.stdout, "close"),
+				once(child.stderr, "close"),
+			]).then(() => {
+				if (timedOut) return;
+				clearTimeout(timer);
+				child.send("release", () => {});
+			}, () => {
+				// Keep the timeout active if an output stream errors.
+			});
+			child.send({ nodeOptions: env.NODE_OPTIONS }, () => {});
+		}
 
-			if (timedOut) {
-				settle({
-					plugin: plugin.id,
-					path: plugin.path,
-					file: plugin.file,
-					plugin_id: plugin.id,
-					ok: false,
-					status: "timeout",
-					reason: "timeout",
-					durationMs: duration,
-					duration_ms: duration,
-				});
-				return;
-			}
+		const onClose = () => {
+			if (timedOut) return;
+			const duration = Date.now() - started;
 
 			const lines = stdout
 				.split("\n")
@@ -265,7 +277,7 @@ async function runPluginRunner(
 		};
 		child.on("close", onClose);
 
-		child.stdin.write(
+		child.stdin?.write(
 			JSON.stringify({
 				cwd: options.cwd,
 				pluginId: plugin.id,
@@ -275,7 +287,7 @@ async function runPluginRunner(
 				stateRoot: options.stateRoot ?? getBaseStateDir(options.cwd),
 			}),
 		);
-		child.stdin.end();
+		child.stdin?.end();
 	});
 }
 
@@ -291,57 +303,40 @@ function shouldForceEnableRuntimeHookDispatch(
 	return event.source === "native" || event.source === "derived";
 }
 
-function shouldDedupeHookEvent(event: HookEventEnvelope): boolean {
-	if (event.source !== "native") return false;
-	if (event.event === "subagent-stop" || (event.event === "stop" && event.context.is_subagent_stop === true)) {
-		return getNativeSubagentCompletionIdentity(event) !== null;
-	}
-	return event.event === "session-start"
-		|| event.event === "stop"
-		|| event.event === "session-end"
-		|| event.event === "keyword-detector";
-}
-
-function getNativeSubagentCompletionIdentity(
-	event: HookEventEnvelope,
-): { threadId: string; turnId: string } | null {
+function getHookEventDedupeIdentity(event: HookEventEnvelope) {
 	if (event.source !== "native") return null;
-	const threadId = event.thread_id?.trim();
-	const turnId = event.turn_id?.trim();
-	if (!threadId || !turnId) return null;
-	if (event.event === "subagent-stop") return { threadId, turnId };
-	if (event.event === "stop" && event.context.is_subagent_stop === true) return { threadId, turnId };
-	return null;
-}
-
-function buildHookEventFingerprint(event: HookEventEnvelope): string {
-	const subagentCompletion = getNativeSubagentCompletionIdentity(event);
-	if (subagentCompletion) {
+	if (event.event === "subagent-stop" || (event.event === "stop" && event.context.is_subagent_stop === true)) {
+		const threadId = event.thread_id?.trim();
+		const turnId = event.turn_id?.trim();
+		if (!threadId || !turnId) return null;
 		// Legacy Stop and SubagentStop can carry different session aliases.
-		return createLifecycleBroadcastFingerprint({
-			event: "subagent-completion",
+		return {
+			sessionId: threadId,
+			eventKey: `subagent-stop:${JSON.stringify([threadId, turnId])}`,
+			fingerprint: createLifecycleBroadcastFingerprint({
+				event: "subagent-completion",
+				source: event.source,
+				thread_id: threadId,
+				turn_id: turnId,
+			}),
+		};
+	}
+	if (!event.session_id || !DEDUPED_NATIVE_SESSION_EVENTS.has(event.event)) {
+		return null;
+	}
+	return {
+		sessionId: event.session_id,
+		eventKey: event.event,
+		fingerprint: createLifecycleBroadcastFingerprint({
+			event: event.event,
 			source: event.source,
-			thread_id: subagentCompletion.threadId,
-			turn_id: subagentCompletion.turnId,
-		});
-	}
-	return createLifecycleBroadcastFingerprint({
-		event: event.event,
-		source: event.source,
-		session_id: event.session_id || "",
-		thread_id: event.thread_id || "",
-		turn_id: event.turn_id || "",
-		mode: event.mode || "",
-		context: event.context,
-	});
-}
-
-function buildHookEventDedupeKey(event: HookEventEnvelope): string {
-	const subagentCompletion = getNativeSubagentCompletionIdentity(event);
-	if (subagentCompletion) {
-		return `subagent-stop:${JSON.stringify([subagentCompletion.threadId, subagentCompletion.turnId])}`;
-	}
-	return event.event;
+			session_id: event.session_id,
+			thread_id: event.thread_id || "",
+			turn_id: event.turn_id || "",
+			mode: event.mode || "",
+			context: event.context,
+		}),
+	};
 }
 
 export async function dispatchHookEvent(
@@ -391,68 +386,52 @@ export async function dispatchHookEvent(
 		return summary;
 	}
 
-	const dedupeFingerprint = shouldDedupeHookEvent(event)
-		? buildHookEventFingerprint(event)
-		: "";
-	const dedupeEventKey = buildHookEventDedupeKey(event);
-	const subagentCompletion = getNativeSubagentCompletionIdentity(event);
-	// Legacy child Stop and SubagentStop can carry different session aliases.
-	const dedupeSessionId = subagentCompletion?.threadId ?? event.session_id;
+	const plugins = await discoverHookPlugins(options.pluginDiscoveryCwd ?? cwd);
+	if (plugins.length === 0) return summary;
+
+	const dedupe = getHookEventDedupeIdentity(event);
 	let dedupeClaimId: string | undefined;
-	let shouldDispatch = true;
-	let dedupeBlockReason = "deduped";
-	if (dedupeFingerprint && subagentCompletion) {
+	if (dedupe) {
 		const claim = claimLifecycleHookBroadcast(
 			stateRoot,
-			dedupeSessionId,
-			dedupeEventKey,
-			dedupeFingerprint,
+			dedupe.sessionId,
+			dedupe.eventKey,
+			dedupe.fingerprint,
 		);
-		shouldDispatch = claim.acquired;
-		if (claim.acquired) dedupeClaimId = claim.claimId;
-		else if (claim.reason === "unavailable") dedupeBlockReason = "dedupe_unavailable";
-	} else if (dedupeFingerprint) {
-		shouldDispatch = shouldSendLifecycleHookBroadcast(
-			stateRoot,
-			event.session_id,
-			dedupeEventKey,
-			dedupeFingerprint,
-		);
-	}
-	if (dedupeFingerprint && !shouldDispatch) {
-		summary.reason = dedupeBlockReason;
-		await appendHooksLog(cwd, {
-			type: "hook_dispatch",
-			event: event.event,
-			source: event.source,
-			enabled: true,
-			reason: dedupeBlockReason,
-			session_id: event.session_id || null,
-			thread_id: event.thread_id || null,
-			turn_id: event.turn_id || null,
-		});
-		return summary;
+		if (!claim.acquired) {
+			summary.reason = claim.reason === "duplicate" ? "deduped" : "dedupe_unavailable";
+			await appendHooksLog(cwd, {
+				type: "hook_dispatch",
+				event: event.event,
+				source: event.source,
+				enabled: true,
+				reason: summary.reason,
+				session_id: event.session_id || null,
+				thread_id: event.thread_id || null,
+				turn_id: event.turn_id || null,
+			});
+			return summary;
+		}
+		dedupeClaimId = claim.claimId;
 	}
 
-	let dedupeClaimFinalized = false;
 	let dedupeClaimRenewalFailed = false;
 	let dedupeClaimRenewalTimer: ReturnType<typeof setInterval> | undefined;
 	try {
 		const claimId = dedupeClaimId;
-		if (subagentCompletion && claimId) {
+		if (dedupe && claimId) {
 			dedupeClaimRenewalTimer = setInterval(() => {
 				if (!renewLifecycleHookBroadcastClaim(
 					stateRoot,
-					dedupeSessionId,
-					dedupeEventKey,
-					dedupeFingerprint,
+					dedupe.sessionId,
+					dedupe.eventKey,
+					dedupe.fingerprint,
 					claimId,
 				)) {
 					dedupeClaimRenewalFailed = true;
 				}
-			}, CHILD_COMPLETION_CLAIM_RENEW_INTERVAL_MS);
+			}, LIFECYCLE_CLAIM_RENEW_INTERVAL_MS);
 		}
-		const plugins = await discoverHookPlugins(options.pluginDiscoveryCwd ?? cwd);
 		summary.plugin_count = plugins.length;
 
 		const inTeamWorker = isTeamWorker(env);
@@ -462,10 +441,7 @@ export async function dispatchHookEvent(
 			options.sideEffectsEnabled ?? (!inTeamWorker || allowTeamSideEffects);
 
 		for (const plugin of plugins) {
-			if (dedupeClaimRenewalFailed) {
-				summary.reason = "dedupe_unavailable";
-				break;
-			}
+			if (dedupeClaimRenewalFailed) break;
 			const result = await runPluginRunner(
 				plugin,
 				event,
@@ -489,56 +465,20 @@ export async function dispatchHookEvent(
 		}
 
 		if (dedupeClaimRenewalFailed) summary.reason = "dedupe_unavailable";
-		if (dedupeFingerprint && summary.results.some((result) => result.ok)) {
-			if (subagentCompletion && dedupeClaimId) {
-				completeLifecycleHookBroadcast(
-					stateRoot,
-					dedupeSessionId,
-					dedupeEventKey,
-					dedupeFingerprint,
-					dedupeClaimId,
-				);
-				dedupeClaimFinalized = true;
-			} else {
-				recordLifecycleHookBroadcastSent(
-					stateRoot,
-					event.session_id,
-					dedupeEventKey,
-					dedupeFingerprint,
-				);
-			}
-		} else if (subagentCompletion && dedupeClaimId) {
-			releaseLifecycleHookBroadcast(
-				stateRoot,
-				dedupeSessionId,
-				dedupeEventKey,
-				dedupeFingerprint,
-				dedupeClaimId,
-			);
-			dedupeClaimFinalized = true;
-		}
-
 		return summary;
 	} finally {
 		if (dedupeClaimRenewalTimer) clearInterval(dedupeClaimRenewalTimer);
-		if (subagentCompletion && dedupeClaimId && !dedupeClaimFinalized) {
-			if (summary.results.some((result) => result.ok)) {
-				completeLifecycleHookBroadcast(
-					stateRoot,
-					dedupeSessionId,
-					dedupeEventKey,
-					dedupeFingerprint,
-					dedupeClaimId,
-				);
-			} else {
-				releaseLifecycleHookBroadcast(
-					stateRoot,
-					dedupeSessionId,
-					dedupeEventKey,
-					dedupeFingerprint,
-					dedupeClaimId,
-				);
-			}
+		if (dedupe && dedupeClaimId) {
+			const finalizeClaim = summary.results.some((result) => result.ok)
+				? completeLifecycleHookBroadcast
+				: releaseLifecycleHookBroadcast;
+			finalizeClaim(
+				stateRoot,
+				dedupe.sessionId,
+				dedupe.eventKey,
+				dedupe.fingerprint,
+				dedupeClaimId,
+			);
 		}
 	}
 }

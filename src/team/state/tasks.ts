@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { join } from 'path';
 import { existsSync } from 'fs';
 import { readFile, readdir, lstat } from 'fs/promises';
-import type { TeamTaskStatus } from '../contracts.js';
+import { parseValidatedTaskIdArray, type TeamTaskStatus } from '../contracts.js';
 import type {
   TeamTask,
   TeamTaskCoordinationComplianceEvidence,
@@ -15,7 +15,6 @@ import type {
   ReleaseTaskClaimResult,
   RenewTaskClaimResult,
   ReclaimTaskResult,
-  TeamMonitorSnapshotState,
 } from './types.js';
 
 interface TaskReadDeps {
@@ -36,7 +35,7 @@ export async function computeTaskReadiness(
   const task = await deps.readTask(teamName, taskId, cwd);
   if (!task) return { ready: false, reason: 'blocked_dependency', dependencies: [] };
 
-  const depIds = task.depends_on ?? task.blocked_by ?? [];
+  const depIds = parseValidatedTaskIdArray(task.depends_on ?? task.blocked_by ?? [], `Task ${teamName}/${taskId} dependencies`);
   if (depIds.length === 0) return { ready: true };
 
   const depTasks = await Promise.all(depIds.map((depId) => deps.readTask(teamName, depId, cwd)));
@@ -210,19 +209,7 @@ function requiresCoordinationComplianceEvidence(task: TeamTaskV2): boolean {
 interface TransitionDeps extends ClaimTaskDeps {
   evidenceCwd: string;
   canTransitionTaskStatus: (from: TeamTaskStatus, to: TeamTaskStatus) => boolean;
-  appendTeamEvent: (
-    teamName: string,
-    event: {
-      type: 'task_completed' | 'task_failed';
-      worker: string;
-      task_id?: string;
-      message_id?: string | null;
-      reason?: string;
-    },
-    cwd: string,
-  ) => Promise<unknown>;
-  readMonitorSnapshot: (teamName: string, cwd: string) => Promise<TeamMonitorSnapshotState | null>;
-  writeMonitorSnapshot: (teamName: string, snapshot: TeamMonitorSnapshotState, cwd: string) => Promise<void>;
+  publishTerminalTaskEvent: (task: TeamTaskV2) => Promise<void>;
 }
 
 export async function transitionTaskStatus(
@@ -277,6 +264,7 @@ export async function transitionTaskStatus(
       }
     }
 
+    const version = v.version + 1;
     const updated: TeamTaskV2 = {
       ...v,
       status: to,
@@ -287,46 +275,16 @@ export async function transitionTaskStatus(
       delegation_compliance: to === 'completed' ? delegationCompliance ?? v.delegation_compliance : v.delegation_compliance,
       coordination_compliance: to === 'completed' ? coordinationCompliance ?? v.coordination_compliance : v.coordination_compliance,
       claim: undefined,
-      version: v.version + 1,
+      version,
+      terminal_version: version,
     };
     await deps.writeAtomic(deps.taskFilePath(deps.teamName, taskId, deps.cwd), JSON.stringify(updated, null, 2));
-
-    if (to === 'completed') {
-      await deps.appendTeamEvent(
-        deps.teamName,
-        { type: 'task_completed', worker: updated.owner || 'unknown', task_id: updated.id, message_id: null, reason: undefined },
-        deps.cwd,
-      );
-    } else if (to === 'failed') {
-      await deps.appendTeamEvent(
-        deps.teamName,
-        { type: 'task_failed', worker: updated.owner || 'unknown', task_id: updated.id, message_id: null, reason: updated.error || 'task_failed' },
-        deps.cwd,
-      );
-    }
+    await deps.publishTerminalTaskEvent(updated);
 
     return { ok: true as const, task: updated };
   });
 
-  if (!lock.ok) return { ok: false, error: 'claim_conflict' };
-
-  if (to === 'completed' && lock.value.ok) {
-    const existing = await deps.readMonitorSnapshot(deps.teamName, deps.cwd);
-    const updated: TeamMonitorSnapshotState = existing
-      ? { ...existing, completedEventTaskIds: { ...(existing.completedEventTaskIds ?? {}), [taskId]: true } }
-      : {
-          taskStatusById: {},
-          workerAliveByName: {},
-          workerStateByName: {},
-          workerTurnCountByName: {},
-          workerTaskIdByName: {},
-          mailboxNotifiedByMessageId: {},
-          completedEventTaskIds: { [taskId]: true },
-        };
-    await deps.writeMonitorSnapshot(deps.teamName, updated, deps.cwd);
-  }
-
-  return lock.value;
+  return lock.ok ? lock.value : { ok: false, error: 'claim_conflict' };
 }
 
 interface ReleaseDeps extends ClaimTaskDeps {}

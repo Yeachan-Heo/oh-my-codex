@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,25 @@ pub struct MailboxRecord {
     pub created_at: String,
     pub notified_at: Option<String>,
     pub delivered_at: Option<String>,
+}
+
+impl MailboxRecord {
+    fn mark_notified(&mut self) -> Result<(), MailboxError> {
+        if self.delivered_at.is_some() {
+            return Err(MailboxError::AlreadyDelivered {
+                message_id: self.message_id.clone(),
+            });
+        }
+        self.notified_at = Some(now_iso());
+        Ok(())
+    }
+
+    fn mark_delivered(&mut self) {
+        // Retrying a durable acknowledgement must still repair its stale projection.
+        if self.delivered_at.is_none() {
+            self.delivered_at = Some(now_iso());
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,15 +61,79 @@ impl fmt::Display for MailboxError {
 impl std::error::Error for MailboxError {}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(from = "MailboxRecords")]
 pub struct MailboxLog {
     records: Vec<MailboxRecord>,
+    #[serde(skip)]
+    index: MailboxIndex,
+}
+
+#[derive(Deserialize)]
+#[serde(rename = "MailboxLog")]
+struct MailboxRecords {
+    records: Vec<MailboxRecord>,
+}
+
+impl From<MailboxRecords> for MailboxLog {
+    fn from(MailboxRecords { records }: MailboxRecords) -> Self {
+        let mut index = MailboxIndex::default();
+        for (position, record) in records.iter().enumerate() {
+            index.insert(record, position);
+        }
+        Self { records, index }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RecordMatch {
+    Unique(usize),
+    Ambiguous,
+}
+
+impl RecordMatch {
+    fn unique(self) -> Option<usize> {
+        match self {
+            Self::Unique(position) => Some(position),
+            Self::Ambiguous => None,
+        }
+    }
+}
+
+type RecordMatches = HashMap<String, RecordMatch>;
+
+#[derive(Debug, Clone, Default)]
+struct MailboxIndex {
+    by_team: HashMap<String, RecordMatches>,
+    unscoped: RecordMatches,
+    by_id: RecordMatches,
+}
+
+impl MailboxIndex {
+    fn insert(&mut self, record: &MailboxRecord, position: usize) {
+        let scoped = match &record.team_name {
+            Some(team) => self.by_team.entry(team.clone()).or_default(),
+            None => &mut self.unscoped,
+        };
+        for matches in [scoped, &mut self.by_id] {
+            matches
+                .entry(record.message_id.clone())
+                .and_modify(|entry| *entry = RecordMatch::Ambiguous)
+                .or_insert(RecordMatch::Unique(position));
+        }
+    }
+
+    fn exact(&self, team_name: Option<&str>, message_id: &str) -> Option<RecordMatch> {
+        let matches = match team_name {
+            Some(team) => self.by_team.get(team)?,
+            None => &self.unscoped,
+        };
+        matches.get(message_id).copied()
+    }
 }
 
 impl MailboxLog {
     pub fn new() -> Self {
-        Self {
-            records: Vec::new(),
-        }
+        Self::default()
     }
 
     pub fn create(
@@ -61,12 +145,12 @@ impl MailboxLog {
         body: impl Into<String>,
     ) -> Result<(), MailboxError> {
         let message_id = message_id.into();
-        if self.records.iter().any(|record| {
-            record.message_id == message_id
-                && (team_name.is_none()
-                    || record.team_name.is_none()
-                    || record.team_name == team_name)
-        }) {
+        let duplicate = if let Some(team) = team_name.as_deref() {
+            self.index.unscoped.contains_key(&message_id) || self.contains(Some(team), &message_id)
+        } else {
+            self.index.by_id.contains_key(&message_id)
+        };
+        if duplicate {
             return Err(MailboxError::DuplicateMessageId { message_id });
         }
         self.replay_create(team_name, message_id, from_worker, to_worker, body);
@@ -81,7 +165,7 @@ impl MailboxLog {
         to_worker: impl Into<String>,
         body: impl Into<String>,
     ) {
-        self.records.push(MailboxRecord {
+        let record = MailboxRecord {
             team_name,
             message_id: message_id.into(),
             from_worker: from_worker.into(),
@@ -90,7 +174,9 @@ impl MailboxLog {
             created_at: now_iso(),
             notified_at: None,
             delivered_at: None,
-        });
+        };
+        self.index.insert(&record, self.records.len());
+        self.records.push(record);
     }
 
     pub fn mark_notified(
@@ -99,12 +185,7 @@ impl MailboxLog {
         team_name: Option<&str>,
     ) -> Result<Option<String>, MailboxError> {
         let record = self.find_mut(message_id, team_name)?;
-        if record.delivered_at.is_some() {
-            return Err(MailboxError::AlreadyDelivered {
-                message_id: message_id.to_string(),
-            });
-        }
-        record.notified_at = Some(now_iso());
+        record.mark_notified()?;
         Ok(record.team_name.clone())
     }
 
@@ -114,27 +195,74 @@ impl MailboxLog {
         team_name: Option<&str>,
     ) -> Result<Option<String>, MailboxError> {
         let record = self.find_mut(message_id, team_name)?;
-        // Retrying a durable acknowledgement must still repair its stale projection.
-        if record.delivered_at.is_none() {
-            record.delivered_at = Some(now_iso());
-        }
+        record.mark_delivered();
         Ok(record.team_name.clone())
+    }
+
+    pub(crate) fn replay_notified(
+        &mut self,
+        message_id: &str,
+        team_name: Option<&str>,
+        has_projection: bool,
+    ) {
+        if let Some(record) = self.record_for_acknowledgement(message_id, team_name, true) {
+            if !has_projection || (record.notified_at.is_none() && record.delivered_at.is_none()) {
+                let _ = record.mark_notified();
+            }
+        }
+    }
+
+    pub(crate) fn replay_delivered(&mut self, message_id: &str, team_name: Option<&str>) {
+        if let Some(record) = self.record_for_acknowledgement(message_id, team_name, true) {
+            record.mark_delivered();
+        }
     }
 
     pub fn records(&self) -> &[MailboxRecord] {
         &self.records
     }
 
+    pub(crate) fn contains(&self, team_name: Option<&str>, message_id: &str) -> bool {
+        self.index.exact(team_name, message_id).is_some()
+    }
+
+    pub(crate) fn recoverable_body(
+        &self,
+        team_name: Option<&str>,
+        message_id: &str,
+    ) -> Option<&str> {
+        let position = self.index.exact(team_name, message_id)?.unique()?;
+        let body = self.records[position].body.as_str();
+        (!body.is_empty()).then_some(body)
+    }
+
     pub(crate) fn recover_body(&mut self, team_name: Option<&str>, message_id: &str, body: &str) {
-        let mut matches = self.records.iter().enumerate().filter(|(_, record)| {
-            record.message_id == message_id && record.team_name.as_deref() == team_name
-        });
-        let Some((index, _)) = matches.next() else {
+        let Some(RecordMatch::Unique(position)) = self.index.exact(team_name, message_id) else {
             return;
         };
-        if matches.next().is_none() && self.records[index].body.is_empty() && !body.is_empty() {
-            self.records[index].body = body.to_string();
+        let record = &mut self.records[position];
+        if record.body.is_empty() && !body.is_empty() {
+            record.body = body.to_string();
         }
+    }
+
+    fn record_for_acknowledgement(
+        &mut self,
+        message_id: &str,
+        team_name: Option<&str>,
+        replay: bool,
+    ) -> Option<&mut MailboxRecord> {
+        if let Some(team) = team_name {
+            if let Some(scoped) = self.index.exact(Some(team), message_id) {
+                let position = scoped.unique()?;
+                return Some(&mut self.records[position]);
+            }
+        }
+
+        // Only an old unscoped event can select a scoped record by ID alone.
+        let position = self.index.by_id.get(message_id)?.unique()?;
+        let record = &mut self.records[position];
+        (record.team_name.is_none() || (replay && team_name.is_none())).then_some(record)
     }
 
     fn find_mut(
@@ -142,35 +270,7 @@ impl MailboxLog {
         message_id: &str,
         team_name: Option<&str>,
     ) -> Result<&mut MailboxRecord, MailboxError> {
-        let mut scoped = self.records.iter().enumerate().filter(|(_, record)| {
-            record.message_id == message_id
-                && team_name.is_some()
-                && record.team_name.as_deref() == team_name
-        });
-        let first = scoped.next().map(|(index, _)| index);
-        let index = if scoped.next().is_some() {
-            None
-        } else if first.is_some() {
-            first
-        } else {
-            // Legacy ownership is checked by the caller; duplicate IDs cannot prove identity.
-            let mut matches = self
-                .records
-                .iter()
-                .enumerate()
-                .filter(|(_, record)| record.message_id == message_id);
-            let first = matches
-                .next()
-                .filter(|(_, record)| record.team_name.is_none())
-                .map(|(index, _)| index);
-            if matches.next().is_none() {
-                first
-            } else {
-                None
-            }
-        };
-        index
-            .map(|index| &mut self.records[index])
+        self.record_for_acknowledgement(message_id, team_name, false)
             .ok_or_else(|| MailboxError::NotFound {
                 message_id: message_id.to_string(),
             })
@@ -384,8 +484,11 @@ mod tests {
         log.create(None, "msg-1", "a", "b", "payload").unwrap();
         log.mark_notified("msg-1", None).unwrap();
         let json = serde_json::to_string(&log).unwrap();
-        let deserialized: MailboxLog = serde_json::from_str(&json).unwrap();
-        assert_eq!(log.records().len(), deserialized.records().len());
-        assert_eq!(log.records()[0], deserialized.records()[0]);
+        let mut deserialized: MailboxLog = serde_json::from_str(&json).unwrap();
+        assert_eq!(log.records(), deserialized.records());
+        assert!(matches!(
+            deserialized.create(Some("alpha".into()), "msg-1", "a", "b", "duplicate"),
+            Err(MailboxError::DuplicateMessageId { .. })
+        ));
     }
 }

@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
 
 function readCiWorkflow(): string {
   const workflowPath = join(process.cwd(), '.github', 'workflows', 'ci.yml');
@@ -48,7 +50,153 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
 
+function createTaggedRepository(): { cwd: string; tagged: string; mainHead: string } {
+  const cwd = mkdtempSync(join(tmpdir(), 'omx-trusted-publish-ancestry-'));
+  try {
+    git(cwd, ['init', '-b', 'main']);
+    git(cwd, ['config', 'user.email', 'trusted-publish@example.test']);
+    git(cwd, ['config', 'user.name', 'trusted-publish']);
+    writeFileSync(join(cwd, 'README'), 'first\n');
+    git(cwd, ['add', 'README']);
+    git(cwd, ['commit', '-m', 'first']);
+    const tagged = git(cwd, ['rev-parse', 'HEAD']);
+    git(cwd, ['tag', '-a', 'v0.21.0', '-m', 'v0.21.0']);
+    writeFileSync(join(cwd, 'README'), 'first\nsecond\n');
+    git(cwd, ['add', 'README']);
+    git(cwd, ['commit', '-m', 'second']);
+    return { cwd, tagged, mainHead: git(cwd, ['rev-parse', 'HEAD']) };
+  } catch (error) {
+    rmSync(cwd, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 const PUBLISH_JOB = 'publish-npm-trusted';
+const EVIDENCE_JOB = 'verify-npm-candidate-ci';
+const REPOSITORY = 'example/oh-my-codex';
+const CANDIDATE_SHA = 'a'.repeat(40);
+const ADVANCED_SHA = 'b'.repeat(40);
+
+function candidateRun(sha = CANDIDATE_SHA) {
+  return {
+    id: 123,
+    run_attempt: 1,
+    path: '.github/workflows/ci.yml',
+    repository: { full_name: REPOSITORY },
+    head_repository: { full_name: REPOSITORY },
+    event: 'push',
+    head_branch: 'main',
+    head_sha: sha,
+    status: 'completed',
+    conclusion: 'success',
+  };
+}
+
+function candidateStatus(sha = CANDIDATE_SHA) {
+  return {
+    name: 'CI Status',
+    run_id: 123,
+    head_sha: sha,
+    status: 'completed',
+    conclusion: 'success',
+    html_url: 'https://github.com/example/oh-my-codex/actions/runs/123/job/456',
+  };
+}
+
+function dispatchJobs() {
+  return [
+    { ...candidateStatus(), run_id: 456 },
+    { ...candidateStatus(), run_id: 456, name: 'Test (Node 20 / team-state-runtime)' },
+    { ...candidateStatus(), run_id: 456, name: 'Runtime Bridge', conclusion: 'skipped' },
+    { ...candidateStatus(), run_id: 456, name: 'Verify npm candidate CI', status: 'in_progress', conclusion: null },
+    { ...candidateStatus(), run_id: 456, name: 'Publish npm (trusted publishing)', status: 'queued', conclusion: null },
+  ];
+}
+
+type ApiFixture = {
+  runs?: unknown[][];
+  jobs?: unknown[][];
+  dispatchJobs?: unknown[][];
+  currentRun?: unknown;
+  statusCode?: number;
+};
+
+async function runEvidenceFixture(
+  env: Record<string, string>,
+  fixture: ApiFixture = {},
+): Promise<{ evidencePassed: boolean; output: string; requests: URL[] }> {
+  const requests: URL[] = [];
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? '', 'http://127.0.0.1');
+    requests.push(url);
+    response.setHeader('content-type', 'application/json');
+    if (request.headers.authorization !== 'Bearer fixture-token') {
+      response.writeHead(401).end('{}');
+      return;
+    }
+    if (fixture.statusCode) {
+      response.writeHead(fixture.statusCode).end('{}');
+      return;
+    }
+    const page = Number(url.searchParams.get('page') ?? '1') - 1;
+    if (url.pathname.endsWith('/actions/workflows/ci.yml/runs')) {
+      response.end(JSON.stringify({ workflow_runs: fixture.runs?.[page] ?? [] }));
+    } else if (url.pathname.endsWith('/actions/runs/456/jobs')) {
+      response.end(JSON.stringify({ jobs: fixture.dispatchJobs?.[page] ?? (page === 0 ? dispatchJobs() : []) }));
+    } else if (url.pathname.endsWith('/actions/runs/123/jobs')) {
+      response.end(JSON.stringify({ jobs: fixture.jobs?.[page] ?? [] }));
+    } else if (url.pathname.endsWith('/actions/runs/123')) {
+      response.end(JSON.stringify(fixture.currentRun ?? candidateRun()));
+    } else {
+      response.writeHead(404).end('{}');
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+
+  try {
+    const child = spawn(process.execPath, [join(process.cwd(), '.github/scripts/verify-npm-candidate-ci.mjs')], {
+      env: {
+        ...process.env,
+        GITHUB_API_URL: `http://127.0.0.1:${address.port}`,
+        GITHUB_REPOSITORY: REPOSITORY,
+        GITHUB_TOKEN: 'fixture-token',
+        GITHUB_RUN_ID: '456',
+        RELEASE_SHA: CANDIDATE_SHA,
+        DISPATCH_SHA: CANDIDATE_SHA,
+        CI_STATUS_SHA: CANDIDATE_SHA,
+        CI_STATUS_RESULT: 'success',
+        ...env,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+    child.stderr.on('data', (chunk: Buffer) => { output += chunk.toString(); });
+    const [code] = await once(child, 'close');
+    return { evidencePassed: code === 0, output, requests };
+  } finally {
+    const closed = once(server, 'close');
+    server.close();
+    await closed;
+  }
+}
+
+function stepBlock(job: string, stepName: string): string {
+  const start = job.indexOf(`      - name: ${stepName}\n`);
+  assert.ok(start >= 0, `missing step ${stepName}`);
+  const next = job.indexOf('\n      - ', start + 1);
+  return job.slice(start, next === -1 ? undefined : next);
+}
+
+function stepScript(job: string, stepName: string): string {
+  const step = stepBlock(job, stepName);
+  const run = step.match(/\n        run: \|\n([\s\S]*)/);
+  assert.ok(run, `missing script in ${stepName}`);
+  return run[1].split('\n').map((line) => line.startsWith('          ') ? line.slice(10) : line).join('\n');
+}
 
 describe('CI npm trusted publishing contract', () => {
 
@@ -70,17 +218,133 @@ describe('CI npm trusted publishing contract', () => {
     assert.doesNotMatch(workflow, /^\s+cancel-in-progress:\s*true$/m);
   });
 
-  it('runs the publish job only on an explicit dispatch from main with a tag input', () => {
-    const publishJob = jobBlock(readCiWorkflow(), PUBLISH_JOB);
+  it('requires candidate CI evidence before an explicit main dispatch can publish', () => {
+    const workflow = readCiWorkflow();
+    const evidenceJob = jobBlock(workflow, EVIDENCE_JOB);
+    const publishJob = jobBlock(workflow, PUBLISH_JOB);
+    const evidenceStep = stepBlock(evidenceJob, 'Verify CI evidence for the exact candidate');
 
-    // Ordinary push and pull_request CI must never run the publish job.
-    assert.match(
-      publishJob,
-      /if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' && inputs\.release_tag != '' && inputs\.release_sha != ''/,
+    assert.match(jobBlock(workflow, 'ci-status'), /outputs:\n\s+sha: \$\{\{ github\.sha \}\}/);
+    assert.match(evidenceJob, /needs: \[ci-status\]/);
+    assert.match(evidenceJob, /^    if: \$\{\{ !cancelled\(\) && github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' && inputs\.release_tag != '' && inputs\.release_sha != '' \}\}$/m);
+    assert.match(evidenceJob, /CI_STATUS_SHA: \$\{\{ needs\.ci-status\.outputs\.sha \}\}/);
+    assert.match(evidenceJob, /CI_STATUS_RESULT: \$\{\{ needs\.ci-status\.result \}\}/);
+    assert.match(evidenceJob, /DISPATCH_SHA: \$\{\{ github\.sha \}\}/);
+    assert.match(evidenceJob, /uses: actions\/checkout@v7\n\s+with:\n\s+persist-credentials: false/);
+    assert.match(evidenceStep, /run: node \.github\/scripts\/verify-npm-candidate-ci\.mjs/);
+    assert.doesNotMatch(evidenceStep, /^\s+(?:if|continue-on-error):/m);
+    assert.match(evidenceJob, /permissions:\n\s+actions: read\n\s+contents: read/);
+    assert.doesNotMatch(evidenceJob, /id-token: write|continue-on-error/);
+    assert.match(publishJob, /needs: \[verify-npm-candidate-ci\]/);
+    assert.match(publishJob, /^    if: \$\{\{ !cancelled\(\) && needs\.verify-npm-candidate-ci\.result == 'success' && github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main' && inputs\.release_tag != '' && inputs\.release_sha != '' \}\}$/m);
+    assert.doesNotMatch(publishJob, /continue-on-error|actions:\s*(?:read|write)/);
+    const publishStep = publishJob.indexOf('      - name: Publish to npm via trusted publishing');
+    const tagStep = publishJob.indexOf('      - name: Verify tag is an ancestor of origin/main');
+    const registryStep = publishJob.indexOf('      - name: Verify tag/package version and registry absence');
+    assert.ok(tagStep >= 0 && tagStep < publishStep);
+    assert.ok(registryStep >= 0 && registryStep < publishStep);
+  });
+
+  it('tests the dispatch commit in the jobs summarized by CI Status', () => {
+    const workflow = readCiWorkflow();
+    const statusJob = jobBlock(workflow, 'ci-status');
+    const needs = statusJob.match(/needs: \[([^\]]+)\]/)?.[1].split(', ');
+    assert.ok(needs);
+    for (const name of needs) {
+      const job = jobBlock(workflow, name);
+      const checkout = job.match(/      - uses: actions\/checkout@v7(?:\n        with:\n(?:          .*\n)*)?/);
+      assert.ok(checkout, `${name} must check out the dispatch commit`);
+      assert.doesNotMatch(checkout[0], /\n\s+ref:/, `${name} must use the dispatch SHA`);
+    }
+  });
+
+  it('accepts same-SHA evidence only for successful CI Status', async () => {
+    const cases: Array<[string, Record<string, string>, boolean]> = [
+      ['matching success', {}, true],
+      ['uppercase SHA', { RELEASE_SHA: CANDIDATE_SHA.toUpperCase() }, true],
+      ['matching failed', { CI_STATUS_RESULT: 'failure' }, false],
+      ['matching pending', { CI_STATUS_RESULT: 'in_progress' }, false],
+      ['different tested SHA', { CI_STATUS_SHA: ADVANCED_SHA }, false],
+      ['abbreviated release SHA', { RELEASE_SHA: 'abc123' }, false],
+    ];
+    for (const [name, env, expected] of cases) {
+      const result = await runEvidenceFixture(env);
+      assert.equal(result.evidencePassed, expected, `${name}: ${result.output}`);
+      assert.equal(result.requests.length, expected ? 1 : 0, name);
+      if (expected) assert.equal(result.requests[0].searchParams.get('filter'), 'latest');
+    }
+  });
+
+  it('rejects a cancelled or pending dispatch matrix leg even if CI Status is green', async () => {
+    for (const job of [
+      { ...dispatchJobs()[1], conclusion: 'cancelled' },
+      { ...dispatchJobs()[1], status: 'queued', conclusion: null },
+      { ...dispatchJobs()[1], head_sha: ADVANCED_SHA },
+      { ...dispatchJobs()[1], run_id: 999 },
+    ]) {
+      const jobs = dispatchJobs();
+      jobs[1] = job;
+      const result = await runEvidenceFixture({}, { dispatchJobs: [jobs] });
+      assert.equal(result.evidencePassed, false, JSON.stringify(job));
+    }
+    const missingStatus = await runEvidenceFixture({}, { dispatchJobs: [dispatchJobs().slice(1)] });
+    assert.equal(missingStatus.evidencePassed, false);
+    assert.equal((await runEvidenceFixture({}, { statusCode: 403 })).evidencePassed, false);
+  });
+
+  it('accepts only historical main push CI evidence for the bound SHA', async () => {
+    const env = { DISPATCH_SHA: ADVANCED_SHA, CI_STATUS_SHA: ADVANCED_SHA, CI_STATUS_RESULT: 'failure' };
+    const valid = { runs: [[candidateRun()]], jobs: [[candidateStatus()]] };
+    const accepted = await runEvidenceFixture(env, valid);
+    assert.equal(accepted.evidencePassed, true, accepted.output);
+    assert.match(accepted.output, /actions\/runs\/123\/job\/456/);
+    assert.equal(accepted.requests[0].searchParams.get('head_sha'), CANDIDATE_SHA);
+    assert.equal(accepted.requests[0].searchParams.get('branch'), 'main');
+    assert.equal(accepted.requests[0].searchParams.get('event'), 'push');
+    assert.equal(accepted.requests[0].searchParams.get('status'), 'success');
+    assert.equal(accepted.requests[1].searchParams.get('filter'), 'latest');
+
+    const badRuns = [
+      candidateRun(ADVANCED_SHA),
+      { ...candidateRun(), event: 'pull_request' },
+      { ...candidateRun(), head_branch: 'dev' },
+      { ...candidateRun(), repository: { full_name: 'other/repo' } },
+      { ...candidateRun(), head_repository: { full_name: 'other/repo' } },
+      { ...candidateRun(), path: '.github/workflows/other.yml' },
+      { ...candidateRun(), status: 'in_progress', conclusion: null },
+      { ...candidateRun(), conclusion: 'failure' },
+    ];
+    for (const run of badRuns) {
+      const result = await runEvidenceFixture(env, { runs: [[run]], jobs: [[candidateStatus()]] });
+      assert.equal(result.evidencePassed, false, JSON.stringify(run));
+    }
+    const badJobs = [
+      candidateStatus(ADVANCED_SHA),
+      { ...candidateStatus(), run_id: 999 },
+      { ...candidateStatus(), status: 'in_progress', conclusion: null },
+      { ...candidateStatus(), conclusion: 'failure' },
+      { ...candidateStatus(), conclusion: 'skipped' },
+    ];
+    for (const job of badJobs) {
+      const result = await runEvidenceFixture(env, { runs: [[candidateRun()]], jobs: [[job]] });
+      assert.equal(result.evidencePassed, false, JSON.stringify(job));
+    }
+    assert.equal((await runEvidenceFixture(env)).evidencePassed, false);
+    assert.equal((await runEvidenceFixture(env, { ...valid, statusCode: 403 })).evidencePassed, false);
+    assert.equal((await runEvidenceFixture(env, { ...valid, jobs: [[candidateStatus(), candidateStatus()]] })).evidencePassed, false);
+    assert.equal((await runEvidenceFixture(env, { ...valid, currentRun: { ...candidateRun(), run_attempt: 2 } })).evidencePassed, false);
+  });
+
+  it('searches later pages of historical runs and latest jobs', async () => {
+    const irrelevantRuns = Array.from({ length: 100 }, () => candidateRun(ADVANCED_SHA));
+    const irrelevantJobs = Array.from({ length: 100 }, (_, index) => ({ name: `other ${index}` }));
+    const result = await runEvidenceFixture(
+      { DISPATCH_SHA: ADVANCED_SHA, CI_STATUS_SHA: ADVANCED_SHA },
+      { runs: [irrelevantRuns, [candidateRun()]], jobs: [irrelevantJobs, [candidateStatus()]] },
     );
-    // The publish job must not be reachable through the shared lane outputs.
-    assert.doesNotMatch(publishJob, /needs\.changes/);
-    assert.doesNotMatch(publishJob, /needs:/);
+    assert.equal(result.evidencePassed, true, result.output);
+    assert.equal(result.requests.filter((url) => url.pathname.endsWith('/runs')).length, 2);
+    assert.equal(result.requests.filter((url) => url.pathname.endsWith('/jobs')).length, 2);
   });
 
   it('grants only the OIDC and read permissions trusted publishing needs', () => {
@@ -117,14 +381,15 @@ describe('CI npm trusted publishing contract', () => {
     // Checkout is pinned to the input tag with full history so origin/main can be fetched.
     assert.match(
       publishJob,
-      /uses: actions\/checkout@v7\n\s+with:\n\s+ref: \$\{\{ inputs\.release_tag \}\}\n\s+fetch-depth: 0\n/,
+      /uses: actions\/checkout@v7\n\s+with:\n\s+ref: refs\/tags\/\$\{\{ inputs\.release_tag \}\}\n\s+fetch-depth: 0\n/,
     );
     assert.match(publishJob, /git fetch --no-tags origin \+refs\/heads\/main:refs\/remotes\/origin\/main/);
     assert.match(publishJob, /git rev-parse --verify refs\/remotes\/origin\/main/);
-    assert.match(publishJob, /git rev-parse "\$RELEASE_TAG\^\{\}"/);
+    assert.match(publishJob, /git rev-parse "refs\/tags\/\$RELEASE_TAG\^\{commit\}"/);
     assert.match(publishJob, /RELEASE_SHA: \$\{\{ inputs\.release_sha \}\}/);
     assert.match(publishJob, /EXPECTED_SHA=\$\(printf '%s' "\$RELEASE_SHA" \| tr 'A-F' 'a-f'\)/);
     assert.match(publishJob, /TAG_COMMIT" != "\$EXPECTED_SHA"/);
+    assert.match(publishJob, /git rev-parse HEAD\)" != "\$EXPECTED_SHA"/);
     assert.match(publishJob, /git merge-base --is-ancestor "\$TAG_COMMIT" "\$MAIN_COMMIT"/);
     // Historical annotated tags on main must be publishable after main advances.
     assert.doesNotMatch(publishJob, /does not resolve to the main branch head/);
@@ -136,26 +401,31 @@ describe('CI npm trusted publishing contract', () => {
     assert.match(publishJob, /test "\$RELEASE_TAG" = "v\$VERSION"/);
   });
 
-  it('treats an immutable tag on historical main as an ancestor, not current-head equality', () => {
-    const cwd = mkdtempSync(join(tmpdir(), 'omx-trusted-publish-ancestry-'));
+  it('binds historical CI to the tagged commit after main advances', async () => {
+    const { cwd, tagged, mainHead } = createTaggedRepository();
     try {
-      git(cwd, ['init', '-b', 'main']);
-      git(cwd, ['config', 'user.email', 'trusted-publish@example.test']);
-      git(cwd, ['config', 'user.name', 'trusted-publish']);
-      writeFileSync(join(cwd, 'README'), 'first\n');
-      git(cwd, ['add', 'README']);
-      git(cwd, ['commit', '-m', 'first']);
-      const tagged = git(cwd, ['rev-parse', 'HEAD']);
-      git(cwd, ['tag', '-a', 'v0.21.0', '-m', 'v0.21.0']);
-      writeFileSync(join(cwd, 'README'), 'first\nsecond\n');
-      git(cwd, ['add', 'README']);
-      git(cwd, ['commit', '-m', 'second']);
-      const mainHead = git(cwd, ['rev-parse', 'HEAD']);
       const peeledTag = git(cwd, ['rev-parse', 'v0.21.0^{}']);
 
       assert.equal(peeledTag, tagged);
       assert.notEqual(peeledTag, mainHead);
       git(cwd, ['merge-base', '--is-ancestor', peeledTag, mainHead]);
+      const historicalEnv = {
+        RELEASE_SHA: tagged,
+        DISPATCH_SHA: mainHead,
+        CI_STATUS_SHA: mainHead,
+        CI_STATUS_RESULT: 'failure',
+      };
+      const evidence = await runEvidenceFixture(historicalEnv, {
+        runs: [[candidateRun(tagged)]],
+        jobs: [[candidateStatus(tagged)]],
+        currentRun: candidateRun(tagged),
+      });
+      assert.equal(evidence.evidencePassed, true, evidence.output);
+      const wrongEvidence = await runEvidenceFixture(historicalEnv, {
+        runs: [[candidateRun(mainHead)]],
+        jobs: [[candidateStatus(mainHead)]],
+      });
+      assert.equal(wrongEvidence.evidencePassed, false);
 
       git(cwd, ['checkout', '-q', '-b', 'unmerged']);
       writeFileSync(join(cwd, 'README'), 'first\nsecond\nside\n');
@@ -163,6 +433,34 @@ describe('CI npm trusted publishing contract', () => {
       git(cwd, ['commit', '-m', 'side']);
       const side = git(cwd, ['rev-parse', 'HEAD']);
       assert.throws(() => git(cwd, ['merge-base', '--is-ancestor', side, mainHead]));
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a mismatched tag SHA or same-named branch checkout', {
+    skip: process.platform !== 'linux',
+  }, () => {
+    const { cwd, tagged, mainHead } = createTaggedRepository();
+    try {
+      git(cwd, ['remote', 'add', 'origin', cwd]);
+      git(cwd, ['branch', 'v0.21.0', mainHead]);
+      const script = stepScript(jobBlock(readCiWorkflow(), PUBLISH_JOB), 'Verify tag is an ancestor of origin/main');
+      const runTagGate = (releaseSha: string) => spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+        cwd,
+        env: { ...process.env, RELEASE_TAG: 'v0.21.0', RELEASE_SHA: releaseSha },
+        encoding: 'utf8',
+      });
+
+      git(cwd, ['checkout', '-q', '--detach', 'refs/tags/v0.21.0']);
+      assert.equal(runTagGate(tagged).status, 0);
+      const wrongSha = runTagGate(mainHead);
+      assert.notEqual(wrongSha.status, 0, 'a mismatched bound SHA must be rejected');
+      assert.match(wrongSha.stdout, /not the bound release_sha/);
+      git(cwd, ['checkout', '-q', '--detach', 'refs/heads/v0.21.0']);
+      const wrongCheckout = runTagGate(tagged);
+      assert.notEqual(wrongCheckout.status, 0, 'a same-named branch checkout must be rejected');
+      assert.match(wrongCheckout.stdout, /checkout HEAD does not match/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -277,9 +575,10 @@ describe('CI npm trusted publishing contract', () => {
     const publishMentions = workflow.match(/npm publish[^\n]*/g) ?? [];
     assert.deepEqual(publishMentions, ['npm publish --access public --provenance']);
 
-    // No job outside the publish block may reference dispatch inputs.
+    // Only the evidence and publish jobs may reference release dispatch inputs.
     const withoutPublishJob = workflow.replace(jobBlock(workflow, PUBLISH_JOB), '');
-    const jobsOnly = withoutPublishJob.slice(withoutPublishJob.indexOf('\njobs:'));
+    const withoutReleaseJobs = withoutPublishJob.replace(jobBlock(workflow, EVIDENCE_JOB), '');
+    const jobsOnly = withoutReleaseJobs.slice(withoutReleaseJobs.indexOf('\njobs:'));
     assert.doesNotMatch(jobsOnly, /inputs\.release_tag/);
     assert.doesNotMatch(jobsOnly, /inputs\.release_sha/);
     assert.doesNotMatch(withoutPublishJob, /npm publish/);

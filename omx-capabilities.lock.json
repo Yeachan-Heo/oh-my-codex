@@ -1465,7 +1465,7 @@
       ]
     },
     "skills": {
-      "digest": "c2f3d56ead05595a8e861eb806b5e11b384999895112a7a0ce3ef3d286b0f08f",
+      "digest": "f2284ca6d086feaea2aea2103d771cc69887d1e58b1d9c351b5bf8e55d33ca9a",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
@@ -1500,7 +1500,7 @@
           "path": "skills/cancel/SKILL.md"
         },
         {
-          "digest": "60f8fa958d2302ed60a22c178a4762a2b611b53c3b5ea24765271d554f54da2e",
+          "digest": "cb0186a24ad87b29ed061baf98743ffd2bdafe436c29fe6936543693300621e5",
           "path": "skills/code-review/SKILL.md"
         },
         {
@@ -1548,7 +1548,7 @@
           "path": "skills/ralph/SKILL.md"
         },
         {
-          "digest": "d478355000152e4a36f846565c8446c528146f7215c317f9277baaf274330e6a",
+          "digest": "a6df4f5c082a1ab69360524c3d00bb1709b95b3b8b7475c7c4bfca1aa299098e",
           "path": "skills/ralplan/SKILL.md"
         },
         {

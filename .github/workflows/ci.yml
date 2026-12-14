@@ -33,6 +33,7 @@ jobs:
       rust_changed: ${{ steps.classify.outputs.rust_changed }}
       native_changed: ${{ steps.classify.outputs.native_changed }}
       shared_config_changed: ${{ steps.classify.outputs.shared_config_changed }}
+      runtime_bridge_only: ${{ steps.classify.outputs.runtime_bridge_only }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
       - uses: actions/checkout@v7
@@ -205,6 +206,10 @@ jobs:
               : `unclassified path(s): ${unknown.join(', ')}`;
           }
 
+          // The grouped Node lane already runs the bridge test for TS and full-suite changes.
+          out.runtime_bridge_only = !out.full_suite && !out.ts_changed
+            && paths.some((path) => /^crates\/omx-runtime(?:-core)?\//.test(path));
+
           for (const [key, value] of Object.entries(out)) addOutput(key, value);
           NODE
       - name: Summarize lane decision
@@ -219,6 +224,7 @@ jobs:
             echo '- rust_changed: `${{ steps.classify.outputs.rust_changed }}`'
             echo '- native_changed: `${{ steps.classify.outputs.native_changed }}`'
             echo '- shared_config_changed: `${{ steps.classify.outputs.shared_config_changed }}`'
+            echo '- runtime_bridge_only: `${{ steps.classify.outputs.runtime_bridge_only }}`'
             echo '- reason: `${{ steps.classify.outputs.reason }}`'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -404,6 +410,8 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - name: Verify Node test group coverage
+        run: node --test dist/verification/__tests__/ci-rust-gates.test.js
       - name: Upload prebuilt dist artifact
         uses: actions/upload-artifact@v4
         with:
@@ -439,6 +447,11 @@ jobs:
       - name: Build current omx-runtime for state-mutating Node tests
         run: npm run build:runtime
       - run: npm run build
+      - name: Exercise Darwin pinned supervisor under mode lease contention
+        run: |
+          uname -mrs
+          node --version
+          node --test dist/state/__tests__/mode-binding-lease.test.js
       - name: Verify Darwin descriptor-relative neutralization
         run: |
           node --test dist/ralplan/__tests__/documented-leader-preflight.test.js
@@ -476,6 +489,11 @@ jobs:
               dist/ralph/__tests__
               dist/ralplan/__tests__
               dist/runtime/__tests__
+              dist/goal-workflows/__tests__
+              dist/leader/__tests__
+              dist/question/__tests__
+              dist/sidecar/__tests__
+              dist/ultragoal/__tests__
             catalog-check: false
           - node-version: 20
             lane: hooks-notify-platform
@@ -488,6 +506,9 @@ jobs:
               dist/hud/__tests__
               dist/verification/__tests__
               dist/openclaw/__tests__
+              dist/adapt/__tests__
+              dist/adapt/herdr/__tests__
+              dist/scripts/notify-hook/__tests__
             catalog-check: false
           - node-version: 20
             lane: cli-core-rest
@@ -507,6 +528,13 @@ jobs:
               dist/subagents/__tests__
               dist/utils/__tests__
               dist/visual/__tests__
+              dist/auth/__tests__
+              dist/bin/__tests__
+              dist/capabilities/__tests__
+              dist/document-refresh/__tests__
+              dist/url-reader/__tests__
+              dist/vscode/__tests__
+              dist/wiki/__tests__
             catalog-check: true
           - node-version: 22
             lane: smoke
@@ -560,6 +588,41 @@ jobs:
             dist/verification/__tests__/explore-harness-release-workflow.test.js \
             dist/compat/__tests__/*.test.js
 
+  test-runtime-bridge:
+    name: Runtime Bridge (Node 20)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [changes, build-dist]
+    if: ${{ needs.changes.outputs.runtime_bridge_only == 'true' }}
+    env:
+      OMX_RUNTIME_BINARY: ${{ github.workspace }}/target/debug/omx-runtime
+    steps:
+      - uses: actions/checkout@v7
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Build current omx-runtime for state-mutating Node tests
+        run: npm run build:runtime -- --locked
+      - name: Download prebuilt dist artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: ci-dist-node20
+          path: dist
+      - name: Verify large dispatch responses from the current runtime
+        shell: bash
+        run: |
+          test_name='captures real runtime dispatch records larger than the pipe buffer limit'
+          node --test --test-reporter=tap --test-name-pattern="^$test_name$" \
+            dist/runtime/__tests__/bridge.test.js | tee "$RUNNER_TEMP/runtime-bridge.tap"
+          # Node exits successfully when the selected test is missing or skipped.
+          grep -Eq "^[[:blank:]]*ok [0-9]+ - $test_name$" "$RUNNER_TEMP/runtime-bridge.tap"
+
   test-windows-js:
     name: Test (Windows${{ matrix.arch == 'arm64' && ' ARM64' || '' }} / history materialization)
     runs-on: ${{ matrix.os }}
@@ -582,6 +645,11 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm run build
+      - name: Run Windows config repair regressions
+        run: >-
+          node --test
+          --test-name-pattern="Windows config ACL|refuses a changed baseline before publishing the staged bytes"
+          dist/config/__tests__/config-repair-concurrency.test.js
       - name: Run Windows history materialization regressions
         run: >-
           node --test
@@ -750,7 +818,9 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    needs: [changes, docs-check, rustfmt, clippy, rust-tests, native-rust-darwin, native-rust-windows, lint, typecheck, build-dist, ralplan-preflight-macos, test, test-windows-js, coverage-team-critical, ralph-persistence-gate, native-cache-integrity, build]
+    needs: [changes, docs-check, rustfmt, clippy, rust-tests, native-rust-darwin, native-rust-windows, lint, typecheck, build-dist, ralplan-preflight-macos, test, test-runtime-bridge, test-windows-js, coverage-team-critical, ralph-persistence-gate, native-cache-integrity, build]
+    outputs:
+      sha: ${{ github.sha }}
     steps:
       - name: Check required job results
         shell: bash
@@ -761,6 +831,7 @@ jobs:
           RUST_CHANGED: ${{ needs.changes.outputs.rust_changed }}
           NATIVE_CHANGED: ${{ needs.changes.outputs.native_changed }}
           SHARED_CONFIG_CHANGED: ${{ needs.changes.outputs.shared_config_changed }}
+          RUNTIME_BRIDGE_ONLY: ${{ needs.changes.outputs.runtime_bridge_only }}
           CHANGES_RESULT: ${{ needs.changes.result }}
           DOCS_CHECK_RESULT: ${{ needs.docs-check.result }}
           RUSTFMT_RESULT: ${{ needs.rustfmt.result }}
@@ -773,6 +844,7 @@ jobs:
           BUILD_DIST_RESULT: ${{ needs.build-dist.result }}
           RALPLAN_PREFLIGHT_MACOS_RESULT: ${{ needs.ralplan-preflight-macos.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          TEST_RUNTIME_BRIDGE_RESULT: ${{ needs.test-runtime-bridge.result }}
           TEST_WINDOWS_JS_RESULT: ${{ needs.test-windows-js.result }}
           COVERAGE_TEAM_CRITICAL_RESULT: ${{ needs.coverage-team-critical.result }}
           RALPH_PERSISTENCE_GATE_RESULT: ${{ needs.ralph-persistence-gate.result }}
@@ -818,6 +890,7 @@ jobs:
           echo "  rust_changed: $RUST_CHANGED"
           echo "  native_changed: $NATIVE_CHANGED"
           echo "  shared_config_changed: $SHARED_CONFIG_CHANGED"
+          echo "  runtime_bridge_only: $RUNTIME_BRIDGE_ONLY"
           echo "  changes: $CHANGES_RESULT"
           echo "  docs-check: $DOCS_CHECK_RESULT"
           echo "  rustfmt: $RUSTFMT_RESULT"
@@ -830,6 +903,7 @@ jobs:
           echo "  build-dist: $BUILD_DIST_RESULT"
           echo "  ralplan-preflight-macos: $RALPLAN_PREFLIGHT_MACOS_RESULT"
           echo "  test: $TEST_RESULT"
+          echo "  test-runtime-bridge: $TEST_RUNTIME_BRIDGE_RESULT"
           echo "  test-windows-js: $TEST_WINDOWS_JS_RESULT"
           echo "  coverage-team-critical: $COVERAGE_TEAM_CRITICAL_RESULT"
           echo "  ralph-persistence-gate: $RALPH_PERSISTENCE_GATE_RESULT"
@@ -862,6 +936,7 @@ jobs:
           check_job build-dist "$BUILD_DIST_RESULT" "$dist_active"
           check_job ralplan-preflight-macos "$RALPLAN_PREFLIGHT_MACOS_RESULT" "$ts_active"
           check_job test "$TEST_RESULT" "$ts_active"
+          check_job test-runtime-bridge "$TEST_RUNTIME_BRIDGE_RESULT" "$RUNTIME_BRIDGE_ONLY"
           check_job test-windows-js "$TEST_WINDOWS_JS_RESULT" "$ts_active"
           check_job coverage-team-critical "$COVERAGE_TEAM_CRITICAL_RESULT" "$ts_active"
           check_job ralph-persistence-gate "$RALPH_PERSISTENCE_GATE_RESULT" "$ts_active"
@@ -881,9 +956,35 @@ jobs:
           fi
           echo "All required CI checks passed for active lanes"
 
+  verify-npm-candidate-ci:
+    name: Verify npm candidate CI
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && inputs.release_sha != '' }}
+    needs: [ci-status]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Verify CI evidence for the exact candidate
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
+          CI_STATUS_SHA: ${{ needs.ci-status.outputs.sha }}
+          CI_STATUS_RESULT: ${{ needs.ci-status.result }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/verify-npm-candidate-ci.mjs
+
   publish-npm-trusted:
     name: Publish npm (trusted publishing)
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && inputs.release_sha != ''
+    if: ${{ !cancelled() && needs.verify-npm-candidate-ci.result == 'success' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.release_tag != '' && inputs.release_sha != '' }}
+    needs: [verify-npm-candidate-ci]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -904,7 +1005,7 @@ jobs:
       - name: Check out the exact release tag
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.release_tag }}
+          ref: refs/tags/${{ inputs.release_tag }}
           fetch-depth: 0
       - name: Verify tag is an ancestor of origin/main
         shell: bash
@@ -912,7 +1013,7 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           git rev-parse --verify refs/remotes/origin/main
-          TAG_COMMIT=$(git rev-parse "$RELEASE_TAG^{}")
+          TAG_COMMIT=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
           EXPECTED_SHA=$(printf '%s' "$RELEASE_SHA" | tr 'A-F' 'a-f')
           if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::refusing to publish: release_sha must be the full 40-character peeled commit SHA (not short/abbreviated), got '$RELEASE_SHA'"
@@ -920,6 +1021,10 @@ jobs:
           fi
           if [[ "$TAG_COMMIT" != "$EXPECTED_SHA" ]]; then
             echo "::error::refusing to publish: $RELEASE_TAG peels to $TAG_COMMIT, not the bound release_sha $EXPECTED_SHA"
+            exit 1
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$EXPECTED_SHA" ]]; then
+            echo "::error::refusing to publish: checkout HEAD does not match the bound release_sha $EXPECTED_SHA"
             exit 1
           fi
           MAIN_COMMIT=$(git rev-parse refs/remotes/origin/main)

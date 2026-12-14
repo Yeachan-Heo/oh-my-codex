@@ -646,6 +646,57 @@ describe('cli/ultragoal', () => {
     });
   });
 
+  it('accepts --target-goal-ids from the steer usage like directive targetGoalIds', async () => {
+    await withCwd(async (cwd) => {
+      await capture(() => ultragoalCommand(['create-goals', '--brief', '- CLI bridge\n- Prompt bridge']));
+      const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as { goals: Array<{ id: string }> };
+      const pendingId = plan.goals[1].id;
+      const steered = await capture(() => ultragoalCommand([
+        'steer',
+        '--kind', 'revise_pending_wording',
+        '--target-goal-ids', `${pendingId}`,
+        '--title', 'Prompt submit bridge',
+        '--evidence', `.omx/ultragoal ${pendingId} wording is too vague for the prompt-submit bridge.`,
+        '--rationale', 'Clearer pending wording keeps the bridge scope explicit.',
+        '--json',
+      ]));
+
+      assert.equal(steered.exitCode, undefined, steered.stderr.join('\n'));
+      const parsed = JSON.parse(steered.stdout.join('\n')) as { accepted: boolean; audit: { targetGoalIds: string[] } };
+      assert.equal(parsed.accepted, true);
+      assert.deepEqual(parsed.audit.targetGoalIds, [pendingId]);
+
+      const rejected = await capture(() => ultragoalCommand([
+        'steer',
+        '--kind', 'revise_pending_wording',
+        '--target-goal-ids', 'G999-missing,G998-missing',
+        '--title', 'New title',
+        '--evidence', '.omx/ultragoal G999-missing invalid target evidence.',
+        '--rationale', 'Unknown ids passed through --target-goal-ids must be rejected by id, not as free text.',
+        '--json',
+      ]));
+      assert.equal(rejected.exitCode, 1);
+      assert.doesNotMatch(rejected.stderr.join('\n'), /natural-language/);
+      const rejectedParsed = JSON.parse(rejected.stdout.join('\n')) as { accepted: boolean; rejectedReasons: string[] };
+      assert.equal(rejectedParsed.accepted, false);
+      assert.match(rejectedParsed.rejectedReasons.join('\n'), /G999-missing/);
+
+      // Every listed id is checked, not only the first.
+      const mixed = await capture(() => ultragoalCommand([
+        'steer',
+        '--kind', 'annotate_ledger',
+        '--target-goal-ids', `${pendingId},G999-missing`,
+        '--evidence', `.omx/ultragoal ${pendingId} and G999-missing ledger note.`,
+        '--rationale', 'A missing second target must reject the whole mutation.',
+        '--json',
+      ]));
+      assert.equal(mixed.exitCode, 1, mixed.stdout.join('\n'));
+      const mixedParsed = JSON.parse(mixed.stdout.join('\n')) as { accepted: boolean; rejectedReasons: string[] };
+      assert.equal(mixedParsed.accepted, false);
+      assert.match(mixedParsed.rejectedReasons.join('\n'), /G999-missing/);
+    });
+  });
+
   it('surfaces rejected structured steering audit results', async () => {
     await withCwd(async () => {
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- CLI bridge']));

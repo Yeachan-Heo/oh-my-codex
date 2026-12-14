@@ -3,7 +3,8 @@
  * Team leader nudge: remind the leader to check teammate/mailbox state.
  */
 
-import { readFile, writeFile, mkdir, appendFile, readdir, rename, unlink } from 'fs/promises';
+import { appendTeamEventRecord } from '../../team/state/event-log.js';
+import { readFile, writeFile, mkdir, readdir, rename, unlink } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join, resolve } from 'path';
 import { readUsableSessionState } from '../../hooks/session.js';
@@ -617,7 +618,7 @@ export async function emitTeamNudgeEvent(cwd, teamName, reason, orchestrationInt
       orchestration_intent: orchestrationIntent,
       created_at: nowIso,
     };
-    await appendFile(eventsPath, JSON.stringify(event) + '\n');
+    await appendTeamEventRecord(eventsPath, event);
   } catch {
     // Best effort
   }
@@ -643,7 +644,7 @@ async function emitLeaderNudgeDeferredEvent(cwd, teamName, reason, orchestration
       pane_current_command: paneCurrentCommand || null,
       source_type: sourceType,
     };
-    await appendFile(eventsPath, JSON.stringify(event) + '\n');
+    await appendTeamEventRecord(eventsPath, event);
   } catch {
     // Best effort
   }

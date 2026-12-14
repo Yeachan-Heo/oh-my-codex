@@ -23,6 +23,31 @@ Direct writes to `.omx/state/team/...` are unsupported and may violate runtime i
    - `omx team api transition-task-status --json` (`in_progress -> completed|failed`)
 4. Use `omx team api release-task-claim --json` only for rollback/requeue-to-pending flows.
 
+### Terminal task events
+
+The transition validates the claim, writes the terminal task and its version,
+then appends `task_completed` or `task_failed`. If the append fails, the task
+record still reflects the accepted transition. A transition retry reports
+`already_terminal`. Before replacing its status snapshot, a writable monitor
+rereads the task records, checks the event log, and appends any missing terminal
+event under the Team task/membership barrier. An internal reopen reconciles the
+outgoing terminal record before changing its status.
+
+The Team instance, task ID, and version at entry into terminal status identify
+the transition. Event IDs are UUIDs and remain valid as cursors in file order.
+For legacy UUID events, a matching Team, task, terminal event type, and worker
+count as publication when the event time is at or after the Team's creation,
+the task's creation, and the recorded terminal time. Repairing a legacy task
+without a terminal time requires a different prior status for that task in
+the latest monitor snapshot. If that snapshot cannot be read, monitor and
+reopen leave the prior snapshot and terminal task available for retry.
+For such a completion, the old monitor marker can corroborate a matching UUID
+record written at or after the Team and task were created. The record must be
+present in the event log.
+A complete JSON record at the end of the log is readable with or without a final
+newline. Each append starts and ends with a newline so an interrupted line stays
+separate from the next event. Readers skip blank and malformed lines.
+
 ## Worker completion evidence
 
 Tasks explicitly marked `requires_code_change: true` must supply a JSON evidence
@@ -95,7 +120,7 @@ refreshing only the old report's modification time is insufficient.
 A rejected report returns `data.ok: false`, `data.error: "invalid_completion_evidence"`
 and a human-readable `data.reason`. The outer envelope may still have `ok: true`:
 clients must inspect `data.ok`, not just the process exit status or envelope. A
-rejection leaves the task, completion events and completion monitor marker unchanged.
+rejection keeps the current claim and the task stays `in_progress`.
 
 ### Generated plans
 
@@ -140,8 +165,7 @@ compatibility rules below.
 - Worker Git-operation blockers are recorded per worker without discarding
   other workers' integration progress. Completed Git delivery receipts are
   saved at the integration boundary, before later phase or mailbox operations
-  can fail. Concurrent task completions retain their completion markers and
-  do not cause a second monitor-derived completion event.
+  can fail. The event log records each concurrent task completion once.
   Forced shutdown stops owned workers before checking Git cleanup blockers;
   an unresolved operation retains its worktree and Team state for recovery.
   Guarded removal rechecks Git operation state after asynchronous preparation,
@@ -260,6 +284,8 @@ When brokers inspect team events via `read-events` / `await-event`:
   - Runtime enforces `in_progress -> completed|failed`; other transitions return `invalid_transition`.
 - `release-task-claim` intentionally resets the task to `pending`; it is not a completion operation.
 - `update-task` only accepts `subject`, `description`, `blocked_by`, and `requires_code_change` as mutable fields.
+- `create-task` and `update-task` accept `blocked_by` as an array of task ID strings, including an empty array. Invalid values return `invalid_input` before writing team state.
+- If a stored task's effective dependency list is malformed, `claim-task` returns `operation_failed` with the team and task ID and leaves the task file untouched.
 - `append-event.type` and `write-task-approval.status` enforce strict enum validation.
 
 ### Task claim renewal

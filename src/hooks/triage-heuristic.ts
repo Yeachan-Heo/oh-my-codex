@@ -10,6 +10,8 @@
  *   HEAVY — autopilot; longer goal-shaped imperative prompts
  */
 
+import { countWords, detectEscapeHatch, hasLargeTaskSignals } from "./task-size-detector.js";
+
 export type TriageLane = "HEAVY" | "LIGHT" | "PASS";
 export type LightDestination = "explore" | "executor" | "designer" | "researcher";
 
@@ -336,6 +338,18 @@ export function triagePrompt(prompt: string): TriageDecision {
   }
 
   // ── Rule 10: Longer goal-shaped imperative → HEAVY ───────────────────────
+  // Require explicit scope as well as a request: even a small edit can
+  // exceed five CJK units. Keep whitespace limits for questions and anchors.
+  if (
+    (/^(?:[请請](?:[帮幫]我)?|[帮幫]我)(?:实现|實現|重[构構]|把.+重[构構])/.test(normalized) ||
+      /(?:実装|リファクタリング)してください[。！!]?$/u.test(normalized)) &&
+    !detectEscapeHatch(normalized) &&
+    !/(?:[?？]|[吗嗎][。！!]?)$/.test(normalized) &&
+    hasLargeTaskSignals(normalized) &&
+    countWords(normalized) > HEAVY_WORD_THRESHOLD
+  ) {
+    return { lane: "HEAVY", destination: "autopilot", reason: "long_imperative_goal" };
+  }
   if (wordCount > HEAVY_WORD_THRESHOLD) {
     for (const verb of HEAVY_IMPERATIVE_VERBS) {
       if (normalized.startsWith(verb)) {

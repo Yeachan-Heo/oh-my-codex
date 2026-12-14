@@ -1,11 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import fs, { existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtemp, mkdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { renderHud } from '../render.js';
+import { readCurrentSessionId } from '../../mcp/state-paths.js';
 import { recordSkillActivation } from '../../hooks/keyword-detector.js';
 import { createSubagentTrackingState, recordSubagentTurn, writeSubagentTrackingState } from '../../subagents/tracker.js';
 import {
@@ -15,6 +17,7 @@ import {
   readHudLayoutProjection,
   readTeamState,
   readHudNotifyState,
+  readSessionState,
   readRalphState,
   readRalplanState,
   readUltragoalState,
@@ -281,6 +284,29 @@ describe('buildGitBranchLabel', () => {
     assert.equal(buildGitBranchLabel('/repo', undefined, gitRunner), 'upstream-repo/feature/test');
   });
 
+  it('probes a failed remote only once when fallback names overlap', () => {
+    for (const remoteName of ['origin', 'upstream']) {
+      const probes: string[] = [];
+      const runner = gitRunnerFromMap({
+        'git rev-parse --abbrev-ref HEAD': 'main',
+        'git remote get-url origin': new Error('unavailable'),
+        'git remote get-url upstream': new Error('unavailable'),
+        'git remote': remoteName,
+        'git rev-parse --show-toplevel': '/tmp/project',
+      });
+      const label = buildGitBranchLabel('/repo', {
+        preset: 'focused',
+        git: { display: 'repo-branch', remoteName },
+        statusLine: { preset: 'focused' },
+      }, (cwd, args) => {
+        if (args[1] === 'get-url') probes.push(args[2]);
+        return runner(cwd, args);
+      });
+      assert.equal(label, 'project/main');
+      assert.deepEqual(probes, remoteName === 'origin' ? ['origin'] : ['upstream', 'origin']);
+    }
+  });
+
   it('falls back to repo basename when no remote resolves', () => {
     const gitRunner = gitRunnerFromMap({
       'git rev-parse --abbrev-ref HEAD': 'feature/test',
@@ -334,20 +360,42 @@ describe('buildGitBranchLabel', () => {
     });
   });
 
-  it('resolves remote config from the git common dir for worktree pointers on Windows', async () => {
+  it('resolves the Windows worktree pointer once for the branch and common-dir remote', async (t) => {
     await withTempRepo('omx-hud-worktree-remote-', async (cwd) => {
       await createWorktreePointerFixture(cwd);
       await withWindowsPlatform(() => {
-        assert.equal(buildGitBranchLabel(cwd), 'worktree-repo/worktree-branch');
+        const probe = t.mock.method(fs, 'statSync');
+        syncBuiltinESMExports();
+        try {
+          assert.equal(buildGitBranchLabel(cwd), 'worktree-repo/worktree-branch');
+          assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git')).length, 1);
+        } finally {
+          probe.mock.restore();
+          syncBuiltinESMExports();
+        }
       });
     });
   });
 
-  it('keeps the worktree root for --show-toplevel fallback on Windows worktrees', async () => {
+  it('reads missing Windows config files once per refresh and notices a new remote', async (t) => {
     await withTempRepo('omx-hud-worktree-top-', async (cwd) => {
       await createWorktreePointerFixture(cwd, { withOrigin: false });
+      const common = join(cwd, '.git-admin');
       await withWindowsPlatform(() => {
-        assert.equal(buildGitBranchLabel(cwd), `${basename(cwd)}/worktree-branch`);
+        const probe = t.mock.method(fs, 'readFileSync');
+        syncBuiltinESMExports();
+        try {
+          assert.equal(buildGitBranchLabel(cwd), `${basename(cwd)}/worktree-branch`);
+          const configs = [join(common, 'worktrees', 'feature', 'config'), join(common, 'config')];
+          assert.deepEqual(probe.mock.calls.map(call => String(call.arguments[0])).filter(path => configs.includes(path)), configs);
+        } finally {
+          probe.mock.restore();
+          syncBuiltinESMExports();
+        }
+      });
+      await writeFile(join(common, 'config'), remoteConfig('https://github.com/acme/new-origin.git'));
+      await withWindowsPlatform(() => {
+        assert.equal(buildGitBranchLabel(cwd), 'new-origin/worktree-branch');
       });
     });
   });
@@ -416,6 +464,28 @@ describe('buildGitBranchLabel caching', () => {
       now += 1;
       assert.equal(buildGitBranchLabel(cwd, undefined, runner), 'rewritten-repo/main');
       assert.equal(calls.length, 4);
+    });
+  });
+
+  it('stats each git fingerprint file once without throwing for absent reftables on a cache hit', async (t) => {
+    await withTempRepo('omx-hud-label-cache-stats-', async (cwd) => {
+      await createPlainGitDirFixture(cwd, 'main', 'https://github.com/acme/first-repo.git');
+      const { runner } = countingGitRunner({ branch: 'main', remoteUrl: 'https://github.com/acme/first-repo.git' });
+      buildGitBranchLabel(cwd, undefined, runner);
+
+      const probe = t.mock.method(fs, 'statSync');
+      syncBuiltinESMExports();
+      try {
+        assert.equal(buildGitBranchLabel(cwd, undefined, runner), 'first-repo/main');
+        for (const file of ['HEAD', 'config', 'reftable/tables.list']) {
+          const calls = probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git', file));
+          assert.equal(calls.length, 1, file);
+          assert.ifError(calls[0].error);
+        }
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     });
   });
 
@@ -1084,6 +1154,99 @@ describe('additional HUD mode state readers', () => {
   });
 });
 
+it('readAllState probes the session only for metadata and one current ID per frame', async (t) => {
+  await withTempRepo('omx-hud-frame-', async (cwd) => {
+    const dir = join(cwd, '.omx', 'state');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'session.json'), JSON.stringify({
+      session_id: 'hud-frame', started_at: new Date().toISOString(), cwd, pid: process.pid,
+    }));
+    const kill = t.mock.method(process, 'kill');
+    const probes = () => kill.mock.calls.filter(({ arguments: [pid, signal] }) =>
+      pid === process.pid && signal === 0).length;
+
+    await readSessionState(cwd);
+    await readCurrentSessionId(cwd);
+    const perFrame = probes();
+    assert.ok(perFrame > 0);
+    for (let frame = 0; frame < 2; frame++) {
+      kill.mock.resetCalls();
+      await readAllState(cwd);
+      assert.equal(probes(), perFrame);
+    }
+  });
+});
+
+it('readAllState bounds authority probes with an environment-selected session per frame', async (t) => {
+  await withTempRepo('omx-hud-frame-authority-', async (cwd) => {
+    const dir = join(cwd, '.omx', 'state');
+    const sessionId = 'hud-frame-authority';
+    const sessionDir = join(dir, 'sessions', sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(join(dir, 'session.json'), JSON.stringify({
+      session_id: sessionId, started_at: new Date().toISOString(), cwd, state_root: dir, pid: process.pid,
+    }));
+    await writeFile(join(dir, 'hud-state.json'), JSON.stringify({ last_turn_at: 'root', turn_count: 99 }));
+    const envKeys = ['OMX_SESSION_ID', 'OMX_ROOT', 'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT'];
+    const previousEnv = envKeys.map(key => process.env[key]);
+    const kill = t.mock.method(process, 'kill');
+    try {
+      for (const key of envKeys) delete process.env[key];
+      process.env.OMX_SESSION_ID = sessionId;
+      for (let frame = 1; frame <= 2; frame++) {
+        const scopedState = { last_turn_at: 'session', turn_count: frame };
+        await writeFile(join(sessionDir, 'hud-state.json'), JSON.stringify(scopedState));
+        kill.mock.resetCalls();
+        const state = await readAllState(cwd);
+        const probes = kill.mock.calls.filter(({ arguments: [pid, signal] }) =>
+          pid === process.pid && signal === 0).length;
+        assert.ok(probes > 0 && probes <= 4, `expected bounded authority probes, got ${probes}`);
+        assert.deepEqual(state.hudNotify, scopedState);
+      }
+    } finally {
+      kill.mock.restore();
+      for (const [index, key] of envKeys.entries()) {
+        const previous = previousEnv[index];
+        if (typeof previous === 'string') process.env[key] = previous;
+        else delete process.env[key];
+      }
+    }
+  });
+});
+
+describe('readAllState runtime snapshot', () => {
+  it('refreshes snapshot JSON without probing for a runtime executable', async (t) => {
+    await withTempRepo('omx-hud-snapshot-', async (cwd) => {
+      const dir = join(cwd, '.omx', 'state');
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, 'snapshot.json');
+      const { OMX_RUNTIME_BINARY, OMX_RUNTIME_BRIDGE } = process.env;
+      const probe = t.mock.method(fs, 'existsSync');
+      syncBuiltinESMExports();
+      try {
+        delete process.env.OMX_RUNTIME_BINARY;
+        process.env.OMX_RUNTIME_BRIDGE = '1';
+        await writeFile(file, '{');
+        assert.equal((await readAllState(cwd)).runtimeSnapshot, null);
+        await writeFile(file, '{"revision":2}');
+        assert.deepEqual((await readAllState(cwd)).runtimeSnapshot, { revision: 2 });
+        process.env.OMX_RUNTIME_BRIDGE = '0';
+        assert.equal((await readAllState(cwd)).runtimeSnapshot, null);
+        const binaries = probe.mock.calls.filter(({ arguments: [path] }) =>
+          ['omx-runtime', 'omx-runtime.exe'].includes(basename(String(path))));
+        assert.equal(binaries.length, 0);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+        if (OMX_RUNTIME_BINARY === undefined) delete process.env.OMX_RUNTIME_BINARY;
+        else process.env.OMX_RUNTIME_BINARY = OMX_RUNTIME_BINARY;
+        if (OMX_RUNTIME_BRIDGE === undefined) delete process.env.OMX_RUNTIME_BRIDGE;
+        else process.env.OMX_RUNTIME_BRIDGE = OMX_RUNTIME_BRIDGE;
+      }
+    });
+  });
+});
+
 describe('readAllState canonical skill precedence', () => {
   it('does not surface stale session mode detail when canonical skill state is inactive in legacy shape', async () => {
     await withTempRepo('omx-hud-canonical-inactive-', async (cwd) => {
@@ -1231,7 +1394,7 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
-  it('prefers canonical team phase over stale team detail current_phase', async () => {
+  it('probes and prefers canonical team phase only while the team is visible', async (t) => {
     await withTempRepo('omx-hud-canonical-team-phase-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
       const sessionId = 'sess-team-phase';
@@ -1262,6 +1425,17 @@ describe('readAllState canonical skill precedence', () => {
 
       const state = await readAllState(cwd);
       assert.deepEqual(state.team, { active: true, team_name: 'alpha', current_phase: 'team-exec' });
+
+      await rm(join(sessionDir, 'skill-active-state.json'));
+      const probe = t.mock.method(fs, 'existsSync');
+      syncBuiltinESMExports();
+      try {
+        assert.equal((await readAllState(cwd)).team, null);
+        assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(teamDir, 'phase.json')).length, 0);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     });
   });
 
@@ -1786,6 +1960,33 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
+  it('skips noncanonical mode details and reads newly visible detail on the next frame', async (t) => {
+    await withTempRepo('omx-hud-detail-probes-', async (cwd) => {
+      const root = join(cwd, '.omx', 'state');
+      const sessionId = 'sess-detail-probes';
+      const dir = join(root, 'sessions', sessionId);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(root, 'session.json'), JSON.stringify({ session_id: sessionId, cwd, state_root: root }));
+      await writeFile(join(dir, 'ralph-state.json'), JSON.stringify({ active: true, iteration: 4 }));
+      const modes = ['ralph', 'ultrawork', 'autopilot', 'ralplan', 'deep-interview', 'autoresearch', 'ultraqa'];
+      const files = modes.map(mode => join(dir, `${mode}-state.json`));
+      const probe = t.mock.method(fs.promises, 'readFile');
+      syncBuiltinESMExports();
+      try {
+        assert.equal((await readAllState(cwd)).ralph, null);
+        assert.equal(probe.mock.calls.filter(call => files.includes(String(call.arguments[0]))).length, 0);
+
+        await writeFile(join(dir, 'skill-active-state.json'), JSON.stringify({
+          active: true, skill: 'ralph', phase: 'planning', session_id: sessionId,
+        }));
+        assert.equal((await readAllState(cwd)).ralph?.iteration, 4);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  });
+
   it('reports stale current-autopilot when authoritative HUD state is inactive', async () => {
     await withTempRepo('omx-hud-current-autopilot-stale-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
@@ -1814,7 +2015,7 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
-  it('prefers authoritative active autopilot over stale current-autopilot mirror', async () => {
+  it('skips the autopilot mirror until authoritative detail becomes inactive', async (t) => {
     await withTempRepo('omx-hud-current-autopilot-authoritative-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
       const sessionId = 'sess-current-autopilot-authoritative';
@@ -1841,13 +2042,26 @@ describe('readAllState canonical skill precedence', () => {
         tmux_pane_id: '%10',
       }));
 
-      const state = await readAllState(cwd);
-      const rendered = stripSgr(renderHud(state, 'focused'));
+      const probe = t.mock.method(fs.promises, 'readFile');
+      syncBuiltinESMExports();
+      try {
+        const state = await readAllState(cwd);
+        const rendered = stripSgr(renderHud(state, 'focused'));
+        assert.equal(state.staleAutopilot, null);
+        assert.equal(state.autopilot?.current_phase, 'ralplan');
+        assert.match(rendered, /autopilot:ralplan/);
+        assert.doesNotMatch(rendered, /autopilot:stale/);
+        const mirror = join(rootStateDir, 'current-autopilot.json');
+        assert.equal(probe.mock.calls.filter(call => call.arguments[0] === mirror).length, 0);
 
-      assert.equal(state.staleAutopilot, null);
-      assert.equal(state.autopilot?.current_phase, 'ralplan');
-      assert.match(rendered, /autopilot:ralplan/);
-      assert.doesNotMatch(rendered, /autopilot:stale/);
+        await writeFile(join(sessionDir, 'autopilot-state.json'), JSON.stringify({ active: false }));
+        const next = await readAllState(cwd);
+        assert.equal(next.autopilot, null);
+        assert.equal(next.staleAutopilot?.current_phase, 'complete');
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     });
   });
 

@@ -27,6 +27,7 @@ import { createInterface } from "readline/promises";
 import { homedir } from "os";
 import TOML from "@iarna/toml";
 import { createHash } from "crypto";
+import { withCodexConfigLock } from "../config/config-file.js";
 import {
 	clearNativeHookClaimJournal as clearNativeHookClaimJournalWithDurability,
 	createNativeHookClaimJournalDurability,
@@ -112,6 +113,8 @@ import {
 	hashGeneratedDeveloperInstructions,
 	hashGeneratedDeveloperPrompt,
 	isSafelyEditableNativeAgentToml,
+	NATIVE_AGENT_MODEL_KEYS,
+	shouldPreserveLegacyAgentToml,
 } from "../agents/native-config.js";
 import { AGENT_DEFINITIONS } from "../agents/definitions.js";
 import {
@@ -2125,10 +2128,8 @@ async function commitNativeHookTransaction(
 	backupContext: SetupBackupContext,
 	tracker: RegularFileDurabilityTracker,
 	summary: SetupCategorySummary,
-	options: Pick<SetupOptions, "dryRun" | "verbose">,
+	options: Pick<SetupOptions, "verbose">,
 ): Promise<void> {
-	if (options.dryRun) return;
-
 	await assertNativeHookTransactionAncestorPrecondition(ancestorPrecondition);
 
 	for (const precondition of preconditions) {
@@ -3163,6 +3164,9 @@ async function promptForPluginAgentsMdDefault(
 	if (!process.stdin.isTTY || !process.stdout.isTTY) {
 		return !existsSync(destinationPath);
 	}
+	const replacementNotice = existsSync(destinationPath)
+		? " If generated content differs, the existing AGENTS.md will be backed up and replaced."
+		: "";
 	const rl = createInterface({
 		input: process.stdin,
 		output: process.stdout,
@@ -3170,7 +3174,7 @@ async function promptForPluginAgentsMdDefault(
 	try {
 		const answer = (
 			await rl.question(
-				`Plugin mode: install/update OMX AGENTS.md defaults at "${destinationPath}"? [Y/n]: `,
+				`Plugin mode: install/update OMX AGENTS.md defaults at "${destinationPath}"?${replacementNotice} [Y/n]: `,
 			)
 		)
 			.trim()
@@ -4615,11 +4619,14 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 		?? "enabled";
 	const isTeamModeEnabled = teamModeEnabled(resolvedTeamMode);
 	const scopeDirs = resolveScopeDirectories(resolvedScope.scope, projectRoot);
-	if (!dryRun) {
+	if (!dryRun && existsSync(scopeDirs.codexHomeDir)) {
+		await captureNativeHookTransactionAncestorSnapshots([scopeDirs.codexHomeDir]);
 		const recoveryTracker: RegularFileDurabilityTracker = { degraded: false };
-		const recovery = await recoverNativeHookClaimJournal(
-			scopeDirs.codexHomeDir,
-			nativeHookClaimJournalDurability(recoveryTracker),
+		const recovery = await withCodexConfigLock(scopeDirs.codexConfigFile, () =>
+			recoverNativeHookClaimJournal(
+				scopeDirs.codexHomeDir,
+				nativeHookClaimJournalDurability(recoveryTracker),
+			),
 		);
 		recordRegularFileSyncOutcome(recoveryTracker, recovery.outcome);
 		if (recovery.recovered) {
@@ -4734,15 +4741,20 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 		pluginAgentsMdPathExists = false;
 		pluginAgentsMdIsSymlink = false;
 	}
-	const usePluginAgentsMdDefault = isPluginInstallMode
-		? effectiveMergeAgents || pluginAgentsMdIsSymlink
-			? false
-			: force
-				? true
-				: pluginAgentsMdPrompt
-					? await pluginAgentsMdPrompt(pluginAgentsMdDst)
-					: await promptForPluginAgentsMdDefault(pluginAgentsMdDst)
-		: false;
+	let pluginAgentsMdOverwriteAuthorized = false;
+	let usePluginAgentsMdDefault = false;
+	if (isPluginInstallMode && !effectiveMergeAgents && !pluginAgentsMdIsSymlink) {
+		if (force) {
+			usePluginAgentsMdDefault = true;
+		} else {
+			const acceptedPluginAgentsMdDefaults = pluginAgentsMdPrompt
+				? await pluginAgentsMdPrompt(pluginAgentsMdDst)
+				: await promptForPluginAgentsMdDefault(pluginAgentsMdDst);
+			usePluginAgentsMdDefault = acceptedPluginAgentsMdDefaults;
+			pluginAgentsMdOverwriteAuthorized =
+				pluginAgentsMdPathExists && acceptedPluginAgentsMdDefaults;
+		}
+	}
 	const codexHookFeatureSupport = resolveCodexHookFeatureSupportForCli({
 		codexFeaturesProbe: options.codexFeaturesProbe,
 		codexVersionProbe: options.codexVersionProbe,
@@ -4802,18 +4814,37 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 	await assertNativeHookTransactionAncestorPrecondition(
 		nativeHookTransactionAncestorPrecondition,
 	);
+	const commitSetupConfig = async (
+		tracker: RegularFileDurabilityTracker,
+		configSummary: SetupCategorySummary,
+	): Promise<void> => {
+		if (dryRun) return;
+		// Normal setup creates the scope directories before committing.
+		// --disable-hooks can reach this point with a fresh Codex home.
+		if (!existsSync(scopeDirs.codexHomeDir)) {
+			await assertNativeHookTransactionAncestorPrecondition(nativeHookTransactionAncestorPrecondition);
+			await mkdir(scopeDirs.codexHomeDir, { recursive: true });
+			await refreshNativeHookTransactionAncestorPrecondition(
+				nativeHookTransactionAncestorPrecondition,
+				scopeDirs.codexConfigFile,
+			);
+		}
+		await withCodexConfigLock(scopeDirs.codexConfigFile, () =>
+			commitNativeHookTransaction(
+				nativeHookSetupTransaction.artifacts,
+				nativeHookSetupTransaction.preconditions,
+				nativeHookTransactionAncestorPrecondition,
+				backupContext,
+				tracker,
+				configSummary,
+				{ verbose },
+			),
+		);
+	};
 	if (disableHooks) {
 		const disableSummary = createEmptyRunSummary();
 		const durabilityTracker: RegularFileDurabilityTracker = { degraded: false };
-		await commitNativeHookTransaction(
-			nativeHookSetupTransaction.artifacts,
-			nativeHookSetupTransaction.preconditions,
-			nativeHookTransactionAncestorPrecondition,
-			backupContext,
-			durabilityTracker,
-			disableSummary.config,
-			{ dryRun, verbose },
-		);
+		await commitSetupConfig(durabilityTracker, disableSummary.config);
 		emitDegradedDurabilityWarning("native-hook setup", durabilityTracker);
 		console.log(
 			`${dryRun ? "Would disable" : "Disabled"} OMX hook registrations; non-OMX hooks and .omx artifacts were preserved.`,
@@ -5374,6 +5405,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						backupContext,
 						{
 							agentsOverwritePrompt: options.agentsOverwritePrompt,
+							pluginAgentsMdOverwriteAuthorized,
 							dryRun,
 							force,
 							verbose,
@@ -5646,15 +5678,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			nativeHookSetupTransaction.artifacts.map((artifact) => artifact.path),
 		);
 	const nativeHookSetupDurabilityTracker: RegularFileDurabilityTracker = { degraded: false };
-	await commitNativeHookTransaction(
-		nativeHookSetupTransaction.artifacts,
-		nativeHookSetupTransaction.preconditions,
-		nativeHookTransactionAncestorPrecondition,
-		backupContext,
-		nativeHookSetupDurabilityTracker,
-		summary.config,
-		{ dryRun, verbose },
-	);
+	await commitSetupConfig(nativeHookSetupDurabilityTracker, summary.config);
 	emitDegradedDurabilityWarning("native-hook setup", nativeHookSetupDurabilityTracker);
 
 	console.log('Setup complete! Run "omx doctor" to verify installation.');
@@ -5891,18 +5915,7 @@ function reconcileGeneratedAgentToml(
 	// Use original ownership check: pristine or has OMX header
 	const owned = pristine || isGeneratedOmxNativeAgentToml(existing, name);
 	if (!owned) return undefined;
-	// Skip reconciliation for legacy agents without model/reasoning fields (#2820).
-	// Generated agents now include model fields; existing agents without them are legacy/user-modified.
-	// Apply this check only when the file is NOT pristine (user may have modified it),
-	// so pristine files always refresh with model fields.
-	const legacyModelKeys = ["model", "model_provider", "model_reasoning_effort"] as const;
-	const generatedHasModelFields = legacyModelKeys.some(key => generatedParsed[key] !== undefined && generatedParsed[key] !== "");
-	const existingHasModelFields = legacyModelKeys.some(key => existingParsed[key] !== undefined && existingParsed[key] !== "");
-	if (!pristine && generatedHasModelFields && !existingHasModelFields) {
-		// Existing agent lacks model fields that generated version has. This is a legacy agent;
-		// do not reconcile to add modern fields (preserves #2820 user-edit guarantee).
-		return undefined;
-	}
+	if (shouldPreserveLegacyAgentToml(existingParsed, generatedParsed, pristine)) return undefined;
 	const bodyUnchanged = pristine ||
 		previous?.developerInstructionsSha256 === bodyHash ||
 		(previous?.developerInstructionsPromptSha256 !== undefined &&
@@ -5916,7 +5929,7 @@ function reconcileGeneratedAgentToml(
 
 	const eol = existing.includes("\r\n") ? "\r\n" : "\n";
 	const generatedHeader = generated.slice(0, generated.search(/^developer_instructions\s*=/m));
-	const modelKeys = ["model", "model_provider", "model_reasoning_effort"] as const;
+	const modelKeys = NATIVE_AGENT_MODEL_KEYS;
 	const expected = generatedHeader.split(/\r?\n/).filter((line) =>
 		modelKeys.some((key) => new RegExp(`^${key}\\s*=`).test(line)),
 	);
@@ -6172,7 +6185,7 @@ async function syncManagedAgentsContent(
 	options: Pick<
 		SetupOptions,
 		"agentsOverwritePrompt" | "dryRun" | "force" | "verbose"
-	>,
+	> & { pluginAgentsMdOverwriteAuthorized?: boolean },
 ): Promise<"updated" | "unchanged" | "skipped"> {
 	const destinationExists = existsSync(dstPath);
 	let existing = "";
@@ -6198,22 +6211,25 @@ async function syncManagedAgentsContent(
 			return "skipped";
 		}
 
-		const shouldOverwrite = options.agentsOverwritePrompt
-			? await options.agentsOverwritePrompt(dstPath)
-			: await promptForAgentsOverwrite(dstPath);
+		if (options.pluginAgentsMdOverwriteAuthorized) {
+			acceptedInteractiveOverwrite = true;
+		} else {
+			const shouldOverwrite = options.agentsOverwritePrompt
+				? await options.agentsOverwritePrompt(dstPath)
+				: await promptForAgentsOverwrite(dstPath);
 
-		if (!shouldOverwrite) {
-			summary.skipped += 1;
-			if (options.verbose) {
-				const managedLabel = isOmxGeneratedAgentsMd(existing)
-					? "managed"
-					: "unmanaged";
-				console.log(`  skipped ${managedLabel} AGENTS.md at ${dstPath}`);
+			if (!shouldOverwrite) {
+				summary.skipped += 1;
+				if (options.verbose) {
+					const managedLabel = isOmxGeneratedAgentsMd(existing)
+						? "managed"
+						: "unmanaged";
+					console.log(`  skipped ${managedLabel} AGENTS.md at ${dstPath}`);
+				}
+				return "skipped";
 			}
-			return "skipped";
+			acceptedInteractiveOverwrite = true;
 		}
-
-		acceptedInteractiveOverwrite = true;
 	}
 
 	if (

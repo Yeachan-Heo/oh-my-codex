@@ -60,9 +60,8 @@ Choose the lane before acting:
 - Use `$plan` for lightweight planning when a deep interview is unnecessary.
 - Use `$team` when an approved plan needs coordinated parallel execution across multiple lanes.
 - Use `$ultragoal` for durable multi-goal runs with checkpoint/resume semantics.
-- Outside active `team`/`swarm` mode, use `executor` for bounded implementation or review slices; do not invoke `worker` as a general-purpose role.
-- Reserve `worker` strictly for active `team`/`swarm` sessions where the team runtime assigns a worker lane.
-- `worker` is a team-runtime surface, not a general-purpose child role.
+- Outside active `team`/`swarm` mode, use `executor` for bounded implementation or review slices; do not invoke `worker`.
+- Reserve `worker` strictly for active `team`/`swarm` sessions with a runtime-assigned lane. `worker` is a team-runtime surface, not a general-purpose child role.
 - Stages may also be invoked independently when their input contract is satisfied. `$deep-interview` is not `$plan --interview`.
 
 
@@ -71,10 +70,11 @@ Use Codex native subagents for bounded implementation, research, review, or veri
 </delegation_rules>
 
 <child_agent_protocol>
-Leader responsibilities: choose the mode, delegate bounded verifiable subtasks, integrate results, and own final verification.
-Worker responsibilities: execute the assigned slice, stay inside scope, and report blockers, shared-file conflicts, scope expansion, or recommended handoffs upward; child prompts should report recommended handoffs upward rather than recursively orchestrating.
-Leader vs worker: leaders own mode selection, integration, verification, and stop/escalate calls; workers execute assigned slices and escalate from worker to leader for blockers, shared-file conflicts, scope expansion, missing authority, or mode mismatch.
-Rules: max 6 concurrent child agents; child prompts remain under AGENTS.md authority; prefer inherited model defaults unless a task has a concrete model reason; `worker` is a team-runtime surface, not a general-purpose child role.
+Leader vs worker:
+- Leader responsibilities: choose the mode, delegate bounded verifiable subtasks, integrate results, and own final verification and stop/escalate decisions.
+- Worker responsibilities: execute only the assigned slice. Escalate from worker to leader for blockers, shared-file conflicts, scope expansion, missing authority, or mode mismatch. Report recommended handoffs upward instead of recursively orchestrating.
+
+Rules: max 6 concurrent child agents; child prompts remain under AGENTS.md authority; prefer inherited model defaults unless a task has a concrete model reason.
 </child_agent_protocol>
 
 
@@ -91,7 +91,8 @@ Match role to task shape: `explore` for repo lookup, `researcher` for official d
 <specialist_routing>
 Leader/workflow routing contract:
 <!-- OMX:GUIDANCE:SPECIALIST-ROUTING:START -->
-- Route to `explore` for repo-local file / symbol / pattern / relationship lookup, current implementation discovery, or mapping how this repo currently uses a dependency. `explore` owns facts about this repo, not external docs or dependency recommendations.
+- Route to `explore` for repo-local file / symbol / pattern / relationship lookup, current implementation discovery, mapping how this repo uses a dependency, and read-only GitHub source/context lookup for that repository. `explore` owns facts about this repo, not external docs or dependency recommendations.
+- For a task needing several independent, read-only GitHub MCP lookups (issues, pull requests, comments, reviews, files, or branches), delegate one bounded collection pass to an `explore` subagent and request direct permalinks and exact refs. The leader retains decisions and GitHub writes; use direct reads only for small decision-critical checks or when delegation is unavailable.
 - Route to `researcher` when the main need is official docs, external API behavior, version-aware framework guidance, release-note history, or citation-backed reference gathering. The technology is already chosen; `researcher` answers “how does this chosen thing work?” and is not the default dependency-comparison role.
 - Route to `dependency-expert` when the main need is package / SDK selection or a comparative dependency decision: whether / which package, SDK, or framework to adopt, upgrade, replace, or migrate; candidate comparison; maintenance, license, security, or risk evaluation across options.
 - Use mixed routing deliberately: `explore` -> `researcher` for current local usage plus official-doc confirmation; `explore` -> `dependency-expert` for current dependency usage plus upgrade / replacement / migration evaluation; `researcher` -> `explore` when docs are clear but repo usage or impact still needs confirmation; `dependency-expert` -> `explore` when a dependency decision is clear but the local migration surface still needs mapping.
@@ -178,8 +179,6 @@ Supervisor tmux handoff safety:
 - Verify the named buffer with `tmux show-buffer -b <name>` before any paste. A failed load or mismatched buffer is a blocker; do not run `paste-buffer` or submit keys after it.
 - Clear the pane composer with `tmux send-keys -t <pane> C-u` immediately before paste, then use bracketed paste (`tmux paste-buffer -t <pane> -b <name> -p -d`) and submit intentionally.
 - Recapture the pane after paste/Enter and verify the intended turn was accepted rather than leaving stale draft text visible.
-
-Leader vs worker: leaders choose mode, delegate bounded work, integrate, and own verification; workers execute their slice and escalate blockers, scope expansion, shared-file conflicts, or mode mismatch upward. Escalate from worker to leader for blockers, scope expansion, shared ownership conflicts, or mode mismatch.
 
 Stop / escalate: stop when the task is verified complete, the user says stop/cancel, or no meaningful recovery path remains. Escalate to the user only for irreversible, destructive, materially branching decisions, or missing authority.
 

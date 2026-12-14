@@ -97,6 +97,8 @@ export async function readUrl(
 			response.response,
 			maxBytes,
 			response.redirected,
+			response.finalUrl,
+			response.pinnedFetchUrl,
 		);
 	} catch (error) {
 		return errorResult(normalizedInput, normalizeError(error));
@@ -110,22 +112,27 @@ async function fetchWithSafeRedirects(
 	timeoutMs: number,
 	maxRedirects: number,
 ): Promise<
-	| { response: FetchLikeResponse; redirected: boolean }
+	| {
+			response: FetchLikeResponse;
+			redirected: boolean;
+			finalUrl: string;
+			pinnedFetchUrl: string;
+	  }
 	| { blocked: UrlReadResult }
 > {
 	let currentUrl = initialUrl;
 	let redirected = false;
+	let safeTarget = await prepareSafeFetchTarget(
+		currentUrl,
+		options,
+		false,
+		initialUrl.toString(),
+	);
+	if ("blocked" in safeTarget) return { blocked: safeTarget.blocked };
 
 	for (let redirectCount = 0; redirectCount <= maxRedirects; redirectCount += 1) {
-		const safeTarget = await prepareSafeFetchTarget(
-			currentUrl,
-			options,
-			redirected,
-			initialUrl.toString(),
-		);
-		if ("blocked" in safeTarget) return { blocked: safeTarget.blocked };
-
-		const response = await fetchImpl(safeTarget.fetchUrl.toString(), {
+		const fetchUrl = safeTarget.fetchUrl.toString();
+		const response = await fetchImpl(fetchUrl, {
 			method: "GET",
 			redirect: "manual",
 			signal: AbortSignal.timeout(timeoutMs),
@@ -133,32 +140,49 @@ async function fetchWithSafeRedirects(
 		});
 
 		if (!REDIRECT_STATUS_CODES.has(response.status)) {
-			return { response, redirected: redirected || response.redirected };
+			return {
+				response,
+				redirected: redirected || response.redirected,
+				finalUrl: currentUrl.toString(),
+				pinnedFetchUrl: fetchUrl,
+			};
 		}
 
 		const location = response.headers.get("location");
-		if (!location) return { response, redirected };
+		if (!location) {
+			return {
+				response,
+				redirected,
+				finalUrl: currentUrl.toString(),
+				pinnedFetchUrl: fetchUrl,
+			};
+		}
+
+		if (redirectCount === maxRedirects) {
+			break;
+		}
 
 		let nextUrl: URL;
 		try {
 			nextUrl = new URL(location, currentUrl);
 		} catch {
 			return {
-				blocked: blockedResult(currentUrl.toString(), "unsafe-redirect-url", {
+				blocked: blockedResult(initialUrl.toString(), "unsafe-redirect-url", {
 					name: "UnsafeUrlError",
 					message: "Blocked URL redirect because the target URL is invalid.",
 				}),
 			};
 		}
 
-		const unsafeRedirect = await prepareSafeFetchTarget(
+		const nextTarget = await prepareSafeFetchTarget(
 			nextUrl,
 			options,
 			true,
 			initialUrl.toString(),
 		);
-		if ("blocked" in unsafeRedirect) return { blocked: unsafeRedirect.blocked };
+		if ("blocked" in nextTarget) return { blocked: nextTarget.blocked };
 		currentUrl = nextUrl;
+		safeTarget = nextTarget;
 		redirected = true;
 	}
 
@@ -337,8 +361,11 @@ function isSafeIpv6(address: string): boolean {
 	const value = ipv6ToBigInt(address);
 	if (value === null) return false;
 
-	const ipv4Mapped = ipv4FromIpv6Mapped(value);
-	if (ipv4Mapped) return isSafeIpv4(ipv4Mapped);
+	// Every IPv6 form that carries an IPv4 address is screened by that IPv4
+	// address, so a wrapped loopback/private/metadata target cannot slip past the
+	// IPv4 rules below.
+	const embeddedIpv4 = ipv4FromIpv6Embedding(value);
+	if (embeddedIpv4) return isSafeIpv4(embeddedIpv4);
 
 	if (value === 0n || value === 1n) return false;
 	if (inIpv6Range(value, ipv6Prefix("64:ff9b:1::"), 48)) return false; // local-use IPv4/IPv6 translation
@@ -355,9 +382,27 @@ function isSafeIpv6(address: string): boolean {
 	return true;
 }
 
-function ipv4FromIpv6Mapped(value: bigint): string | null {
-	if (!inIpv6Range(value, 0xffffn << 32n, 96)) return null;
-	return bigIntToIpv4(value & 0xffffffffn);
+/**
+ * IPv6 prefixes whose low 32 bits are an IPv4 address:
+ * - `::a.b.c.d`        IPv4-compatible (deprecated by RFC 4291, still mapped to IPv4 by some stacks)
+ * - `::ffff:a.b.c.d`    IPv4-mapped
+ * - `64:ff9b::a.b.c.d`  RFC 6052 well-known NAT64 prefix
+ * - `::ffff:0:a.b.c.d`  RFC 6145 IPv4-translatable
+ *
+ * `64:ff9b:1::/48` (local-use NAT64) is rejected wholesale before this check.
+ */
+const IPV4_EMBEDDING_PREFIXES: ReadonlyArray<{ prefix: bigint; bits: number }> = [
+	{ prefix: 0n, bits: 96 },
+	{ prefix: 0xffffn << 32n, bits: 96 },
+	{ prefix: 0x64ff9bn << 96n, bits: 96 },
+	{ prefix: 0xffffn << 48n, bits: 96 },
+];
+
+function ipv4FromIpv6Embedding(value: bigint): string | null {
+	for (const { prefix, bits } of IPV4_EMBEDDING_PREFIXES) {
+		if (inIpv6Range(value, prefix, bits)) return bigIntToIpv4(value & 0xffffffffn);
+	}
+	return null;
 }
 
 function ipv6Prefix(address: string): bigint {
@@ -408,19 +453,27 @@ async function resultFromResponse(
 	response: FetchLikeResponse,
 	maxBytes: number,
 	safeRedirected = false,
+	logicalUrl = inputUrl,
+	pinnedFetchUrl = logicalUrl,
 ): Promise<UrlReadResult> {
 	const contentType = response.headers.get("content-type");
 	const read = await readBoundedBody(response, maxBytes);
 	const text = decodeBody(read.bytes, contentType);
 	const signals = classifySignals(response, text);
-	const redirected = safeRedirected || response.redirected || urlsDiffer(inputUrl, response.url);
+	const responseUrl = response.url?.trim() ?? "";
+	const finalUrl =
+		!responseUrl || sameUrlIgnoringHash(responseUrl, pinnedFetchUrl)
+			? logicalUrl
+			: responseUrl;
+	const redirected =
+		safeRedirected || response.redirected || urlsDiffer(inputUrl, finalUrl);
 	const verdict: UrlReadVerdict =
 		signals.length > 0 ? "blocked" : redirected ? "redirect" : "ok";
 	const textLike = isTextLike(contentType);
 
 	return {
 		input_url: inputUrl,
-		final_url: response.url || inputUrl,
+		final_url: finalUrl,
 		verdict,
 		status: response.status,
 		status_text: response.statusText || null,
@@ -533,11 +586,11 @@ function stripTags(text: string): string {
 function decodeHtmlEntities(text: string): string {
 	return text
 		.replace(/&nbsp;/gi, " ")
-		.replace(/&amp;/gi, "&")
 		.replace(/&lt;/gi, "<")
 		.replace(/&gt;/gi, ">")
 		.replace(/&quot;/gi, '"')
-		.replace(/&#39;/g, "'");
+		.replace(/&#39;/g, "'")
+		.replace(/&amp;/gi, "&");
 }
 
 function isTextLike(contentType: string | null): boolean {
@@ -546,6 +599,18 @@ function isTextLike(contentType: string | null): boolean {
 	return TEXT_CONTENT_TYPES.some(
 		(prefix) => normalized.startsWith(prefix) || normalized.includes(prefix),
 	);
+}
+
+function sameUrlIgnoringHash(left: string, right: string): boolean {
+	try {
+		const leftUrl = new URL(left);
+		const rightUrl = new URL(right);
+		leftUrl.hash = "";
+		rightUrl.hash = "";
+		return leftUrl.toString() === rightUrl.toString();
+	} catch {
+		return left === right;
+	}
 }
 
 function urlsDiffer(inputUrl: string, finalUrl: string): boolean {

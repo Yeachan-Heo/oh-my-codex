@@ -35,6 +35,20 @@ Typed `native_subagent` Architect and Critic lanes may still be tracked for
 diagnostics and review quality. Their lifecycle does not create a host-security
 boundary around ordinary progression.
 
+## Whole-plan Planner revisions
+
+Planner lane continuity follows assigned responsibility. A draft marked
+`assignment_responsibility: "whole-plan"` owns the complete saved Ralplan plan;
+role labels and participation in the planning phase alone do not establish that
+responsibility. The initial draft may use a fresh lane. Revisions to that same
+plan receive the saved Planner lane when available and the current saved plan
+plus the complete relevant structured review history. A replacement lane is
+allowed when the host cannot continue the saved lane, with `new_lane_reason`
+recorded on the draft entry in the planning receipt. Bounded collaborators and
+quality gates remain Leader discretion for lane reuse. This does not change the
+independent Architect/Critic clean first-review and same-reviewer re-review
+lifecycle, or require chain-of-thought or transcript retention.
+
 ## Visible advisory behavior
 
 The Autopilot completion transition helper returns either `null` or exactly one

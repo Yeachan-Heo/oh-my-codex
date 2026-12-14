@@ -45,6 +45,8 @@ export function createHudOwnerAliveProbe(
         && [state.session_id, state.owner_omx_session_id].includes(sessionId)
         && (!state.tmux_pane_id || state.tmux_pane_id === leader)) {
         owner = state;
+        // Only a reported death needs confirmation before reaping the HUD.
+        if (pointer.status !== 'stale-dead') return true;
       }
       // Retain the exact owner across pointer removal/replacement at shutdown.
       // This also avoids reaping a still-running sibling that shares the cwd.

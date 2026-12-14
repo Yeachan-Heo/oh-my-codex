@@ -52,6 +52,13 @@ Optional timeout tuning (default: 1500ms):
 export OMX_HOOK_PLUGIN_TIMEOUT_MS=1500
 ```
 
+On POSIX, a supervisor keeps the runner's process group reserved until dispatch
+finishes. On timeout it sends `SIGTERM` to the group and allows 250 ms for
+graceful exit. It force-kills the runner if needed and reaps it before
+sending `SIGKILL` to the remaining group. Dispatch waits up to 500 ms before
+returning `timeout`. The supervisor also cleans up when the active caller exits.
+On Windows, the timeout signals the runner directly.
+
 ## Native event pipeline (v1)
 
 Native/derived plugin events come from two places:
@@ -128,6 +135,15 @@ SDK surface includes:
 - `sdk.omx.hud.read()`
 - `sdk.omx.notifyFallback.read()`
 - `sdk.omx.updateCheck.read()`
+
+Each plugin stores its state in `.omx/state/hooks/plugins/<plugin-id>/data.json`.
+State writes and deletes are serialized per file, including when separate hook
+processes run concurrently. A read sees a complete state file before or after
+a change. A missing file is empty state. Invalid JSON or a non-object value
+causes state operations to reject and leaves the existing file intact.
+On POSIX, new files use mode `0600`. Updates preserve the permissions of an
+existing writable file. An update that would replace a symbolic link fails
+and leaves the link and its target intact.
 
 `sdk.omx` is intentionally narrow and read-only in pass one. These helpers read the
 repo-root `.omx/state/*.json` runtime files for the current workspace.

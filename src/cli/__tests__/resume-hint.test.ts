@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,10 +12,10 @@ import { type SessionState } from '../../hooks/session.js';
 
 const SID = '01a1bee6-529f-7f43-bb86-e85cdc099614';
 
-async function writeRollout(home: string, name: string, id: string, mtime: number): Promise<void> {
+async function writeRollout(home: string, name: string, id: string, mtime: number, cwd = '/x'): Promise<void> {
   const path = join(home, 'sessions', '2026', '11', '09', `rollout-${name}.jsonl`);
   await mkdir(dirname(path), { recursive: true });
-  await writeFile(path, `${JSON.stringify({ type: 'session_meta', payload: { id, timestamp: 't', cwd: '/x' } })}\n`);
+  await writeFile(path, `${JSON.stringify({ type: 'session_meta', payload: { id, timestamp: 't', cwd } })}\n`);
   await utimes(path, mtime / 1000, mtime / 1000);
 }
 
@@ -128,7 +128,7 @@ describe('resume block formatting', () => {
   });
 
   it('when session owner pid differs from current process and has tmux session, suggests tmux reattach', () => {
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const out = formatResumeBlock({
       sessionId: SID,
       launchArgs: [],
@@ -164,7 +164,7 @@ describe('resume block formatting', () => {
   });
 
   it('when session owner pid differs from current process and no tmux session, suggests omx doctor', () => {
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const out = formatResumeBlock({
       sessionId: SID,
       launchArgs: [],
@@ -200,7 +200,7 @@ describe('resume block formatting', () => {
   });
 
   it('tmux session name with special characters is properly quoted (detached owner)', () => {
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const command = buildResumeCommand({
       sessionId: SID,
       launchArgs: [],
@@ -251,7 +251,7 @@ describe('resume block formatting', () => {
 
   it('uses psmux when tmux binary is not available on Windows (detached owner)', () => {
     // Test that platform-command resolution works
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const command = buildResumeCommand({
       sessionId: SID,
       launchArgs: [],
@@ -271,7 +271,7 @@ describe('resume block formatting', () => {
 
   it('detached owner without tmux session uses omx doctor', () => {
     // Detached owner without tmux should suggest omx doctor, not omx resume
-    const otherPid = process.pid === 1 ? 2 : process.pid - 1;
+    const otherPid = process.ppid;
     const command = buildResumeCommand({
       sessionId: SID,
       launchArgs: [],
@@ -289,6 +289,20 @@ describe('resume block formatting', () => {
 });
 
 describe('findLatestSession (backs `resume --last`)', () => {
+  it('matches a symlinked cwd but skips a newer session in a different directory', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'omx-latest-alias-'));
+    try {
+      const project = join(home, 'project');
+      const alias = join(home, 'alias');
+      await mkdir(project);
+      await symlink(project, alias, 'junction');
+      await writeRollout(home, 'ours', 'ours', 1000, alias);
+      await writeRollout(home, 'other', 'other', 2000, home);
+      const result = await findLatestSession({ codexHomeDirs: [home], cwdFilter: await realpath(project) });
+      assert.equal(result?.session_id, 'ours');
+    } finally { await rm(home, { recursive: true, force: true }); }
+  });
+
   it('returns null when no sessions exist', async () => {
     const home = await mkdtemp(join(tmpdir(), 'omx-latest-empty-'));
     try {

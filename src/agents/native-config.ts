@@ -6,7 +6,7 @@
  * 1. Per-agent override: .omx-config.json agentModels[role]
  * 2. Tier env var for the role's modelClass (shell env or .omx-config.json `env`):
  *    OMX_DEFAULT_FRONTIER_MODEL, OMX_DEFAULT_STANDARD_MODEL, OMX_DEFAULT_SPARK_MODEL
- * 3. Built-in tier default (gpt-6.2-astra / gpt-6.2-sol / gpt-6-luna)
+ * 3. Built-in tier default from config/models.ts
  *
  * For built-in providers the resolved model is written for every role. For custom providers the
  * `model` key is omitted unless agentModels[role] is set. The config.toml root model is the
@@ -196,6 +196,19 @@ export function hashGeneratedDeveloperPrompt(
   }
   const normalized = instructions.slice(0, -suffix.length - 1);
   return createHash("sha256").update(normalized).digest("hex");
+}
+
+export const NATIVE_AGENT_MODEL_KEYS = ["model", "model_provider", "model_reasoning_effort"] as const;
+
+/** Preserve edited or untracked legacy files, but let setup upgrade pristine installs (#2820, #4193). */
+export function shouldPreserveLegacyAgentToml(
+  installed: Record<string, unknown>,
+  generated: Record<string, unknown>,
+  pristine: boolean,
+): boolean {
+  const hasModelFields = (toml: Record<string, unknown>) =>
+    NATIVE_AGENT_MODEL_KEYS.some(key => toml[key] !== undefined && toml[key] !== "");
+  return !pristine && !hasModelFields(installed) && hasModelFields(generated);
 }
 
 /** Whether setup can safely patch top-level generated settings without reserializing user TOML. */

@@ -3,16 +3,16 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-function releaseUploadRunsAfterVerifier(
-  workflow: string,
-  uploadName: string,
-  verifierResult: 'success' | 'failure',
-): boolean {
-  const verification = workflow.indexOf('Verify release archives and manifest');
-  const upload = workflow.indexOf(uploadName);
-  const nextStep = workflow.indexOf('\n      - name:', upload + uploadName.length);
-  const uploadBlock = workflow.slice(upload, nextStep === -1 ? workflow.length : nextStep);
-  return verification >= 0 && upload > verification && verifierResult === 'success' && !/^\s+if:/m.test(uploadBlock);
+function jobBlock(workflow: string, jobName: string): string {
+  const job = workflow.split(/^  (?=[a-z0-9-]+:$)/m).find((block) => block.startsWith(`${jobName}:\n`));
+  assert.ok(job, `missing release job: ${jobName}`);
+  return job;
+}
+
+function stepBlock(job: string, stepName: string): string {
+  const step = job.split(/^      - /m).find((block) => block.startsWith(`name: ${stepName}\n`));
+  assert.ok(step, `missing release step: ${stepName}`);
+  return step;
 }
 
 function flattenReleaseArtifacts(sourcePaths: string[]): string[] {
@@ -40,8 +40,8 @@ describe('native release workflow', () => {
     const workflow = readFileSync(workflowPath, 'utf-8').replace(/\r\n/g, '\n');
     assert.match(workflow, /name:\s*Release/);
     assert.match(workflow, /push:\s*\n\s*tags:/);
-    assert.match(workflow, /permissions:\s*\n\s*contents:\s*write/);
-    assert.match(workflow, /id-token:\s*write/);
+    assert.match(workflow, /^permissions:\n  contents: read$/m);
+    assert.doesNotMatch(workflow, /id-token:\s*write/);
     assert.match(workflow, /ubuntu-24\.04/);
     assert.match(workflow, /ubuntu-24\.04-arm/);
     assert.match(workflow, /x86_64-unknown-linux-gnu/);
@@ -67,7 +67,7 @@ describe('native release workflow', () => {
     assert.match(workflow, /omx-sparkshell/);
     assert.match(workflow, /native-release-manifest\.json/);
     assert.match(workflow, /Publish Native Assets/);
-    assert.match(workflow, /Smoke Verify Native Assets/);
+    assert.match(workflow, /Smoke Verify Published Native Assets/);
     assert.match(workflow, /Smoke Test Packed Global Install/);
     assert.doesNotMatch(workflow, /Publish npm Package/);
     assert.doesNotMatch(workflow, /publish-npm:/);
@@ -81,43 +81,71 @@ describe('native release workflow', () => {
     assert.doesNotMatch(workflow, /scripts\/generate-native-release-manifest\.mjs/);
     assert.doesNotMatch(workflow, /scripts\/verify-native-release-assets\.mjs/);
     assert.doesNotMatch(workflow, /scripts\/smoke-packed-install\.mjs/);
-    assert.doesNotMatch(workflow, /--release-assets-dir/);
     assert.doesNotMatch(workflow, /--require-no-fallback/);
 
     assert.match(workflow, /verify-version-sync:[\s\S]*Verify version sync against workspace crates[\s\S]*node --input-type=module/);
     assert.match(workflow, /Verify tag is an ancestor of origin\/main/);
     assert.match(workflow, /git merge-base --is-ancestor "\$TAG_COMMIT" "\$MAIN_COMMIT"/);
     assert.match(workflow, /git fetch --no-tags origin \+refs\/heads\/main:refs\/remotes\/origin\/main/);
-    assert.match(workflow, /publish-native-assets:[\s\S]*npm run build[\s\S]*node dist\/scripts\/generate-native-release-manifest\.js/);
-    assert.match(workflow, /publish-native-assets:[\s\S]*Generate release body[\s\S]*node dist\/scripts\/generate-release-body\.js --template RELEASE_BODY\.md --out RELEASE_BODY\.generated\.md/);
-    assert.match(workflow, /body_path:\s*RELEASE_BODY\.generated\.md/);
-    assert.match(workflow, /smoke-verify-native:[\s\S]*npm run build[\s\S]*node dist\/scripts\/verify-native-release-assets\.js/);
-    assert.match(workflow, /smoke-packed-install:[\s\S]*npm run build[\s\S]*Smoke test packed install boot \+ core commands[\s\S]*npm run smoke:packed-install/);
-    assert.doesNotMatch(workflow, /publish-npm:/);
+  });
 
-    const manifestGeneration = workflow.indexOf('Generate release manifest from cargo-dist plan');
-    const verification = workflow.indexOf('Verify release archives and manifest');
-    const bundleUpload = workflow.indexOf('Upload release asset bundle for follow-up jobs');
-    const releaseUpload = workflow.indexOf('Attach native assets to GitHub Release');
-    assert.ok(manifestGeneration >= 0, 'release workflow must generate the manifest');
-    assert.ok(verification > manifestGeneration, 'release workflow must verify after manifest generation');
-    assert.ok(bundleUpload > verification, 'release bundle upload must occur after verification');
-    assert.ok(releaseUpload > bundleUpload, 'GitHub Release upload must occur after the verified bundle upload');
-    assert.match(workflow, /Verify release archives and manifest[\s\S]*node dist\/scripts\/verify-native-release-assets\.js/);
+  it('requires successful verification and packed install before publishing the same asset bundle', () => {
+    const workflow = readFileSync(join(process.cwd(), '.github', 'workflows', 'release.yml'), 'utf-8').replace(/\r\n/g, '\n');
+    const prepare = jobBlock(workflow, 'prepare-native-assets');
+    const packed = jobBlock(workflow, 'smoke-packed-install');
+    const publish = jobBlock(workflow, 'publish-native-assets');
+    const publicSmoke = jobBlock(workflow, 'smoke-verify-native');
+    const generation = 'Generate release manifest from cargo-dist plan';
+    const verification = 'Verify release archives and manifest';
+    const upload = 'Upload release asset bundle for follow-up jobs';
+    const smoke = 'Smoke test packed install boot + core commands';
+    const tagCheck = 'Verify tag still points to the tested candidate';
+    const release = 'Attach native assets to GitHub Release';
 
-    const bundleUploadBlock = workflow.slice(bundleUpload, workflow.indexOf('Generate release body', bundleUpload));
-    const releaseUploadBlock = workflow.slice(releaseUpload, workflow.indexOf('Write release summary', releaseUpload));
-    assert.doesNotMatch(bundleUploadBlock, /^\s+if:/m, 'bundle upload must retain the default success() condition');
-    assert.doesNotMatch(releaseUploadBlock, /^\s+if:/m, 'release attachment must retain the default success() condition');
-    for (const uploadName of ['Upload release asset bundle for follow-up jobs', 'Attach native assets to GitHub Release']) {
-      assert.equal(releaseUploadRunsAfterVerifier(workflow, uploadName, 'success'), true, `${uploadName} must run after successful verification`);
-      assert.equal(releaseUploadRunsAfterVerifier(workflow, uploadName, 'failure'), false, `${uploadName} must not run when verification fails`);
+    assert.match(prepare, /^    needs: \[build-native\]$/m);
+    assert.match(stepBlock(prepare, generation), /node dist\/scripts\/generate-native-release-manifest\.js/);
+    assert.match(stepBlock(prepare, verification), /node dist\/scripts\/verify-native-release-assets\.js --manifest release-assets\/native-release-manifest\.json --artifacts-dir release-assets/);
+    assert.ok(prepare.indexOf(verification) > prepare.indexOf(generation));
+    assert.ok(prepare.indexOf(upload) > prepare.indexOf(verification));
+    assert.match(prepare, /actions\/download-artifact@v8[\s\S]*pattern:\s*native-\*[\s\S]*merge-multiple:\s*false/);
+    assert.match(prepare, /bundle-id: \$\{\{ steps\.upload\.outputs\.artifact-id \}\}/);
+    assert.match(stepBlock(prepare, upload), /id: upload[\s\S]*name: release-asset-bundle\n\s*path: release-assets\/\*\n\s*if-no-files-found: error\n(?:\s*#.*\n)?\s*overwrite: true/);
+
+    assert.match(packed, /^    needs: \[prepare-native-assets\]$/m);
+    assert.match(stepBlock(packed, smoke), /node dist\/scripts\/smoke-packed-install\.js --release-assets-dir release-assets/);
+    assert.match(publish, /^    needs: \[prepare-native-assets, smoke-packed-install\]$/m);
+    assert.match(publish, /^    if: github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m);
+    assert.match(publish, /^    permissions:\n      contents: write$/m);
+    assert.equal((workflow.match(/contents: write/g) ?? []).length, 1);
+    for (const job of [packed, publish]) {
+      assert.match(job, /actions\/download-artifact@v8\n\s*with:\n\s*artifact-ids: \$\{\{ needs\.prepare-native-assets\.outputs\.bundle-id \}\}\n\s*path: release-assets/);
+      assert.doesNotMatch(job, /^\s*ref:/m, 'checkout must use the triggering ref and SHA');
     }
 
-    // Verify artifact naming prevents rerun collisions
-    assert.match(workflow, /publish-native-assets:[\s\S]*actions\/download-artifact@v8[\s\S]*pattern:\s*native-\*[\s\S]*merge-multiple:\s*false/, 'publish-native-assets must restrict downloads to native-* pattern with merge-multiple=false');
-    assert.match(workflow, /name:\s*release-asset-bundle\n\s*path: release-assets\/\*\n\s*if-no-files-found: error\n(?:\s*#.*\n)?\s*overwrite: true/, 'a rerun must be able to re-upload release-asset-bundle in the same run');
-    assert.match(workflow, /smoke-verify-native:[\s\S]*actions\/download-artifact@v8[\s\S]*name:\s*release-asset-bundle/, 'smoke-verify-native must download the release-asset-bundle artifact');
+    for (const job of [prepare, packed, publish]) {
+      assert.doesNotMatch(job, /^\s*continue-on-error:/m, 'a failed prerequisite must block publication');
+    }
+    for (const step of [
+      stepBlock(prepare, generation),
+      stepBlock(prepare, verification),
+      stepBlock(prepare, upload),
+      stepBlock(packed, smoke),
+      stepBlock(publish, tagCheck),
+      stepBlock(publish, release),
+    ]) {
+      assert.doesNotMatch(step, /^\s*if:/m, 'release gates and transfers must retain the default success() condition');
+    }
+    assert.match(stepBlock(publish, 'Generate release body'), /node dist\/scripts\/generate-release-body\.js --template RELEASE_BODY\.md --out RELEASE_BODY\.generated\.md/);
+    assert.ok(publish.indexOf(tagCheck) < publish.indexOf(release));
+    assert.match(stepBlock(publish, tagCheck), /test "\$\(git rev-parse 'FETCH_HEAD\^\{\}'\)" = "\$\(git rev-parse 'HEAD\^\{\}'\)"/);
+    const releaseStep = stepBlock(publish, release);
+    assert.match(releaseStep, /uses: softprops\/action-gh-release@v3[\s\S]*tag_name: \$\{\{ github\.ref_name \}\}[\s\S]*body_path: RELEASE_BODY\.generated\.md\n\s*files: release-assets\/\*\n\s*fail_on_unmatched_files: true/);
+    assert.doesNotMatch(releaseStep, /^\s*target_commitish:/m);
+    assert.equal((workflow.match(/uses: softprops\/action-gh-release@v3/g) ?? []).length, 1);
+
+    assert.match(publicSmoke, /^    needs: \[publish-native-assets\]$/m);
+    assert.match(publicSmoke, /OMX_NATIVE_RELEASE_BASE_URL="https:\/\/github\.com\/\$\{GITHUB_REPOSITORY\}\/releases\/download\/\$\{GITHUB_REF_NAME\}"/);
+    assert.match(publicSmoke, /await hydrateOmxRuntime\(\)/);
   });
 
   it('fails closed before manifest generation when downloaded artifacts share a basename', () => {

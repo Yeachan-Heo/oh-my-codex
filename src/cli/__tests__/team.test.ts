@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fsPromises, { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { spawn } from 'node:child_process';
 import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -21,11 +22,13 @@ import {
   initTeamState,
   readTeamConfig,
   saveTeamConfig,
+  teamEventLogPath,
   updateWorkerHeartbeat,
   writeMonitorSnapshot,
   writeTaskApproval,
   writeWorkerStatus,
 } from '../../team/state.js';
+import { readTeamEvents } from '../../team/state/events.js';
 import {
   buildApprovedTeamExecutionBinding,
   writePersistedApprovedTeamExecutionBinding,
@@ -3586,6 +3589,60 @@ process.on('SIGTERM', () => process.exit(0));
     }
   });
 
+  it('returns the first event appended between the immediate read and polling', async (t) => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-team-await-first-event-'));
+    const previousCwd = process.cwd();
+    const team = 'await-first-event';
+    const logs: string[] = [];
+    try {
+      process.chdir(wd);
+      const cwd = process.cwd();
+      await initTeamState(team, 'await test', 'executor', 1, cwd);
+      const eventLog = teamEventLogPath(team, cwd);
+      await writeFile(eventLog, '');
+
+      let logReads = 0;
+      let firstWrite: ReturnType<typeof appendTeamEvent> | undefined;
+      const readFromDisk = fsPromises.readFile;
+      t.mock.method(fsPromises, 'readFile', async (...args: Parameters<typeof readFromDisk>) => {
+        const content = await readFromDisk(...args);
+        // The first read captures the baseline. Return the second read's empty
+        // snapshot only after the event is on disk for the upcoming poll.
+        if (args[0] === eventLog && ++logReads === 2 && content === '') {
+          firstWrite = appendTeamEvent(team, {
+            type: 'worker_state_changed', worker: 'worker-1', state: 'working', prev_state: 'idle',
+          }, cwd);
+          await firstWrite;
+        }
+        return content;
+      });
+      syncBuiltinESMExports();
+      t.mock.method(console, 'log', (line: string) => logs.push(line));
+
+      await teamCommand(['await', team, '--json', '--timeout-ms', '500']);
+      assert.ok(firstWrite, 'the immediate read should have captured the empty event log');
+      const first = await firstWrite;
+      const logged = await readTeamEvents(team, cwd, { wakeableOnly: true });
+      assert.deepEqual(logged.map((event) => event.event_id), [first.event_id]);
+      const response = JSON.parse(logs.at(-1) ?? '{}');
+      assert.deepEqual(response, { team_name: team, status: 'event', cursor: first.event_id, event: first });
+
+      const next = await appendTeamEvent(team, {
+        type: 'worker_state_changed', worker: 'worker-1', state: 'blocked', prev_state: 'working',
+        reason: 'needs_follow_up',
+      }, cwd);
+      await teamCommand(['await', team, '--json', '--timeout-ms', '500', '--after-event-id', response.cursor]);
+      assert.deepEqual(JSON.parse(logs.at(-1) ?? '{}'), {
+        team_name: team, status: 'event', cursor: next.event_id, event: next,
+      });
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      process.chdir(previousCwd);
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('returns a dead-worker event for the prompt-launch smoke path instead of timing out', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-team-await-prompt-dead-'));
     const binDir = join(wd, 'bin');
@@ -3600,14 +3657,19 @@ process.on('SIGTERM', () => process.exit(0));
     const originalLog = console.log;
     const originalStderrWrite = process.stderr.write.bind(process.stderr);
     const teamTask = 'issue 662 prompt dead worker smoke';
+    const promptPath = join(wd, 'first-prompt');
     const teamName = parseTeamStartArgs(['1:executor', teamTask]).parsed.teamName;
 
     await mkdir(binDir, { recursive: true });
     await writeFile(
       fakeCodexPath,
       `#!/usr/bin/env node
-setTimeout(() => process.exit(0), 0);
-process.stdin.resume();
+// Wait for the leader's initial dispatch before closing stdin.
+process.stdin.once('data', chunk => {
+  require('node:fs').writeFileSync(${JSON.stringify(promptPath)}, chunk);
+  process.exit(0);
+});
+setTimeout(() => process.exit(1), 5000);
 process.on('SIGTERM', () => process.exit(0));
 `,
     );
@@ -3641,6 +3703,7 @@ process.on('SIGTERM', () => process.exit(0));
       }
       assert.match(statusOutput, /phase=failed/);
       assert.doesNotMatch(stderr.join('\n'), /ESRCH/);
+      assert.ok((await readFile(promptPath)).length > 0);
 
       logs.length = 0;
       await withoutTeamTestWorkerEnv(() => teamCommand(['await', runtimeTeamName, '--json', '--timeout-ms', '250']));

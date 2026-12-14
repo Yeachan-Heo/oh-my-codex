@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -14,6 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
@@ -21,7 +23,9 @@ import { pathToFileURL } from 'node:url';
 import { TextDecoder } from 'node:util';
 
 import TOML, { parse as parseToml } from '@iarna/toml';
+import { getPackageVersion, inspectManagedNativeBinary } from '../cli/native-assets.js';
 import { MANAGED_HOOK_EVENTS, isManagedCodexHookCommand, planManagedCodexHooksRemoval } from '../config/codex-hooks.js';
+import { validateNativeReleaseManifest, type NativeReleaseManifestPolicyInput } from '../native-assets/policy.js';
 import {
   spawnPlatformCommand,
   spawnPlatformCommandSync,
@@ -30,7 +34,8 @@ import {
   ensureReusableNodeModules,
 } from '../utils/repo-deps.js';
 import { escapeTomlString } from '../utils/toml.js';
-import { sameFilePath } from '../utils/paths.js';
+import { omxUserInstallStampPath, sameFilePath } from '../utils/paths.js';
+import { readUserInstallStamp } from './postinstall-advisory.js';
 
 
 export {
@@ -2155,9 +2160,10 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
 }
 function usage(): string {
   return [
-    'Usage: node scripts/smoke-packed-install.mjs',
+    'Usage: node dist/scripts/smoke-packed-install.js',
     '',
     '  --fail-closed-probe  install the package, assert the runtime-absent fail-closed denial, and exit',
+    '  --release-assets-dir <dir>  hydrate the runtime from a release asset bundle during installation',
     'Creates an npm tarball, installs it into an isolated prefix, and smoke tests the installed omx CLI.',
     'Release smoke validates installed CLI boot, native-hook dispatch, packaged artifacts, installed reasoning boundaries, and the isolated setup/rerun/uninstall lifecycle; Codex trust checks run when the pinned CLI is present.',
   ].join('\n');
@@ -2216,20 +2222,30 @@ export function ensureRepoDependencies(repoRoot: string, options: EnsureRepoDeps
   };
 }
 
-export function parseArgs(argv: string[]): { failClosedProbe: boolean } {
-  let failClosedProbe = false;
-  for (const token of argv) {
+export function parseArgs(argv: string[]): { failClosedProbe: boolean; releaseAssetsDir?: string } {
+  const options: { failClosedProbe: boolean; releaseAssetsDir?: string } = { failClosedProbe: false };
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
     if (token === '--help' || token === '-h') {
       console.log(usage());
       process.exit(0);
     }
     if (token === '--fail-closed-probe') {
-      failClosedProbe = true;
+      options.failClosedProbe = true;
+      continue;
+    }
+    if (token === '--release-assets-dir') {
+      const directory = argv[++index];
+      if (!directory || directory.startsWith('-')) throw new Error('Missing directory after --release-assets-dir');
+      options.releaseAssetsDir = directory;
       continue;
     }
     throw new Error(`Unknown argument: ${token}\n${usage()}`);
   }
-  return { failClosedProbe };
+  if (options.failClosedProbe && options.releaseAssetsDir) {
+    throw new Error('--fail-closed-probe cannot be combined with --release-assets-dir');
+  }
+  return options;
 }
 
 function run(cmd: string, args: readonly string[], options: Record<string, unknown> = {}): ReturnType<typeof spawnSync> {
@@ -5719,8 +5735,71 @@ export function parseNpmPackJsonOutput(stdout: string): PackedInstallNpmPackResu
   return JSON.parse(jsonText) as PackedInstallNpmPackResult[];
 }
 
+async function installFromReleaseAssets(
+  directory: string,
+  npmArgs: string[],
+  cwd: string,
+  installEnv: NodeJS.ProcessEnv,
+): Promise<void> {
+  const manifestName = 'native-release-manifest.json';
+  const manifest = JSON.parse(readFileSync(join(directory, manifestName), 'utf8')) as NativeReleaseManifestPolicyInput;
+  validateNativeReleaseManifest(manifest);
+  const archives = new Map(manifest.assets.map(({ archive }) => [`/${archive}`, join(directory, archive)]));
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === 'object', 'expected a loopback HTTP asset server');
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+    // Remap the served manifest in memory so the published bundle retains its GitHub URLs.
+    const manifestBody = JSON.stringify({
+      ...manifest,
+      assets: manifest.assets.map((asset) => ({ ...asset, download_url: `${baseUrl}/${asset.archive}` })),
+    });
+    server.on('request', (request, response) => {
+      if (request.url === `/${manifestName}`) {
+        response.end(manifestBody);
+        return;
+      }
+      const archive = archives.get(request.url ?? '');
+      if (!archive || !existsSync(archive)) {
+        response.writeHead(404).end();
+        return;
+      }
+      try {
+        response.end(readFileSync(archive));
+      } catch (error) {
+        console.error(error);
+        response.writeHead(500).end();
+      }
+    });
+    const env = { ...installEnv, OMX_NATIVE_MANIFEST_URL: `${baseUrl}/${manifestName}` };
+    const { child } = spawnPlatformCommand('npm', [...npmArgs, '--foreground-scripts', '--ignore-scripts=false'], {
+      cwd, env, stdio: 'inherit', timeout: PACKED_INSTALL_COMMAND_TIMEOUT_MS, killSignal: 'SIGKILL',
+    }, process.platform, env);
+    const [code, signal] = await once(child, 'close');
+    assert.equal(code, 0, `npm global install failed (${signal ?? `exit ${code}`})`);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+async function assertPostinstallRuntime(packageRoot: string, codexHome: string, env: NodeJS.ProcessEnv): Promise<string> {
+  const version = await getPackageVersion(packageRoot);
+  const stamp = await readUserInstallStamp(omxUserInstallStampPath(codexHome));
+  assert.equal(stamp?.installed_version, version, 'packed postinstall did not record the installed version');
+  const result = run(process.execPath, ['--input-type=module', '-e', [
+    "import { resolveRuntimeBinaryPath } from './dist/runtime/bridge.js';",
+    'process.stdout.write(resolveRuntimeBinaryPath());',
+  ].join('\n')], { cwd: packageRoot, env });
+  const runtime = await inspectManagedNativeBinary(String(result.stdout).trim(), env);
+  assert.ok(runtime.path, 'packed postinstall did not hydrate a verified omx-runtime from the candidate bundle');
+  return runtime.path;
+}
+
 async function main(): Promise<void> {
-  const { failClosedProbe } = parseArgs(process.argv.slice(2));
+  const { failClosedProbe, releaseAssetsDir } = parseArgs(process.argv.slice(2));
 
   const repoRoot = process.cwd();
   const tempRoot = mkdtempSync(join(tmpdir(), 'omx-packed-install-'));
@@ -5736,6 +5815,7 @@ async function main(): Promise<void> {
     HOME: installHome,
     USERPROFILE: installHome,
     CODEX_HOME: installCodexHome,
+    OMX_NATIVE_CACHE_DIR: join(tempRoot, 'native-cache'),
     npm_config_cache: installNpmCache,
     NPM_CONFIG_CACHE: installNpmCache,
   }, { runtimeBinary: null });
@@ -5755,7 +5835,12 @@ async function main(): Promise<void> {
     assertPackedInstallFileMetadata(packedPackage.files);
     tarballPath = join(repoRoot, tarballName);
 
-    run('npm', ['install', '-g', tarballPath, '--prefix', prefixDir], { cwd: repoRoot, env: installEnv });
+    const installArgs = ['install', '-g', tarballPath, '--prefix', prefixDir];
+    if (releaseAssetsDir) {
+      await installFromReleaseAssets(releaseAssetsDir, installArgs, tempRoot, installEnv);
+    } else {
+      run('npm', installArgs, { cwd: tempRoot, env: installEnv });
+    }
 
     const globalNodeModules = resolveGlobalNodeModules(prefixDir);
     const packageRoot = join(globalNodeModules, 'oh-my-codex');
@@ -5767,15 +5852,18 @@ async function main(): Promise<void> {
       smokeInstalledFailClosedDenial(omxPath, packageRoot);
       return;
     }
-    const runtimeBinary = resolvePackedSmokeRuntimeBinary(repoRoot);
+    const runtimeBinary = releaseAssetsDir
+      ? await assertPostinstallRuntime(packageRoot, installCodexHome, installEnv)
+      : resolvePackedSmokeRuntimeBinary(repoRoot);
     console.log(`packed smoke runtime: ${runtimeBinary}`);
-    smokeInstalledRootReasoningRejections(omxPath, repoRoot);
+    smokeInstalledRootReasoningRejections(omxPath, tempRoot);
     smokeInstalledLaunchArgumentBoundary(omxPath, runtimeBinary);
     smokeInstalledPluginHookLauncher(packageRoot, omxPath);
     smokeInstalledMcpTargets(omxPath);
     for (const argv of PACKED_INSTALL_SMOKE_CORE_COMMANDS) {
-      run(omxPath, argv, { cwd: repoRoot, env: installEnv });
+      run(omxPath, argv, { cwd: tempRoot, env: installEnv });
     }
+    console.log('packed install smoke: installed core commands passed');
     smokeInstalledNativeHookDist(prefixDir, runtimeBinary);
     const lifecycle = await smokePackedHookTrustLifecycle(omxPath);
     console.log(

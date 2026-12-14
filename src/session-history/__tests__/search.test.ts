@@ -94,7 +94,7 @@ describe('searchSessionHistory', () => {
           payload: {
             id: 'session-b',
             timestamp: '2026-03-09T12:00:00.000Z',
-            cwd: '/repo/other',
+            cwd: '/repo/current-old',
           },
         },
         {
@@ -105,6 +105,12 @@ describe('searchSessionHistory', () => {
           },
         },
       ]);
+
+      const scope = { query: 'all_workers_idle', codexHomeDir, cwd: '/repo/current' };
+      const current = await searchSessionHistory({ ...scope, project: 'current' });
+      assert.deepEqual(current.results.map((hit) => hit.session_id), ['session-a']);
+      const fragment = await searchSessionHistory({ ...scope, project: '/repo/current' });
+      assert.equal(fragment.results.length, 2);
 
       const projectReport = await searchSessionHistory({
         query: 'all_workers_idle',

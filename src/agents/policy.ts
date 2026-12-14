@@ -4,6 +4,8 @@ import type {
   CatalogManifest,
 } from "../catalog/schema.js";
 
+export const NATIVE_AGENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
 export const NON_NATIVE_AGENT_PROMPT_ASSETS = new Set([
   "explore-harness",
   "team-orchestrator",

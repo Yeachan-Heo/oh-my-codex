@@ -48,7 +48,6 @@ import {
   resolveSetupScopeArg,
   resolveSetupTeamModeArg,
   resolveSetupAgentsMergePolicyArg,
-  resolveLaunchConfigRepairOptions,
   readPersistedSetupPreferences,
   readPersistedSetupScope,
   resolveCodexConfigPathForLaunch,
@@ -70,8 +69,6 @@ import {
   acquireHistoryPersistenceLock,
   releaseHistoryPersistenceLock,
   captureMadmaxWorktreeRuntimeContext,
-  persistProjectLaunchRuntimeAuthState,
-  persistProjectLaunchRuntimeProjectTrustState,
   cleanupRuntimeCodexHome,
   runtimeCodexHomePath,
   buildDetachedSessionBootstrapSteps,
@@ -2264,13 +2261,13 @@ describe("reapStaleNotifyFallbackWatcher", () => {
       const pidPath = join(cwd, "notify-fallback.pid");
       await writeFile(
         pidPath,
-        JSON.stringify({ pid: 4321, started_at: "2026-04-05T00:00:00.000Z" }),
+        JSON.stringify({ pid: 4321, started_at: "2026-04-05T00:00:00.000Z", process_start_identity: "watcher-birth" }),
         "utf-8",
       );
       const killed: Array<{ pid: number; signal?: NodeJS.Signals }> = [];
 
       await reapStaleNotifyFallbackWatcher(pidPath, {
-        isWatcherProcess: () => true,
+        readStartIdentity: async () => "watcher-birth",
         tryKillPid(pid, signal) {
           killed.push({ pid, signal });
           return true;
@@ -2307,7 +2304,7 @@ describe("reapStaleNotifyFallbackWatcher", () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-esrch-notify-fallback-"));
     try {
       const pidPath = join(cwd, "notify-fallback.pid");
-      await writeFile(pidPath, JSON.stringify({ pid: 99 }), "utf-8");
+      await writeFile(pidPath, JSON.stringify({ pid: 99, process_start_identity: "watcher-birth" }), "utf-8");
 
       const warnings: Array<{ message: unknown; meta: unknown }> = [];
       await reapStaleNotifyFallbackWatcher(pidPath, {
@@ -2323,7 +2320,7 @@ describe("reapStaleNotifyFallbackWatcher", () => {
       const warned: Array<{ message: unknown; meta: unknown }> = [];
       await reapStaleNotifyFallbackWatcher(pidPath, {
         readFile: async (path, encoding) => readFile(path, encoding),
-        isWatcherProcess: () => true,
+        readStartIdentity: async () => "watcher-birth",
         tryKillPid() {
           throw new Error("permission denied");
         },
@@ -3020,11 +3017,7 @@ describe("project launch scope helpers", () => {
       assert.match(clean, /^\[mcp_servers\.eslint\]$/m);
 
       await writeFile(configPath, `${clean}\n[tui]\nstatus_line = ["git-branch"]\n`);
-      const repaired = await repairConfigIfNeeded(
-        configPath,
-        wd,
-        await resolveLaunchConfigRepairOptions(wd, configPath),
-      );
+      const repaired = await repairConfigIfNeeded(configPath, wd);
       const repairedToml = await readFile(configPath, "utf-8");
 
       assert.equal(repaired, true);
@@ -3048,11 +3041,7 @@ describe("project launch scope helpers", () => {
       assert.match(clean, /^\[mcp_servers\.omx_state\]$/m);
 
       await writeFile(configPath, `${clean}\n[tui]\nstatus_line = ["git-branch"]\n`);
-      const repaired = await repairConfigIfNeeded(
-        configPath,
-        wd,
-        await resolveLaunchConfigRepairOptions(wd, configPath),
-      );
+      const repaired = await repairConfigIfNeeded(configPath, wd);
       const repairedToml = await readFile(configPath, "utf-8");
 
       assert.equal(repaired, true);
@@ -3296,7 +3285,9 @@ describe("project launch scope helpers", () => {
 
   it("populates read-only history directories before restoring modes", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-read-only-"));
+    const prevOmxRoot = process.env.OMX_ROOT;
     try {
+      process.env.OMX_ROOT = wd;
       const sourceCodexHome = join(wd, "source-codex-home");
       const sourceSessions = join(wd, "source-sessions");
       const nestedSessions = join(sourceSessions, "nested");
@@ -3318,6 +3309,7 @@ describe("project launch scope helpers", () => {
         { includeHistoryArtifacts: true },
       );
 
+      assert.equal(readOnlyRuntimeCodexHome, join(wd, ".omx", "runtime", "codex-home", "session-history-read-only"));
       assert.equal(
         await readFile(join(readOnlyRuntimeCodexHome, "sessions", "nested", "rollout.jsonl"), "utf-8"),
         "read-only-session\n",
@@ -3331,6 +3323,8 @@ describe("project launch scope helpers", () => {
         assert.equal(copiedNested.mtime.toISOString(), nestedMtime.toISOString());
       }
     } finally {
+      if (prevOmxRoot === undefined) delete process.env.OMX_ROOT;
+      else process.env.OMX_ROOT = prevOmxRoot;
       if (existsSync(join(wd, "source-sessions"))) chmodSync(join(wd, "source-sessions"), 0o700);
       if (existsSync(join(wd, "source-sessions", "nested"))) chmodSync(join(wd, "source-sessions", "nested"), 0o700);
       if (existsSync(join(wd, ".omx", "runtime", "codex-home"))) {
@@ -3408,8 +3402,10 @@ describe("project launch scope helpers", () => {
 
   it("keeps group-only history readable and traversable by the destination owner", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-group-only-"));
+    const prevOmxRoot = process.env.OMX_ROOT;
     let runtimeCodexHome: string | undefined;
     try {
+      process.env.OMX_ROOT = wd;
       const sourceCodexHome = join(wd, "source-codex-home");
       const sourceSessions = join(wd, "source-sessions");
       await mkdir(sourceSessions, { recursive: true });
@@ -3430,6 +3426,7 @@ describe("project launch scope helpers", () => {
         { includeHistoryArtifacts: true },
       );
 
+      assert.equal(runtimeCodexHome, join(wd, ".omx", "runtime", "codex-home", "session-history-group-only"));
       assert.equal(
         await readFile(join(runtimeCodexHome, "sessions", "rollout.jsonl"), "utf-8"),
         "group-only-session\n",
@@ -3439,6 +3436,8 @@ describe("project launch scope helpers", () => {
         assert.equal((await stat(join(runtimeCodexHome, "sessions", "rollout.jsonl"))).mode & 0o700, 0o400);
       }
     } finally {
+      if (prevOmxRoot === undefined) delete process.env.OMX_ROOT;
+      else process.env.OMX_ROOT = prevOmxRoot;
       if (existsSync(join(wd, "source-sessions", "rollout.jsonl"))) chmodSync(join(wd, "source-sessions", "rollout.jsonl"), 0o600);
       if (existsSync(join(wd, "source-sessions"))) chmodSync(join(wd, "source-sessions"), 0o700);
       if (runtimeCodexHome && existsSync(join(runtimeCodexHome, "sessions"))) {
@@ -3605,7 +3604,7 @@ describe("project launch scope helpers", () => {
     }
   });
 
-  it("copies non-symlink runtime Codex transcript artifacts before cleanup", async () => {
+  it("persists runtime history and keeps credentials out of the project during cleanup", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-copyback-"));
     try {
       const projectCodexHome = join(wd, ".codex");
@@ -3615,6 +3614,12 @@ describe("project launch scope helpers", () => {
         join(wd, ".omx", "setup-scope.json"),
         JSON.stringify({ scope: "project" }),
       );
+
+      const projectConfig = 'model = "gpt-5.6-sol"\n';
+      const projectHistory = '{"session_id":"existing"}\n';
+      const runtimeHistory = '{"session_id":"session-2835"}\n';
+      await writeFile(join(projectCodexHome, "config.toml"), projectConfig);
+      await writeFile(join(projectCodexHome, "history.jsonl"), projectHistory);
 
       const prepared = await prepareCodexHomeForLaunch(wd, "session-history-copyback", {});
       const runtimeCodexHome = runtimeCodexHomePath(wd, "session-history-copyback");
@@ -3626,9 +3631,13 @@ describe("project launch scope helpers", () => {
         join(runtimeCodexHome, "sessions", "2026", "06", "16", "rollout-session-2835.jsonl"),
         '{"type":"session_meta","payload":{"id":"session-2835"}}\n',
       );
-      await writeFile(join(runtimeCodexHome, "history.jsonl"), '{"session_id":"session-2835"}\n');
+      await writeFile(join(runtimeCodexHome, "history.jsonl"), runtimeHistory);
       await writeFile(join(runtimeCodexHome, "session_index.jsonl"), '{"id":"session-2835"}\n');
-      await writeFile(join(runtimeCodexHome, "auth.json"), '{"token":"opaque"}\n');
+      await writeFile(join(runtimeCodexHome, "auth.json"), '{"token":"synthetic-runtime-token"}\n');
+      await writeFile(
+        join(runtimeCodexHome, "config.toml"),
+        projectConfig + '\n[tui.model_availability_nux]\n"gpt-5.6-sol" = 1\n',
+      );
 
       await cleanupRuntimeCodexHome(
         prepared.runtimeCodexHomeForCleanup,
@@ -3639,10 +3648,43 @@ describe("project launch scope helpers", () => {
         await readFile(join(projectCodexHome, "sessions", "2026", "06", "16", "rollout-session-2835.jsonl"), "utf-8"),
         '{"type":"session_meta","payload":{"id":"session-2835"}}\n',
       );
-      assert.equal(await readFile(join(projectCodexHome, "history.jsonl"), "utf-8"), '{"session_id":"session-2835"}\n');
+      assert.equal(await readFile(join(projectCodexHome, "history.jsonl"), "utf-8"), projectHistory + runtimeHistory);
       assert.equal(await readFile(join(projectCodexHome, "session_index.jsonl"), "utf-8"), '{"id":"session-2835"}\n');
-      // Issue #3629: runtime auth.json is never persisted into the project.
-      assert.equal(existsSync(join(projectCodexHome, "auth.json")), false);
+      assert.equal(await readFile(join(projectCodexHome, "config.toml"), "utf-8"), projectConfig);
+      await assert.rejects(lstat(join(projectCodexHome, "auth.json")), { code: "ENOENT" });
+      assert.equal(existsSync(runtimeCodexHome), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("retains the runtime home until incomplete history writeback can be retried", async () => {
+    const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-retry-"));
+    try {
+      const projectCodexHome = join(wd, ".codex");
+      const runtimeCodexHome = runtimeCodexHomePath(wd, "session-history-retry");
+      const projectHistoryPath = join(projectCodexHome, "history.jsonl");
+      const runtimeHistoryPath = join(runtimeCodexHome, "history.jsonl");
+      const runtimeAuthPath = join(runtimeCodexHome, "auth.json");
+      const history = '{"session_id":"recoverable"}\n';
+      const auth = '{"token":"synthetic-runtime-token"}\n';
+      await mkdir(projectCodexHome, { recursive: true });
+      await mkdir(runtimeCodexHome, { recursive: true });
+      await symlink(join(projectCodexHome, "missing-history.jsonl"), projectHistoryPath, "file");
+      await writeFile(runtimeHistoryPath, history);
+      await writeFile(runtimeAuthPath, auth);
+
+      await cleanupRuntimeCodexHome(runtimeCodexHome, projectCodexHome);
+
+      assert.equal(await readFile(runtimeHistoryPath, "utf-8"), history);
+      assert.equal(await readFile(runtimeAuthPath, "utf-8"), auth);
+      await assert.rejects(lstat(join(projectCodexHome, "auth.json")), { code: "ENOENT" });
+
+      await rm(projectHistoryPath);
+      await cleanupRuntimeCodexHome(runtimeCodexHome, projectCodexHome);
+
+      assert.equal(await readFile(projectHistoryPath, "utf-8"), history);
+      await assert.rejects(lstat(join(projectCodexHome, "auth.json")), { code: "ENOENT" });
       assert.equal(existsSync(runtimeCodexHome), false);
     } finally {
       await rm(wd, { recursive: true, force: true });
@@ -3915,38 +3957,6 @@ describe("project launch scope helpers", () => {
     }
   });
 
-  it("never persists runtime CODEX_HOME auth into the project (issue #3629)", async () => {
-    const wd = await mkdtemp(join(tmpdir(), "omx-launch-runtime-auth-home-"));
-    try {
-      const projectCodexHome = join(wd, ".codex");
-      await mkdir(join(wd, ".omx"), { recursive: true });
-      await mkdir(projectCodexHome, { recursive: true });
-      await writeFile(
-        join(wd, ".omx", "setup-scope.json"),
-        JSON.stringify({ scope: "project" }),
-      );
-      await writeFile(join(projectCodexHome, "config.toml"), 'model = "gpt-5.6-sol"\n');
-
-      const prepared = await prepareCodexHomeForLaunch(wd, "session-auth", {});
-      const runtimeCodexHome = runtimeCodexHomePath(wd, "session-auth");
-      const opaqueAuthState = JSON.stringify({ token: "opaque-test-token" });
-      await writeFile(join(runtimeCodexHome, "auth.json"), opaqueAuthState);
-      await writeFile(join(runtimeCodexHome, "config.toml"), 'model = "gpt-5.6-sol"\n[tui.model_availability_nux]\n"gpt-5.6-sol" = 1\n');
-
-      await persistProjectLaunchRuntimeAuthState(
-        prepared.runtimeCodexHomeForCleanup,
-        prepared.projectLocalCodexHomeForCleanup,
-      );
-
-      // Credentials never reach the durable project directory.
-      assert.equal(existsSync(join(projectCodexHome, "auth.json")), false);
-      // Non-secret config persistence is unchanged.
-      assert.equal(await readFile(join(projectCodexHome, "config.toml"), "utf-8"), 'model = "gpt-5.6-sol"\n');
-    } finally {
-      await rm(wd, { recursive: true, force: true });
-    }
-  });
-
   it("seeds the caller's auth.json into the ephemeral runtime home without touching the project (issue #3629)", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-issue-3629-"));
     try {
@@ -4039,14 +4049,12 @@ describe("project launch scope helpers", () => {
       const prepared = await prepareCodexHomeForLaunch(wd, "session-2470", {});
       const runtimeCodexHome = runtimeCodexHomePath(wd, "session-2470");
 
-      // 1. Hooks register exactly once: runtime CODEX_HOME holds no hooks.json
-      //    mirror, so Codex only sees the canonical project .codex/hooks.json.
+      // The runtime mirror omits hooks.json to avoid loading project hooks twice.
       assert.equal(prepared.codexHomeOverride, runtimeCodexHome);
       assert.equal(existsSync(join(runtimeCodexHome, "hooks.json")), false);
       assert.equal(existsSync(join(projectCodexHome, "hooks.json")), true);
 
-      // Simulate Codex writing workspace trust + a new hook trust ledger
-      // entry into the runtime config.toml during the session.
+      // Simulate Codex recording workspace trust and model availability counters.
       const runtimeConfigPath = join(runtimeCodexHome, "config.toml");
       const runtimeConfigBefore = await readFile(runtimeConfigPath, "utf-8");
       await writeFile(
@@ -4063,13 +4071,11 @@ describe("project launch scope helpers", () => {
         ].join("\n"),
       );
 
-      // 2. Workspace trust + ephemeral runtime state are persisted to the
-      //    project config.toml in a marker-fenced block; NUX counters and
-      //    other runtime-only writes are NOT leaked back to the project.
-      await persistProjectLaunchRuntimeProjectTrustState(
+      await cleanupRuntimeCodexHome(
         prepared.runtimeCodexHomeForCleanup,
         prepared.projectLocalCodexHomeForCleanup,
       );
+      assert.equal(existsSync(runtimeCodexHome), false);
 
       const persistedProjectConfig = await readFile(
         join(projectCodexHome, "config.toml"),
@@ -4110,10 +4116,7 @@ describe("project launch scope helpers", () => {
       );
       assert.doesNotThrow(() => TOML.parse(persistedProjectConfig));
 
-      // 3. On a subsequent launch, the runtime mirror carries the persisted
-      //    project trust state forward — so Codex finds the workspace as
-      //    already-trusted and never re-prompts.
-      await rm(runtimeCodexHome, { recursive: true, force: true });
+      // The next launch reads the saved trust state into its runtime config.
       await prepareCodexHomeForLaunch(wd, "session-2470-repeat", {});
       const nextRuntimeCodexHome = runtimeCodexHomePath(wd, "session-2470-repeat");
       const nextRuntimeConfig = await readFile(
@@ -5333,6 +5336,55 @@ describe("detached tmux new-session sequencing", () => {
     }
   });
 
+  it("creates a runtime shim when OMX_ROOT has missing parent directories", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-root-"));
+    const boxedRoot = join(cwd, "missing", "nested", "root");
+    const prevOmxRoot = process.env.OMX_ROOT;
+    try {
+      process.env.OMX_ROOT = boxedRoot;
+
+      const shimDir = ensureOmxRuntimeCommandShim(
+        cwd,
+        "/repo/dist/cli/omx.js",
+        "/usr/local/bin/node",
+      );
+      const shimPath = omxRuntimeCommandShimPath(cwd);
+
+      assert.equal(shimDir, dirname(shimPath));
+      assert.equal(existsSync(boxedRoot), true);
+      assert.equal(existsSync(shimPath), true);
+    } finally {
+      if (typeof prevOmxRoot === "string") process.env.OMX_ROOT = prevOmxRoot;
+      else delete process.env.OMX_ROOT;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects symlinked runtime shim directories under OMX_ROOT", async () => {
+    if (process.platform === "win32") return;
+    const cwd = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-root-symlink-"));
+    const boxedRoot = join(cwd, "nested", "root");
+    const prevOmxRoot = process.env.OMX_ROOT;
+    try {
+      process.env.OMX_ROOT = boxedRoot;
+      const shimDir = dirname(omxRuntimeCommandShimPath(cwd));
+      const runtimeDir = dirname(shimDir);
+      const externalTarget = join(cwd, "external-bin");
+      await mkdir(externalTarget);
+      await mkdir(runtimeDir, { recursive: true });
+      await symlink(externalTarget, shimDir);
+
+      assert.throws(
+        () => ensureOmxRuntimeCommandShim(cwd, "/repo/dist/cli/omx.js", "/usr/local/bin/node"),
+        /symlink/,
+      );
+    } finally {
+      if (typeof prevOmxRoot === "string") process.env.OMX_ROOT = prevOmxRoot;
+      else delete process.env.OMX_ROOT;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("prepends the repo-local omx shim before global PATH entries", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-env-"));
     try {
@@ -5545,6 +5597,57 @@ exit 0
 
       assert.equal(env.Path, shimDir);
       assert.equal(env.PATH, undefined);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("creates runtime shim with missing OMX_ROOT parents", async () => {
+    const baseTemp = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-nested-"));
+    try {
+      // Create a path with multiple missing ancestor directories
+      const cwd = join(baseTemp, "missing", "ancestor", "dirs");
+      const shimPath = omxRuntimeCommandShimPath(cwd);
+
+      // Before fix, this would throw ENOENT because parent dirs don't exist
+      const shimDir = ensureOmxRuntimeCommandShim(
+        cwd,
+        "/repo/dist/cli/omx.js",
+        "/usr/local/bin/node",
+      );
+
+      // Verify the shim was created successfully
+      assert.equal(shimDir, dirname(shimPath));
+      assert.equal(existsSync(shimPath), true);
+      assert.equal(await readFile(shimPath, "utf-8"), [
+        "#!/bin/sh",
+        `exec '/usr/local/bin/node' '/repo/dist/cli/omx.js' "$@"`,
+        "",
+      ].join("\n"));
+      assert.equal((await stat(shimPath)).mode & 0o700, 0o700);
+    } finally {
+      await rm(baseTemp, { recursive: true, force: true });
+    }
+  });
+
+  it("still rejects symlinked runtime shim directories", async () => {
+    if (process.platform === "win32") return;
+    const cwd = await mkdtemp(join(tmpdir(), "omx-runtime-command-shim-symlink-dir-"));
+    try {
+      const shimPath = omxRuntimeCommandShimPath(cwd);
+      const runtimeBinDir = dirname(shimPath);
+      const runtimeDir = dirname(runtimeBinDir);
+      const omxDir = dirname(runtimeDir);
+      const externalTarget = join(cwd, "external-bin");
+      await mkdir(externalTarget);
+      await mkdir(runtimeDir, { recursive: true });
+      // Create a symlink at the runtime/bin location
+      await symlink(externalTarget, runtimeBinDir);
+
+      assert.throws(
+        () => ensureOmxRuntimeCommandShim(cwd, "/repo/dist/cli/omx.js", "/usr/local/bin/node"),
+        /symlink/,
+      );
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -6050,11 +6153,11 @@ exit 0
   it("reapStaleNotifyFallbackWatcher skips kill when process identity does not match a watcher", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-reap-pid-identity-"));
     const pidPath = join(cwd, "watcher.pid");
-    await writeFile(pidPath, JSON.stringify({ pid: 99999, started_at: new Date().toISOString() }));
+    await writeFile(pidPath, JSON.stringify({ pid: 99999, process_start_identity: "original-birth" }));
 
     const killed: number[] = [];
     await reapStaleNotifyFallbackWatcher(pidPath, {
-      isWatcherProcess: () => false,
+      readStartIdentity: async () => "reused-birth",
       tryKillPid: (pid) => { killed.push(pid); return true; },
     });
 
@@ -6065,11 +6168,11 @@ exit 0
   it("reapStaleNotifyFallbackWatcher sends SIGTERM only after confirming watcher identity", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-reap-pid-confirmed-"));
     const pidPath = join(cwd, "watcher.pid");
-    await writeFile(pidPath, JSON.stringify({ pid: 12345, started_at: "2026-04-05T00:00:00.000Z" }));
+    await writeFile(pidPath, JSON.stringify({ pid: 12345, started_at: "2026-04-05T00:00:00.000Z", process_start_identity: "watcher-birth" }));
 
     const killed: number[] = [];
     await reapStaleNotifyFallbackWatcher(pidPath, {
-      isWatcherProcess: () => true,
+      readStartIdentity: async () => "watcher-birth",
       tryKillPid: (pid) => { killed.push(pid); return true; },
     });
 
@@ -6095,29 +6198,18 @@ exit 0
     await rm(cwd, { recursive: true, force: true });
   });
 
-  it("reuses legacy plain-text PID parsing without widening stale reap semantics across PID reuse", async () => {
+  it("does not signal a PID from a legacy plain-text record", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-reap-legacy-pid-"));
     try {
       const pidPath = join(cwd, "watcher.pid");
       await writeFile(pidPath, "12345\n", "utf-8");
 
-      const observed: number[] = [];
-      await reapStaleNotifyFallbackWatcher(pidPath, {
-        isWatcherProcess(pid) {
-          observed.push(pid);
-          return false;
-        },
-        tryKillPid: (pid) => {
-          observed.push(pid);
-          return true;
-        },
+    const reaped = await reapStaleNotifyFallbackWatcher(pidPath, {
+      isWatcherProcess: () => true,
+      tryKillPid: () => assert.fail("legacy PIDs lack birth evidence"),
       });
 
-      assert.deepEqual(
-        observed,
-        [12345],
-        "legacy plain-text PID files should still identity-check reused PIDs before any kill",
-      );
+    assert.equal(reaped, "identity_mismatch");
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -6129,15 +6221,15 @@ exit 0
       const pidPath = join(cwd, "watcher.pid");
       await writeFile(
         pidPath,
-        JSON.stringify({ pid: 54321, started_at: "2026-04-05T00:00:00.000Z" }),
+      JSON.stringify({ pid: 54321, started_at: "2026-04-05T00:00:00.000Z", process_start_identity: "watcher-birth" }),
         "utf-8",
       );
 
       const observed: Array<{ step: "identity" | "kill"; pid: number }> = [];
       await reapStaleNotifyFallbackWatcher(pidPath, {
-        isWatcherProcess(pid) {
+      async readStartIdentity(pid) {
           observed.push({ step: "identity", pid });
-          return true;
+        return "watcher-birth";
         },
         tryKillPid(pid) {
           observed.push({ step: "kill", pid });

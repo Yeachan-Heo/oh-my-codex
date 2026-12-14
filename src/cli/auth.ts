@@ -1,12 +1,13 @@
 import { dirname, join } from "path";
 import { homedir } from "os";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "fs/promises";
 import { spawnPlatformCommandSync, classifySpawnError } from "../utils/platform-command.js";
 import { DEFAULT_LEADER_MODEL } from "../config/models.js";
 import { readAuthConfig } from "../auth/config.js";
 import { resolveLiveAuthPath } from "../auth/paths.js";
 import { addSlotFromAuthFile, listSlots, useSlot } from "../auth/storage.js";
 import { readTopLevelTomlString, upsertTopLevelTomlString } from "../utils/toml.js";
+import { updateCodexConfig } from "../config/config-file.js";
 
 export const AUTH_HELP = `
 Usage:
@@ -73,24 +74,18 @@ async function createIsolatedLoginCodexHome(home: string | undefined): Promise<s
 
 async function ensureSubscriptionCodexDefaults(codexHome: string): Promise<void> {
   const configPath = join(codexHome, "config.toml");
-  let existing = "";
-  try {
-    existing = await readFile(configPath, "utf-8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-
-  if (
-    readTopLevelTomlString(existing, "model") !== null ||
-    readTopLevelTomlString(existing, "model_provider") !== null
-  ) {
-    return;
-  }
-
-  let updated = upsertTopLevelTomlString(existing, "model", DEFAULT_SUBSCRIPTION_MODEL);
-  updated = upsertTopLevelTomlString(updated, "model_provider", DEFAULT_SUBSCRIPTION_MODEL_PROVIDER);
   await mkdir(codexHome, { recursive: true });
-  await writeFile(configPath, updated);
+  await updateCodexConfig(configPath, (content) => {
+    const existing = content ?? "";
+    if (
+      readTopLevelTomlString(existing, "model") !== null ||
+      readTopLevelTomlString(existing, "model_provider") !== null
+    ) {
+      return content;
+    }
+    const updated = upsertTopLevelTomlString(existing, "model", DEFAULT_SUBSCRIPTION_MODEL);
+    return upsertTopLevelTomlString(updated, "model_provider", DEFAULT_SUBSCRIPTION_MODEL_PROVIDER);
+  });
 }
 
 

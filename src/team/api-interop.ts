@@ -6,6 +6,7 @@ import {
   TEAM_NAME_SAFE_PATTERN,
   WORKER_NAME_SAFE_PATTERN,
   TASK_ID_SAFE_PATTERN,
+  parseValidatedTaskIdArray,
   TEAM_TASK_STATUSES,
   TEAM_EVENT_TYPES,
   TEAM_TASK_APPROVAL_STATUSES,
@@ -445,24 +446,6 @@ function buildStallState(
   };
 }
 
-function parseValidatedTaskIdArray(value: unknown, fieldName: string): string[] {
-  if (!Array.isArray(value)) {
-    throw new Error(`${fieldName} must be an array of task IDs (strings)`);
-  }
-  const taskIds: string[] = [];
-  for (const item of value) {
-    if (typeof item !== 'string') {
-      throw new Error(`${fieldName} entries must be strings`);
-    }
-    const normalized = item.trim();
-    if (!TASK_ID_SAFE_PATTERN.test(normalized)) {
-      throw new Error(`${fieldName} contains invalid task ID: "${item}"`);
-    }
-    taskIds.push(normalized);
-  }
-  return taskIds;
-}
-
 function teamStateExists(teamName: string, candidateCwd: string): boolean {
   if (!TEAM_NAME_SAFE_PATTERN.test(teamName)) return false;
   const teamRoot = join(resolveCanonicalTeamStateRoot(candidateCwd), 'team', teamName);
@@ -781,8 +764,15 @@ export async function executeTeamApiOperation(
         if (opArgs.requires_code_change !== undefined && typeof opArgs.requires_code_change !== 'boolean') {
           return { ok: false, operation, error: { code: 'invalid_input', message: 'requires_code_change must be a boolean when provided' } };
         }
+        let blockedBy: string[] | undefined;
+        if ('blocked_by' in args) {
+          try {
+            blockedBy = parseValidatedTaskIdArray(opArgs.blocked_by, 'blocked_by');
+          } catch (error) {
+            return { ok: false, operation, error: { code: 'invalid_input', message: (error as Error).message } };
+          }
+        }
         const owner = opArgs.owner as string | undefined;
-        const blockedBy = opArgs.blocked_by as string[] | undefined;
         const requiresCodeChange = opArgs.requires_code_change as boolean | undefined;
         const task = await teamCreateTask(teamName, {
           subject, description, status: 'pending', owner: owner || undefined, blocked_by: blockedBy, requires_code_change: requiresCodeChange,

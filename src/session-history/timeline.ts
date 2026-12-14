@@ -145,7 +145,7 @@ function toolOutcome(output: unknown): { status: 'completed' | 'failed'; exit_co
   return { status: failed ? 'failed' : 'completed', exit_code: exitCode };
 }
 
-function summarize(events: SessionTimelineEvent[]): SessionTimelineReport['summary'] {
+export function summarizeTimelineEvents(events: SessionTimelineEvent[]): SessionTimelineReport['summary'] {
   const summary: SessionTimelineReport['summary'] = {
     events: events.length, tool_calls: 0, completed: 0, failed: 0, incomplete: 0,
     orphan_outputs: 0, turns_started: 0, turns_completed: 0, turns_aborted: 0, compactions: 0, tools: [],
@@ -188,16 +188,10 @@ function summarize(events: SessionTimelineEvent[]): SessionTimelineReport['summa
   return summary;
 }
 
-export async function buildSessionTimeline(options: SessionTimelineOptions): Promise<SessionTimelineReport> {
-  const limit = integerOption(options.limit, 100, 1, 10_000, '--limit');
-  const offset = integerOption(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, '--offset');
-  const minDuration = options.minDurationMs === undefined ? null
-    : integerOption(options.minDurationMs, 0, 0, Number.MAX_SAFE_INTEGER, '--min-duration');
-  const kind = options.kind ?? 'all';
-  const sort = options.sort ?? 'chronological';
-  if (!['all', 'tools', 'turns', 'compactions'].includes(kind)) throw new Error('Invalid --kind.');
-  if (!['chronological', 'duration'].includes(sort)) throw new Error('Invalid --sort.');
-  if (options.status && !['completed', 'failed', 'incomplete'].includes(options.status)) throw new Error('Invalid --status.');
+export type SessionTimelineData = Omit<SessionTimelineReport, 'selection'>;
+
+/** Read one complete event set so derived reports never aggregate a paginated view. */
+export async function readSessionTimeline(options: SessionTranscriptOptions): Promise<SessionTimelineData> {
   let transcript = await resolveSessionTranscript(options);
   const events: SessionTimelineEvent[] = [];
   const pending = new Map<string, TimelineToolEvent>();
@@ -353,6 +347,27 @@ export async function buildSessionTimeline(options: SessionTimelineOptions): Pro
   events.push(...unmatchedMcpResults.values());
   events.sort((a, b) => a.line_number - b.line_number);
 
+  return {
+    schema_version: 1, session_id: transcript.id, archived: transcript.archived,
+    started_at: startedAt, last_activity_at: lastActivityAt,
+    duration_ms: startedAt && lastActivityAt ? Date.parse(lastActivityAt) - Date.parse(startedAt) : null,
+    privacy: { mode: 'metadata-only', excludes: ['message text', 'instructions', 'reasoning', 'tool arguments', 'tool outputs', 'filesystem paths'] },
+    summary: summarizeTimelineEvents(events), diagnostics, events,
+  };
+}
+
+export async function buildSessionTimeline(options: SessionTimelineOptions): Promise<SessionTimelineReport> {
+  const limit = integerOption(options.limit, 100, 1, 10_000, '--limit');
+  const offset = integerOption(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, '--offset');
+  const minDuration = options.minDurationMs === undefined ? null
+    : integerOption(options.minDurationMs, 0, 0, Number.MAX_SAFE_INTEGER, '--min-duration');
+  const kind = options.kind ?? 'all';
+  const sort = options.sort ?? 'chronological';
+  if (!['all', 'tools', 'turns', 'compactions'].includes(kind)) throw new Error('Invalid --kind.');
+  if (!['chronological', 'duration'].includes(sort)) throw new Error('Invalid --sort.');
+  if (options.status && !['completed', 'failed', 'incomplete'].includes(options.status)) throw new Error('Invalid --status.');
+  const timeline = await readSessionTimeline(options);
+  const { events } = timeline;
   const selected = events.filter((event) => {
     if (kind === 'tools' && event.kind !== 'tool' && event.kind !== 'orphan_output') return false;
     if (kind === 'turns' && !['turn_start', 'turn_complete', 'turn_aborted'].includes(event.kind)) return false;
@@ -368,11 +383,7 @@ export async function buildSessionTimeline(options: SessionTimelineOptions): Pro
     || a.line_number - b.line_number);
   const page = selected.slice(offset, offset + limit);
   return {
-    schema_version: 1, session_id: transcript.id, archived: transcript.archived,
-    started_at: startedAt, last_activity_at: lastActivityAt,
-    duration_ms: startedAt && lastActivityAt ? Date.parse(lastActivityAt) - Date.parse(startedAt) : null,
-    privacy: { mode: 'metadata-only', excludes: ['message text', 'instructions', 'reasoning', 'tool arguments', 'tool outputs', 'filesystem paths'] },
-    summary: summarize(events), diagnostics,
+    ...timeline,
     selection: {
       kind, tool: options.tool ?? null, status: options.status ?? null, min_duration_ms: minDuration,
       sort, offset, limit, matched_events: selected.length, has_more: offset + page.length < selected.length,

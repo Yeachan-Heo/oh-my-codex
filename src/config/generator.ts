@@ -10,10 +10,9 @@
  *   3. [table] sections (shell_environment_policy.set, mcp_servers, tui)
  */
 
-import { readFile, writeFile } from "fs/promises";
-import { existsSync } from "fs";
 import { join, resolve } from "path";
 import TOML from "@iarna/toml";
+import { updateCodexConfig } from "./config-file.js";
 import { analyzeTomlSource, type TomlSourceLexicalAnalysis } from "../utils/toml-source.js";
 import { canonicalizeComparablePath } from "../utils/paths.js";
 import { DEFAULT_LEADER_MODEL } from "./models.js";
@@ -306,14 +305,10 @@ export function stripCodexModelAvailabilityNux(config: string): string {
 export async function cleanCodexModelAvailabilityNuxIfNeeded(
   configPath: string,
 ): Promise<boolean> {
-  if (!existsSync(configPath)) return false;
-
-  const content = await readFile(configPath, "utf-8");
-  const cleaned = stripCodexModelAvailabilityNux(content);
-  if (cleaned === content) return false;
-
-  await writeFile(configPath, cleaned);
-  return true;
+  const { changed } = await updateCodexConfig(configPath, (current) =>
+    current === null ? null : stripCodexModelAvailabilityNux(current),
+  );
+  return changed;
 }
 
 export function hasLegacyOmxTeamRunTable(config: string): boolean {
@@ -1247,10 +1242,11 @@ function reconcileProjectTrustPayload(
   payloadInventory: { parsed: Record<string, unknown>; headers: ProjectTrustPayloadHeader[] },
   externalProjects: Record<string, unknown>,
   runtimeProjects: Record<string, unknown>,
-  runtimeHooksState: Record<string, unknown> | undefined,
-  externalHookTrustState: Record<string, unknown> | undefined,
+  runtimeHooksState: Record<string, unknown>,
+  externalHookTrustState: Record<string, unknown>,
   projectHooksPath: string,
   eol: string,
+  preserveUnchanged: boolean,
 ): string | undefined {
   const { headers } = payloadInventory;
   const payloadProjectKeys = new Set(headers.filter((header) => header.kind === "project").map((header) => header.path[1]!));
@@ -1267,6 +1263,7 @@ function reconcileProjectTrustPayload(
       for (const header of projectHeaders) replacementByHeader.set(header.start, undefined);
       continue;
     }
+    if (preserveUnchanged && projectTrustEqual(payloadValue, runtimeValue)) continue;
     if (runtimeValue === undefined) {
       for (const header of projectHeaders) replacementByHeader.set(header.start, undefined);
       continue;
@@ -1280,13 +1277,14 @@ function reconcileProjectTrustPayload(
   for (const header of headers.filter((candidate) => candidate.kind === "hook")) {
     const key = header.path[2]!;
     const payloadValue = projectTrustValueAtPath(payloadInventory.parsed, header.path);
-    const runtimeValue = runtimeHooksState?.[key];
-    const externalValue = externalHookTrustState?.[key];
+    const runtimeValue = runtimeHooksState[key];
+    const externalValue = externalHookTrustState[key];
     if (externalValue !== undefined) {
       if (!projectTrustEqual(payloadValue, externalValue)) return undefined;
       replacementByHeader.set(header.start, undefined);
       continue;
     }
+    if (preserveUnchanged && projectTrustEqual(payloadValue, runtimeValue)) continue;
 
     if (!isPlainTomlRecord(runtimeValue) || typeof runtimeValue.trusted_hash !== "string" || runtimeValue.trusted_hash.length === 0) {
       replacementByHeader.set(header.start, undefined);
@@ -1307,8 +1305,8 @@ function reconcileProjectTrustPayload(
   for (const [index, header] of headers.entries()) {
     const next = headers[index + 1];
     const segmentEnd = next?.start ?? payload.length;
-    const replacement = replacementByHeader.get(header.start);
     const span = projectTrustPayloadTableSpan(payload.slice(header.start, segmentEnd));
+    const replacement = replacementByHeader.has(header.start) ? replacementByHeader.get(header.start) : span.source;
     const tableBody = span.source.slice(header.end - header.start);
     if (
       replacement !== undefined &&
@@ -1333,8 +1331,8 @@ function reconcileProjectTrustPayload(
     if (!rendered) return undefined;
     additions.push(`${rendered.replaceAll("\n", eol)}${eol}`);
   }
-  for (const [key, value] of Object.entries(runtimeHooksState ?? {}).sort(([left], [right]) => left.localeCompare(right))) {
-    if (!key.startsWith(`${projectHooksPath}:`) || externalHookTrustState?.[key] !== undefined || headers.some((header) => header.kind === "hook" && header.path[2] === key)) continue;
+  for (const [key, value] of Object.entries(runtimeHooksState).sort(([left], [right]) => left.localeCompare(right))) {
+    if (!key.startsWith(`${projectHooksPath}:`) || externalHookTrustState[key] !== undefined || headers.some((header) => header.kind === "hook" && header.path[2] === key)) continue;
 
     if (!isPlainTomlRecord(value) || typeof value.trusted_hash !== "string" || value.trusted_hash.length === 0) continue;
     additions.push(`[hooks.state."${escapeTomlBasicString(key)}"]${eol}trusted_hash = "${escapeTomlBasicString(value.trusted_hash)}"${eol}`);
@@ -1493,19 +1491,57 @@ function appendProjectTrustMarker(base: string, payload: string, eol: string, tr
   return `${body}${separator}${block}${trailingEols}`;
 }
 
+interface ProjectTrustState {
+  projects: Record<string, unknown>;
+  hooks: Record<string, unknown>;
+}
+
+function readRuntimeProjectTrust(config: string, projectHooksPath: string): ProjectTrustState | undefined {
+  const runtime = projectTrustSemanticView(config);
+  if (!runtime || hasInlineProjectTrustMarkerComment(runtime.source)) return undefined;
+  const inventory = inventoryProjectTrustSource(runtime.source);
+  if (!inventory) return undefined;
+  const hooks = Object.fromEntries(
+    Object.entries(projectHookTrustState(runtime.source) ?? {}).filter(([key]) => key.startsWith(`${projectHooksPath}:`)),
+  );
+  return { projects: inventory.projects, hooks };
+}
+
+/** Snapshot only trust data carried by the runtime config. */
+export function captureProjectScopeTrustBaseline(config: string, projectHooksPath: string): string | undefined {
+  const state = readRuntimeProjectTrust(config, projectHooksPath);
+  if (!state) return undefined;
+  const snapshot = TOML.stringify({ ...state } as TOML.JsonMap);
+  return projectTrustEqual(safeParseToml(snapshot), state) ? snapshot : undefined;
+}
+
+function mergeRuntimeTrustEntries(
+  current: Record<string, unknown>,
+  launch: Record<string, unknown>,
+  runtime: Record<string, unknown>,
+): Record<string, unknown> {
+  const entries = new Map(Object.entries(current));
+  const launchEntries = new Map(Object.entries(launch));
+  const runtimeEntries = new Map(Object.entries(runtime));
+  for (const key of new Set([...launchEntries.keys(), ...runtimeEntries.keys()])) {
+    const before = launchEntries.get(key);
+    const after = runtimeEntries.get(key);
+    if (projectTrustEqual(before, after) || !projectTrustEqual(entries.get(key), before)) continue;
+    if (runtimeEntries.has(key)) entries.set(key, after);
+    else entries.delete(key);
+  }
+  return Object.fromEntries(entries);
+}
+
 function reconcileProjectScopeTrustState(
   projectConfig: string,
-  runtimeConfig: string,
+  runtime: ProjectTrustState,
   projectHooksPath: string,
   requireExistingPayload: boolean,
+  launch?: ProjectTrustState,
 ): string {
   const durable = projectTrustSemanticView(projectConfig);
-  const runtime = projectTrustSemanticView(runtimeConfig);
-  if (!durable || !runtime) return projectConfig;
-  if (hasInlineProjectTrustMarkerComment(durable.source) || hasInlineProjectTrustMarkerComment(runtime.source)) return projectConfig;
-  const parsedRuntime = safeParseToml(runtime.source);
-  const runtimeInventory = inventoryProjectTrustSource(runtime.source);
-  if (!parsedRuntime || !runtimeInventory) return projectConfig;
+  if (!durable || hasInlineProjectTrustMarkerComment(durable.source)) return projectConfig;
   const marker = projectTrustMarkerRange(durable.source);
   if (!marker) return projectConfig;
   const hasMarker = marker.start !== marker.end;
@@ -1523,8 +1559,8 @@ function reconcileProjectScopeTrustState(
   const trailingEols = splitProjectTrustTrailingEols(durable.source).trailingEols;
   const externalInventory = inventoryProjectTrustSource(external);
   if (!externalInventory) return projectConfig;
-  const projects = runtimeInventory.projects;
   const externalProjects = externalInventory.projects;
+  const externalHooks = projectHookTrustState(external) ?? {};
   const headersBeforeMarker = projectTrustHeaders(durable.source, { start: 0, end: marker.start });
   const headersAfterMarker = projectTrustHeaders(durable.source, { start: marker.end, end: durable.source.length });
   if (!headersBeforeMarker || !headersAfterMarker) return projectConfig;
@@ -1537,18 +1573,27 @@ function reconcileProjectScopeTrustState(
     if (family.some((header) => (header.start < marker.start) !== parentIsBeforeMarker)) return projectConfig;
     if (!projectTrustFamilyIsContiguous(headers, parents[0]!)) return projectConfig;
   }
+  let { projects, hooks } = runtime;
+  if (launch) {
+    const payloadProjects = payloadInventory.parsed.projects;
+    const payloadHooks = projectTrustValueAtPath(payloadInventory.parsed, ["hooks", "state"]);
+    const currentProjects = { ...(isPlainTomlRecord(payloadProjects) ? payloadProjects : {}), ...externalProjects };
+    const currentHooks = { ...(isPlainTomlRecord(payloadHooks) ? payloadHooks : {}), ...externalHooks };
+    projects = { ...mergeRuntimeTrustEntries(currentProjects, launch.projects, projects), ...externalProjects };
+    hooks = { ...mergeRuntimeTrustEntries(currentHooks, launch.hooks, hooks), ...externalHooks };
+    if (projectTrustEqual(currentProjects, projects) && projectTrustEqual(currentHooks, hooks)) return projectConfig;
+  }
   const eol = dominantProjectTrustEol(durable.source);
-  const hooks = parsedRuntime.hooks;
-  const hooksState = isPlainTomlRecord(hooks) && isPlainTomlRecord(hooks.state) ? hooks.state : undefined;
   const nextPayload = reconcileProjectTrustPayload(
     payload,
     payloadInventory,
     externalProjects,
     projects,
-    hooksState,
-    projectHookTrustState(external),
+    hooks,
+    externalHooks,
     projectHooksPath,
     eol,
+    launch !== undefined,
   );
   if (nextPayload === undefined) return projectConfig;
   if (!inventoryProjectTrustPayload(nextPayload, projectHooksPath)) return projectConfig;
@@ -1564,7 +1609,8 @@ export function repairProjectScopeTrustStateForLaunch(projectConfig: string, pro
   const marker = projectTrustMarkerRange(durable.source);
   if (!marker || marker.start === marker.end) return projectConfig;
   const payload = durable.source.slice(marker.payloadStart, marker.payloadEnd);
-  return reconcileProjectScopeTrustState(projectConfig, payload, projectHooksPath, true);
+  const runtime = readRuntimeProjectTrust(payload, projectHooksPath);
+  return runtime ? reconcileProjectScopeTrustState(projectConfig, runtime, projectHooksPath, true) : projectConfig;
 }
 
 /** Conservatively persists runtime project and hook trust without rewriting external TOML. */
@@ -1573,7 +1619,22 @@ export function syncProjectScopeTrustStateFromRuntime(
   runtimeConfig: string,
   projectHooksPath: string,
 ): string {
-  return reconcileProjectScopeTrustState(projectConfig, runtimeConfig, projectHooksPath, false);
+  const runtime = readRuntimeProjectTrust(runtimeConfig, projectHooksPath);
+  return runtime ? reconcileProjectScopeTrustState(projectConfig, runtime, projectHooksPath, false) : projectConfig;
+}
+
+/** Plan the session's trust edits once, then apply them to the config read under the write lock. */
+export function planProjectScopeTrustWriteback(
+  baseline: string,
+  runtimeConfig: string,
+  projectHooksPath: string,
+): ((projectConfig: string) => string) | undefined {
+  const snapshot = safeParseToml(baseline);
+  if (!isPlainTomlRecord(snapshot?.projects) || !isPlainTomlRecord(snapshot.hooks)) return undefined;
+  const launch = { projects: snapshot.projects, hooks: snapshot.hooks };
+  const runtime = readRuntimeProjectTrust(runtimeConfig, projectHooksPath);
+  if (!runtime || projectTrustEqual(launch, runtime)) return undefined;
+  return (projectConfig) => reconcileProjectScopeTrustState(projectConfig, runtime, projectHooksPath, false, launch);
 }
 
 type ManagedCodexHookTrustStateMap = Record<string, ManagedCodexHookTrustState>;
@@ -4524,15 +4585,19 @@ export async function repairConfigIfNeeded(
   _pkgRoot: string,
   _options: MergeOptions = {},
 ): Promise<boolean> {
-  if (!existsSync(configPath)) return false;
+  const { changed } = await updateCodexConfig(configPath, (current) =>
+    current === null ? null : repairConfigText(current),
+  );
+  return changed;
+}
 
-  const content = await readFile(configPath, "utf-8");
+function repairConfigText(content: string): string {
   const tuiCount = (content.match(/^\s*\[tui\]\s*$/gm) || []).length;
   const hasLegacyTeamRunTable = hasLegacyOmxTeamRunTable(content);
   const hasLauncherTimeoutGap =
     findLauncherTimeoutRepairTargets(content).length > 0;
   if (tuiCount <= 1 && !hasLegacyTeamRunTable && !hasLauncherTimeoutGap)
-    return false;
+    return content;
 
   let repaired = content;
   if (hasLauncherTimeoutGap) {
@@ -4544,15 +4609,14 @@ export async function repairConfigIfNeeded(
   if (tuiCount > 1) {
     repaired = dedupeTuiTables(repaired);
   }
-  if (repaired === content) return false;
+  if (repaired === content) return content;
   // The surgical helpers normalize to LF internally; write back with the
   // original file's dominant line ending so a CRLF config stays CRLF.
   const newline = dominantNewline(content);
   if (newline === "\r\n") {
     repaired = repaired.replace(/\r?\n/g, "\r\n");
   }
-  await writeFile(configPath, repaired);
-  return true;
+  return repaired;
 }
 
 function dominantNewline(text: string): "\r\n" | "\n" {
@@ -4566,16 +4630,7 @@ export async function mergeConfig(
   pkgRoot: string,
   options: MergeOptions = {},
 ): Promise<void> {
-  let existing = "";
-
-  if (existsSync(configPath)) {
-    existing = await readFile(configPath, "utf-8");
-  }
-
-
-  const finalConfig = buildMergedConfig(existing, pkgRoot, options);
-
-  await writeFile(configPath, finalConfig);
+  await updateCodexConfig(configPath, (existing) => buildMergedConfig(existing ?? "", pkgRoot, options));
   if (options.verbose) {
     console.log(`  Written to ${configPath}`);
   }
