@@ -1034,6 +1034,9 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
   // These details cannot surface without a canonical entry in this frame.
   const readCanonicalDetail = <T>(mode: string) =>
     canonicalSkills.has(mode) ? readModeStateInDir<T>(modeDir, mode) : null;
+  const readAutopilotMirror = () => readJsonFile<AutopilotStateForHud>(join(stateDir, 'current-autopilot.json'));
+  // Keep the common no-autopilot fallback parallel with other frame reads.
+  const mirrorRead = canonicalSkills.has('autopilot') ? null : readAutopilotMirror();
 
   const [
     ralphDetail,
@@ -1046,7 +1049,6 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     autoresearchDetail,
     ultraqaDetail,
     teamDetail,
-    currentAutopilotDetail,
   ] = await Promise.all([
     readCanonicalDetail<RalphStateForHud>('ralph'),
     readUltragoalState(cwd),
@@ -1058,7 +1060,6 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     readCanonicalDetail<AutoresearchStateForHud>('autoresearch'),
     readCanonicalDetail<UltraqaStateForHud>('ultraqa'),
     readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
-    readJsonFile<AutopilotStateForHud>(join(stateDir, 'current-autopilot.json')),
   ]);
 
   const ralph = shouldSurfaceCanonicalSkill(canonicalSkills, 'ralph', ralphDetail)
@@ -1071,7 +1072,7 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
   const autopilot = shouldSurfaceCanonicalSkill(canonicalSkills, 'autopilot', autopilotDetail)
     ? mergePhase(autopilotDetail?.active === true ? autopilotDetail : null, canonicalPhaseForSkill(canonicalSkills, 'autopilot'))
     : null;
-  const staleAutopilot = autopilot ? null : buildStaleCurrentAutopilotState(currentAutopilotDetail);
+  const staleAutopilot = autopilot ? null : buildStaleCurrentAutopilotState(await (mirrorRead ?? readAutopilotMirror()));
   const ralplan = shouldSurfaceCanonicalSkill(canonicalSkills, 'ralplan', ralplanDetail)
     ? mergePhase(ralplanDetail?.active === true ? ralplanDetail : null, canonicalPhaseForSkill(canonicalSkills, 'ralplan'))
     : null;

@@ -2015,7 +2015,7 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
-  it('prefers authoritative active autopilot over stale current-autopilot mirror', async () => {
+  it('skips the autopilot mirror until authoritative detail becomes inactive', async (t) => {
     await withTempRepo('omx-hud-current-autopilot-authoritative-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
       const sessionId = 'sess-current-autopilot-authoritative';
@@ -2042,13 +2042,26 @@ describe('readAllState canonical skill precedence', () => {
         tmux_pane_id: '%10',
       }));
 
-      const state = await readAllState(cwd);
-      const rendered = stripSgr(renderHud(state, 'focused'));
+      const probe = t.mock.method(fs.promises, 'readFile');
+      syncBuiltinESMExports();
+      try {
+        const state = await readAllState(cwd);
+        const rendered = stripSgr(renderHud(state, 'focused'));
+        assert.equal(state.staleAutopilot, null);
+        assert.equal(state.autopilot?.current_phase, 'ralplan');
+        assert.match(rendered, /autopilot:ralplan/);
+        assert.doesNotMatch(rendered, /autopilot:stale/);
+        const mirror = join(rootStateDir, 'current-autopilot.json');
+        assert.equal(probe.mock.calls.filter(call => call.arguments[0] === mirror).length, 0);
 
-      assert.equal(state.staleAutopilot, null);
-      assert.equal(state.autopilot?.current_phase, 'ralplan');
-      assert.match(rendered, /autopilot:ralplan/);
-      assert.doesNotMatch(rendered, /autopilot:stale/);
+        await writeFile(join(sessionDir, 'autopilot-state.json'), JSON.stringify({ active: false }));
+        const next = await readAllState(cwd);
+        assert.equal(next.autopilot, null);
+        assert.equal(next.staleAutopilot?.current_phase, 'complete');
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     });
   });
 
