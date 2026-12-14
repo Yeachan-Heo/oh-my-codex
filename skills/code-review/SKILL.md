@@ -103,6 +103,19 @@ minutes and doubling after empty checks up to 2 hours 40 minutes, resetting to 5
 after a relevant update. Stop and clean up only after merge, closure without merge, or
 explicit user stop.
 
+Limit each session to four PR review slots, including the running review and parked
+watches. Each slot represents one PR follow-through workstream, not one reviewer
+agent. It retains one coordinator/watch lane and one clean worktree. The per-PR
+`code-reviewer` and `architect` agents, plus configured gate agents, execute within
+that slot and are not separate slots; finish them before starting the next PR. Once
+a PR is published, keep only its follow-through coordinator/watch and worktree parked.
+The four-slot cap bounds concurrent/parked PR workstreams, not individual child-agent
+count. At capacity, report queued PRs and continue existing watches; start no new PR
+until a slot is free. When a watch
+ends or a head is superseded, save the receipt, close only its review lane and
+remove only its clean review worktree before reusing the slot. Never force cleanup:
+if cleanup is unsafe, report the retained path and keep the slot occupied.
+
 ## Inputs
 
 - Scope: the requested files, commit, PR, or whole diff.
