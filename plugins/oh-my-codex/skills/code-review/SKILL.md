@@ -304,10 +304,15 @@ FINAL RECOMMENDATION
 
 ## Exit condition
 
-Stop when the scoped diff has two independent lane results and a deterministic final
+Conclude analysis when the scoped diff has two independent lane results and a deterministic final
 recommendation. Report `APPROVE` only under the approval criteria; otherwise leave a
 bounded `REQUEST CHANGES`, `COMMENT`, or unavailable-review result. Never claim
 merge-ready without the required evidence.
+
+For a standalone GitHub PR, review execution ends when the review is published,
+not when the lanes return. Monitoring is a separate, session-scoped continuation
+under Post-publication follow-through above. For local, read-only, or batch-child
+reviews, stop after returning the report or receipt without publishing or monitoring.
 
 ## GitHub PR publication
 

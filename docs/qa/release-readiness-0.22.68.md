@@ -20,7 +20,8 @@
 - `npm run build`: passed
 - `npm run lint`: passed
 - `npm run verify:plugin-bundle`: passed
-- Mission, run-state and URL reader suites before review fixes (59 tests): passed
+- Historical: mission, run-state and URL reader suites before review fixes (59 tests): passed
+- Reviewed head `7de9131224c1e5b98d0d5e3a7d21657e85922ebf`: mission, run-state, URL reader and code-review skill contract suites passed (83/83).
 - `generate-release-body.js` validated in a scratch clone with local tag `v0.22.68`: `## Contributors` present, correct `Full Changelog` line, all inventory PRs present
 
 ## CI run IDs
@@ -30,7 +31,8 @@
 - Release PR #4469 CI on prep head `6062d7e3`: run 49063032744, success
 - Release PR #4469 CI before review fixes on `3c2ba7a0`: run 49064556360, success
 - Release PR #4469 CI after review fixes on `cb7175b23e29988c5d6428007c293fbb565dbf70`: [run 49068716486](https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/49068716486), success
-- Before promotion, verify CI on the current PR head. Earlier runs do not validate later commits.
+- Release PR #4469 CI on reviewed head `7de9131224c1e5b98d0d5e3a7d21657e85922ebf`: [run 49184763718](https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/49184763718), success
+- Before promotion, verify CI on the current PR head. Earlier runs do not validate later commits. Record the final SHA and run link on the PR so recording that evidence does not change the head.
 
 ## Known gaps
 
