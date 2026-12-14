@@ -15,6 +15,7 @@ export TMUX_TMPDIR
 trap 'tmux kill-server || :; rm -rf "$TMUX_TMPDIR"' EXIT
 tmux -f /dev/null new-session -s probe -d 'stty raw -echo; touch "$TMUX_TMPDIR/ready"; exec cat > "$TMUX_TMPDIR/input"'
 tmux set-option -p -t %0 @omx_team_pane_owner_id probe
+tmux set-option -p -t %0 @omx_pane_instance_id probe
 export PROBE_PID=$(tmux display-message -p -t %0 '#{pane_pid}')
 node --input-type=module <<'JS'
 import assert from 'node:assert/strict';
@@ -22,7 +23,7 @@ import { sendToWorker } from './dist/team/tmux-session.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createHookPluginTmuxApi } from './dist/hooks/extensibility/sdk/tmux.js';
-import { sendToPane } from './dist/notifications/tmux-detector.js';
+import { readReplyPaneIdentity, sendToPane } from './dist/notifications/tmux-detector.js';
 import { formatQuestionAnswerForInjection, injectQuestionAnswerToPane } from './dist/question/renderer.js';
 const cwd = process.env.TMUX_TMPDIR;
 for (let i = 0; i < 100 && !existsSync(`${cwd}/ready`); i++) await wait(10);
@@ -58,6 +59,15 @@ for (const text of ['a;b', 'a;', ';']) {
 }
 await wait(100);
 assert.equal(readFileSync(`${cwd}/input`, 'utf8'), bytes + 'a;b\ra\r\r');
+const expectedIdentity = readReplyPaneIdentity('%0', 'probe');
+assert.ok(expectedIdentity);
+for (const deps of [{ expectedIdentity }, {}]) {
+  for (const text of ['<draft;', '>']) {
+    assert.equal(sendToPane('%0', text, false, deps), true);
+  }
+}
+await wait(100);
+assert.equal(readFileSync(`${cwd}/input`, 'utf8'), bytes + 'a;b\ra\r\r<draft;><draft>');
 JS
 )
 ```
@@ -69,6 +79,8 @@ The notification sender is **not** a general literal reference. On the same serv
 The lone `;` delivers **only the two submit keys**. With one or two literal backslashes before the final semicolon, the semicolon arrives but one backslash disappears. All three calls return true. The recorder cannot establish what a live composer would do with those keys. Treat a dropped payload as a failed insertion even when the process exits successfully: an adapter unable to represent the text must decline it before sending keys.
 
 With `pressEnter: false`, two successful insertions of `<draft;` and `>` produce `<draft>` before the next caller runs. The closing marker confirms the recorder received the second insertion. The loss therefore occurs even without submit or settle. Require `<draft;>` with no CR in the future insert-only regression.
+
+The same comparison on dev `3c5873ff` (#4495) narrows this finding to the direct argv path. On the same pane, supplying `expectedIdentity` yields `<draft;>` and omitting it yields `<draft>`. All four calls return true. The guarded path quotes the payload inside an `if-shell` command rather than passing it directly to `send-keys`. Do not attribute the direct failure to guarded replies or pre-escape both transports indiscriminately. Require `<draft;><draft;>` across the two modes after migration.
 
 The question renderer also returns true. Its formatter retains the answer's final `;`, but the recorder receives `[omx question answered] select 1` followed by one CR. This isolates the loss to delivery after formatting, even on the single named `Enter` path. For the eventual regression check, require `bytes.endsWith(formatQuestionAnswerForInjection(answer) + '\r')`; this fails on the baseline. The recorder cannot distinguish named `Enter` from `C-m` when both produce CR.
 
