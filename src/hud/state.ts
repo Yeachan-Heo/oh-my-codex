@@ -1008,12 +1008,13 @@ function codeReviewFromSubagentEvidence(
 export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFAULT_HUD_CONFIG): Promise<HudRenderContext> {
   const version = readVersion();
   const gitBranch = buildGitBranchLabel(cwd, config);
-  const [metrics, scope, currentSessionId, guardexFinish] = await Promise.all([
+  const [metrics, scope, guardexFinish] = await Promise.all([
     readMetrics(cwd),
     resolveRuntimeStateScope(cwd),
-    readCurrentSessionId(cwd),
     config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
   ]);
+  // Legacy local session pointers can supply an ID without runtime metadata.
+  const currentSessionId = scope.sessionId ?? await readCurrentSessionId(cwd);
   const session = projectSessionState(scope);
   const stateDir = scope.baseStateDir;
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);

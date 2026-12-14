@@ -1199,8 +1199,7 @@ it('readAllState bounds authority probes with an environment-selected session pe
         const state = await readAllState(cwd);
         const probes = kill.mock.calls.filter(({ arguments: [pid, signal] }) =>
           pid === process.pid && signal === 0).length;
-        // Session modes and tracking reuse the base directory resolved for metadata.
-        assert.ok(probes > 0 && probes <= 7, `expected bounded authority probes, got ${probes}`);
+        assert.ok(probes > 0 && probes <= 4, `expected bounded authority probes, got ${probes}`);
         assert.deepEqual(state.hudNotify, scopedState);
       }
     } finally {
