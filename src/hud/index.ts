@@ -569,6 +569,7 @@ export async function runWatchMode(
         } catch (authorityError) {
           const message = authorityError instanceof Error ? authorityError.message : String(authorityError);
           dependencies.writeStderr(`HUD watch authority tick failed: ${message}\n`);
+          invalidateLine(); // stderr can scroll the HUD off the shared terminal.
         }
       }
     } catch (error) {
