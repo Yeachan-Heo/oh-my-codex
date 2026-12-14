@@ -467,7 +467,7 @@ describe('buildGitBranchLabel caching', () => {
     });
   });
 
-  it('stats each git fingerprint file once on a main-worktree cache hit', async (t) => {
+  it('stats each git fingerprint file once without throwing for absent reftables on a cache hit', async (t) => {
     await withTempRepo('omx-hud-label-cache-stats-', async (cwd) => {
       await createPlainGitDirFixture(cwd, 'main', 'https://github.com/acme/first-repo.git');
       const { runner } = countingGitRunner({ branch: 'main', remoteUrl: 'https://github.com/acme/first-repo.git' });
@@ -477,9 +477,10 @@ describe('buildGitBranchLabel caching', () => {
       syncBuiltinESMExports();
       try {
         assert.equal(buildGitBranchLabel(cwd, undefined, runner), 'first-repo/main');
-        const paths = probe.mock.calls.map(call => call.arguments[0]);
         for (const file of ['HEAD', 'config', 'reftable/tables.list']) {
-          assert.equal(paths.filter(path => path === join(cwd, '.git', file)).length, 1, file);
+          const calls = probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git', file));
+          assert.equal(calls.length, 1, file);
+          assert.ifError(calls[0].error);
         }
       } finally {
         probe.mock.restore();
