@@ -479,7 +479,8 @@ export async function runWatchMode(
         cachedLeaderOwner = undefined;
         cachedHookHealth = undefined;
       }
-      if (exactOwner === 'current' && !ctx && assessment?.reason === 'height_mismatch' && hookHealth === 'healthy'
+      const shouldResize = exactOwner === 'current' && assessment?.reason === 'height_mismatch' && hookHealth === 'healthy';
+      if (!ctx && shouldResize
         && !reconcileRunningHudPaneHeight(maxLines, leaderPane?.panePid, currentHudPane?.panePid,
           frameCwd, dependencies, useInjectedMutationFns)) {
         needsRepair = true;
@@ -489,9 +490,9 @@ export async function runWatchMode(
           maxWidth: process.stdout.columns ?? undefined,
           maxLines,
         });
-        const currentHeight = currentHudPane?.paneHeight;
-        const changingHeight = maxLines !== lastDesiredHeight
-          || (typeof currentHeight === 'number' && currentHeight !== maxLines);
+        // A persistent mismatch alone is not a transition. Don't blank the
+        // screen every tick while ownership or hook health is uncertain.
+        const changingHeight = maxLines !== lastDesiredHeight || shouldResize;
         const clearFrame = ownedHudPane && changingHeight
           ? '\x1b[3J\x1b[2J\x1b[H'
           : '\x1b[2J\x1b[H';
@@ -499,7 +500,7 @@ export async function runWatchMode(
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.
           dependencies.writeStdout(clearFrame);
-          if (exactOwner === 'current' && assessment?.reason === 'height_mismatch' && hookHealth === 'healthy') {
+          if (shouldResize) {
             if (reconcileRunningHudPaneHeight(maxLines, leaderPane?.panePid, currentHudPane?.panePid,
               frameCwd, dependencies, useInjectedMutationFns)) {
               if (hudPaneId) {

@@ -101,6 +101,52 @@ afterEach(() => {
 });
 
 describe('runWatchMode detached attachment gating (closes #3577)', () => {
+  it('overwrites an oversized attached HUD without clearing until resize is authorized', async () => {
+    let stop: (() => void) | undefined;
+    let timerTick: (() => void) | undefined;
+    let current = false;
+    let frame = 0;
+    const events: string[] = [];
+    const panes = ownedHudPanes(28);
+    for (const pane of panes) pane.windowHeight = 49;
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: ownedHudEnv(),
+      isOwnerAliveFn: async () => true,
+      isSessionAttachedFn: () => true,
+      readHudLeaderOwnerFn: () => current ? 'current' : 'unknown',
+      listCurrentWindowPanesFn: () => panes,
+      readHudHookHealthFn: () => 'healthy',
+      readAllStateFn: async () => emptyCtx(),
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      renderHudFn: () => `frame ${++frame}`,
+      resizeTmuxPaneFn: (id, height) => { events.push(`resize ${id} ${height}`); return true; },
+      registerHudResizeHookFn: () => true,
+      clearTmuxPaneHistoryFn: () => true,
+      reconcileTmuxHudFn: async () => { events.push('repair'); },
+      runAuthorityTickFn: async () => {},
+      writeStdout: text => { events.push(text); },
+      registerSigint: handler => { stop = handler; },
+      setIntervalFn: handler => { timerTick = handler; return {} as ReturnType<typeof setInterval>; },
+      clearIntervalFn: () => {},
+    });
+    try {
+      await flush();
+      events.length = 0;
+      tick(timerTick);
+      await flush();
+      assert.deepEqual(events, ['\x1b[Hframe 2\x1b[K\x1b[J']);
+      current = true;
+      events.length = 0;
+      tick(timerTick);
+      await flush();
+      assert.deepEqual(events, ['\x1b[3J\x1b[2J\x1b[H', 'resize %2 2', '\x1b[Hframe 3\x1b[K\x1b[J']);
+    } finally {
+      stop?.();
+      await promise;
+    }
+  });
+
   it('uses the layout projection to resize an owned HUD while detached', async () => {
     let sigintHandler: (() => void) | undefined;
     let timerTick: (() => void) | undefined;
