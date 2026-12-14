@@ -1098,7 +1098,9 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
       return detail ? merged : withLateGateSource(merged, 'canonical-skill');
     })()
     : supervisedAutopilotStage<UltraqaStateForHud>(autopilot, 'ultraqa');
-  const canonicalTeamPhase = await readCanonicalTeamPhase(cwd, teamDetail?.active === true ? teamDetail : null);
+  const canonicalTeamPhase = shouldSurfaceCanonicalSkill(canonicalSkills, 'team', teamDetail)
+    ? await readCanonicalTeamPhase(cwd, teamDetail)
+    : undefined;
   const team = resolveTeamForHud(canonicalSkills, teamDetail, canonicalTeamPhase);
   const autoresearch = shouldSurfaceCanonicalSkill(canonicalSkills, 'autoresearch', autoresearchDetail)
     ? mergePhase(
