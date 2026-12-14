@@ -307,7 +307,17 @@ async function readCurrentSavedPlan(
     throw new Error('ralplan_planner_revision_saved_plan_path_traversal');
   }
   const worktreeRoot = await realpath(cwd);
-  const savedPlanPath = isAbsolute(path) ? resolve(path) : resolve(worktreeRoot, path);
+  const requestedPath = resolve(path);
+  const worktreeAliasRelativePath = isAbsolute(path) ? relative(resolve(cwd), requestedPath) : undefined;
+  const requestedPathUsesWorktreeAlias = worktreeAliasRelativePath !== undefined
+    && worktreeAliasRelativePath !== '..'
+    && !worktreeAliasRelativePath.startsWith(`..${sep}`)
+    && !isAbsolute(worktreeAliasRelativePath);
+  const savedPlanPath = isAbsolute(path)
+    ? requestedPathUsesWorktreeAlias
+      ? resolve(worktreeRoot, worktreeAliasRelativePath)
+      : requestedPath
+    : resolve(worktreeRoot, path);
   const relativePath = relative(worktreeRoot, savedPlanPath);
   if (relativePath === '..' || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath)) {
     throw new Error('ralplan_planner_revision_saved_plan_path_outside_worktree');
@@ -497,6 +507,8 @@ export async function runRalplanConsensus(
       if (draft.artifacts) Object.assign(aggregatedArtifacts, draft.artifacts);
       if (draft.planPath) latestPlanPath = draft.planPath;
       draft.advisory_plan_manifest_sha256 = await lifecycle.postDraft(latestPlanPath);
+      const { currentPlan: plannerCurrentPlan, ...reviewIterationContext } = iterationContext;
+      void plannerCurrentPlan;
       await recordRalplanSubagentTurn(cwd, runtimeSessionId, {
         threadId: draft.thread_id,
         role: draft.agent_role ?? undefined,
@@ -516,7 +528,7 @@ export async function runRalplanConsensus(
         review_history: buildReviewHistory(drafts, architectReviews, criticReviews),
       });
       const architectReview = normalizeReviewForLane(await executor.architectReview({
-        ...iterationContext,
+        ...reviewIterationContext,
         draft,
       }), 'architect', options.requireNativeSubagents === true);
       architectReview.review_iteration = iteration;
@@ -602,7 +614,7 @@ export async function runRalplanConsensus(
         review_history: buildReviewHistory(drafts, architectReviews, criticReviews),
       });
       const criticReview = normalizeReviewForLane(await executor.criticReview({
-        ...iterationContext,
+        ...reviewIterationContext,
         draft,
         architectReview,
       }), 'critic', options.requireNativeSubagents === true);
@@ -629,7 +641,7 @@ export async function runRalplanConsensus(
           try {
             if (!executor.qualityGateReview) throw new Error('Native quality gate executor is unavailable');
             const review = await executor.qualityGateReview({
-              ...iterationContext,
+              ...reviewIterationContext,
               gateName: gate.skill,
               gateModel: gate.model,
               draft,

@@ -288,6 +288,11 @@ describe('ralplan runtime', () => {
       assert.equal(plannerContexts[2]?.criticReviews[0]?.summary, criticFeedback.summary);
       assert.deepEqual(plannerContexts[2]?.criticReviews[0]?.artifacts, criticFeedback.artifacts);
 
+      assert.equal(architectContexts[0]?.currentPlan, undefined);
+      assert.equal(architectContexts[1]?.currentPlan, undefined);
+      assert.equal(criticContexts[1]?.currentPlan, undefined);
+      assert.equal(architectContexts[1]?.draft.planPath, '.omx/plans/plan.md');
+      assert.equal(criticContexts[1]?.draft.planPath, '.omx/plans/plan.md');
       assert.equal(architectContexts[0]?.reusableRoleLanes.architect, undefined);
       assert.equal(architectContexts[1]?.reusableRoleLanes.architect?.thread_id, 'architect-lane');
       assert.equal(criticContexts[0]?.reusableRoleLanes.critic, undefined);
@@ -295,6 +300,41 @@ describe('ralplan runtime', () => {
       assert.equal(plannerContexts[2]?.reusableRoleLanes.planner?.thread_id, 'planner-lane');
     } finally {
       await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts an absolute saved-plan path returned through a worktree symlink alias', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-worktree-'));
+    const cwdAlias = join(tmpdir(), `omx-ralplan-planner-worktree-alias-${Date.now()}`);
+    const sessionId = 'sess-ralplan-planner-worktree-alias';
+    const plannerContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['draft']>[0][] = [];
+    try {
+      await symlink(cwd, cwdAlias, 'dir');
+      await writeSessionPointer(cwdAlias, sessionId);
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          plannerContexts.push(ctx);
+          const planPath = await writeSavedPlan(cwdAlias, `# Alias plan revision ${ctx.iteration}\n`);
+          return {
+            planPath: join(cwdAlias, planPath),
+            assignment_responsibility: 'whole-plan',
+            agent_role: 'planner',
+            thread_id: 'planner-alias-lane',
+          };
+        },
+        async architectReview(ctx) {
+          return ctx.iteration === 1
+            ? { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-alias-lane' }
+            : { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-alias-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-alias-lane' }; },
+      }, { task: 'revise through a worktree alias', cwd: cwdAlias, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'completed', result.error ?? 'Ralplan should complete');
+      assert.equal(plannerContexts[1]?.currentPlan?.content, '# Alias plan revision 1\n');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await unlink(cwdAlias);
     }
   });
 
