@@ -76,6 +76,10 @@ function regions(text: string, start: string, end: string): string[] | null {
   return blocks;
 }
 
+function containsManagedBoundary(block: string): boolean {
+  return block.includes(OMX_MANAGED_AGENTS_START_MARKER) || block.includes(OMX_MANAGED_AGENTS_END_MARKER);
+}
+
 interface Finding { code: string; severity: string; sourceIds: string[]; nextStep: string }
 interface Source {
   id: string; scope: string; channel: string; decision: string; reasonCode: string;
@@ -116,20 +120,19 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     const policy = regions(text, OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
     const models = regions(text, OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
     if (!managed) note(id, 'ambiguous-agents', 'Review OMX:AGENTS boundaries before refreshing.');
-    if (!models) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
-    if (!policy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
+    // Individually paired markers can still straddle managed regions.
+    const ambiguousModels = !models || models.some(containsManagedBoundary);
+    const ambiguousPolicy = !policy || policy.some(containsManagedBoundary);
+    if (ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
+    if (ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
     if (policy?.length) note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
-    if (!managed || !policy || !models) return source;
+    if (!managed || ambiguousPolicy || ambiguousModels) return source;
     source.managedCopies = managed.length;
     if (managed.length) source.reasonCode = 'managed-regions';
     if (channel !== 'worker-file' && managed.length > 1) {
       note(id, 'ambiguous-agents', 'Check for multiple managed regions before refreshing.');
     }
     if (channel === 'worker-file') {
-      if (policy.some(p => p.includes(OMX_MANAGED_AGENTS_START_MARKER) || p.includes(OMX_MANAGED_AGENTS_END_MARKER))) {
-        note(id, 'ambiguous-policy', 'Review overlapping policy and managed boundaries.');
-        return source;
-      }
       const seen = new Set<string>();
       repeatedComponentBytes = 0;
       for (const block of managed) {

@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeTeamWorkerInstructionsFile } from '../../team/worker-bootstrap.js';
+import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER } from '../../utils/agents-model-table.js';
 import {
   addGeneratedAgentsMarker,
+  OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
   OMX_USER_POLICY_START_MARKER,
@@ -142,6 +144,48 @@ describe('omx guidance inspect CLI', () => {
       assert.equal(report.totals.generatedFileBytes, output.byteLength);
       assert.equal(report.totals.repeatedComponentBytes, 0);
       assertPrivate(result.stdout + result.stderr, [root, sharedProse, 'private-user-model', 'private-project-model']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('warns when a policy crosses a project managed boundary', async () => {
+    const root = await fixture();
+    try {
+      await writeFile(join(root, 'project', 'AGENTS.md'), [
+        OMX_MANAGED_AGENTS_START_MARKER, OMX_USER_POLICY_START_MARKER, 'PRIVATE_POLICY',
+        OMX_MANAGED_AGENTS_END_MARKER, OMX_USER_POLICY_END_MARKER,
+      ].join('\n'));
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project']);
+      assert.equal(result.status, 0, result.stderr);
+      assert.ok(result.stdout.includes('warning: ambiguous-policy (project)'));
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_POLICY']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('withholds repeated bytes when distinct worker model tables span managed boundaries', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const text = ['PRIVATE_MODEL_A', 'PRIVATE_MODEL_B'].map(model => [
+        OMX_MANAGED_AGENTS_START_MARKER, 'core', OMX_MODELS_START_MARKER,
+        OMX_MANAGED_AGENTS_END_MARKER, model, OMX_MODELS_END_MARKER,
+      ].join('\n')).join('\n');
+      await writeFile(join(team, 'worker-agents.md'), text);
+      const before = await snapshot(root);
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      assert.equal(report.totals.repeatedComponentBytes, null);
+      assert.deepEqual(report.findings.map((f: { code: string }) => f.code), ['ambiguous-models']);
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_MODEL']);
       assert.deepEqual(await snapshot(root), before);
     } finally {
       await rm(root, { recursive: true, force: true });
