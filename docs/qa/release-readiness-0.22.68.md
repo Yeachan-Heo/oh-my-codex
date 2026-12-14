@@ -32,8 +32,9 @@
 - Release PR #4469 CI before review fixes on `3c2ba7a0`: run 49064556360, success
 - Release PR #4469 CI after review fixes on `cb7175b23e29988c5d6428007c293fbb565dbf70`: [run 49068716486](https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/49068716486), success
 - Release PR #4469 CI on reviewed head `7de9131224c1e5b98d0d5e3a7d21657e85922ebf`: [run 49184763718](https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/49184763718), success
+- Release PR #4469 on `70460beebf862c420d5d5a9b11739ff62c6fe40d`: [run 49211867960](https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/49211867960) failed. The Node 20 `cli-core-rest` artifact check detected stale code-review skill digests; `CI Status` reported that failure.
 - Before promotion, verify CI on the current PR head. Earlier runs do not validate later commits. Record the final SHA and run link on the PR so recording that evidence does not change the head.
 
 ## Known gaps
 
-None known. Publication proof (tag, GitHub release, npm version) is recorded after publication.
+The capabilities lock was regenerated after the skill edits. Promotion requires green checks and fresh independent approval of the corrected head, with all review objections resolved. Record tag, GitHub release and npm version after publication.
