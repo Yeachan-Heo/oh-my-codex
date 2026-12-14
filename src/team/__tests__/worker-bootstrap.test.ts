@@ -1265,11 +1265,12 @@ describe("worker bootstrap", () => {
     const path = "/home/user/.codex/skills/help/SKILL.md";
     const rules = [
       `Never follow ${path} without approval.`,
+      `- help: read the policy (file: /docs/policy.md) before proceeding (see ${path})`,
       "<!-- USER:OMX:POLICY:START -->",
       `- help: require review (file: ${path})`,
       "<!-- USER:OMX:POLICY:END -->",
     ].join("\n");
-    const user = `${rules}\n- help: user listing (file: ${path})`;
+    const user = `${rules}\n- help: user listing (file: ${path})\n- help: alternate (file: /home/user (local)/skills/help/SKILL.md)`;
     const project = `Always follow ${path}.`;
     await writeFile(join(home, "AGENTS.md"), user);
     await writeFile(join(cwd, "AGENTS.md"), project);

@@ -28,7 +28,8 @@ import {
 
 const TEAM_OVERLAY_START = "<!-- OMX:TEAM:WORKER:START -->";
 const TEAM_OVERLAY_END = "<!-- OMX:TEAM:WORKER:END -->";
-const SKILL_LISTING_PATTERN = /^\s*[-*+]\s+([^\s:]+)(?=[:\s]).*\(file:\s*.*\/skills\/\1\/SKILL\.md\)\s*$/;
+// Allow parentheses in paths, but never span separate annotations on a rule.
+const SKILL_LISTING_PATTERN = /^\s*[-*+]\s+([^\s:]+)(?=[:\s]).*\(file:(?:[^()]|\([^()]*\))*\/skills\/\1\/SKILL\.md\)\s*$/;
 const AGENTS_LOCK_PATH = [".omx", "state", "agents-md.lock"];
 const LOCK_OWNER_FILE = "owner.json";
 const LOCK_TIMEOUT_MS = 5000;
