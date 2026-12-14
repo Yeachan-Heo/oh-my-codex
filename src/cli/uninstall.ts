@@ -55,11 +55,7 @@ import {
 
 import { resolveCodexHookFeatureFlagForCli } from "./codex-feature-probe.js";
 import { readPersistedSetupScope } from "./index.js";
-import {
-  isOmxGeneratedAgentsMd,
-  OMX_MANAGED_AGENTS_END_MARKER,
-  OMX_MANAGED_AGENTS_START_MARKER,
-} from "../utils/agents-md.js";
+import { planGuidanceChange, uninstallGuidance } from "../utils/guidance-ownership.js";
 import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
 import TOML from "@iarna/toml";
 import {
@@ -822,38 +818,32 @@ async function removeAgentConfigs(
 
 async function removeAgentsMd(
   agentsMdPath: string,
+  scope: "project" | "user",
   options: Pick<UninstallOptions, "dryRun" | "verbose">,
-): Promise<boolean> {
-  if (!existsSync(agentsMdPath)) return false;
-
+): Promise<'removed' | 'retained' | 'skipped'> {
+  if (!existsSync(agentsMdPath)) return 'skipped';
+  let plan: ReturnType<typeof planGuidanceChange>;
   try {
-    const content = await readFile(agentsMdPath, "utf-8");
-    const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
-    const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER);
-    if (startIndex >= 0 && endIndex > startIndex) {
-      const blockEnd = endIndex + OMX_MANAGED_AGENTS_END_MARKER.length;
-      const preserved = `${content.slice(0, startIndex).trimEnd()}\n${content.slice(blockEnd).trimStart()}`.trim();
-      if (preserved) {
-        if (!options.dryRun) await writeFile(agentsMdPath, `${preserved}\n`, "utf-8");
-        if (options.verbose) console.log("  Removed OMX-managed AGENTS.md sections and preserved user guidance.");
-        return false;
-      }
-    }
-    if (!isOmxGeneratedAgentsMd(content)) {
-      if (options.verbose)
-        console.log("  AGENTS.md is not OMX-generated, skipping.");
-      return false;
-    }
+    plan = planGuidanceChange(agentsMdPath, scope);
   } catch {
-    return false;
+    console.log("  Skipped AGENTS.md because its ownership could not be verified.");
+    return 'skipped';
   }
-
-  if (!options.dryRun) {
-    await rm(agentsMdPath, { force: true });
+  if (plan.problem) {
+    console.log(`  Skipped ${agentsMdPath}. ${plan.problem}`);
+    return 'skipped';
   }
-  if (options.verbose)
-    console.log(`  ${options.dryRun ? "Would remove" : "Removed"} AGENTS.md`);
-  return true;
+  const next = uninstallGuidance(plan);
+  if (next === plan.existing) {
+    if (options.verbose) console.log("  AGENTS.md ownership not established, skipping.");
+    return 'skipped';
+  }
+  if (!options.dryRun) await plan.apply(next, true);
+  if (options.verbose || options.dryRun) {
+    const target = next === null ? "AGENTS.md" : "OMX-managed AGENTS.md sections and preserve user guidance";
+    console.log(`  ${options.dryRun ? "Would remove" : "Removed"} ${target}`);
+  }
+  return next === null ? 'removed' : 'retained';
 }
 
 type UninstallArtifactKind = "hooks" | "shim" | "config";
@@ -2097,11 +2087,15 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     scope === "project"
       ? join(projectRoot, "AGENTS.md")
       : join(scopeDirs.codexHomeDir, "AGENTS.md");
-  summary.agentsMdRemoved = await removeAgentsMd(agentsMdPath, {
+  const guidanceResult = await removeAgentsMd(agentsMdPath, scope, {
     dryRun,
     verbose,
   });
-  if (purge) {
+  summary.agentsMdRemoved = guidanceResult === 'removed';
+  if (purge && existsSync(join(projectRoot, '.omx', 'agents-guidance.json')) &&
+      existsSync(join(projectRoot, 'AGENTS.md')) && (scope !== 'project' || guidanceResult === 'skipped')) {
+    console.log('  Skipped cache purge to preserve the project AGENTS.md ownership record and backups. Review the file before retrying.');
+  } else if (purge) {
     summary.cacheDirectoryRemoved = await removeCacheDirectory(projectRoot, {
       dryRun,
       verbose,

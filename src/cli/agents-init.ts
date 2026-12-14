@@ -9,6 +9,13 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { getPackageRoot } from "../utils/package.js";
+import {
+  classifyAgentsFile,
+  OMX_AGENTS_INIT_MARKER as MANAGED_MARKER,
+  OMX_AGENTS_INIT_MANUAL_START as MANUAL_START,
+  OMX_AGENTS_INIT_MANUAL_END as MANUAL_END,
+} from "../utils/agents-md.js";
+import { renderGuidance } from "../utils/guidance-renderer.js";
 import { readSessionState, isSessionStale } from "../hooks/session.js";
 
 export const AGENTS_INIT_USAGE = [
@@ -24,9 +31,6 @@ export const AGENTS_INIT_USAGE = [
   "  --help      Show this message",
 ].join("\n");
 
-const MANAGED_MARKER = "<!-- OMX:AGENTS-INIT:MANAGED -->";
-const MANUAL_START = "<!-- OMX:AGENTS-INIT:MANUAL:START -->";
-const MANUAL_END = "<!-- OMX:AGENTS-INIT:MANUAL:END -->";
 const DEFAULT_LIST_LIMIT = 12;
 const IGNORE_DIRECTORY_NAMES = new Set([
   ".git",
@@ -82,7 +86,11 @@ function createEmptySummary(): AgentsInitSummary {
 }
 
 function isManagedAgentsInitFile(content: string): boolean {
-  return content.includes(MANAGED_MARKER);
+  if (!content.startsWith(MANAGED_MARKER)) return false;
+  // Setup preserves the lightweight scaffold as a prefix when merging in a child.
+  // Resume automatic scaffold refreshes only after the setup block is removed.
+  const { kind } = classifyAgentsFile(content);
+  return kind === "omx-init" || kind === "user-owned";
 }
 
 function extractManualSection(
@@ -106,7 +114,11 @@ function wrapManagedContent(body: string, manualBody: string): string {
 export function applyProjectScopePathRewritesToAgentsTemplate(
   content: string,
 ): string {
-  return content.replaceAll("~/.codex", "./.codex");
+  return renderGuidance(content, {
+    scope: "project",
+    installMode: "legacy",
+    teamEnabled: true,
+  }).markdown;
 }
 
 async function readProjectRootTemplate(): Promise<string> {

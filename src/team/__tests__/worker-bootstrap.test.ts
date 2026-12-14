@@ -4,7 +4,9 @@ import { mkdtemp, readFile, writeFile, rm, mkdir } from "fs/promises";
 import { dirname, join } from "path";
 import { existsSync } from "fs";
 import { tmpdir } from "os";
+import { upsertManagedAgentsBlock } from "../../utils/agents-md.js";
 import {
+  analyzeWorkerGuidance,
   generateWorkerOverlay,
   applyWorkerOverlay,
   stripWorkerOverlay,
@@ -1158,6 +1160,96 @@ describe("worker bootstrap", () => {
     assert.match(message, /Otherwise review; decide next step/i);
     assert.doesNotMatch(message, /\breply\b/i);
     assert.ok(message.length < 200);
+  });
+
+  it("reports one repeated block while preserving both copies and surrounding rules in order", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home");
+    const restoreCodexHome = setMockCodexHome(home);
+    try {
+      await mkdir(home);
+      const block = upsertManagedAgentsBlock("", "共享").trim();
+      const user = `user before\n${block}\nuser after`;
+      const project = `project before\n${block}\nproject after`;
+      await writeFile(join(home, "AGENTS.md"), user);
+      await writeFile(join(cwd, "AGENTS.md"), project);
+      const result = analyzeWorkerGuidance(user, project, "worker");
+      assert.deepEqual(result, {
+        content: `${user}\n\n${project}\n\nworker\n`,
+        userBytes: Buffer.byteLength(user),
+        projectBytes: Buffer.byteLength(project),
+        overlayBytes: 6,
+        repeatedComponentBytes: Buffer.byteLength(block),
+        conflict: false,
+      });
+      assert.equal(Buffer.byteLength(result.content), result.userBytes + result.projectBytes + 6 + 5);
+      const path = await writeTeamWorkerInstructionsFile("repeat", cwd, "worker");
+      assert.equal(await readFile(path, "utf8"), result.content);
+      assert.equal(await readFile(join(home, "AGENTS.md"), "utf8"), user);
+      assert.equal(await readFile(join(cwd, "AGENTS.md"), "utf8"), project);
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("excludes conflicting policies and never counts different model tables as identical", () => {
+    const policy = (rule: string) => `<!-- USER:OMX:POLICY:START -->\n${rule}\n<!-- USER:OMX:POLICY:END -->`;
+    const block = (model: string, rule: string) => upsertManagedAgentsBlock("",
+      `shared\n<!-- OMX:MODELS:START -->\n${model}\n<!-- OMX:MODELS:END -->\n${policy(rule)}`,
+    ).trim();
+    const user = block("a", "always");
+    const project = block("a", "never");
+    const result = analyzeWorkerGuidance(user, project, "worker");
+    assert.equal(result.content, `${user}\n\n${project}\n\nworker\n`);
+    assert.equal(result.conflict, true);
+    assert.equal(result.repeatedComponentBytes, Buffer.byteLength(user) - Buffer.byteLength(policy("always")));
+    const different = analyzeWorkerGuidance(user, block("b", "always"), "worker");
+    assert.equal(different.repeatedComponentBytes, 0);
+    assert.equal(different.conflict, true);
+  });
+
+  it("excludes matching and differing projected policies from repeats while delivering both", () => {
+    const projection = (rule: string) => `<!-- OMX:POLICY-SOURCE:START -->\n${rule}\n<!-- OMX:POLICY-SOURCE:END -->`;
+    const block = (rule: string) => upsertManagedAgentsBlock("", `shared\n${projection(rule)}`).trim();
+    const user = block("alpha π");
+    for (const rule of ["alpha π", "bravo"]) {
+      const project = block(rule);
+      const result = analyzeWorkerGuidance(user, project, "worker");
+      assert.equal(result.repeatedComponentBytes, Buffer.byteLength(user.replace(projection("alpha π"), "")));
+      assert.equal(result.userBytes, Buffer.byteLength(user));
+      assert.equal(result.projectBytes, Buffer.byteLength(project));
+      assert.equal(result.content, `${user}\n\n${project}\n\nworker\n`);
+      assert.equal(result.conflict, user !== project);
+    }
+    const broken = user.replace("<!-- OMX:POLICY-SOURCE:END -->", "");
+    assert.equal(analyzeWorkerGuidance(broken, broken, "worker").repeatedComponentBytes, 0);
+  });
+
+  it("compares after stripping old overlays and filtering only user skill references", () => {
+    const block = upsertManagedAgentsBlock("", "shared").trim();
+    const skill = "/skills/help/SKILL.md";
+    const user = upsertManagedAgentsBlock("", `shared\n${skill}`);
+    const project = `${block}\n${skill}`;
+    const result = analyzeWorkerGuidance(`${user}${generateWorkerOverlay("old")}`, project, "worker", new Set(["help"]));
+    assert.equal(result.content, `${block}\n\n${project}\n\nworker\n`);
+    assert.equal(result.repeatedComponentBytes, Buffer.byteLength(block));
+    assert.equal(analyzeWorkerGuidance("same", "same", "worker").repeatedComponentBytes, 0);
+    assert.equal(analyzeWorkerGuidance("", project, "worker").content, `${project}\n\nworker\n`);
+    assert.equal(analyzeWorkerGuidance("", "", "worker").content, "worker\n");
+  });
+
+  it("reads a shared user and project source path only once", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const restoreCodexHome = setMockCodexHome(cwd);
+    try {
+      await writeFile(join(cwd, "AGENTS.md"), "same");
+      const path = await writeTeamWorkerInstructionsFile("same", cwd, "worker");
+      assert.equal(await readFile(path, "utf8"), "same\n\nworker\n");
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 
   it("writeTeamWorkerInstructionsFile composes user + project AGENTS.md with overlay", async () => {

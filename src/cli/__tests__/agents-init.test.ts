@@ -114,6 +114,23 @@ describe('omx agents-init', () => {
     }
   });
 
+  it('preserves root and child notes when manual boundaries are incomplete', async t => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-notes-'));
+    t.after(() => rm(wd, { recursive: true, force: true }));
+    const child = join(wd, 'src');
+    await mkdir(child);
+    await withCwd(wd, () => agentsInit());
+    for (const dir of [wd, child]) {
+      const path = join(dir, 'AGENTS.md');
+      const original = await readFile(path, 'utf8');
+      await writeFile(path, original.replace('<!-- OMX:AGENTS-INIT:MANUAL:END -->', 'Keep my notes.'));
+    }
+    await withCwd(wd, () => agentsInit());
+    for (const dir of [wd, child]) {
+      assert.match(await readFile(join(dir, 'AGENTS.md'), 'utf8'), /Keep my notes\./);
+    }
+  });
+
   it('skips unmanaged AGENTS.md files by default but can adopt them with --force and a backup', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     const original = '# custom root guidance\n';

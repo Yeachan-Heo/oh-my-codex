@@ -6,8 +6,13 @@ import {
 export const OMX_GENERATED_AGENTS_MARKER = '<!-- omx:generated:agents-md -->'
 export const OMX_MANAGED_AGENTS_START_MARKER = '<!-- OMX:AGENTS:START -->'
 export const OMX_MANAGED_AGENTS_END_MARKER = '<!-- OMX:AGENTS:END -->'
+export const OMX_AGENTS_INIT_MARKER = '<!-- OMX:AGENTS-INIT:MANAGED -->'
+export const OMX_AGENTS_INIT_MANUAL_START = '<!-- OMX:AGENTS-INIT:MANUAL:START -->'
+export const OMX_AGENTS_INIT_MANUAL_END = '<!-- OMX:AGENTS-INIT:MANUAL:END -->'
 export const OMX_USER_POLICY_START_MARKER = '<!-- USER:OMX:POLICY:START -->'
 export const OMX_USER_POLICY_END_MARKER = '<!-- USER:OMX:POLICY:END -->'
+export const OMX_POLICY_SOURCE_START_MARKER = '<!-- OMX:POLICY-SOURCE:START -->'
+export const OMX_POLICY_SOURCE_END_MARKER = '<!-- OMX:POLICY-SOURCE:END -->'
 
 export const OMX_AGENTS_CONTRACT_HEADING =
   '# oh-my-codex - Intelligent Multi-Agent Orchestration'
@@ -20,6 +25,66 @@ const AUTONOMY_DIRECTIVE_END_MARKER = '<!-- END AUTONOMY DIRECTIVE -->'
 
 export function isOmxGeneratedAgentsMd(content: string): boolean {
   return content.includes(OMX_GENERATED_AGENTS_MARKER)
+}
+
+export type AgentsOwnership =
+  | { kind: 'omx-managed-block' | 'omx-model-block' | 'omx-init'; start: number; end: number }
+  | { kind: 'user-owned' | 'omx-generated' | 'ambiguous' | 'malformed'; start?: never; end?: never }
+
+// Check delimiters before the generated marker, which also occurs inside merged files.
+export function classifyAgentsFile(content: string): AgentsOwnership {
+  const start = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const end = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  const generated = content.indexOf(OMX_GENERATED_AGENTS_MARKER)
+  if (generated !== content.lastIndexOf(OMX_GENERATED_AGENTS_MARKER)) return { kind: 'ambiguous' }
+  if (start !== end && (start < 0 || end < start ||
+    start !== content.lastIndexOf(OMX_MANAGED_AGENTS_START_MARKER) ||
+    end !== content.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER))) return { kind: 'malformed' }
+
+  const models = content.indexOf(OMX_MODELS_START_MARKER)
+  const modelsEnd = content.indexOf(OMX_MODELS_END_MARKER)
+  if (models !== modelsEnd && (models < 0 || modelsEnd < models ||
+    models !== content.lastIndexOf(OMX_MODELS_START_MARKER) || modelsEnd !== content.lastIndexOf(OMX_MODELS_END_MARKER) ||
+    (start >= 0 && (models < start || modelsEnd > end)))) return { kind: 'malformed' }
+
+  const source = content.indexOf(OMX_POLICY_SOURCE_START_MARKER)
+  const sourceEnd = content.indexOf(OMX_POLICY_SOURCE_END_MARKER)
+  if (source !== sourceEnd && (source < 0 || sourceEnd < source ||
+    source !== content.lastIndexOf(OMX_POLICY_SOURCE_START_MARKER) ||
+    sourceEnd !== content.lastIndexOf(OMX_POLICY_SOURCE_END_MARKER))) return { kind: 'malformed' }
+  if (source >= 0 && ([start, end, generated, models, modelsEnd].some(index => index > source && index < sourceEnd) ||
+    (source > models && source < modelsEnd))) return { kind: 'ambiguous' }
+
+  let nextPolicy = 0
+  while (nextPolicy < content.length) {
+    const open = content.indexOf(OMX_USER_POLICY_START_MARKER, nextPolicy)
+    const close = content.indexOf(OMX_USER_POLICY_END_MARKER, nextPolicy)
+    if (open < 0 && close < 0) break
+    if (open < 0 || close < open) return { kind: 'malformed' }
+    const nested = content.indexOf(OMX_USER_POLICY_START_MARKER, open + 1)
+    if (nested >= 0 && nested < close) return { kind: 'malformed' }
+    if ([start, end, generated, models, modelsEnd].some(index => index > open && index < close) ||
+      (open > models && open < modelsEnd) || (open < sourceEnd && source < close)) return { kind: 'ambiguous' }
+    nextPolicy = close + OMX_USER_POLICY_END_MARKER.length
+  }
+  if (start >= 0) {
+    if (generated >= 0 && (generated < start || generated > end)) return { kind: 'ambiguous' }
+    return { kind: 'omx-managed-block', start, end: end + OMX_MANAGED_AGENTS_END_MARKER.length }
+  }
+  if (generated === -1 && content.startsWith(OMX_AGENTS_INIT_MARKER)) {
+    const manual = content.indexOf(OMX_AGENTS_INIT_MANUAL_START)
+    const close = content.indexOf(OMX_AGENTS_INIT_MANUAL_END)
+    if (manual <= modelsEnd || close <= manual || manual !== content.lastIndexOf(OMX_AGENTS_INIT_MANUAL_START) ||
+      close !== content.lastIndexOf(OMX_AGENTS_INIT_MANUAL_END)) return { kind: 'malformed' }
+    // Keep lightweight directory scaffolds entirely outside setup's managed block.
+    if (models < 0) return { kind: 'user-owned' }
+    return { kind: 'omx-init', start: 0, end: content.slice(0, manual).trimEnd().length }
+  }
+  if (generated === -1 && models >= 0) {
+    return { kind: 'omx-model-block', start: models, end: modelsEnd + OMX_MODELS_END_MARKER.length }
+  }
+  if (generated === -1) return { kind: 'user-owned' }
+  return { kind: content.includes(OMX_AGENTS_CONTRACT_HEADING) ? 'omx-generated' : 'ambiguous' }
 }
 
 export function hasOmxManagedAgentsSections(content: string): boolean {
@@ -71,6 +136,22 @@ export function extractUserOmxPolicyBlocks(content: string): string[] {
   return blocks
 }
 
+// Call on content with validated, non-overlapping policy boundaries.
+export function extractPolicyProjection(content: string): string {
+  const start = content.indexOf(OMX_POLICY_SOURCE_START_MARKER)
+  if (start < 0) return ''
+  const end = content.indexOf(OMX_POLICY_SOURCE_END_MARKER, start)
+  return end < 0 ? '' : content.slice(start, end + OMX_POLICY_SOURCE_END_MARKER.length)
+}
+
+// For baseline storage and repeat accounting only. The ownership digest still covers projections.
+export function withoutGuidancePolicies(content: string): string {
+  const projection = extractPolicyProjection(content)
+  if (projection) content = content.replace(projection, '')
+  for (const block of extractUserOmxPolicyBlocks(content)) content = content.replace(block, '')
+  return content
+}
+
 export function preserveUserOmxPolicyBlocks(
   existingContent: string,
   nextContent: string,
@@ -87,32 +168,21 @@ export function upsertManagedAgentsBlock(
   existingContent: string,
   managedContent: string,
 ): string {
-  const normalizedExisting = existingContent.endsWith('\n')
-    ? existingContent
-    : `${existingContent}\n`
-  const normalizedManaged = managedContent.endsWith('\n')
-    ? managedContent
-    : `${managedContent}\n`
-  const block = [
-    OMX_MANAGED_AGENTS_START_MARKER,
-    normalizedManaged.trimEnd(),
-    OMX_MANAGED_AGENTS_END_MARKER,
-  ].join('\n')
+  const owner = classifyAgentsFile(existingContent)
+  if (owner.kind === 'malformed' || owner.kind === 'ambiguous') return existingContent
+  const normalized = managedContent.endsWith('\n') ? managedContent : `${managedContent}\n`
+  if (owner.kind === 'omx-generated') return preserveUserOmxPolicyBlocks(existingContent, normalized)
 
-  const startIndex = normalizedExisting.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
-  const endIndex = normalizedExisting.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
-
-  if (startIndex >= 0 && endIndex > startIndex) {
-    const replaceEnd = endIndex + OMX_MANAGED_AGENTS_END_MARKER.length
-    const next = `${normalizedExisting.slice(0, startIndex)}${block}${normalizedExisting.slice(replaceEnd)}`
-    return next.endsWith('\n') ? next : `${next}\n`
+  const eol = existingContent.includes('\r\n') ? '\r\n' : '\n'
+  const inner = owner.kind === 'user-owned' ? normalized
+    : preserveUserOmxPolicyBlocks(existingContent.slice(owner.start, owner.end), normalized)
+  const block = [OMX_MANAGED_AGENTS_START_MARKER, inner.trimEnd(), OMX_MANAGED_AGENTS_END_MARKER].join(eol)
+  if (owner.kind !== 'user-owned') {
+    // Promote an existing table or root scaffold in place, keeping exactly one model table.
+    return existingContent.slice(0, owner.start) + block + existingContent.slice(owner.end)
   }
-
-  if (isOmxGeneratedAgentsMd(normalizedExisting)) {
-    return preserveUserOmxPolicyBlocks(normalizedExisting, normalizedManaged)
-  }
-
-  return `${normalizedExisting.trimEnd()}\n\n${block}\n`
+  const separator = existingContent.endsWith('\n') ? eol : eol + eol
+  return existingContent + separator + block + eol
 }
 
 export function addGeneratedAgentsMarker(content: string): string {

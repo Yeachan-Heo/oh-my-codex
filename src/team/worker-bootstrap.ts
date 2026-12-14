@@ -8,6 +8,7 @@ import {
   getFixLoopInstructions,
   getVerificationInstructions,
 } from "../verification/verifier.js";
+import { classifyAgentsFile, withoutGuidancePolicies } from "../utils/agents-md.js";
 import { codexHome, listInstalledSkillDirectories } from "../utils/paths.js";
 import { sleep } from "../utils/sleep.js";
 import type { ApprovedRepositoryContextSummary } from "../planning/artifacts.js";
@@ -480,6 +481,41 @@ function dropShadowedSkillReferenceLines(
   return keptLines.join("\n");
 }
 
+function managedWorkerComponent(content: string): string {
+  const owner = classifyAgentsFile(content);
+  if (owner.kind === "omx-managed-block") return content.slice(owner.start, owner.end);
+  return owner.kind === "omx-generated" ? content : "";
+}
+
+/**
+ * Report repeats only. Removing either copy could change the precedence of
+ * local instructions before or after it. Count one exact managed component,
+ * excluding policy bytes, and never infer matches across different model tables.
+ */
+export function analyzeWorkerGuidance(
+  user: string,
+  project: string,
+  overlay: string,
+  shadowedSkillNames: ReadonlySet<string> = new Set(),
+) {
+  const userContent = dropShadowedSkillReferenceLines(
+    stripOverlayFromContent(user).trim(), shadowedSkillNames,
+  ).trim();
+  const projectContent = stripOverlayFromContent(project).trim();
+  const base = [userContent, projectContent].filter(Boolean).join("\n\n");
+  const userComponent = managedWorkerComponent(userContent);
+  const projectComponent = managedWorkerComponent(projectContent);
+  const shared = withoutGuidancePolicies(userComponent);
+  return {
+    content: base ? `${base}\n\n${overlay}\n` : `${overlay}\n`,
+    userBytes: Buffer.byteLength(userContent),
+    projectBytes: Buffer.byteLength(projectContent),
+    overlayBytes: Buffer.byteLength(overlay),
+    repeatedComponentBytes: shared === withoutGuidancePolicies(projectComponent) ? Buffer.byteLength(shared) : 0,
+    conflict: Boolean(userComponent && projectComponent && userComponent !== projectComponent),
+  };
+}
+
 /**
  * Write a team-scoped model instructions file that composes user-level
  * CODEX_HOME AGENTS.md, the project's AGENTS.md (if any), and the worker
@@ -492,10 +528,8 @@ export async function writeTeamWorkerInstructionsFile(
   cwd: string,
   overlay: string,
 ): Promise<string> {
-  const baseParts: string[] = [];
   const userAgentsPath = join(codexHome(), "AGENTS.md");
-  const sourcePaths = [userAgentsPath, join(cwd, "AGENTS.md")];
-  const seenPaths = new Set<string>();
+  const projectAgentsPath = join(cwd, "AGENTS.md");
   const installedSkills = await listInstalledSkillDirectories(cwd);
   const projectSkillNames = new Set(
     installedSkills
@@ -503,31 +537,11 @@ export async function writeTeamWorkerInstructionsFile(
       .map((skill) => skill.name),
   );
 
-  for (const sourcePath of sourcePaths) {
-    if (seenPaths.has(sourcePath)) continue;
-    seenPaths.add(sourcePath);
-
-    let content = "";
-    try {
-      content = await readFile(sourcePath, "utf-8");
-    } catch {
-      continue;
-    }
-
-    content = stripOverlayFromContent(content).trim();
-    if (sourcePath === userAgentsPath) {
-      content = dropShadowedSkillReferenceLines(
-        content,
-        projectSkillNames,
-      ).trim();
-    }
-    if (!content) continue;
-    baseParts.push(content);
-  }
-
-  const base = baseParts.join("\n\n");
-  const composed =
-    base.trim().length > 0 ? `${base}\n\n${overlay}\n` : `${overlay}\n`;
+  const user = await readFile(userAgentsPath, "utf-8").catch(() => "");
+  const project = projectAgentsPath === userAgentsPath
+    ? ""
+    : await readFile(projectAgentsPath, "utf-8").catch(() => "");
+  const { content: composed } = analyzeWorkerGuidance(user, project, overlay, projectSkillNames);
 
   const outPath = join(
     cwd,

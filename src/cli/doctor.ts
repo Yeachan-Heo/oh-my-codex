@@ -103,6 +103,7 @@ import {
 	readOmxPluginCacheState,
 	resolvePackagedOmxMarketplace,
 } from "./plugin-marketplace.js";
+import { planGuidanceChange } from "../utils/guidance-ownership.js";
 import { hasOmxAgentsContract } from "../utils/agents-md.js";
 import {
 	OMX_DEFAULT_SPARK_MODEL_ENV,
@@ -4320,6 +4321,15 @@ function checkAgentsMd(
 	codexHomeDir: string,
 	installMode?: SetupInstallMode,
 ): Check {
+	const path = join(scope === "user" ? codexHomeDir : process.cwd(), "AGENTS.md");
+	if (existsSync(path)) {
+		try {
+			const plan = planGuidanceChange(path, scope, "inspect");
+			if (plan.problem) return { name: "AGENTS.md", status: "warn", message: `${plan.problem} Path: ${path}` };
+		} catch {
+			return { name: "AGENTS.md", status: "warn", message: `Unable to verify AGENTS.md ownership at ${path}` };
+		}
+	}
 	const scopeFlag = scope === "project" ? "--scope project" : "--scope user";
 	const repairMessage =
 		`OMX AGENTS contract markers missing; file may have been overwritten by another tool. ` +

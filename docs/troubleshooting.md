@@ -82,7 +82,9 @@ This coordination applies to writers using the OMX lock protocol. Codex and exte
 
 Other Codex ecosystem tools may rewrite `AGENTS.md` while leaving OMX prompts, skills, hooks, and config in place. In that case `omx doctor` warns when the file exists but no longer carries the generated OMX AGENTS contract marker.
 
-To preserve local guidance and restore the OMX-managed contract sections, run:
+Check for `.omx/agents-guidance.json` beside the affected `AGENTS.md`. If the file no longer matches the record, both `--merge-agents` and `--force` skip it, even when setup succeeds overall. Save copies of both files and follow [Resolve a conflict](guidance-ownership.md#resolve-a-conflict) before retrying. Use the same recovery steps for invalid records and broken ownership markers.
+
+For a personal file without a record or OMX markers, preserve local guidance and restore the OMX-managed sections with this command.
 
 ```bash
 omx setup --scope user --merge-agents
@@ -92,7 +94,7 @@ Use `--scope project` for project-scoped setup. The exact bare policy selectors 
 
 `--no-merge-agents` only suppresses the current merge branch; it does not guarantee preservation or replacement, so normal prompt, skip, managed-refresh, plugin-default, and force behavior remains. Review retains a matching policy while unrelated settings change. Reset or a scope change removes the inherited policy unless the same run explicitly sets it; clear always removes the policy and cannot combine with a set selector. Malformed, unknown, nonboolean, or wrong-scope records are ignored. `--force` is transient and never stored or replayed.
 
-If an active-session or plugin-symlink safeguard skips the current AGENTS write but all other setup work succeeds, an explicit set or clear is atomically committed as future intent. This does not make merging the default or adopt the rejected #2892 behavior. Older OMX versions safely ignore the field but may erase it when rewriting preferences. If you intentionally want to replace the existing file, use `omx setup --scope <user|project> --force`; setup backs up the old file before replacement.
+If an active-session or plugin-symlink safeguard skips the current AGENTS write but all other setup work succeeds, an explicit set or clear is atomically committed as future intent. This does not make merging the default or adopt the rejected #2892 behavior. Older OMX versions safely ignore the field but may erase it when rewriting preferences. For an untracked personal file with no OMX markers, use `omx setup --scope <user|project> --force` only if you intend to replace it after backup.
 
 ## Green doctor, but `omx exec` fails with auth errors
 

@@ -27,6 +27,14 @@ The GPT-5.6 contract is distributed across:
 - generated top-level Codex config guidance: `src/config/generator.ts`
 - regression tests: `src/hooks/__tests__/prompt-guidance-*.test.ts`
 
+## Editing setup guidance
+
+`templates/AGENTS.md` is the standalone legacy, user-scope, Team-enabled source. Each `<!-- OMX:MODULE:id -->` line starts a module that runs to the next marker. The opening autonomy directive precedes the first marker. Keep IDs in the order declared by `src/utils/guidance-renderer.ts`. Put Team-only sentences in `team-` modules. Keep the alternate `solo-routing` and `plugin-discovery` bodies inside their Markdown comments so the default view remains readable. Setup and `agents-init` remove module markers before adding managed content. Local notes stay outside the renderer.
+
+Only the discovery modules supply install paths. Keep the three inline `~/.codex` path references in `legacy-discovery` and `{{skillPaths}}` in `plugin-discovery`. Check role names against the native catalog and explicit workflow triggers against `src/hooks/keyword-registry.ts`. Keep the prompt-side Team gate separate from direct CLI prerequisites.
+
+Edit shared `OMX:GUIDANCE` bodies in `docs/prompt-guidance-fragments/`, then run the compiled `sync-prompt-guidance-fragments.js` followed by `npm run sync:plugin`. The latter owns the plugin mirror. Run `npm run verify:prompt-guidance`, `npm run verify:plugin-bundle`, and `node --test dist/utils/__tests__/guidance-renderer.test.js` after building. The test covers all eight scope, installation, and Team combinations with original and paraphrased copy.
+
 ## Workflow skill guidance dedupe
 
 Workflow skills may use a compact reference to the shared workflow guidance pattern instead of repeating every GPT-5.6 bullet. That pattern must preserve: outcome-first framing, concise visible updates for multi-step work, scoped task-update overrides, evidence-backed validation, and explicit stop/escalation rules. Workflow-specific invariants such as state transitions, gates, cleanup, cancellation, and verification commands remain explicit in the owning skill.

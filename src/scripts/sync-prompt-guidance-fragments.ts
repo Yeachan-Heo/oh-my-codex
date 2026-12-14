@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
+import { renderGuidance } from '../utils/guidance-renderer.js';
 
 async function read(path: string): Promise<string> { return await readFile(path, 'utf-8'); }
 
@@ -26,7 +27,7 @@ async function main(): Promise<void> {
 
   const targets: Array<{ file: string; replacements: Array<[string, string, string]> }> = [
     {
-      file: 'AGENTS.md',
+      file: 'templates/AGENTS.md',
       replacements: [
         ['<!-- OMX:GUIDANCE:OPERATING:START -->', '<!-- OMX:GUIDANCE:OPERATING:END -->', op],
         ['<!-- OMX:GUIDANCE:SPECIALIST-ROUTING:START -->', '<!-- OMX:GUIDANCE:SPECIALIST-ROUTING:END -->', sr],
@@ -34,7 +35,7 @@ async function main(): Promise<void> {
       ],
     },
     {
-      file: 'templates/AGENTS.md',
+      file: 'AGENTS.md',
       replacements: [
         ['<!-- OMX:GUIDANCE:OPERATING:START -->', '<!-- OMX:GUIDANCE:OPERATING:END -->', op],
         ['<!-- OMX:GUIDANCE:SPECIALIST-ROUTING:START -->', '<!-- OMX:GUIDANCE:SPECIALIST-ROUTING:END -->', sr],
@@ -67,11 +68,15 @@ async function main(): Promise<void> {
 
   const drift: string[] = [];
   for (const target of targets) {
-    if (!existsSync(target.file)) continue;
-    let text = await read(target.file);
+    if (target.file === 'AGENTS.md' && !existsSync(target.file)) continue;
+    const text = await read(target.file);
     let expected = text;
     for (const [start, end, replacement] of target.replacements) {
       expected = replaceBetween(expected, start, end, replacement);
+    }
+    if (target.file === 'templates/AGENTS.md') {
+      // Validate the canonical modules, but never write an installed variant back to the template.
+      renderGuidance(expected, { scope: 'user', installMode: 'legacy', teamEnabled: true });
     }
     if (check) {
       if (expected !== text) drift.push(target.file);

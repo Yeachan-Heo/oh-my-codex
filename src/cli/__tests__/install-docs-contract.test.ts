@@ -32,6 +32,14 @@ describe('install docs contract', () => {
     'docs/readme/README.vi.md',
   ];
 
+  it('directs tracked AGENTS conflicts to recovery before recommending a merge', () => {
+    const section = read('docs/troubleshooting.md').split('## AGENTS.md exists')[1].split('\n## ')[0];
+    const beforeMerge = section.split('omx setup --scope user --merge-agents')[0];
+    assert.match(beforeMerge, /agents-guidance\.json/);
+    assert.match(beforeMerge, /\(guidance-ownership\.md#resolve-a-conflict\)/);
+    assert.match(beforeMerge, /--force/);
+  });
+
   it('does not recommend a combined Codex and OMX global npm install', () => {
     for (const surface of installSurfaces) {
       assert.doesNotMatch(

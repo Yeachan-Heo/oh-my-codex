@@ -2725,6 +2725,46 @@ describe('omx uninstall', () => {
     }
   });
 
+  for (const scope of ['user', 'project']) {
+    it(`retains ordered standalone ${scope} AGENTS.md policies across dry-run and repeated uninstall (#4520)`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-policy-'));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        await mkdir(codexHome, { recursive: true });
+        const path = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+        const policies = ['Keep rule one.', 'Keep rule two.'].map((rule) =>
+          `<!-- USER:OMX:POLICY:START -->\n${rule}\n<!-- USER:OMX:POLICY:END -->`,
+        );
+        const original = '<!-- omx:generated:agents-md -->\n# oh-my-codex - Intelligent Multi-Agent Orchestration\n\n'
+          + `${policies.join('\n\n')}\n`;
+        await writeFile(path, original);
+        const args = ['uninstall', '--scope', scope, '--keep-config', '--verbose'];
+        const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.equal(await readFile(path, 'utf-8'), original);
+        assert.match(preview.stdout, /(?:preserv|retain|keep).*?(?:polic|user guidance)/i);
+        assert.doesNotMatch(preview.stdout, /Keep rule (one|two)\./);
+
+        let retained = '';
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const res = runOmx(wd, args, { HOME: home });
+          assert.equal(res.status, 0, res.stderr || res.stdout);
+          const content = await readFile(path, 'utf-8');
+          if (attempt === 0) {
+            assert.equal(content.trim(), policies.join('\n\n'));
+            retained = content;
+          } else {
+            assert.equal(content, retained);
+          }
+        }
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('removes managed user-scope AGENTS.md from CODEX_HOME', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));
     try {

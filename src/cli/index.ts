@@ -297,6 +297,7 @@ Usage:
                 Retry native runtime cache hydration in the foreground and report errors
   omx uninstall Remove OMX configuration and clean up installed artifacts
   omx doctor    Check installation health
+  omx guidance inspect  Inspect guidance sources and byte counts without changes
   omx list      List packaged OMX skills and native agent prompts (--json)
   omx quality-gates list --stage <deep-interview|ralplan|code-review> --json
                 List configured custom quality gates for a workflow stage
@@ -490,6 +491,7 @@ type CliCommand =
   | "deepinit"
   | "uninstall"
   | "doctor"
+  | "guidance"
   | "cleanup"
   | "auth"
   | "ask"
@@ -527,6 +529,7 @@ const RESUME_HELP = `Usage: omx resume [--project] [--codex-home <path>] [codex 
 Read-only help does not prepare or launch a Codex session.`;
 
 const NESTED_HELP_COMMANDS = new Set<CliCommand>([
+  "guidance",
   "ask",
   "question",
   "cleanup",
@@ -5068,6 +5071,7 @@ export async function main(args: string[]): Promise<void> {
     "deepinit",
     "uninstall",
     "doctor",
+    "guidance",
     "cleanup",
     "auth",
     "ask",
@@ -5114,6 +5118,13 @@ export async function main(args: string[]): Promise<void> {
 
   if (flags.has("--help") && !commandOwnsLocalHelp(command)) {
     console.log(HELP);
+    return;
+  }
+
+  // Inspection must run before any launch isolation can create files.
+  if (command === "guidance") {
+    const { guidanceCommand } = await import("./guidance.js");
+    await guidanceCommand(args.slice(1));
     return;
   }
 
