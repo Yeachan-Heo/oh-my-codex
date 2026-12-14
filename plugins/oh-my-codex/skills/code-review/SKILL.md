@@ -59,12 +59,9 @@ single-PR review and follows the normal flow below.
    Verify the worktree's HEAD equals the PR head SHA before reviewing, and record that
    SHA in the receipt. Follow `templates/AGENTS.md` for tmux handoff safety, and write the
    prompt with a single-quoted here-document (`<<'EOF'`): double quotes expand `$oh` in
-   `$oh-my-codex:code-review`. Do not remove the lane or worktree after publication while
-   the PR remains open; keep it available for follow-up until merge or explicit user stop.
-   After merge or closure without merge, close only that lane and remove only its worktree;
-   report an unmerged closure as terminal but not successful. Do not start the next PR until
-   the current one has completed its lanes, gates, and publication; then park its follow-up
-   monitor while proceeding to the next review.
+   `$oh-my-codex:code-review`. Apply [Post-publication follow-through](#post-publication-follow-through)
+   to slot allocation, watch lifetime, and safe cleanup. Start the next PR only when a
+   slot is free and the current review has completed its lanes, gates, and publication.
 2. Start each reviewer in explicit `batch-child` mode. Include the PR URL and verified
    head SHA in the task prompt, along with this instruction: "This is a batch-child
    review. Return the source-bound receipt, lane and gate verdicts, and findings to the
@@ -105,8 +102,8 @@ that slot and are not separate slots; finish them before starting the next PR. O
 a PR is published, keep only its follow-through coordinator/watch and worktree parked.
 The four-slot cap bounds concurrent/parked PR workstreams, not individual child-agent
 count. At capacity, report queued PRs and continue existing watches; start no new PR
-until a slot is free. When a watch
-ends or a head is superseded, save the receipt, close only its review lane and
+until a slot is free. When a watch ends or a head is superseded, save the receipt,
+close only its review lane and
 remove only its clean review worktree before reusing the slot. Never force cleanup:
 if cleanup is unsafe, report the retained path and keep the slot occupied.
 
