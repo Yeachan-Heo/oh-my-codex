@@ -202,6 +202,22 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('reports unknown for inherited scope names while recognizing legacy setup scopes', async () => {
+    const root = await fixture();
+    try {
+      const state = join(root, 'project', '.omx');
+      await mkdir(state);
+      for (const [scope, expected] of [['project-local', 'project'], ['constructor', 'unknown'], ['__proto__', 'unknown']]) {
+        await writeFile(join(state, 'setup-scope.json'), JSON.stringify({ scope, teamMode: 'disabled' }));
+        const result = inspect(root, ['--json']);
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout).setup, { scope: expected, installMode: 'unknown', teamMode: 'disabled' });
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('distinguishes local session cleanup from native override discovery', async () => {
     const root = await fixture();
     try {
