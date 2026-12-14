@@ -36,6 +36,12 @@ assert.equal(sendToPane('%0', 'select 1; ok'), true);
 for (const text of [';', 'end\\;', 'end\\\\;']) {
   assert.equal(sendToPane('%0', text), true);
 }
+for (const text of ['<draft;', '>']) {
+  assert.equal(sendToPane('%0', text, false), true);
+}
+await wait(100);
+const staged = readFileSync(`${cwd}/input`, 'utf8');
+assert.ok(staged.endsWith('<draft>'), JSON.stringify(staged));
 const answer = { kind: 'other', value: 'select 1;', other_text: 'select 1;' };
 assert.equal(formatQuestionAnswerForInjection(answer), '[omx question answered] select 1;');
 assert.equal(injectQuestionAnswerToPane('%0', answer), true);
@@ -43,7 +49,7 @@ await wait(100);
 const bytes = readFileSync(`${cwd}/input`, 'utf8');
 console.log(JSON.stringify(bytes));
 assert.equal(bytes, '- review this\r\rreview this [OMX_TMUX_INJECT]\r\rselect 1\r\rselect 1; ok\r\r'
-  + '\r\rend;\r\rend\\;\r\r[omx question answered] select 1\r');
+  + '\r\rend;\r\rend\\;\r\r<draft>[omx question answered] select 1\r');
 JS
 )
 ```
@@ -53,6 +59,8 @@ On tmux 3.2a, Node 22.18.0, the SDK reports `unknown option` and delivers neithe
 The notification sender is **not** a general literal reference. On the same server, `sendToPane` returns true for both SQL examples and delivers both submit keys each time, but loses the final `;` in `select 1;`. The interior `;` survives. The builder only normalizes line breaks here; `--` ends option parsing but does not protect a trailing tmux command separator. This is silent payload loss, not a missed submit. No timing adjustment would restore the byte.
 
 The lone `;` delivers **only the two submit keys**. With one or two literal backslashes before the final semicolon, the semicolon arrives but one backslash disappears. All three calls return true. The recorder cannot establish what a live composer would do with those keys. Treat a dropped payload as a failed insertion even when the process exits successfully: an adapter unable to represent the text must decline it before sending keys.
+
+With `pressEnter: false`, two successful insertions of `<draft;` and `>` produce `<draft>` before the next caller runs. The closing marker confirms the recorder received the second insertion. The loss therefore occurs even without submit or settle. Require `<draft;>` with no CR in the future insert-only regression.
 
 The question renderer also returns true. Its formatter retains the answer's final `;`, but the recorder receives `[omx question answered] select 1` followed by one CR. This isolates the loss to delivery after formatting, even on the single named `Enter` path. For the eventual regression check, require `bytes.endsWith(formatQuestionAnswerForInjection(answer) + '\r')`; this fails on the baseline. The recorder cannot distinguish named `Enter` from `C-m` when both produce CR.
 
