@@ -688,6 +688,60 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     assert.equal(closes, 0);
   });
 
+  it('backs off failed direct resizes of an enlarged attached HUD along with fallback repair', async () => {
+    let stop: (() => void) | undefined;
+    let timerTick: (() => void) | undefined;
+    const attempts: string[] = [];
+    const panes = ownedHudPanes(28);
+    for (const pane of panes) {
+      pane.windowHeight = 58;
+      pane.windowWidth = pane.paneWidth = 209;
+    }
+    Object.assign(panes[0]!, { paneHeight: 29, paneBottom: 28 });
+    Object.assign(panes[1]!, { paneTop: 30, paneBottom: 57 });
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: ownedHudEnv(),
+      isOwnerAliveFn: async () => true,
+      readHudLeaderOwnerFn: () => 'current',
+      isSessionAttachedFn: () => true,
+      listCurrentWindowPanesFn: () => panes,
+      readHudHookHealthFn: () => 'healthy',
+      isHudOwnerCurrentFn: () => true,
+      readAllStateFn: async () => emptyCtx(),
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      renderHudFn: () => 'frame',
+      resizeTmuxPaneFn: (id, height) => { attempts.push(`${id}:${height}`); return false; },
+      reconcileTmuxHudFn: async () => { attempts.push('repair'); return false; },
+      runAuthorityTickFn: async () => {},
+      writeStdout: text => { if (text.includes('\x1b[2J')) attempts.push('clear'); },
+      writeStderr: assert.fail,
+      registerSigint: handler => { stop = handler; },
+      setIntervalFn: handler => {
+        timerTick = handler;
+        return {} as ReturnType<typeof setInterval>;
+      },
+      clearIntervalFn: () => {},
+    });
+    try {
+      await flush();
+      tick(timerTick);
+      await flush();
+      const twice = ['clear', '%2:2', 'repair', 'clear', '%2:2', 'repair'];
+      assert.deepEqual(attempts, twice);
+      skewMs += 1000;
+      timerTick?.();
+      await flush();
+      assert.deepEqual(attempts, twice);
+      tick(timerTick);
+      await flush();
+      assert.deepEqual(attempts, [...twice, 'clear', '%2:2', 'repair']);
+    } finally {
+      stop?.();
+      await promise;
+    }
+  });
+
   it('backs off identical failed detached repair attempts', async () => {
     let sigintHandler: (() => void) | undefined;
     let timerTick: (() => void) | undefined;
