@@ -1587,6 +1587,29 @@ describe('readHudModel includes the canonical team phase (Codex P2: match readAl
 });
 
 describe('collectSnapshotForSession uses the session own working directory for diagnostics (Codex P2)', () => {
+  it('scopes daily hook errors and samples to the exact OMX or linked native session', async () => {
+    await withIsolatedSupervisionEnv(async ({ root }) => {
+      const logs = join(root, '.omx', 'logs');
+      await mkdir(logs, { recursive: true });
+      const path = join(logs, `native-hook-${new Date().toISOString().slice(0, 10)}.jsonl`);
+      const selected = candidate({ cwd: root, stateDir: join(root, '.omx', 'state'), codexSessionId: 'native-1' });
+      const collect = (args: string[]) => collectSnapshotForSession(
+        parseSupervisionArgs(args), root, [], { panes: [], available: false }, selectSession([selected]),
+      );
+      const exact = ['--omx-session-id', selected.sessionId];
+      await writeFile(path, '{"session_id":"other","error":"invalid JSON"}\ninvalid JSON\n{"error":"invalid JSON"}\n');
+      assert.equal(result('stop-hook-invalid-json', await collect(exact)).status, 'pass');
+      const samples = [
+        '{"session_id":"sess-1","type":"native_hook_dispatch_error"}',
+        '{"session_id":"native-1","error":"invalid JSON"}',
+        '{"thread_id":"native-1","error":"invalid JSON"}',
+      ];
+      await writeFile(path, samples.join('\n'), { flag: 'a' });
+      assert.deepEqual((await collect(exact)).state.hookLog, { path, dispatchErrors: 3, samples });
+      assert.equal((await collect([])).state.hookLog?.dispatchErrors, 6);
+    });
+  });
+
   it('resolves doctor preferences from the selected session cwd, not the invoking cwd', async () => {
     const invoking = await mkdtemp(join(tmpdir(), 'omx-sup-invoking-'));
     const project = await mkdtemp(join(tmpdir(), 'omx-sup-project-'));

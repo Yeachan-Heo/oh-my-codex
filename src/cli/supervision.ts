@@ -16,6 +16,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { redactAuthSecrets } from '../auth/redact.js';
+import { safeJsonParse } from '../utils/safe-json.js';
 import { getSparkDefaultModel } from '../config/models.js';
 import { LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, resolveNativeSubagentSupportStatus } from '../leader/contract.js';
 import { isHudWatchPane, parseTmuxPaneSnapshot, readHudPaneOwner, TMUX_PANE_FIELD_SEPARATOR } from '../hud/tmux.js';
@@ -1464,6 +1465,13 @@ export async function collectSnapshotForSession(options: SupervisionOptions, inv
       let dispatchErrors = 0;
       for (const line of readFileSync(path, 'utf-8').split('\n')) {
         if (!/native_hook_dispatch_error|invalid[ _-]json/i.test(line)) continue;
+        if (options.omxSessionId !== undefined) {
+          const record = safeJsonParse<{ session_id?: unknown; thread_id?: unknown } | null>(line, null);
+          const owned = [record?.session_id, record?.thread_id].some(
+            id => typeof id === 'string' && (id === options.omxSessionId || id === selected?.codexSessionId),
+          );
+          if (!owned) continue;
+        }
         dispatchErrors += 1;
         if (samples.length < 3) samples.push(line.slice(0, 200));
       }
