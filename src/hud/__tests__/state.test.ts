@@ -1214,6 +1214,39 @@ it('readAllState bounds authority probes with an environment-selected session pe
   });
 });
 
+describe('readAllState runtime snapshot', () => {
+  it('refreshes snapshot JSON without probing for a runtime executable', async (t) => {
+    await withTempRepo('omx-hud-snapshot-', async (cwd) => {
+      const dir = join(cwd, '.omx', 'state');
+      await mkdir(dir, { recursive: true });
+      const file = join(dir, 'snapshot.json');
+      const { OMX_RUNTIME_BINARY, OMX_RUNTIME_BRIDGE } = process.env;
+      const probe = t.mock.method(fs, 'existsSync');
+      syncBuiltinESMExports();
+      try {
+        delete process.env.OMX_RUNTIME_BINARY;
+        process.env.OMX_RUNTIME_BRIDGE = '1';
+        await writeFile(file, '{');
+        assert.equal((await readAllState(cwd)).runtimeSnapshot, null);
+        await writeFile(file, '{"revision":2}');
+        assert.deepEqual((await readAllState(cwd)).runtimeSnapshot, { revision: 2 });
+        process.env.OMX_RUNTIME_BRIDGE = '0';
+        assert.equal((await readAllState(cwd)).runtimeSnapshot, null);
+        const binaries = probe.mock.calls.filter(({ arguments: [path] }) =>
+          ['omx-runtime', 'omx-runtime.exe'].includes(basename(String(path))));
+        assert.equal(binaries.length, 0);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+        if (OMX_RUNTIME_BINARY === undefined) delete process.env.OMX_RUNTIME_BINARY;
+        else process.env.OMX_RUNTIME_BINARY = OMX_RUNTIME_BINARY;
+        if (OMX_RUNTIME_BRIDGE === undefined) delete process.env.OMX_RUNTIME_BRIDGE;
+        else process.env.OMX_RUNTIME_BRIDGE = OMX_RUNTIME_BRIDGE;
+      }
+    });
+  });
+});
+
 describe('readAllState canonical skill precedence', () => {
   it('does not surface stale session mode detail when canonical skill state is inactive in legacy shape', async () => {
     await withTempRepo('omx-hud-canonical-inactive-', async (cwd) => {

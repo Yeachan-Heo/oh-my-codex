@@ -11,7 +11,7 @@ import { join, basename } from 'path';
 import { findGitLayout, readGitLayoutFile } from '../utils/git-layout.js';
 import type { GitLayout } from '../utils/git-layout.js';
 import { resolveOmxDisplayVersionSync } from '../utils/version.js';
-import { getDefaultBridge, isBridgeEnabled } from '../runtime/bridge.js';
+import { isBridgeEnabled } from '../runtime/bridge.js';
 import type { RuntimeSnapshot } from '../runtime/bridge.js';
 import { getBaseStateDir, getStateDir, readCurrentSessionId, resolveRuntimeStateScope, validateStateFileName } from '../mcp/state-paths.js';
 import { ABSOLUTE_MAX_WORKERS, teamReadPhase as readTeamPhase, teamReadWorkerStatus } from '../team/team-ops.js';
@@ -1015,9 +1015,11 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
   const stateDir = getBaseStateDir(cwd);
   // Resolving the mode directory can walk every ancestor for session authority.
   const modeDir = getStateDir(cwd, currentSessionId);
-  const [canonicalSkillState, hudNotify] = await Promise.all([
+  const [canonicalSkillState, hudNotify, runtimeSnapshot] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readModeStateInDir<HudNotifyState>(modeDir, 'hud'),
+    // Reading the Rust-authored file does not require locating the executable.
+    isBridgeEnabled() ? readJsonFile<RuntimeSnapshot>(join(stateDir, 'snapshot.json')) : null,
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
@@ -1098,14 +1100,6 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
       canonicalPhaseForSkill(canonicalSkills, 'autoresearch'),
     )
     : null;
-
-  // When the Rust runtime bridge is enabled, prefer Rust-authored snapshot
-  // for authority/backlog/readiness display over JS-inferred state.
-  let runtimeSnapshot: RuntimeSnapshot | null = null;
-  if (isBridgeEnabled()) {
-    const bridge = getDefaultBridge(stateDir);
-    runtimeSnapshot = bridge.readCompatFile<RuntimeSnapshot>('snapshot.json');
-  }
 
   return {
     version,
