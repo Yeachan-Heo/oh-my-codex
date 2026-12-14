@@ -3657,14 +3657,19 @@ process.on('SIGTERM', () => process.exit(0));
     const originalLog = console.log;
     const originalStderrWrite = process.stderr.write.bind(process.stderr);
     const teamTask = 'issue 662 prompt dead worker smoke';
+    const promptPath = join(wd, 'first-prompt');
     const teamName = parseTeamStartArgs(['1:executor', teamTask]).parsed.teamName;
 
     await mkdir(binDir, { recursive: true });
     await writeFile(
       fakeCodexPath,
       `#!/usr/bin/env node
-setTimeout(() => process.exit(0), 0);
-process.stdin.resume();
+// Wait for the leader's initial dispatch before closing stdin.
+process.stdin.once('data', chunk => {
+  require('node:fs').writeFileSync(${JSON.stringify(promptPath)}, chunk);
+  process.exit(0);
+});
+setTimeout(() => process.exit(1), 5000);
 process.on('SIGTERM', () => process.exit(0));
 `,
     );
@@ -3698,6 +3703,7 @@ process.on('SIGTERM', () => process.exit(0));
       }
       assert.match(statusOutput, /phase=failed/);
       assert.doesNotMatch(stderr.join('\n'), /ESRCH/);
+      assert.ok((await readFile(promptPath)).length > 0);
 
       logs.length = 0;
       await withoutTeamTestWorkerEnv(() => teamCommand(['await', runtimeTeamName, '--json', '--timeout-ms', '250']));

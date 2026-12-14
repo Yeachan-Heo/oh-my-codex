@@ -2,7 +2,7 @@
  * omx supervision [<user-prompt>] — live-session health checks and triage (Refs #4217, PR 1).
  *
  * Pipeline: discover sessions -> collect ONE snapshot -> run pure checks ->
- * (optional) spark analysis lanes -> triage P0-P3 -> report/drafts -> (optional) --file.
+ * (optional) spark analysis lanes -> triage P0-P3 -> report/drafts -> (optional) --publish-issues.
  * Every check is a pure function of the injected snapshot so it can be unit-tested;
  * Checks are a registry keyed by stable ids (supervision-registry.ts); the past issues each id
  * was derived from are per-user history data (supervision-history.iqdoctor.ts), not check logic.
@@ -37,7 +37,16 @@ import { IQDOCTOR_HISTORY } from './supervision-history.iqdoctor.js';
 import { codexReviewLoopCommand } from './supervision-codex-review.js';
 import { checkNativeAgentConfigDrift, checkPluginVersionDiagnostics, resolveDoctorPaths, resolveDoctorScope } from './doctor.js';
 
-export const CODEX_REVIEW_LOOP_USAGE = 'omx supervision codex-review-loop [--repo owner/name] [--post] [--watch <seconds>]';
+export const CODEX_REVIEW_LOOP_USAGE = 'omx supervision codex-review-loop [--repo owner/name] [--post-codex-review-comment] [--repeat-every-seconds <n>]';
+export const CODEX_REVIEW_LOOP_HELP = `codex-review-loop scans open GitHub PRs once in dry-run mode by default.
+  --post-codex-review-comment  Post an @codex review comment on eligible PRs as your gh user.
+  --repeat-every-seconds <n>   Wait n seconds between scans (0 = once). Does not enable posting.
+Deprecated aliases (supported through the next minor release):
+  --post = --post-codex-review-comment; --watch = --repeat-every-seconds
+
+Examples:
+  omx supervision codex-review-loop                              # preview only
+  omx supervision codex-review-loop --post-codex-review-comment  # submit GitHub comments`;
 export const SUPERVISION_REPO = 'Yeachan-Heo/oh-my-codex';
 export const SUPERVISION_MARKER_PREFIX = 'omx-supervision:fingerprint=';
 export const DEFAULT_WINDOW_SECONDS = 10;
@@ -65,15 +74,20 @@ sampled OMX and HUD process IDs, types, CPU use, and memory use.
 Options:
   --omx-session-id <id>  Inspect one active OMX runtime session ID exactly, not a Codex
                          conversation or rollout ID. No fallback. Host-wide checks still run.
-  --window <seconds>   CPU sampling window for omx / hud --watch processes (default ${DEFAULT_WINDOW_SECONDS})
+  --cpu-sampling-seconds <n>
+                       Sample CPU usage of omx and HUD watchers for n seconds (default ${DEFAULT_WINDOW_SECONDS})
   --no-analyze         Skip model analysis. GitHub still receives finding fingerprints
                        for duplicate lookup.
-  --file               Publish P0/P1 findings without a duplicate to the public ${SUPERVISION_REPO} repo
+  --publish-issues     Open public GitHub issues for non-duplicate P0/P1 findings in ${SUPERVISION_REPO}
                        without prompting for draft review
   --json               Print the machine-readable report on stdout
   --help, -h           Show this help
+Deprecated aliases (supported through the next minor release):
+  --window = --cpu-sampling-seconds; --file = --publish-issues
 
 Examples:
+  omx supervision --cpu-sampling-seconds 5  # local report and drafts, no GitHub writes
+  omx supervision --publish-issues          # also open eligible public issues
   omx supervision "HUD is slow"
   omx supervision --omx-session-id omx-123 "HUD is slow"
 
@@ -82,10 +96,12 @@ Use -- to end options when the prompt itself starts with a dash.
 Exit code is 1 when any check fails.
 
 Keep terminal output, report.md, report.json, and the evidence bundle local.
-With --file, supervision builds a fresh issue body from the problem description,
+With --publish-issues, supervision builds a fresh issue body from the problem description,
 finding evidence, session metadata, and any analysis output. It ignores edits to
-saved drafts. To review and redact an issue before sharing, run without --file,
+saved drafts. To review and redact an issue before sharing, run without --publish-issues,
 edit the relevant file in drafts/, and submit it manually.
+
+${CODEX_REVIEW_LOOP_HELP}
 `;
 
 // ---------------------------------------------------------------------------
@@ -291,7 +307,7 @@ export function parseSupervisionArgs(args: readonly string[]): SupervisionOption
       options.help = true;
     } else if (token === '--json') {
       options.json = true;
-    } else if (token === '--file') {
+    } else if (token === '--publish-issues' || token === '--file') {
       options.file = true;
     } else if (token === '--no-analyze') {
       options.analyze = false;
@@ -301,10 +317,11 @@ export function parseSupervisionArgs(args: readonly string[]): SupervisionOption
         throw new Error('--omx-session-id expects exactly one OMX runtime session ID');
       }
       options.omxSessionId = id;
-    } else if (token === '--window' || token.startsWith('--window=')) {
-      const raw = token === '--window' ? args[++i] : token.slice('--window='.length);
+    } else if (/^--(cpu-sampling-seconds|window)(=|$)/.test(token)) {
+      const [flag] = token.split('=', 1);
+      const raw = token === flag ? args[++i] : token.slice(flag.length + 1);
       if (raw === undefined || !/^\d+(\.\d+)?$/.test(raw) || Number(raw) <= 0 || Number(raw) > 3600) {
-        throw new Error(`--window expects seconds between 0 and 3600, got: ${raw ?? '(missing)'}`);
+        throw new Error(`${flag} expects seconds between 0 and 3600, got: ${raw ?? '(missing)'}`);
       }
       options.windowSeconds = Number(raw);
     } else {

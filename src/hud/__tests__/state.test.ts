@@ -284,6 +284,29 @@ describe('buildGitBranchLabel', () => {
     assert.equal(buildGitBranchLabel('/repo', undefined, gitRunner), 'upstream-repo/feature/test');
   });
 
+  it('probes a failed remote only once when fallback names overlap', () => {
+    for (const remoteName of ['origin', 'upstream']) {
+      const probes: string[] = [];
+      const runner = gitRunnerFromMap({
+        'git rev-parse --abbrev-ref HEAD': 'main',
+        'git remote get-url origin': new Error('unavailable'),
+        'git remote get-url upstream': new Error('unavailable'),
+        'git remote': remoteName,
+        'git rev-parse --show-toplevel': '/tmp/project',
+      });
+      const label = buildGitBranchLabel('/repo', {
+        preset: 'focused',
+        git: { display: 'repo-branch', remoteName },
+        statusLine: { preset: 'focused' },
+      }, (cwd, args) => {
+        if (args[1] === 'get-url') probes.push(args[2]);
+        return runner(cwd, args);
+      });
+      assert.equal(label, 'project/main');
+      assert.deepEqual(probes, remoteName === 'origin' ? ['origin'] : ['upstream', 'origin']);
+    }
+  });
+
   it('falls back to repo basename when no remote resolves', () => {
     const gitRunner = gitRunnerFromMap({
       'git rev-parse --abbrev-ref HEAD': 'feature/test',
@@ -337,11 +360,19 @@ describe('buildGitBranchLabel', () => {
     });
   });
 
-  it('resolves remote config from the git common dir for worktree pointers on Windows', async () => {
+  it('resolves the Windows worktree pointer once for the branch and common-dir remote', async (t) => {
     await withTempRepo('omx-hud-worktree-remote-', async (cwd) => {
       await createWorktreePointerFixture(cwd);
       await withWindowsPlatform(() => {
-        assert.equal(buildGitBranchLabel(cwd), 'worktree-repo/worktree-branch');
+        const probe = t.mock.method(fs, 'statSync');
+        syncBuiltinESMExports();
+        try {
+          assert.equal(buildGitBranchLabel(cwd), 'worktree-repo/worktree-branch');
+          assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git')).length, 1);
+        } finally {
+          probe.mock.restore();
+          syncBuiltinESMExports();
+        }
       });
     });
   });
