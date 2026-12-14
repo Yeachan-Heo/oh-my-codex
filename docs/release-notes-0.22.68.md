@@ -1,6 +1,6 @@
 # oh-my-codex v0.22.68
 
-Released: 2026-12-13
+Original target date: 2026-12-13
 
 Compare range: `v0.22.67..release/0.22.68` (full changelog: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.67...v0.22.68)
 

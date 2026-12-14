@@ -1,6 +1,6 @@
 # oh-my-codex v0.22.68
 
-Released: 2026-12-13
+Original target date: 2026-12-13
 
 ## Highlights
 
