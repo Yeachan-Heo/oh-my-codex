@@ -1968,7 +1968,7 @@ describe('readAllState canonical skill precedence', () => {
       await mkdir(dir, { recursive: true });
       await writeFile(join(root, 'session.json'), JSON.stringify({ session_id: sessionId, cwd, state_root: root }));
       await writeFile(join(dir, 'ralph-state.json'), JSON.stringify({ active: true, iteration: 4 }));
-      const modes = ['ralph', 'ultrawork', 'autopilot', 'ralplan', 'deep-interview', 'autoresearch', 'ultraqa'];
+      const modes = ['ralph', 'ultrawork', 'autopilot', 'ralplan', 'deep-interview', 'autoresearch', 'ultraqa', 'team', 'ultragoal'];
       const files = modes.map(mode => join(dir, `${mode}-state.json`));
       const probe = t.mock.method(fs.promises, 'readFile');
       syncBuiltinESMExports();
@@ -1980,6 +1980,11 @@ describe('readAllState canonical skill precedence', () => {
           active: true, skill: 'ralph', phase: 'planning', session_id: sessionId,
         }));
         assert.equal((await readAllState(cwd)).ralph?.iteration, 4);
+        for (const skill of ['team', 'ultragoal'] as const) {
+          await writeFile(join(dir, `${skill}-state.json`), JSON.stringify({ active: true, current_phase: 'executing' }));
+          await writeFile(join(dir, 'skill-active-state.json'), JSON.stringify({ active: true, skill, session_id: sessionId }));
+          assert.equal((await readAllState(cwd))[skill]?.current_phase, 'executing');
+        }
       } finally {
         probe.mock.restore();
         syncBuiltinESMExports();

@@ -1052,14 +1052,14 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
   ] = await Promise.all([
     readCanonicalDetail<RalphStateForHud>('ralph'),
     readUltragoalState(cwd),
-    readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
+    readCanonicalDetail<UltragoalStateForHud>('ultragoal'),
     readCanonicalDetail<UltraworkStateForHud>('ultrawork'),
     readCanonicalDetail<AutopilotStateForHud>('autopilot'),
     readCanonicalDetail<RalplanStateForHud>('ralplan'),
     readCanonicalDetail<DeepInterviewRawState>('deep-interview'),
     readCanonicalDetail<AutoresearchStateForHud>('autoresearch'),
     readCanonicalDetail<UltraqaStateForHud>('ultraqa'),
-    readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
+    readCanonicalDetail<TeamStateForHud>('team'),
   ]);
 
   const ralph = shouldSurfaceCanonicalSkill(canonicalSkills, 'ralph', ralphDetail)
