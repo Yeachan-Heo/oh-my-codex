@@ -59,12 +59,9 @@ single-PR review and follows the normal flow below.
    Verify the worktree's HEAD equals the PR head SHA before reviewing, and record that
    SHA in the receipt. Follow `templates/AGENTS.md` for tmux handoff safety, and write the
    prompt with a single-quoted here-document (`<<'EOF'`): double quotes expand `$oh` in
-   `$oh-my-codex:code-review`. Do not remove the lane or worktree after publication while
-   the PR remains open; keep it available for follow-up until merge or explicit user stop.
-   After merge or closure without merge, close only that lane and remove only its worktree;
-   report an unmerged closure as terminal but not successful. Do not start the next PR until
-   the current one has completed its lanes, gates, and publication; then park its follow-up
-   monitor while proceeding to the next review.
+   `$oh-my-codex:code-review`. Apply [Post-publication follow-through](#post-publication-follow-through)
+   to slot allocation, watch lifetime, and safe cleanup. Start the next PR only when a
+   slot is free and the current review has completed its lanes, gates, and publication.
 2. Start each reviewer in explicit `batch-child` mode. Include the PR URL and verified
    head SHA in the task prompt, along with this instruction: "This is a batch-child
    review. Return the source-bound receipt, lane and gate verdicts, and findings to the
@@ -90,9 +87,26 @@ SHA, do not publish and re-review. Publish via GitHub PR publication below;
 
 ### Post-publication follow-through
 
-Publishing completes the current review, not the PR follow-through. By default, keep the
-review lane and worktree available until the PR is merged, closed without merging, or the
-user stops the watch. A close without merge is terminal but not a successful merge.
+Publishing completes the current review, not the PR follow-through. Follow-through is
+scoped to the active session: keep the review lane and worktree available and monitor only
+while this session is running, until the PR is merged, closed without merging, the user
+stops the watch, or the session ends. No durable state or background monitor survives the
+session; report the last checked head SHA and PR state when stopping. A close without
+merge is terminal but not a successful merge.
+
+Limit each session to four PR review slots, including the running review and parked
+watches. Each slot represents one PR follow-through workstream, not one reviewer
+agent. It retains one coordinator/watch lane and one clean worktree. The per-PR
+`code-reviewer` and `architect` agents, plus configured gate agents, execute within
+that slot and are not separate slots; finish them before starting the next PR. Once
+a PR is published, keep only its follow-through coordinator/watch and worktree parked.
+The four-slot cap bounds concurrent/parked PR workstreams, not individual child-agent
+count. At capacity, report queued PRs and continue existing watches; start no new PR
+until a slot is free. When a watch ends or a head is superseded, save the receipt,
+close only its review lane and
+remove only its clean review worktree before reusing the slot. Never force cleanup:
+if cleanup is unsafe, report the retained path and keep the slot occupied.
+
 Follow author replies, thread dispositions, head changes, and merge state; do not resolve
 the author's findings on their behalf. A resolved thread alone does not establish that its
 finding is fixed; verify the current source. A changed head requires a fresh worktree, a
@@ -100,8 +114,8 @@ new full review bound to that SHA, and automatic publication of the follow-up re
 not repeat the same comment when nothing changed, and do not merge the PR. Use the user's
 requested check cadence; if none is given, use a low-frequency backoff starting at 5
 minutes and doubling after empty checks up to 2 hours 40 minutes, resetting to 5 minutes
-after a relevant update. Stop and clean up only after merge, closure without merge, or
-explicit user stop.
+after a relevant update. Stop and clean up only after merge, closure without merge,
+explicit user stop, or session end.
 
 ## Inputs
 
