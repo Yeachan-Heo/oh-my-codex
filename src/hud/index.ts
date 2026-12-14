@@ -479,7 +479,15 @@ export async function runWatchMode(
         cachedLeaderOwner = undefined;
         cachedHookHealth = undefined;
       }
-      if (exactOwner === 'current' && !ctx && assessment?.reason === 'height_mismatch' && hookHealth === 'healthy'
+      // A failed direct resize escalates to repair. Don't retry that same
+      // mutation while its fallback is running or backing off.
+      const fingerprint = needsRepair || assessment?.reason === 'height_mismatch'
+        ? JSON.stringify([assessment?.reason, maxLines, currentPaneFingerprint, hookHealth])
+        : '';
+      const resizeDue = exactOwner === 'current' && assessment?.reason === 'height_mismatch'
+        && hookHealth === 'healthy' && !repairInFlight
+        && (fingerprint !== lastRepairFingerprint || now >= retryAt);
+      if (resizeDue && !ctx
         && !reconcileRunningHudPaneHeight(maxLines, leaderPane?.panePid, currentHudPane?.panePid,
           frameCwd, dependencies, useInjectedMutationFns)) {
         needsRepair = true;
@@ -499,7 +507,7 @@ export async function runWatchMode(
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.
           dependencies.writeStdout(clearFrame);
-          if (exactOwner === 'current' && assessment?.reason === 'height_mismatch' && hookHealth === 'healthy') {
+          if (resizeDue) {
             if (reconcileRunningHudPaneHeight(maxLines, leaderPane?.panePid, currentHudPane?.panePid,
               frameCwd, dependencies, useInjectedMutationFns)) {
               if (hudPaneId) {
@@ -525,9 +533,6 @@ export async function runWatchMode(
         renderedThisTick = 'rendered';
       }
       if (ownedHudPane && exactOwner === 'current' && needsRepair) {
-        const fingerprint = JSON.stringify({ reason: assessment?.reason, maxLines,
-          panes: panes.map(pane => [pane.paneId, pane.panePid, pane.paneLeft, pane.paneTop, pane.paneWidth, pane.paneHeight]),
-          hookHealth });
         if (fingerprint !== lastRepairFingerprint) {
           retryAt = 0;
           retryIndex = 0;
