@@ -272,6 +272,8 @@ describe("HUD watch real PTY/tmux publication", () => {
 		const dir = await mkdtemp(join(tmpdir(), "omx-hud-overwrite-"));
 		const runner = join(dir, "watch.mjs");
 		const marker = join(dir, "second-frame");
+		const repeated = join(dir, "third-frame");
+		const resized = join(dir, "after-resize");
 		let client: ChildProcess | undefined;
 		try {
 			await writeFile(runner, `
@@ -282,12 +284,22 @@ let output = '';
 await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, preset: 'focused' }, {
   isOwnerAliveFn: async () => true,
   runAuthorityTickFn: async () => {},
-  renderHudFn: () => ++frame === 1 ? 'long initial status' : 'short',
+  renderHudFn: () => {
+    if (++frame === 4) {
+      writeFileSync(${JSON.stringify(repeated)}, output);
+      process.stdout.emit('resize');
+    }
+    return frame === 1 ? 'long initial status' : 'short';
+  },
   writeStdout: text => {
     process.stdout.write(text);
     output += text;
     if (text.includes('long initial status')) output = '';
-    if (frame === 2 && text.includes('short')) writeFileSync(${JSON.stringify(marker)}, output);
+    if (frame === 2 && text.includes('short')) {
+      writeFileSync(${JSON.stringify(marker)}, output);
+      output = '';
+    }
+    if (frame === 4 && text.includes('short')) writeFileSync(${JSON.stringify(resized)}, text);
   },
 });
 `);
@@ -304,6 +316,10 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
 				await waitForTmuxValue(fixture, ["capture-pane", "-pt", hud], "short");
 				assert.equal(panes(), before);
 				assert.ok(!(await readFile(marker, "utf8")).includes("\x1b[2J"), "steady refresh blanked the pane");
+				await waitForFile(repeated);
+				assert.equal(await readFile(repeated, "utf8"), "", "unchanged frame repainted the HUD");
+				await waitForFile(resized);
+				assert.equal(panes(), before);
 			});
 		} finally {
 			if (client) await stopAttachedClient(client);
