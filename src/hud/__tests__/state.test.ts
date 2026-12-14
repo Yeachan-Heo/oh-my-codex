@@ -2000,6 +2000,7 @@ describe('readAllState canonical skill precedence', () => {
       syncBuiltinESMExports();
       try {
         assert.equal((await readAllState(cwd)).ralph, null);
+        assert.deepEqual(await readHudLayoutProjection(cwd), { ultragoalActive: false, teamWorkerCount: 0 });
         assert.equal(probe.mock.calls.filter(call => files.includes(String(call.arguments[0]))).length, 0);
 
         await writeFile(join(dir, 'skill-active-state.json'), JSON.stringify({
