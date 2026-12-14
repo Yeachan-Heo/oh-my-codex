@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Fixed
 
-- `omx mission` no longer runs tasks inside multiline HTML comments, including adjacent comment blocks on one line (#4463, #4465; fixes #4462).
+- `omx mission` skips leading HTML comment blocks, including multiline and adjacent blocks (#4463, #4465; fixes #4462).
 - Run-state no longer leaks a stale `lifecycle_outcome` into an active run (#4466).
 - URL reader preserves the logical `final_url` and resolves each redirect hop once (#4467).
 

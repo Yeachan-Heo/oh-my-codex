@@ -6,7 +6,7 @@ Compare range: `v0.22.67..release/0.22.68` (full changelog: https://github.com/Y
 
 ## Highlights
 
-- `omx mission` no longer runs tasks inside multiline HTML comments, including adjacent comment blocks on one line (#4463, #4465; fixes #4462).
+- `omx mission` skips leading HTML comment blocks, including multiline and adjacent blocks (#4463, #4465; fixes #4462).
 - Active run-state no longer carries a stale `lifecycle_outcome` (#4466).
 - The URL reader preserves the logical `final_url` and resolves each redirect hop once (#4467).
 - The code-review skill binds PR reviews to the reviewed head SHA and tracks follow-up during the active session (#4402).

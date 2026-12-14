@@ -515,6 +515,14 @@ describe("omx mission", () => {
     });
   });
 
+  it("warns in mission help that inline openers leave later tasks runnable", async () => {
+    const out: string[] = [];
+    await missionCommand(["--help"], { stdout: (line) => out.push(line) });
+    assert.ok(out.join("\n").includes("Inline <!-- does not disable later tasks"));
+    const tasks = parseMissionTasks("- Do first <!-- hidden\n- Do second\n-->");
+    assert.equal(tasks[1]?.prompt, "Do second");
+  });
+
   it("documents mission in top-level help", () => {
     assert.match(HELP, /omx mission <file>/);
     assert.match(HELP, /prompt\/checklist file sequentially through omx exec/);

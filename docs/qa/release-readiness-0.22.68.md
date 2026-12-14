@@ -29,7 +29,8 @@
 - `dev` push CI on `c1609f82`: run 49062901241, success
 - Release PR #4469 CI on prep head `6062d7e3`: run 49063032744, success
 - Release PR #4469 CI before review fixes on `3c2ba7a0`: run 49064556360, success
-- Check the revised head on #4469 separately before promotion. Earlier runs do not validate later commits.
+- Release PR #4469 CI after review fixes on `cb7175b23e29988c5d6428007c293fbb565dbf70`: [run 49068716486](https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/49068716486), success
+- Before promotion, verify CI on the current PR head. Earlier runs do not validate later commits.
 
 ## Known gaps
 
