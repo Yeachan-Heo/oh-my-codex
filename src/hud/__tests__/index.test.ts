@@ -1105,7 +1105,7 @@ await done;
     // Initial render (tick 0) always calls these functions
     const initialLeaderOwnerCalls = leaderOwnerCalls;
     const initialHookHealthCalls = hookHealthCalls;
-    assert.equal(initialLeaderOwnerCalls, 1, 'readHudLeaderOwnerFn called once on first render');
+    assert.equal(initialLeaderOwnerCalls, 2, 'first render checks ownership before reads and before authority work');
     assert.equal(initialHookHealthCalls, 1, 'readHudHookHealthFn called once on first render');
 
     // Run 10 more ticks in the steady state (layout and health stable, within 5-second window)
@@ -1114,8 +1114,7 @@ await done;
       await flush();
     }
     // After optimization, readHudHookHealthFn should not be called again on subsequent ticks in steady state
-    // readHudLeaderOwnerFn is still called on every tick (optimization deferred)
-    assert.equal(leaderOwnerCalls, 11, 'readHudLeaderOwnerFn is called on every tick (optimization deferred)');
+    assert.equal(leaderOwnerCalls - initialLeaderOwnerCalls, 10, 'one owner probe per stable non-authority tick');
     assert.equal(hookHealthCalls, 1, 'readHudHookHealthFn should not be called again on ticks 1-10 when layout is stable');
 
     stop?.();

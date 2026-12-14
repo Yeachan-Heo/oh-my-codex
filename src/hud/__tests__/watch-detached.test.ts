@@ -470,8 +470,13 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     assert.equal(hookWrites, 0);
   });
 
-  for (const changedOwner of ['mismatch', 'unknown'] as const) {
-    it(`discards repair authority when owner becomes ${changedOwner} during state read`, async () => {
+  for (const [initialOwner, changedOwner, hookHealth] of [
+    ['current', 'mismatch', 'repair_needed'],
+    ['current', 'unknown', 'repair_needed'],
+    ['unknown', 'mismatch', 'repair_needed'],
+    ['current', 'mismatch', 'healthy'],
+  ] as const) {
+    it(`handles ${initialOwner} to ${changedOwner} during state read with ${hookHealth} hooks`, async () => {
       let stateRead = false;
       let interrupt!: () => void;
       const effects: string[] = [];
@@ -479,7 +484,7 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
         isTTY: true,
         env: ownedHudEnv(),
         isOwnerAliveFn: async () => true,
-        readHudLeaderOwnerFn: () => stateRead ? changedOwner : 'current',
+        readHudLeaderOwnerFn: () => stateRead ? changedOwner : initialOwner,
         isSessionAttachedFn: () => true,
         readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
         readAllStateFn: async () => {
@@ -487,7 +492,7 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
           return emptyCtx();
         },
         listCurrentWindowPanesFn: () => ownedHudPanes(),
-        readHudHookHealthFn: () => 'repair_needed',
+        readHudHookHealthFn: () => hookHealth,
         reconcileTmuxHudFn: async () => { effects.push('repair'); },
         closeOwnedPaneFn: () => effects.push('close'),
         runAuthorityTickFn: async () => { effects.push('authority'); },

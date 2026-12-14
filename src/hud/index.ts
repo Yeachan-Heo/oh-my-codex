@@ -440,11 +440,14 @@ export async function runWatchMode(
           env: dependencies.env,
         })
         : assessment ? 'unknown' : null;
-      // State/layout reads can outlive a leader handoff. Recheck before
-      // acting on drift without adding a tmux probe to healthy frames.
-      if (exactOwner === 'current' && ownedHudPane
-        && (assessment?.status === 'repair_needed' || hookHealth === 'repair_needed')) {
-        exactOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
+      // State/layout reads can outlive a handoff even when geometry is healthy.
+      // Recheck before authority work or repairs, but never promote an unknown
+      // initial identity to mutation authority within the same frame.
+      const authorityDue = Date.now() >= nextAuthorityAt;
+      if (ownedHudPane && (authorityDue || repairInFlight
+        || assessment?.status === 'repair_needed' || hookHealth === 'repair_needed')) {
+        const frameOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
+        if (frameOwner !== 'current') exactOwner = frameOwner;
       }
       if (hookHealth === 'owner_mismatch' || exactOwner === 'mismatch') {
         renderedThisTick = 'stopped';
@@ -569,7 +572,7 @@ export async function runWatchMode(
           });
         }
       }
-      if (Date.now() >= nextAuthorityAt) {
+      if (authorityDue) {
         nextAuthorityAt = Date.now() + authorityIntervalMs;
         try {
           await dependencies.runAuthorityTickFn({ cwd: frameCwd });
