@@ -1949,6 +1949,33 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
+  it('skips noncanonical mode details and reads newly visible detail on the next frame', async (t) => {
+    await withTempRepo('omx-hud-detail-probes-', async (cwd) => {
+      const root = join(cwd, '.omx', 'state');
+      const sessionId = 'sess-detail-probes';
+      const dir = join(root, 'sessions', sessionId);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(root, 'session.json'), JSON.stringify({ session_id: sessionId, cwd, state_root: root }));
+      await writeFile(join(dir, 'ralph-state.json'), JSON.stringify({ active: true, iteration: 4 }));
+      const modes = ['ralph', 'ultrawork', 'autopilot', 'ralplan', 'deep-interview', 'autoresearch', 'ultraqa'];
+      const files = modes.map(mode => join(dir, `${mode}-state.json`));
+      const probe = t.mock.method(fs.promises, 'readFile');
+      syncBuiltinESMExports();
+      try {
+        assert.equal((await readAllState(cwd)).ralph, null);
+        assert.equal(probe.mock.calls.filter(call => files.includes(String(call.arguments[0]))).length, 0);
+
+        await writeFile(join(dir, 'skill-active-state.json'), JSON.stringify({
+          active: true, skill: 'ralph', phase: 'planning', session_id: sessionId,
+        }));
+        assert.equal((await readAllState(cwd)).ralph?.iteration, 4);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  });
+
   it('reports stale current-autopilot when authoritative HUD state is inactive', async () => {
     await withTempRepo('omx-hud-current-autopilot-stale-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');

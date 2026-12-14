@@ -1031,6 +1031,9 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
   );
 
+  // These details cannot surface without a canonical entry in this frame.
+  const readCanonicalDetail = <T>(mode: string) =>
+    canonicalSkills.has(mode) ? readModeStateInDir<T>(modeDir, mode) : null;
 
   const [
     ralphDetail,
@@ -1045,15 +1048,15 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     teamDetail,
     currentAutopilotDetail,
   ] = await Promise.all([
-    readModeStateInDir<RalphStateForHud>(modeDir, 'ralph'),
+    readCanonicalDetail<RalphStateForHud>('ralph'),
     readUltragoalState(cwd),
     readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
-    readModeStateInDir<UltraworkStateForHud>(modeDir, 'ultrawork'),
-    readModeStateInDir<AutopilotStateForHud>(modeDir, 'autopilot'),
-    readModeStateInDir<RalplanStateForHud>(modeDir, 'ralplan'),
-    readModeStateInDir<DeepInterviewRawState>(modeDir, 'deep-interview'),
-    readModeStateInDir<AutoresearchStateForHud>(modeDir, 'autoresearch'),
-    readModeStateInDir<UltraqaStateForHud>(modeDir, 'ultraqa'),
+    readCanonicalDetail<UltraworkStateForHud>('ultrawork'),
+    readCanonicalDetail<AutopilotStateForHud>('autopilot'),
+    readCanonicalDetail<RalplanStateForHud>('ralplan'),
+    readCanonicalDetail<DeepInterviewRawState>('deep-interview'),
+    readCanonicalDetail<AutoresearchStateForHud>('autoresearch'),
+    readCanonicalDetail<UltraqaStateForHud>('ultraqa'),
     readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
     readJsonFile<AutopilotStateForHud>(join(stateDir, 'current-autopilot.json')),
   ]);
