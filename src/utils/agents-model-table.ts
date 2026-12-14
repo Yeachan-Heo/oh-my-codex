@@ -4,7 +4,7 @@ import {
 } from "../agents/definitions.js";
 import { isNativeAgentInstallableStatus } from "../agents/policy.js";
 import { tryReadCatalogManifest } from "../catalog/reader.js";
-import { getRootModelName } from "../config/generator.js";
+import { getRootModelName, getRootModelReasoningEffort } from "../config/generator.js";
 import {
 	DEFAULT_LEADER_MODEL,
 	getAgentModelOverride,
@@ -22,6 +22,7 @@ const TEAM_MODEL_RESOLUTION_END = "</team_model_resolution>";
 export interface AgentsModelTableContext {
 	/** Main/leader session model: the config.toml root model. Not an agent tier. */
 	frontierModel: string;
+	leaderReasoningEffort?: string;
 	/** Frontier agent tier model (planner, architect, researcher). */
 	frontierAgentModel: string;
 	sparkModel: string;
@@ -136,12 +137,14 @@ export function resolveAgentsModelTableContext(
 	// The leader row is the config.toml root model (setup seeds DEFAULT_LEADER_MODEL). Agent tiers
 	// come only from the tier env vars or the built-in tier defaults, never from the root model.
 	const frontierModel = getRootModelName(configTomlContent) ?? DEFAULT_LEADER_MODEL;
+	const leaderReasoningEffort = getRootModelReasoningEffort(configTomlContent);
 	const frontierAgentModel = getFrontierDefaultModel(codexHomeOverride, env);
 	const sparkModel = getSparkDefaultModel(codexHomeOverride, env);
 	const subagentDefaultModel = getStandardDefaultModel(codexHomeOverride, env);
 
 	return {
 		frontierModel,
+		...(leaderReasoningEffort ? { leaderReasoningEffort } : {}),
 		frontierAgentModel,
 		sparkModel,
 		subagentDefaultModel,
@@ -158,7 +161,7 @@ export function buildAgentsModelTable(
 			"Leader/main session",
 			"config.toml root",
 			context.frontierModel,
-			"high",
+			context.leaderReasoningEffort ?? "high",
 			"Primary leader/orchestrator for planning, coordination, and delegation.",
 		),
 		...sortAgentsByTier(getModelTableAgents(definitions)).map((agent) =>

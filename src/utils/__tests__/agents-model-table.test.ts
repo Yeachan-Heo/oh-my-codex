@@ -81,6 +81,20 @@ describe('agents model table', () => {
     assert.equal(context.frontierModel, 'gpt-6.2-sol');
   });
 
+  it('shows root reasoning effort only on the leader row, ignoring profile overrides', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const config = [
+      'model = "root-config"',
+      "model_reasoning_effort = 'low' # user choice",
+      '[profiles.review]',
+      'model_reasoning_effort = "xhigh"',
+    ].join('\n');
+    const context = resolveAgentsModelTableContext(config, options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+    assert.match(table, /\| `executor` \| standard \| [^|]+ \| medium \|/);
+  });
+
   it('builds table rows for summary roles and tier-driven role rows', () => {
     const table = buildAgentsModelTable({
       frontierModel: 'gpt-leader',
