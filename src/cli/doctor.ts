@@ -121,6 +121,8 @@ import {
 	hashGeneratedDeveloperInstructions,
 	hashGeneratedDeveloperPrompt,
 	isSafelyEditableNativeAgentToml,
+	NATIVE_AGENT_MODEL_KEYS,
+	shouldPreserveLegacyAgentToml,
 } from "../agents/native-config.js";
 import { readCatalogManifest } from "../catalog/reader.js";
 import {
@@ -4201,7 +4203,7 @@ export async function checkNativeAgentConfigDrift(paths: DoctorPaths, cwd: strin
 		const entry = manifest[`${role}.toml`];
 		const fullHash = createHash("sha256").update(content).digest("hex");
 		const markerOwned = content.split(/\r?\n/, 1)[0]?.trim() === `# oh-my-codex agent: ${role}`;
-		const manifestOwned = entry?.sha256 === fullHash;
+		const manifestOwned = typeof entry?.sha256 === "string" && entry.sha256.toLowerCase() === fullHash;
 		if (installed.name !== role || (!markerOwned && !manifestOwned)) {
 			issues.push(`${role}.toml is not a proven OMX-generated file; no automatic rewrite is safe`);
 			continue;
@@ -4228,16 +4230,22 @@ export async function checkNativeAgentConfigDrift(paths: DoctorPaths, cwd: strin
 			promptDigest !== undefined &&
 			promptDigest === hashGeneratedDeveloperPrompt(actualInstructions, entry?.generatedResolvedModel)
 		);
-		const pristineLegacy = entry?.sha256 === fullHash;
+		const preserveFile = shouldPreserveLegacyAgentToml(installed, expected, manifestOwned);
 		const bodyNeedsRefresh = actualBodyHash !== expectedBodyHash && (
-			bodyMatchesPrevious || (!digest && !promptDigest && pristineLegacy)
+			bodyMatchesPrevious || (!digest && !promptDigest && manifestOwned)
 		);
-		const safeToPatch = isSafelyEditableNativeAgentToml(content, role, bodyNeedsRefresh);
+		const safeToPatch = !preserveFile && isSafelyEditableNativeAgentToml(content, role, bodyNeedsRefresh);
 		const drift: string[] = [];
-		for (const field of ["model", "model_provider", "model_reasoning_effort"] as const) {
+		for (const field of NATIVE_AGENT_MODEL_KEYS) {
 			if (installed[field] !== expected[field]) drift.push(field);
 		}
-		if (drift.length > 0) {
+		if (preserveFile) {
+			const promptNote = bodyNeedsRefresh ? ", including the previous generated developer_instructions" : "";
+			issues.push(
+				`${role}.toml has no model fields set and no matching install hash; setup preserves the entire file${promptNote}. ` +
+				"To regenerate it, move it to a backup location before running `omx setup` in the same scope",
+			);
+		} else if (drift.length > 0) {
 			issues.push(safeToPatch
 				? `${role}.toml has unsupported/stale ${drift.join(", ")} value(s); set role/tier models in .omx-config.json and run \`omx setup\``
 				: `${role}.toml has ${drift.join(", ")} drift, but its valid TOML source layout is unsafe for the needed automatic refresh; setup preserves it. Keep model choices in .omx-config.json and repair the TOML source layout without changing developer_instructions`);
@@ -4245,13 +4253,13 @@ export async function checkNativeAgentConfigDrift(paths: DoctorPaths, cwd: strin
 		if (digest || promptDigest) {
 			if (!bodyMatchesPrevious) {
 				issues.push(`${role}.toml contains a customized user developer_instructions version; setup preserves it`);
-			} else if (actualBodyHash !== expectedBodyHash) {
+			} else if (actualBodyHash !== expectedBodyHash && !preserveFile) {
 				issues.push(safeToPatch
 					? `${role}.toml has the previous generated developer_instructions version; run \`omx setup\` to refresh it`
 					: `${role}.toml has an older generated developer_instructions version, but its valid TOML body representation is unsafe for automatic replacement; setup preserves it`);
 			}
 		} else if (actualBodyHash !== expectedBodyHash) {
-			issues.push(pristineLegacy
+			issues.push(manifestOwned
 				? safeToPatch
 					? `${role}.toml has a previous generated developer_instructions version; run \`omx setup\` to refresh it`
 					: `${role}.toml has a previous generated developer_instructions version, but its valid TOML body representation is unsafe for automatic replacement; setup preserves it`
