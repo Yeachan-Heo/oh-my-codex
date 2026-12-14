@@ -13,7 +13,7 @@ import type { GitLayout } from '../utils/git-layout.js';
 import { resolveOmxDisplayVersionSync } from '../utils/version.js';
 import { isBridgeEnabled } from '../runtime/bridge.js';
 import type { RuntimeSnapshot } from '../runtime/bridge.js';
-import { getBaseStateDir, getStateDir, readCurrentSessionId, resolveRuntimeStateScope, validateStateFileName } from '../mcp/state-paths.js';
+import { getBaseStateDir, getStateDir, getStateDirFromBase, readCurrentSessionId, resolveRuntimeStateScope, validateStateFileName } from '../mcp/state-paths.js';
 import { ABSOLUTE_MAX_WORKERS, teamReadPhase as readTeamPhase, teamReadWorkerStatus } from '../team/team-ops.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 
@@ -899,9 +899,9 @@ export interface HudLayoutProjection {
 }
 
 export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutProjection> {
-  const stateDir = getBaseStateDir(cwd);
   const currentSessionId = await readCurrentSessionId(cwd);
-  const modeDir = getStateDir(cwd, currentSessionId);
+  const stateDir = getBaseStateDir(cwd);
+  const modeDir = getStateDirFromBase(stateDir, currentSessionId);
   const [canonicalSkillState, ultragoalArtifact, ultragoalDetail, teamDetail, subagentTracking] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readUltragoalState(cwd),
@@ -1013,8 +1013,7 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
   ]);
   const stateDir = getBaseStateDir(cwd);
-  // Resolving the mode directory can walk every ancestor for session authority.
-  const modeDir = getStateDir(cwd, currentSessionId);
+  const modeDir = getStateDirFromBase(stateDir, currentSessionId);
   const [canonicalSkillState, hudNotify, runtimeSnapshot] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readModeStateInDir<HudNotifyState>(modeDir, 'hud'),
