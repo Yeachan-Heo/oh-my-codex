@@ -101,6 +101,28 @@ describe('readGuardexFinishState', () => {
     });
   });
 
+  it('reuses the frame Git layout for Guardex from a nested directory', async (t) => {
+    await withTempRepo('omx-hud-guardex-layout-', async (cwd) => {
+      const nested = join(cwd, 'src');
+      await mkdir(nested);
+      await mkdir(join(cwd, '.git'));
+      const runId = `finish-test-${process.pid}-12345678`;
+      await writeGuardexFinishEvents(cwd, runId, [
+        { schemaVersion: 1, runId, timestamp: new Date().toISOString(), stage: 'review', state: 'running', index: 4, total: 8, label: 'AI review' },
+      ]);
+      const probe = t.mock.method(fs, 'statSync');
+      syncBuiltinESMExports();
+      try {
+        const frame = await readAllState(nested, normalizeHudConfig({ guardex: { enabled: true } }));
+        assert.equal(frame.guardexFinish?.stage, 'review');
+        assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(nested, '.git')).length, 1);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  });
+
   it('hides a finish run after its terminal cleanup event', async () => {
     await withTempRepo('omx-hud-guardex-finished-', async (cwd) => {
       const runId = `finish-test-${process.pid}-12345678`;
