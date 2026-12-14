@@ -13,7 +13,7 @@ import type { GitLayout } from '../utils/git-layout.js';
 import { resolveOmxDisplayVersionSync } from '../utils/version.js';
 import { isBridgeEnabled } from '../runtime/bridge.js';
 import type { RuntimeSnapshot } from '../runtime/bridge.js';
-import { getBaseStateDir, getStateDir, getStateDirFromBase, readCurrentSessionId, resolveRuntimeStateScope, validateStateFileName } from '../mcp/state-paths.js';
+import { getBaseStateDir, getStateDir, getStateDirFromBase, readCurrentSessionId, resolveRuntimeStateScope, validateStateFileName, type ResolvedRuntimeStateScope } from '../mcp/state-paths.js';
 import { ABSOLUTE_MAX_WORKERS, teamReadPhase as readTeamPhase, teamReadWorkerStatus } from '../team/team-ops.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 
@@ -489,7 +489,10 @@ export async function readHudNotifyState(cwd: string): Promise<HudNotifyState | 
 }
 
 export async function readSessionState(cwd: string): Promise<SessionStateForHud | null> {
-  const scope = await resolveRuntimeStateScope(cwd);
+  return projectSessionState(await resolveRuntimeStateScope(cwd));
+}
+
+function projectSessionState(scope: ResolvedRuntimeStateScope): SessionStateForHud | null {
   const metadata = scope.metadata;
   return metadata?.sessionId ? {
     session_id: metadata.sessionId,
@@ -1005,13 +1008,14 @@ function codeReviewFromSubagentEvidence(
 export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFAULT_HUD_CONFIG): Promise<HudRenderContext> {
   const version = readVersion();
   const gitBranch = buildGitBranchLabel(cwd, config);
-  const [metrics, session, currentSessionId, guardexFinish] = await Promise.all([
+  const [metrics, scope, currentSessionId, guardexFinish] = await Promise.all([
     readMetrics(cwd),
-    readSessionState(cwd),
+    resolveRuntimeStateScope(cwd),
     readCurrentSessionId(cwd),
     config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
   ]);
-  const stateDir = getBaseStateDir(cwd);
+  const session = projectSessionState(scope);
+  const stateDir = scope.baseStateDir;
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);
   const [canonicalSkillState, hudNotify, subagentTracking, runtimeSnapshot] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
