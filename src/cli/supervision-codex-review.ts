@@ -127,6 +127,8 @@ export function parseArgs(args: string[]): { repo: string; post: boolean; watch:
     else if (args[i] === '--repeat-every-seconds' || args[i] === '--watch') {
       o.watch = Number(value(i));
       if (!Number.isFinite(o.watch) || o.watch < 0) throw new Error(`${args[i]} needs a number of seconds`);
+      // Node clamps overflowing delays to 1 ms, turning long intervals into rapid polling.
+      if (o.watch * 1000 > 2_147_483_647) throw new Error(`${args[i]} exceeds the maximum interval of 2147483.647 seconds`);
       i++;
     }
     else throw new Error(`unknown argument ${args[i]}\nUsage: ${CODEX_REVIEW_LOOP_USAGE}`);

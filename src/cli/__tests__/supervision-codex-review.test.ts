@@ -34,6 +34,12 @@ describe('supervision codex-review-loop', () => {
     assert.equal(parseArgs(['--repeat-every-seconds', '60']).watch, 60);
     assert.throws(() => parseArgs(['--repeat-every-seconds', 'x']), /--repeat-every-seconds needs/);
   });
+  for (const flag of ['--repeat-every-seconds', '--watch']) {
+    it(`rejects ${flag} intervals that would overflow Node timers`, () => {
+      assert.equal(parseArgs([flag, '2147483.647']).watch, 2147483.647);
+      assert.throws(() => parseArgs([flag, '2147483.648']), /exceeds the maximum interval/);
+    });
+  }
   it('rejects a missing or flag-like --repo/--watch value', () => {
     assert.throws(() => parseArgs(['--repo']), /--repo needs a value/);
     assert.throws(() => parseArgs(['--repo', '--post']), /--repo needs a value/);
