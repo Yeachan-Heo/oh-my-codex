@@ -230,18 +230,18 @@ describe("omx setup refresh summary and dry-run behavior", () => {
         const generated = await readFile(path, "utf8");
         assert.match(generated, /\$team/);
         const prefix = "# Local rules\r\n<!-- OMX:AGENTS:START -->\n";
-        const suffix = "<!-- OMX:AGENTS:END -->\r\nRepository notes.\r\n";
-        await writeFile(path, wrapped ? prefix + generated + suffix : `${generated}\n${policy}\n`);
+        const suffix = "<!-- OMX:AGENTS:END -->\r\nRepository notes.";
+        const withPolicy = `${generated}\n${policy}\n`;
+        await writeFile(path, wrapped ? prefix + withPolicy + suffix : withPolicy);
 
         const options = { scope: "project", teamMode: "disabled", mergeAgents: false } as const;
         await runSetupInTempDir(wd, options);
         const refreshed = await readFile(path, "utf8");
         assert.doesNotMatch(refreshed, /\$team/);
+        assert.equal(refreshed.split(policy).length, 2);
         if (wrapped) {
           assert.ok(refreshed.startsWith(prefix));
           assert.ok(refreshed.endsWith(suffix));
-        } else {
-          assert.equal(refreshed.split(policy).length, 2);
         }
         await runSetupInTempDir(wd, { ...options, force: true });
         assert.equal(await readFile(path, "utf8"), refreshed);
