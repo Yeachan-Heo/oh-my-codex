@@ -528,7 +528,7 @@ export async function runWatchMode(
           : '\x1b[2J\x1b[H';
         // Skip only redundant terminal writes, never layout or authority checks.
         // Suppressing duplicate stdout writes doesn't require leader mutation authority.
-        const reusable = markedOwned && hudPaneId?.startsWith('%') && attached && process.stdout.isTTY && !line.includes('\n');
+        const reusable = markedOwned && hudPaneId?.startsWith('%') && attached && process.stdout.isTTY;
         if (changingHeight) {
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.

@@ -1684,7 +1684,7 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
-  it('surfaces live code-reviewer subagent evidence when canonical autopilot state is inactive', async () => {
+  it('checks reviewer activity once for both review evidence and native agents when autopilot is inactive', async (t) => {
     await withTempRepo('omx-hud-inactive-autopilot-live-review-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
       const sessionId = 'sess-inactive-autopilot-review';
@@ -1711,17 +1711,21 @@ describe('readAllState canonical skill precedence', () => {
         kind: 'leader',
         timestamp: '2026-06-25T00:00:00.000Z',
       });
+      const reviewerSeenAt = new Date(Date.now() - 10_000).toISOString();
       tracking = recordSubagentTurn(tracking, {
         sessionId,
         threadId: 'thread-code-reviewer',
         kind: 'subagent',
         leaderThreadId: 'thread-leader',
         mode: 'code-reviewer',
-        timestamp: new Date().toISOString(),
+        timestamp: reviewerSeenAt,
       });
       await writeSubagentTrackingState(cwd, tracking);
 
+      const parse = t.mock.method(Date, 'parse');
       const state = await readAllState(cwd);
+      assert.equal(parse.mock.calls.filter(({ arguments: args }) => args[0] === reviewerSeenAt).length, 1);
+      assert.equal(state.nativeAgents?.[0]?.role, 'code-reviewer');
       assert.equal(state.autopilot, null);
       assert.deepEqual(state.codeReview, { active: true, current_phase: 'reviewing', source: 'subagent-tracking' });
       assert.equal(stripSgr(renderHud(state, 'focused')).includes('code-review:reviewing'), true);

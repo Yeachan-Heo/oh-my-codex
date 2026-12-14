@@ -267,13 +267,14 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
 }
 
 describe("HUD watch real PTY/tmux publication", () => {
-	it("overwrites a single status line without blanking an oversized attached HUD with no leader id", async (t) => {
+	it("overwrites a single status line and skips unchanged frames in an oversized attached HUD with no leader id", async (t) => {
 		if (!skipUnlessRealTmux(t)) return;
 		const dir = await mkdtemp(join(tmpdir(), "omx-hud-overwrite-"));
 		const runner = join(dir, "watch.mjs");
 		const marker = join(dir, "second-frame");
 		const repeated = join(dir, "third-frame");
 		const resized = join(dir, "after-resize");
+		const repeatedSummary = join(dir, "repeated-summary");
 		let client: ChildProcess | undefined;
 		try {
 			await writeFile(runner, `
@@ -289,6 +290,8 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
       writeFileSync(${JSON.stringify(repeated)}, output);
       process.stdout.emit('resize');
     }
+    if (frame === 7) writeFileSync(${JSON.stringify(repeatedSummary)}, output);
+    if (frame === 5 || frame === 6) return 'short\\nsummary';
     return frame === 1 ? 'long initial status' : 'short';
   },
   writeStdout: text => {
@@ -300,6 +303,7 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
       output = '';
     }
     if (frame === 4 && text.includes('short')) writeFileSync(${JSON.stringify(resized)}, text);
+    if (frame === 5 && text.includes('summary')) output = '';
   },
 });
 `);
@@ -319,6 +323,11 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
 				await waitForFile(repeated);
 				assert.equal(await readFile(repeated, "utf8"), "", "unchanged frame repainted the HUD");
 				await waitForFile(resized);
+				await waitForTmuxValue(fixture, ["capture-pane", "-pt", hud], "short\nsummary");
+				await waitForFile(repeatedSummary);
+				assert.equal(await readFile(repeatedSummary, "utf8"), "", "unchanged summary cleared and repainted the HUD");
+				await waitForTmuxValue(fixture, ["capture-pane", "-pt", hud], "short");
+				assert.equal(fixture.run(["display-message", "-pt", hud, "#{pane_height}"]), "28");
 				assert.equal(panes(), before);
 			});
 		} finally {
