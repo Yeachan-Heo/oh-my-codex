@@ -101,10 +101,12 @@ afterEach(() => {
 });
 
 describe('runWatchMode detached attachment gating (closes #3577)', () => {
-  it('terminates a detached repair on SIGINT before its timeout', async () => {
+  async function checkRepairShutdown(reason: 'SIGINT' | 'owner loss') {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-watch-interrupt-'));
     const entry = join(cwd, 'omx.js');
     let interrupt!: () => void;
+    let tick!: () => void;
+    let ownerAlive = true;
     let pid = 0;
     try {
       await writeFile(entry, `
@@ -115,7 +117,10 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
         isTTY: true,
         env: { ...process.env, ...ownedHudEnv(), OMX_ENTRY_PATH: entry },
         resolveWatchCwdFn: () => cwd,
-        isOwnerAliveFn: async () => true,
+        isOwnerAliveFn: async () => ownerAlive,
+        closeOwnedPaneFn: () => {},
+        setIntervalFn: handler => { tick = handler; return {} as ReturnType<typeof setInterval>; },
+        clearIntervalFn: () => {},
         readHudLeaderOwnerFn: () => 'current',
         isSessionAttachedFn: () => true,
         readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
@@ -134,7 +139,12 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
       }
       assert.ok(pid > 0, 'repair did not start');
       process.kill(pid, 0);
-      interrupt();
+      if (reason === 'SIGINT') {
+        interrupt();
+      } else {
+        ownerAlive = false;
+        tick();
+      }
       await withTimeout(watch, 'watcher did not stop');
       for (let i = 0; i < 100; i++) {
         try { process.kill(pid, 0); } catch (error) {
@@ -144,13 +154,17 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
         }
         await wait();
       }
-      assert.fail('repair still running after SIGINT');
+      assert.fail(`repair still running after ${reason}`);
     } finally {
       interrupt?.();
       if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
       await rm(cwd, { recursive: true, force: true });
     }
-  });
+  }
+
+  for (const reason of ['SIGINT', 'owner loss'] as const) {
+    it(`terminates a detached repair on ${reason} before its timeout`, () => checkRepairShutdown(reason));
+  }
 
   it('finishes SIGINT cleanup without waiting for the initial owner probe', async () => {
     const probe = deferred();

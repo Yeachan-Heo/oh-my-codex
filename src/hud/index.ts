@@ -324,6 +324,9 @@ export async function runWatchMode(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    // Detached repairs don't receive terminal signals, and their unreferenced
+    // timeout disappears when the watcher exits, including on owner loss.
+    repairController.abort();
     if (timer) dependencies.clearIntervalFn(timer);
     unregisterSigint?.();
     unregisterSigint = undefined;
@@ -588,12 +591,7 @@ export async function runWatchMode(
     }
   };
 
-  unregisterSigint = dependencies.registerSigint(() => {
-    stop();
-    // Detached repairs do not receive the terminal's SIGINT, and their
-    // unreferenced timeout disappears when the watcher exits.
-    repairController.abort();
-  });
+  unregisterSigint = dependencies.registerSigint(stop);
   timer = dependencies.setIntervalFn(() => {
     void renderTick();
   }, 1000);
