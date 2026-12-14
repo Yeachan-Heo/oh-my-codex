@@ -56,6 +56,7 @@ import {
 import { resolveCodexHookFeatureFlagForCli } from "./codex-feature-probe.js";
 import { readPersistedSetupScope } from "./index.js";
 import {
+  extractUserOmxPolicyBlocks,
   isOmxGeneratedAgentsMd,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
@@ -842,6 +843,17 @@ async function removeAgentsMd(
     if (!isOmxGeneratedAgentsMd(content)) {
       if (options.verbose)
         console.log("  AGENTS.md is not OMX-generated, skipping.");
+      return false;
+    }
+    const policies = extractUserOmxPolicyBlocks(content);
+    if (policies.length > 0) {
+      if (options.dryRun) {
+        console.log("  Would remove generated guidance from AGENTS.md and preserve user policy blocks.");
+      } else {
+        await writeFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
+        if (options.verbose)
+          console.log("  Removed generated guidance from AGENTS.md and preserved user policy blocks.");
+      }
       return false;
     }
   } catch {

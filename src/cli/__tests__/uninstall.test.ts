@@ -2725,6 +2725,38 @@ describe('omx uninstall', () => {
     }
   });
 
+  for (const scope of ['user', 'project']) {
+    it(`preserves explicit policy in standalone ${scope}-scope AGENTS.md`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        await mkdir(codexHome, { recursive: true });
+        const path = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+        const first = '<!-- USER:OMX:POLICY:START -->\r\nKeep this.\r\n<!-- USER:OMX:POLICY:END -->';
+        const second = '<!-- USER:OMX:POLICY:START -->\nKeep this too.\n<!-- USER:OMX:POLICY:END -->';
+        const original = `<!-- omx:generated:agents-md -->\n# OMX\n${first}\nGenerated guidance\n${second}\n`;
+        await writeFile(path, original);
+
+        const args = ['uninstall', '--scope', scope, '--keep-config'];
+        const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.equal(await readFile(path, 'utf-8'), original);
+
+        for (let pass = 0; pass < 2; pass++) {
+          const result = runOmx(wd, args, { HOME: home });
+          assert.equal(result.status, 0, result.stderr || result.stdout);
+          assert.equal(await readFile(path, 'utf-8'), `${first}\n\n${second}\n`);
+        }
+        assert.match(preview.stdout, /Would .*AGENTS\.md.*preserve user policy/);
+        assert.doesNotMatch(preview.stdout, /Would remove AGENTS\.md/);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('removes managed user-scope AGENTS.md from CODEX_HOME', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));
     try {
