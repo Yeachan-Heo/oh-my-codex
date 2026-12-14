@@ -353,10 +353,11 @@ export async function runWatchMode(
         dependencies.closeOwnedPaneFn();
         return;
       }
-      const leaderIdForOwner = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
-      const ownerIdForProbe = dependencies.env.OMX_SESSION_ID?.trim();
-      let exactOwner = dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
-        ? dependencies.readHudLeaderOwnerFn(leaderIdForOwner ?? '', ownerIdForProbe ?? '')
+      const leaderPaneId = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
+      const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
+      const ownedWatcher = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1');
+      let exactOwner = ownedWatcher
+        ? dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '')
         : 'current';
       if (exactOwner === 'mismatch') {
         renderedThisTick = 'stopped';
@@ -377,12 +378,7 @@ export async function runWatchMode(
         attached = true;
       }
       const hudPaneId = dependencies.env.TMUX_PANE?.trim();
-      const leaderPaneId = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
-      const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
-      const ownedHudPane = Boolean(
-        dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
-        && hudPaneId?.startsWith('%'),
-      );
+      const ownedHudPane = ownedWatcher && Boolean(hudPaneId?.startsWith('%'));
       let desiredHeight: number;
       let ctx: HudRenderContext | undefined;
       let preset: HudPreset | undefined;
@@ -444,7 +440,7 @@ export async function runWatchMode(
       // Recheck before authority work or repairs, but never promote an unknown
       // initial identity to mutation authority within the same frame.
       const authorityDue = Date.now() >= nextAuthorityAt;
-      if (ownedHudPane && (authorityDue || repairInFlight
+      if (ownedWatcher && (authorityDue || repairInFlight
         || assessment?.status === 'repair_needed' || hookHealth === 'repair_needed')) {
         const frameOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
         if (frameOwner !== 'current') exactOwner = frameOwner;
@@ -467,17 +463,19 @@ export async function runWatchMode(
           const replacement = panes.find(pane => pane.paneId === replacements[0]);
           const replacementAssessment = assessOwnedHudLayout(panes, leaderPaneId, replacements[0]!, ownerId, maxLines);
           if (replacement && replacementAssessment.status === 'healthy'
-            && leaderPane.panePid && leaderPane.sessionId && leaderPane.windowId && replacement.panePid
-            && dependencies.readHudHookHealthFn({
+            && leaderPane.panePid && leaderPane.sessionId && leaderPane.windowId && replacement.panePid) {
+            const replacementHealth = dependencies.readHudHookHealthFn({
               leaderPaneId, leaderPanePid: leaderPane.panePid,
               hudPaneId: replacement.paneId, hudPanePid: replacement.panePid,
               sessionId: leaderPane.sessionId, windowId: leaderPane.windowId,
               heightLines: maxLines, cwd: frameCwd, env: dependencies.env,
-            }) === 'healthy') {
-            renderedThisTick = 'stopped';
-            stop();
-            dependencies.closeOwnedPaneFn();
-            return;
+            });
+            if (replacementHealth === 'healthy' || replacementHealth === 'owner_mismatch') {
+              renderedThisTick = 'stopped';
+              stop();
+              dependencies.closeOwnedPaneFn();
+              return;
+            }
           }
         }
       }

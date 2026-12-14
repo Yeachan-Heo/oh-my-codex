@@ -507,6 +507,44 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     });
   }
 
+  for (const scenario of ['missing HUD pane id', 'replacement hook probe'] as const) {
+    it(`stops before authority on a post-frame owner mismatch: ${scenario}`, async () => {
+      const displaced = scenario === 'replacement hook probe';
+      const effects: string[] = [];
+      let stateRead = false;
+      let interrupt!: () => void;
+      const watch = runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: { ...ownedHudEnv(), TMUX_PANE: displaced ? '%3' : undefined },
+        isOwnerAliveFn: async () => true,
+        readHudLeaderOwnerFn: () => !displaced && stateRead ? 'mismatch' : 'current',
+        isSessionAttachedFn: () => true,
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => {
+          stateRead = true;
+          return emptyCtx();
+        },
+        listCurrentWindowPanesFn: target => target === '%3'
+          ? [{ ...ownedHudPanes()[1]!, paneId: '%3', panePid: '103', windowId: '@2' }]
+          : ownedHudPanes(),
+        readHudHookHealthFn: ({ hudPaneId }) => {
+          effects.push(`probe ${hudPaneId}`);
+          return 'owner_mismatch';
+        },
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        closeOwnedPaneFn: () => effects.push('close'),
+        runAuthorityTickFn: async () => { effects.push('authority'); },
+        renderHudFn: () => 'frame',
+        writeStdout: () => {},
+        registerSigint: handler => { interrupt = handler; },
+      });
+      await flush();
+      interrupt();
+      await watch;
+      assert.deepEqual(effects, displaced ? ['probe %2', 'close'] : ['close']);
+    });
+  }
+
   it('suppresses repair, resize, and hook writes while leader ownership is unknown', async () => {
     let sigintHandler: (() => void) | undefined;
     let timerTick: (() => void) | undefined;
