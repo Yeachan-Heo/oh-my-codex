@@ -4,10 +4,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 
 async function read(path: string): Promise<string> { return await readFile(path, 'utf-8'); }
 
-function replaceBetween(text: string, startMarker: string, endMarker: string, replacement: string): string {
+function replaceBetween(file: string, text: string, startMarker: string, endMarker: string, replacement: string): string {
   const start = text.indexOf(startMarker);
-  const end = text.indexOf(endMarker, start + startMarker.length);
-  if (start === -1 || end === -1) throw new Error(`Markers not found: ${startMarker} .. ${endMarker}`);
+  const end = text.indexOf(endMarker);
+  if (start === -1 || end < start || start !== text.lastIndexOf(startMarker) || end !== text.lastIndexOf(endMarker)
+    || text.slice(start + startMarker.length, end).includes('<!-- OMX:GUIDANCE:')) {
+    throw new Error(`${file}: expected one non-nested pair: ${startMarker} .. ${endMarker}`);
+  }
+  if (!replacement || replacement.includes('<!-- OMX:GUIDANCE:')) {
+    throw new Error(`${file}: empty fragment or embedded guidance marker for ${startMarker}`);
+  }
   return text.slice(0, start + startMarker.length) + '\n' + replacement.trimEnd() + '\n' + text.slice(end);
 }
 
@@ -65,25 +71,24 @@ async function main(): Promise<void> {
     },
   ];
 
-  const drift: string[] = [];
+  // Validate the entire set before updating any shared guidance.
+  const updates = new Map<string, string>();
   for (const target of targets) {
-    if (!existsSync(target.file)) continue;
-    let text = await read(target.file);
+    if (target.file === 'AGENTS.md' && !existsSync(target.file)) continue;
+    const text = await read(target.file);
     let expected = text;
     for (const [start, end, replacement] of target.replacements) {
-      expected = replaceBetween(expected, start, end, replacement);
+      expected = replaceBetween(target.file, expected, start, end, replacement);
     }
-    if (check) {
-      if (expected !== text) drift.push(target.file);
-    } else {
-      if (expected !== text) await writeFile(target.file, expected);
-    }
+    if (expected !== text) updates.set(target.file, expected);
   }
 
-  if (check && drift.length > 0) {
-    throw new Error(`prompt_guidance_fragment_drift:${drift.join(',')}`);
+  if (check) {
+    if (updates.size) throw new Error(`prompt_guidance_fragment_drift:${[...updates.keys()].join(',')}`);
+    console.log('prompt guidance check ok');
+    return;
   }
-  if (check) console.log('prompt guidance check ok');
+  for (const [file, expected] of updates) await writeFile(file, expected);
 }
 
 main().catch((err) => {
