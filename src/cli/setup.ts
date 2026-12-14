@@ -4648,8 +4648,6 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 		pluginAgentsMdPathExists = false;
 		pluginAgentsMdIsSymlink = false;
 	}
-	const pluginGuidance = isPluginInstallMode && !pluginAgentsMdIsSymlink && !disableHooks
-		? planGuidanceChange(pluginAgentsMdDst, resolvedScope.scope) : undefined;
 	let pluginAgentsMdOverwriteAuthorized = false;
 	let usePluginAgentsMdDefault = false;
 	if (isPluginInstallMode && !effectiveMergeAgents && !pluginAgentsMdIsSymlink) {
@@ -4776,7 +4774,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			return { skip: `Skipped plugin-mode AGENTS.md merge for symlinked ${agentsMdDst}; existing AGENTS.md left untouched.` };
 		}
 		await assertManagedDestination(agentsMdDst, await getValidationScopeRoot(agentsMdDst));
-		const guidance = pluginGuidance ?? planGuidanceChange(agentsMdDst, resolvedScope.scope);
+		const guidance = planGuidanceChange(agentsMdDst, resolvedScope.scope);
 		if (guidance.problem) return { skip: `WARNING: Skipped ${agentsMdDst}. ${guidance.problem}` };
 		if (guidance.owner.kind === "omx-init" && !merging) {
 			return { skip: "Preserved agents-init scaffold. Use --merge-agents to adopt its generated guidance and keep manual notes." };

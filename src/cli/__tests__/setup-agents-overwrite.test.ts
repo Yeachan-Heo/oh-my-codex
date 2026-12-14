@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readlink, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, readlink, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -577,6 +577,37 @@ describe('omx setup AGENTS refresh behavior', () => {
     } finally {
       restoreHome();
       restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('continues plugin setup when defaults are declined for a hard-linked AGENTS.md', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-hardlink-'));
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const restoreTty = setMockTty(true);
+    const path = join(home, '.codex', 'AGENTS.md');
+    try {
+      await mkdir(join(home, '.codex'), { recursive: true });
+      await writeFile(path, '# Personal guidance\n');
+      await link(path, join(home, 'personal.md'));
+      let prompted = false;
+      const output = await runSetupWithCapturedLogs(wd, {
+        scope: 'user',
+        installMode: 'plugin',
+        pluginDeveloperInstructionsPrompt: async () => false,
+        pluginAgentsMdPrompt: async () => {
+          prompted = true;
+          return false;
+        },
+      });
+      assert.ok(prompted);
+      assert.match(output, /Plugin-mode AGENTS\.md defaults not selected/);
+      assert.equal((await stat(path)).nlink, 2);
+      assert.equal(await readFile(path, 'utf-8'), '# Personal guidance\n');
+    } finally {
+      restoreTty();
+      restoreHome();
       await rm(wd, { recursive: true, force: true });
     }
   });
