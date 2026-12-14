@@ -8,7 +8,7 @@ export type RalplanReviewVerdict = 'approve' | 'iterate' | 'reject';
 export type RalplanExecutionLane = 'ultragoal' | 'team' | 'ralph' | 'conductor' | 'execution' | 'none';
 
 export interface RalplanReusableRoleLane {
-  agent_role: 'architect' | 'critic';
+  agent_role: 'planner' | 'architect' | 'critic';
   thread_id?: string;
   lane_id?: string;
   session_id?: string;
@@ -16,16 +16,25 @@ export interface RalplanReusableRoleLane {
   tracker_path?: string;
 }
 
+export interface RalplanSavedPlan {
+  path: string;
+  content: string;
+}
+
 export interface RalplanDraftResult {
   summary?: string;
   planPath?: string;
   artifacts?: Record<string, unknown>;
+  /** Responsibility assigned to this draft lane; role or phase participation alone is not sufficient. */
+  assignment_responsibility?: 'whole-plan' | 'bounded';
   session_id?: string;
   thread_id?: string;
   native_session_id?: string;
   agent_role?: 'planner' | 'architect' | 'critic' | 'executor';
   lane_id?: string;
   tracker_path?: string;
+  /** Explain a replacement when the host cannot continue the prior saved Planner lane. */
+  new_lane_reason?: string;
   review_iteration?: number;
   advisory_plan_manifest_sha256?: string;
 }
@@ -54,6 +63,8 @@ export interface RalplanQualityGateResult {
   verdict: RalplanReviewVerdict | 'unavailable';
   summary: string;
   mode?: 'blocking' | 'advisory';
+  artifacts?: Record<string, unknown>;
+  artifact_path?: string;
   thread_id?: string;
   provenance_kind?: 'native_subagent';
 }
@@ -76,11 +87,14 @@ export interface RalplanConsensusIterationContext {
   task: string;
   cwd: string;
   iteration: number;
+  /** Full current saved plan on revisions; first drafts have no current plan yet. */
+  currentPlan?: RalplanSavedPlan;
   priorDrafts: RalplanDraftResult[];
+  /** Full structured prior reports, including verdicts, summaries, artifact paths, and artifacts. */
   architectReviews: RalplanReviewResult[];
   criticReviews: RalplanReviewResult[];
   gateResults: RalplanQualityGateResult[];
-  reusableRoleLanes: { architect?: RalplanReusableRoleLane; critic?: RalplanReusableRoleLane };
+  reusableRoleLanes: { planner?: RalplanReusableRoleLane; architect?: RalplanReusableRoleLane; critic?: RalplanReusableRoleLane };
 }
 
 export interface RalplanConsensusExecutor {
