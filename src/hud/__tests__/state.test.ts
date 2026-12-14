@@ -1199,8 +1199,8 @@ it('readAllState bounds authority probes with an environment-selected session pe
         const state = await readAllState(cwd);
         const probes = kill.mock.calls.filter(({ arguments: [pid, signal] }) =>
           pid === process.pid && signal === 0).length;
-        // Reusing the frame base directory keeps the entire frame at nine probes or fewer.
-        assert.ok(probes > 0 && probes <= 9, `expected bounded authority probes, got ${probes}`);
+        // Session modes and subagent tracking share the frame's base directory.
+        assert.ok(probes > 0 && probes <= 8, `expected bounded authority probes, got ${probes}`);
         assert.deepEqual(state.hudNotify, scopedState);
       }
     } finally {
