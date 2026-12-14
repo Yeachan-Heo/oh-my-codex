@@ -222,6 +222,7 @@ function resolveTargetDirectories(targetDir: string): Promise<string[]> {
 
 async function syncManagedAgentsFile(
   destinationPath: string,
+  renderedFrom: string | undefined,
   content: string,
   options: Required<Pick<AgentsInitOptions, "dryRun" | "force" | "verbose">>,
   summary: AgentsInitSummary,
@@ -238,10 +239,20 @@ async function syncManagedAgentsFile(
     return { action: "skipped", reason: skipReason, backedUp: false };
   }
 
+  const skipChanged = (backedUp: boolean): ManagedFileDecision => {
+    summary.skipped += 1;
+    return {
+      action: "skipped",
+      reason: "AGENTS.md changed during refresh; review and retry",
+      backedUp,
+    };
+  };
+  if (existingContent !== renderedFrom) return skipChanged(false);
+
   if (!destinationExists) {
     if (!options.dryRun) {
       await mkdir(dirname(destinationPath), { recursive: true });
-      await writeFile(destinationPath, content);
+      await writeFile(destinationPath, content, { flag: "wx" });
     }
     summary.updated += 1;
     return { action: "updated", backedUp: false };
@@ -269,7 +280,10 @@ async function syncManagedAgentsFile(
   if (backedUp) summary.backedUp += 1;
 
   if (!options.dryRun) {
-    await mkdir(dirname(destinationPath), { recursive: true });
+    // Backup can take long enough for an editor to save another revision.
+    if ((await readFile(destinationPath, "utf8")) !== renderedFrom) {
+      return skipChanged(backedUp);
+    }
     await writeFile(destinationPath, content);
   }
   summary.updated += 1;
@@ -348,6 +362,7 @@ export async function agentsInit(
 
     const decision = await syncManagedAgentsFile(
       destinationPath,
+      existingContent,
       content,
       { dryRun, force, verbose },
       summary,

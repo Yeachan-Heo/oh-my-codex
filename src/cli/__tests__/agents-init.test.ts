@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -48,6 +49,39 @@ async function writeActiveSessionFixture(cwd: string): Promise<void> {
 }
 
 describe('omx agents-init', () => {
+  for (const phase of ['render', 'backup']) {
+    it(`preserves a manual edit made during ${phase} even with --force`, async (t) => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+      try {
+        await withCwd(wd, async () => {
+          const path = join(process.cwd(), 'AGENTS.md');
+          const initial = '<!-- OMX:AGENTS-INIT:MANAGED -->\n# Old scaffold\n<!-- OMX:AGENTS-INIT:MANUAL:START -->\nOld note\n<!-- OMX:AGENTS-INIT:MANUAL:END -->\n';
+          const edited = initial.replace('Old note', 'New note');
+          await writeFile(path, initial);
+          let injected = false;
+          const method = phase === 'render' ? 'readFile' : 'copyFile';
+          const original = fs[method];
+          t.mock.method(fs, method, async (...args: unknown[]) => {
+            const result = await Reflect.apply(original, fs, args);
+            if (!injected && args[0] === path) {
+              injected = true;
+              await writeFile(path, edited);
+            }
+            return result;
+          });
+          syncBuiltinESMExports();
+          await agentsInit({ force: true });
+          assert.ok(injected);
+          assert.equal(await readFile(path, 'utf8'), edited);
+        });
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('creates a managed root AGENTS.md plus direct-child AGENTS.md files while skipping ignored directories', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     try {
