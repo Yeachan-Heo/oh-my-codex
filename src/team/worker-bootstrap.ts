@@ -514,13 +514,12 @@ export async function writeTeamWorkerInstructionsFile(
       continue;
     }
 
-    content = stripOverlayFromContent(content).trim();
+    content = stripOverlayFromContent(content);
     if (sourcePath === userAgentsPath) {
-      content = dropShadowedSkillReferenceLines(
-        content,
-        projectSkillNames,
-      ).trim();
+      content = dropShadowedSkillReferenceLines(content, projectSkillNames);
     }
+    // Leading indentation can distinguish a Markdown code example from a rule.
+    content = content.trimEnd();
     if (!content) continue;
     baseParts.push(content);
   }

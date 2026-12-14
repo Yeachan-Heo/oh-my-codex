@@ -1160,6 +1160,24 @@ describe("worker bootstrap", () => {
     assert.ok(message.length < 200);
   });
 
+  it("preserves first-line Markdown code indentation in both shared worker sources", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home", ".codex");
+    const restoreCodexHome = setMockCodexHome(home);
+    try {
+      await mkdir(home, { recursive: true });
+      const user = "    # Example only\n\nNever deploy.";
+      const project = "\t- Deploy now\n\nUse staging only.";
+      await writeFile(join(home, "AGENTS.md"), user + "\n");
+      await writeFile(join(cwd, "AGENTS.md"), project + "\n");
+      const path = await writeTeamWorkerInstructionsFile("indent", cwd, "WORKER");
+      assert.equal(await readFile(path, "utf8"), `${user}\n\n${project}\n\nWORKER\n`);
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("writeTeamWorkerInstructionsFile composes user + project AGENTS.md with overlay", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
     const restoreCodexHome = setMockCodexHome(join(cwd, "home", ".codex"));
