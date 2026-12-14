@@ -377,11 +377,25 @@ describe('buildGitBranchLabel', () => {
     });
   });
 
-  it('keeps the worktree root for --show-toplevel fallback on Windows worktrees', async () => {
+  it('reads missing Windows config files once per refresh and notices a new remote', async (t) => {
     await withTempRepo('omx-hud-worktree-top-', async (cwd) => {
       await createWorktreePointerFixture(cwd, { withOrigin: false });
+      const common = join(cwd, '.git-admin');
       await withWindowsPlatform(() => {
-        assert.equal(buildGitBranchLabel(cwd), `${basename(cwd)}/worktree-branch`);
+        const probe = t.mock.method(fs, 'readFileSync');
+        syncBuiltinESMExports();
+        try {
+          assert.equal(buildGitBranchLabel(cwd), `${basename(cwd)}/worktree-branch`);
+          const configs = [join(common, 'worktrees', 'feature', 'config'), join(common, 'config')];
+          assert.deepEqual(probe.mock.calls.map(call => String(call.arguments[0])).filter(path => configs.includes(path)), configs);
+        } finally {
+          probe.mock.restore();
+          syncBuiltinESMExports();
+        }
+      });
+      await writeFile(join(common, 'config'), remoteConfig('https://github.com/acme/new-origin.git'));
+      await withWindowsPlatform(() => {
+        assert.equal(buildGitBranchLabel(cwd), 'new-origin/worktree-branch');
       });
     });
   });

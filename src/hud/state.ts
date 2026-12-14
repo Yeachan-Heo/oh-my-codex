@@ -509,6 +509,17 @@ export function readVersion(): string | null {
 
 export type GitRunner = (cwd: string, args: string[]) => string | null;
 
+type WindowsGitRefresh = { layout: GitLayout; config?: string | null };
+
+function readRemoteConfig(refresh: WindowsGitRefresh): string | null {
+  if (refresh.config === undefined) {
+    const { gitDir, commonDir } = refresh.layout;
+    refresh.config = readGitLayoutFile(gitDir, 'config')
+      ?? (commonDir !== gitDir ? readGitLayoutFile(commonDir, 'config') : null);
+  }
+  return refresh.config;
+}
+
 /**
  * On Windows, read common git queries directly from .git/ files to avoid
  * spawning console windows (conhost.exe flicker).  Falls back to execSync
@@ -516,10 +527,10 @@ export type GitRunner = (cwd: string, args: string[]) => string | null;
  *
  * See: https://github.com/Yeachan-Heo/oh-my-codex/issues/1100
  */
-function runGit(cwd: string, args: string[], layout?: GitLayout): string | null {
+function runGit(cwd: string, args: string[], refresh?: WindowsGitRefresh): string | null {
   if (process.platform === 'win32') {
     try {
-      const gitLayout = layout ?? findGitLayout(cwd);
+      const gitLayout = refresh?.layout ?? findGitLayout(cwd);
       if (gitLayout) {
         const cmd = args.join(' ');
 
@@ -532,8 +543,7 @@ function runGit(cwd: string, args: string[], layout?: GitLayout): string | null 
 
         if (cmd.startsWith('remote get-url ')) {
           const remoteName = args[2];
-          const config = readGitLayoutFile(gitLayout.gitDir, 'config')
-            ?? readGitLayoutFile(gitLayout.commonDir, 'config');
+          const config = readRemoteConfig(refresh ?? { layout: gitLayout });
           if (config) {
             const escaped = remoteName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
             const re = new RegExp(
@@ -547,8 +557,7 @@ function runGit(cwd: string, args: string[], layout?: GitLayout): string | null 
         }
 
         if (cmd === 'remote') {
-          const config = readGitLayoutFile(gitLayout.gitDir, 'config')
-            ?? readGitLayoutFile(gitLayout.commonDir, 'config');
+          const config = readRemoteConfig(refresh ?? { layout: gitLayout });
           if (config) {
             const matches = [...config.matchAll(/\[remote "([^"]+)"\]/g)];
             if (matches.length > 0) return matches.map((m) => m[1]).join('\n');
@@ -709,9 +718,11 @@ export function buildGitBranchLabel(
   const age = now - cached?.computedAt;
   if (cached?.fingerprint === fingerprint && age >= 0 && age < GIT_LABEL_CACHE_TTL_MS) return cached.label;
 
-  const runner: GitRunner = gitRunner === runGit && process.platform === 'win32'
-    ? (dir, args) => runGit(dir, args, layout)
-    : gitRunner;
+  let runner = gitRunner;
+  if (gitRunner === runGit && process.platform === 'win32') {
+    const refresh = { layout };
+    runner = (dir, args) => runGit(dir, args, refresh);
+  }
   const label = computeGitBranchLabel(cwd, config, runner);
   cache.delete(cacheKey);
   // A null label is not cached: in a repo with no commits yet, HEAD and config
