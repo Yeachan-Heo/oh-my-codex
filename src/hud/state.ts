@@ -670,7 +670,9 @@ const gitLabelCache = new WeakMap<GitRunner, Map<string, { fingerprint: string; 
 
 function gitFileStamp(path: string): string {
   try {
-    const { ino, size, mtimeMs } = statSync(path);
+    const stamp = statSync(path, { throwIfNoEntry: false });
+    if (!stamp) return 'missing';
+    const { ino, size, mtimeMs } = stamp;
     return `${ino}:${size}:${mtimeMs}`;
   } catch {
     return 'missing';
