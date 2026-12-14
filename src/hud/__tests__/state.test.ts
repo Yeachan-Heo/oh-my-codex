@@ -1393,7 +1393,7 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
-  it('prefers canonical team phase over stale team detail current_phase', async () => {
+  it('probes and prefers canonical team phase only while the team is visible', async (t) => {
     await withTempRepo('omx-hud-canonical-team-phase-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
       const sessionId = 'sess-team-phase';
@@ -1424,6 +1424,17 @@ describe('readAllState canonical skill precedence', () => {
 
       const state = await readAllState(cwd);
       assert.deepEqual(state.team, { active: true, team_name: 'alpha', current_phase: 'team-exec' });
+
+      await rm(join(sessionDir, 'skill-active-state.json'));
+      const probe = t.mock.method(fs, 'existsSync');
+      syncBuiltinESMExports();
+      try {
+        assert.equal((await readAllState(cwd)).team, null);
+        assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(teamDir, 'phase.json')).length, 0);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     });
   });
 
