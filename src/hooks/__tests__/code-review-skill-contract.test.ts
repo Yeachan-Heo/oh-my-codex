@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { installSkills } from '../../cli/setup.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const codeReviewSkill = readFileSync(
@@ -11,6 +12,20 @@ const codeReviewSkill = readFileSync(
 );
 
 describe('code-review skill contract', () => {
+  it('installs a four-PR limit that counts watches rather than individual reviewers', async (t) => {
+    const root = mkdtempSync(join(process.cwd(), '.omx-review-slots-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const destination = join(root, 'skills');
+    await installSkills(join(__dirname, '../../../skills'), destination, {
+      backupRoot: join(root, 'backup'), baseRoot: root, anchorRoot: root,
+    }, {});
+    const instructions = readFileSync(join(destination, 'code-review/SKILL.md'), 'utf8')
+      .replaceAll('\r\n', '\n').split('\n').join(' ');
+    assert.ok(instructions.includes('four PR review slots, including the running review and parked watches'));
+    assert.ok(instructions.includes('one coordinator/watch lane and one clean worktree'));
+    assert.ok(instructions.includes('`code-reviewer` and `architect` agents, plus configured gate agents, execute within that slot and are not separate slots'));
+  });
+
   it('requires independent review lanes with explicit scope and unavailable handling', () => {
     assert.match(codeReviewSkill, /Launch the `code-reviewer` and `architect` agents in parallel/i);
     assert.match(codeReviewSkill, /Both lanes run in parallel on a clean context with explicit scope and artifacts/i);
