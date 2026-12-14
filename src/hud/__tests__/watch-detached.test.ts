@@ -475,6 +475,8 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     ['current', 'unknown', 'repair_needed'],
     ['unknown', 'mismatch', 'repair_needed'],
     ['current', 'mismatch', 'healthy'],
+    ['current', 'dead', 'repair_needed'],
+    ['current', 'dead', 'healthy'],
   ] as const) {
     it(`handles ${initialOwner} to ${changedOwner} during state read with ${hookHealth} hooks`, async () => {
       let stateRead = false;
@@ -483,8 +485,8 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
       const watch = runWatchMode('/repo', WATCH_FLAGS, {
         isTTY: true,
         env: ownedHudEnv(),
-        isOwnerAliveFn: async () => true,
-        readHudLeaderOwnerFn: () => stateRead ? changedOwner : initialOwner,
+        isOwnerAliveFn: async () => !stateRead || changedOwner !== 'dead',
+        readHudLeaderOwnerFn: () => stateRead && changedOwner !== 'dead' ? changedOwner : initialOwner,
         isSessionAttachedFn: () => true,
         readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
         readAllStateFn: async () => {
@@ -503,7 +505,7 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
       await flush();
       interrupt();
       await watch;
-      assert.deepEqual(effects, changedOwner === 'mismatch' ? ['close'] : ['authority']);
+      assert.deepEqual(effects, changedOwner === 'unknown' ? ['authority'] : ['close']);
     });
   }
 

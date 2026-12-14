@@ -440,9 +440,14 @@ export async function runWatchMode(
       // Recheck before authority work or repairs, but never promote an unknown
       // initial identity to mutation authority within the same frame.
       const authorityDue = Date.now() >= nextAuthorityAt;
-      if (ownedWatcher && (authorityDue || repairInFlight
+      if (ownedWatcher && hookHealth !== 'owner_mismatch' && (authorityDue || repairInFlight
         || assessment?.status === 'repair_needed' || hookHealth === 'repair_needed')) {
-        const frameOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
+        // A dead session can still have a matching tmux owner option.
+        const stillAlive = await dependencies.isOwnerAliveFn(frameCwd);
+        if (stopped) return;
+        const frameOwner = stillAlive
+          ? dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '')
+          : 'mismatch';
         if (frameOwner !== 'current') exactOwner = frameOwner;
       }
       if (hookHealth === 'owner_mismatch' || exactOwner === 'mismatch') {
