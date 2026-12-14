@@ -502,6 +502,30 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     });
   }
 
+  for (const pane of [' %2 ', '%02']) {
+    it(`does not repair from a noncanonical watcher pane ${JSON.stringify(pane)}`, async () => {
+      const effects: string[] = [];
+      let interrupt!: () => void;
+      await withTimeout(runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: { ...ownedHudEnv(), TMUX_PANE: pane },
+        isOwnerAliveFn: async () => true,
+        isSessionAttachedFn: () => true,
+        readHudLeaderOwnerFn: () => 'current',
+        listCurrentWindowPanesFn: () => { effects.push('layout'); return ownedHudPanes(); },
+        readHudHookHealthFn: () => 'repair_needed',
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => emptyCtx(),
+        renderHudFn: () => { effects.push('render'); return 'frame'; },
+        runAuthorityTickFn: async () => { interrupt(); },
+        registerSigint: handler => { interrupt = handler; },
+        writeStdout: () => {},
+      }), 'watcher should still render');
+      assert.deepEqual(effects, ['render']);
+    });
+  }
+
   it('closes its exact owned pane without mutation when leader ownership mismatches', async () => {
     let closes = 0;
     let repairs = 0;

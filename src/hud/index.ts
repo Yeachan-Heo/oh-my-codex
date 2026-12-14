@@ -360,7 +360,7 @@ export async function runWatchMode(
       // target would allow repairs even though that probe cannot track it.
       const leaderPaneId = parseCanonicalTmuxPaneId(dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]) ?? undefined;
       const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
-      const hudPaneId = dependencies.env.TMUX_PANE?.trim();
+      const hudPaneId = parseCanonicalTmuxPaneId(dependencies.env.TMUX_PANE) ?? undefined;
       const markedOwned = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1');
       const ownedWatcher = markedOwned && Boolean(leaderPaneId && leaderPaneId !== hudPaneId);
       let exactOwner = ownedWatcher
@@ -385,7 +385,7 @@ export async function runWatchMode(
         attached = true;
       }
       if (!attached) invalidateLine();
-      const ownedHudPane = ownedWatcher && Boolean(hudPaneId?.startsWith('%'));
+      const ownedHudPane = ownedWatcher && Boolean(hudPaneId);
       let desiredHeight: number;
       let ctx: HudRenderContext | undefined;
       let preset: HudPreset | undefined;
@@ -535,7 +535,7 @@ export async function runWatchMode(
           : '\x1b[2J\x1b[H';
         // Skip only redundant terminal writes, never layout or authority checks.
         // Suppressing duplicate stdout writes doesn't require leader mutation authority.
-        const reusable = markedOwned && hudPaneId?.startsWith('%') && attached && process.stdout.isTTY;
+        const reusable = markedOwned && hudPaneId && attached && process.stdout.isTTY;
         if (changingHeight) {
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.
