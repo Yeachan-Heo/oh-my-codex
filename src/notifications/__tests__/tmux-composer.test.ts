@@ -6,6 +6,7 @@ import { it } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createHookPluginTmuxApi } from '../../hooks/extensibility/sdk/tmux.js';
 import { isTmuxAvailable, readReplyPaneIdentity, sendToPane } from '../tmux-detector.js';
+import { queuePaneInput, sendPaneInput } from '../../scripts/notify-hook/team-tmux-guard.js';
 
 const requiresTmux = {
   skip: process.platform !== 'linux' || !isTmuxAvailable() ? 'requires Linux and tmux' : false,
@@ -63,4 +64,15 @@ it('hook SDK marks each insertion but submits only the second payload', requires
     assert.ok(submit.ok, submit.error ?? submit.reason);
   });
   assert.equal(bytes, 'draft; [OMX_TMUX_INJECT]review this [OMX_TMUX_INJECT]\r\rEND');
+});
+
+it('Team clears and pastes each prompt but sends Tab only for queued input', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const target = { paneTarget: pane, exactPaneId: pane };
+    const direct = await sendPaneInput({ ...target, prompt: '- review this', submitKeyPresses: 1 });
+    assert.ok(direct.ok, direct.error ?? direct.reason);
+    const queued = await queuePaneInput({ ...target, prompt: 'review; later' });
+    assert.ok(queued.ok, queued.error ?? queued.reason);
+  });
+  assert.equal(bytes, '\x15- review this\r\x15review; later\t\rEND');
 });
