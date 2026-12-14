@@ -442,6 +442,45 @@ describe('ralplan runtime', () => {
     }
   });
 
+  it('allows a bounded draft to use a fresh lane after a whole-plan assignment', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-bounded-after-whole-plan-'));
+    const sessionId = 'sess-ralplan-planner-bounded-after-whole-plan';
+    const plannerContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['draft']>[0][] = [];
+    try {
+      await writeSessionPointer(cwd, sessionId);
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          plannerContexts.push(ctx);
+          const planPath = await writeSavedPlan(cwd, `# Plan revision ${ctx.iteration}\n`);
+          return ctx.iteration === 1
+            ? {
+              planPath,
+              assignment_responsibility: 'whole-plan',
+              agent_role: 'planner',
+              thread_id: 'whole-plan-planner-lane',
+            }
+            : {
+              planPath,
+              assignment_responsibility: 'bounded',
+              agent_role: 'planner',
+              thread_id: 'bounded-planner-lane',
+            };
+        },
+        async architectReview(ctx) {
+          return ctx.iteration === 1
+            ? { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-lane' }
+            : { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-lane' }; },
+      }, { task: 'allow bounded lane discretion', cwd, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'completed', result.error ?? 'Ralplan should complete');
+      assert.equal(plannerContexts[1]?.reusableRoleLanes.planner?.thread_id, 'whole-plan-planner-lane');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('rejects an outside-worktree saved plan before invoking the revision callback', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-outside-'));
     const outsideDir = await mkdtemp(join(tmpdir(), 'omx-ralplan-outside-plan-'));

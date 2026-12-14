@@ -393,6 +393,7 @@ function assertPlannerLaneReuse(
   priorLane: RalplanReusableRoleLane | undefined,
   draft: RalplanDraftResult,
 ): void {
+  if (draft.assignment_responsibility === 'bounded') return;
   if (!priorLane) return;
   const priorThreadId = nonEmptyString(priorLane.thread_id);
   const nextThreadId = nonEmptyString(draft.thread_id);
