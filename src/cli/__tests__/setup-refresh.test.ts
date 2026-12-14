@@ -220,6 +220,37 @@ describe("omx setup refresh summary and dry-run behavior", () => {
     }
   });
 
+  for (const wrapped of [false, true]) {
+    it(`preserves ${wrapped ? "repository text" : "inline policy"} across repeated Team opt-out refreshes`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), "omx-team-preserve-"));
+      try {
+        const path = join(wd, "AGENTS.md");
+        const policy = "<!-- USER:OMX:POLICY:START -->\r\nKeep this rule.\r\n<!-- USER:OMX:POLICY:END -->";
+        await runSetupInTempDir(wd, { scope: "project", teamMode: "enabled" });
+        const generated = await readFile(path, "utf8");
+        assert.match(generated, /\$team/);
+        const prefix = "# Local rules\r\n<!-- OMX:AGENTS:START -->\n";
+        const suffix = "<!-- OMX:AGENTS:END -->\r\nRepository notes.\r\n";
+        await writeFile(path, wrapped ? prefix + generated + suffix : `${generated}\n${policy}\n`);
+
+        const options = { scope: "project", teamMode: "disabled", mergeAgents: false } as const;
+        await runSetupInTempDir(wd, options);
+        const refreshed = await readFile(path, "utf8");
+        assert.doesNotMatch(refreshed, /\$team/);
+        if (wrapped) {
+          assert.ok(refreshed.startsWith(prefix));
+          assert.ok(refreshed.endsWith(suffix));
+        } else {
+          assert.equal(refreshed.split(policy).length, 2);
+        }
+        await runSetupInTempDir(wd, { ...options, force: true });
+        assert.equal(await readFile(path, "utf8"), refreshed);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it("removes managed Team guidance and role files when Team mode is disabled on refresh", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-setup-refresh-disable-team-"));
     try {
