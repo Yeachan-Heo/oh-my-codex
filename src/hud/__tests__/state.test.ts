@@ -284,6 +284,29 @@ describe('buildGitBranchLabel', () => {
     assert.equal(buildGitBranchLabel('/repo', undefined, gitRunner), 'upstream-repo/feature/test');
   });
 
+  it('probes a failed remote only once when fallback names overlap', () => {
+    for (const remoteName of ['origin', 'upstream']) {
+      const probes: string[] = [];
+      const runner = gitRunnerFromMap({
+        'git rev-parse --abbrev-ref HEAD': 'main',
+        'git remote get-url origin': new Error('unavailable'),
+        'git remote get-url upstream': new Error('unavailable'),
+        'git remote': remoteName,
+        'git rev-parse --show-toplevel': '/tmp/project',
+      });
+      const label = buildGitBranchLabel('/repo', {
+        preset: 'focused',
+        git: { display: 'repo-branch', remoteName },
+        statusLine: { preset: 'focused' },
+      }, (cwd, args) => {
+        if (args[1] === 'get-url') probes.push(args[2]);
+        return runner(cwd, args);
+      });
+      assert.equal(label, 'project/main');
+      assert.deepEqual(probes, remoteName === 'origin' ? ['origin'] : ['upstream', 'origin']);
+    }
+  });
+
   it('falls back to repo basename when no remote resolves', () => {
     const gitRunner = gitRunnerFromMap({
       'git rev-parse --abbrev-ref HEAD': 'feature/test',
