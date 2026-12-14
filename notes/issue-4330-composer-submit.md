@@ -10,6 +10,7 @@ After `npm ci && npm run build`, run in Bash on Linux with tmux. The private ser
 (
 set -eu
 unset TMUX TMUX_PANE
+export OMX_TEAM_SEND_STRATEGY=auto
 TMUX_TMPDIR=$(mktemp -d /tmp/omx-4330.XXXXXXXX) || exit 1
 export TMUX_TMPDIR
 trap 'tmux kill-server || :; rm -rf "$TMUX_TMPDIR"' EXIT
@@ -85,6 +86,8 @@ The same comparison on dev `3c5873ff` (#4495) narrows this finding to the direct
 The question renderer also returns true. Its formatter retains the answer's final `;`, but the recorder receives `[omx question answered] select 1` followed by one CR. This isolates the loss to delivery after formatting, even on the single named `Enter` path. For the eventual regression check, require `bytes.endsWith(formatQuestionAnswerForInjection(answer) + '\r')`; this fails on the baseline. The recorder cannot distinguish named `Enter` from `C-m` when both produce CR.
 
 The Team worker path also loses terminal semicolons. With the real pane PID and matching owner tag, all three `sendToWorker` calls resolve, but the Claude plan delivers `a;b\ra\r\r` instead of `a;b\ra;\r;\r`. The last trigger delivers only Enter. Require the latter byte sequence in the future worker regression, retaining both identity checks. This tests the worker transport, not a running Claude session or the separate named-buffer dispatcher.
+
+The probe pins `OMX_TEAM_SEND_STRATEGY=auto` inside the subshell. With `interrupt` instead, the same recorder receives `a;b\x03\ra\x03\r\x03\r`: a Ctrl-C before each Enter, with the same separator loss. Test that strategy separately rather than treating the extra bytes as insertion errors.
 
 ## Proposed boundary
 
