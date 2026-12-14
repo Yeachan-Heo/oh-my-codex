@@ -230,6 +230,7 @@ export async function runWatchMode(
   // Enable read-only process observation cache for HUD watch process.
   enableReadOnlyProcessObservationCache();
 
+  const repairController = new AbortController();
   const dependencies: RunWatchModeDependencies = {
     isTTY: deps.isTTY ?? Boolean(process.stdout.isTTY),
     env: deps.env ?? process.env,
@@ -269,6 +270,7 @@ export async function runWatchMode(
         cwd: reconcileCwd,
         env: dependencies.env,
         timeoutMs: dependencies.repairTimeoutMs,
+        signal: repairController.signal,
         leaderPaneId,
         leaderPanePid,
       });
@@ -586,7 +588,12 @@ export async function runWatchMode(
     }
   };
 
-  unregisterSigint = dependencies.registerSigint(stop);
+  unregisterSigint = dependencies.registerSigint(() => {
+    stop();
+    // Detached repairs do not receive the terminal's SIGINT, and their
+    // unreferenced timeout disappears when the watcher exits.
+    repairController.abort();
+  });
   timer = dependencies.setIntervalFn(() => {
     void renderTick();
   }, 1000);

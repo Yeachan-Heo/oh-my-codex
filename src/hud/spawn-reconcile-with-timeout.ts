@@ -5,6 +5,7 @@ export interface SpawnReconcileOptions {
   cwd: string;
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
+  signal?: AbortSignal;
   leaderPaneId?: string;
   leaderPanePid?: string;
   keepAlive?: boolean;
@@ -25,12 +26,14 @@ export async function spawnReconcileWithTimeout(options: SpawnReconcileOptions):
     cwd,
     env,
     timeoutMs,
+    signal,
     leaderPaneId,
     leaderPanePid,
     keepAlive = false,
     platform = process.platform,
   } = options;
 
+  if (signal?.aborted) return false;
   const childEnv: NodeJS.ProcessEnv = {
     ...env,
   };
@@ -73,6 +76,7 @@ export async function spawnReconcileWithTimeout(options: SpawnReconcileOptions):
 
   const onParentSigterm = keepAlive && platform !== 'win32' ? killChild : undefined;
   if (onParentSigterm) process.once('SIGTERM', onParentSigterm);
+  signal?.addEventListener('abort', killChild, { once: true });
 
   // A child stuck before it runs any JS never exits on its own; bound it
   // so the watcher can retry instead of waiting on it forever. The hook wrapper
@@ -83,6 +87,7 @@ export async function spawnReconcileWithTimeout(options: SpawnReconcileOptions):
   const settled = new Promise<boolean>((resolve) => {
     const cleanup = (): void => {
       clearTimeout(killTimer);
+      signal?.removeEventListener('abort', killChild);
       if (onParentSigterm) process.removeListener('SIGTERM', onParentSigterm);
     };
     child.once('error', () => {

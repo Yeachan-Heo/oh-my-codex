@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { runWatchMode } from '../index.js';
@@ -101,6 +101,57 @@ afterEach(() => {
 });
 
 describe('runWatchMode detached attachment gating (closes #3577)', () => {
+  it('terminates a detached repair on SIGINT before its timeout', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-watch-interrupt-'));
+    const entry = join(cwd, 'omx.js');
+    let interrupt!: () => void;
+    let pid = 0;
+    try {
+      await writeFile(entry, `
+        setTimeout(() => process.exit(), 30000);
+        import('node:fs').then(fs => fs.writeFileSync('repair.pid', String(process.pid)));
+      `);
+      const watch = runWatchMode(cwd, WATCH_FLAGS, {
+        isTTY: true,
+        env: { ...process.env, ...ownedHudEnv(), OMX_ENTRY_PATH: entry },
+        resolveWatchCwdFn: () => cwd,
+        isOwnerAliveFn: async () => true,
+        readHudLeaderOwnerFn: () => 'current',
+        isSessionAttachedFn: () => true,
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => emptyCtx(),
+        listCurrentWindowPanesFn: () => ownedHudPanes(),
+        readHudHookHealthFn: () => 'repair_needed',
+        repairTimeoutMs: 30000,
+        runAuthorityTickFn: async () => {},
+        writeStdout: () => {},
+        registerSigint: handler => { interrupt = handler; },
+      });
+      const wait = () => new Promise(resolve => setTimeout(resolve, 20));
+      for (let i = 0; i < 250 && !pid; i++) {
+        await wait();
+        pid = Number(await readFile(join(cwd, 'repair.pid'), 'utf8').catch(() => ''));
+      }
+      assert.ok(pid > 0, 'repair did not start');
+      process.kill(pid, 0);
+      interrupt();
+      await withTimeout(watch, 'watcher did not stop');
+      for (let i = 0; i < 100; i++) {
+        try { process.kill(pid, 0); } catch (error) {
+          assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH');
+          pid = 0;
+          return;
+        }
+        await wait();
+      }
+      assert.fail('repair still running after SIGINT');
+    } finally {
+      interrupt?.();
+      if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('finishes SIGINT cleanup without waiting for the initial owner probe', async () => {
     const probe = deferred();
     const effects: string[] = [];
