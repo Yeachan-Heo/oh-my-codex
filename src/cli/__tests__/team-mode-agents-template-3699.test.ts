@@ -36,6 +36,15 @@ describe("#4310 setup renders worker guidance once", () => {
 });
 
 describe("#3699 disabling Team keeps non-Team AGENTS.md guidance intact", () => {
+  it("preserves line breaks around a wrapped inline Team option", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const edited = template.replace(" THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "\nTeam is also available.");
+    const enabled = renderAgentsTemplate(edited, "user", "legacy", "enabled").markdown;
+    const disabled = renderAgentsTemplate(edited, "user", "legacy", "disabled").markdown;
+    assert.ok(enabled.includes("THROUGHPUT.\nTeam is also available.\n<!-- END AUTONOMY DIRECTIVE -->"));
+    assert.ok(disabled.includes("THROUGHPUT.\n<!-- END AUTONOMY DIRECTIVE -->"));
+  });
+
   it("#4522 preserves native delegation when the Team sentence changes", async () => {
     const template = await readFile(packagedTemplatePath, "utf-8");
     const edited = template.replace("THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "OMX TEAM MODE\nIS ALSO AVAILABLE!");

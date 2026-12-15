@@ -368,14 +368,17 @@ export function renderAgentsTemplate(
 	const scoped = scope === "project" ? content.replaceAll("~/.codex", "./.codex") : content;
 	const markdown = scoped.replace(
 		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
-		(_, id: string, startLine: string | undefined, body: string, endLine = "") => {
+		(_, id: string, startLine: string | undefined, body: string, endLine = "", offset: number) => {
 			if (id !== ids.next().value || !body.trim() || body.includes("OMX:OPTION:")) {
 				throw new Error(`Invalid AGENTS.md option: ${id}`);
 			}
 			const replacement = options.get(id);
 			if (replacement === null) included.push(id);
-			const text = replacement ?? body;
-			return startLine ? (replacement ? text + endLine : text) : text + endLine;
+			// Only standalone markers own their line breaks. Inline prose may wrap after START.
+			if (startLine && (offset === 0 || scoped[offset - 1] === "\n")) {
+				return replacement === null ? body : replacement ? replacement + endLine : "";
+			}
+			return (replacement ?? (startLine ?? "") + body) + endLine;
 		},
 	);
 	if (!ids.next().done || markdown.includes("OMX:OPTION:")) {
