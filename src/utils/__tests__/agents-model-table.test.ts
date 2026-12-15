@@ -95,6 +95,18 @@ describe('agents model table', () => {
     assert.match(table, /\| `executor` \| standard \| [^|]+ \| medium \|/);
   });
 
+  it('keeps root settings when a later table uses a TOML 1.0 mixed array', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'model = "root-config"',
+      'model_reasoning_effort = "xhigh"',
+      '[tools.example]',
+      'values = [1, "two"]',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | xhigh |'));
+  });
+
   it('keeps profile-only effort out of the leader row when the header has a trailing comment', () => {
     const options = { codexHomeOverride: isolatedCodexHome };
     const context = resolveAgentsModelTableContext([

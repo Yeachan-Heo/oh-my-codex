@@ -125,6 +125,20 @@ function sortAgentsByTier(agents: AgentDefinition[]): AgentDefinition[] {
 	);
 }
 
+function parseLeaderConfig(config: string) {
+	// @iarna/toml rejects TOML 1.0 mixed arrays in unrelated tables.
+	// Only cut at a possible table header if the prefix parses independently.
+	const boundary = config.search(/^[ \t]*\[/m);
+	if (boundary >= 0) {
+		try {
+			return TOML.parse(config.slice(0, boundary));
+		} catch {
+			// The bracket may be inside a multiline string or array.
+		}
+	}
+	return TOML.parse(config);
+}
+
 export function resolveAgentsModelTableContext(
 	configTomlContent: string,
 	options: {
@@ -139,7 +153,7 @@ export function resolveAgentsModelTableContext(
 	let frontierModel: string = DEFAULT_LEADER_MODEL;
 	let leaderReasoningEffort: string | undefined;
 	try {
-		const { model, model_reasoning_effort } = TOML.parse(configTomlContent);
+		const { model, model_reasoning_effort } = parseLeaderConfig(configTomlContent);
 		if (typeof model === "string") frontierModel = model;
 		if (typeof model_reasoning_effort === "string") {
 			leaderReasoningEffort = model_reasoning_effort;
