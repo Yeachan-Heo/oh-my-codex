@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { it } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createHookPluginTmuxApi } from '../../hooks/extensibility/sdk/tmux.js';
+import { sendToWorker } from '../../team/tmux-session.js';
 import { injectQuestionAnswersToPane } from '../../question/renderer.js';
 import { isTmuxAvailable, readReplyPaneIdentity, sendToPane } from '../tmux-detector.js';
 import { queuePaneInput, sendPaneInput } from '../../scripts/notify-hook/team-tmux-guard.js';
@@ -63,6 +64,22 @@ it('keeps LF and CRLF out of guarded and direct notification drafts without subm
     assert.equal(sendToPane(pane, '|direct\none\r\ntwo', false), true);
   });
   assert.equal(bytes, 'guarded one two|direct one twoEND');
+});
+
+it('idle worker sends a literal bullet with one Claude submit vs two Codex submits', requiresTmux, async (t) => {
+  const previous = process.env.OMX_TEAM_SEND_STRATEGY;
+  t.after(() => {
+    if (previous === undefined) delete process.env.OMX_TEAM_SEND_STRATEGY;
+    else process.env.OMX_TEAM_SEND_STRATEGY = previous;
+  });
+  process.env.OMX_TEAM_SEND_STRATEGY = 'auto';
+  const bytes = await recordInput(async (pane) => {
+    execFileSync('tmux', ['set-option', '-p', '-t', pane, '@omx_team_pane_owner_id', 'probe']);
+    const pid = Number(execFileSync('tmux', ['display-message', '-p', '-t', pane, '#{pane_pid}']));
+    await sendToWorker('probe', 1, '- review; now', pane, 'claude', pid, 'probe');
+    await sendToWorker('probe', 1, '- review; now', pane, 'codex', pid, 'probe');
+  });
+  assert.equal(bytes, '- review; now\r- review; now\r\rEND');
 });
 
 it('question returns send one carriage return per single answer or batch', requiresTmux, async () => {
