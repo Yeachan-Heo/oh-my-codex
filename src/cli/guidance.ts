@@ -69,8 +69,8 @@ function readCandidate(path: string): string | null {
 function boundaryText(text: string): string {
   if (!text.includes('```') && !text.includes('~~~')) return text;
   let state = INITIAL_MARKDOWN_VISIBILITY_STATE;
-  return text.replace(/[^\n]+/g, (line) => {
-    const inspection = inspectMarkdownLine(state, line.replace(/\r$/, ''));
+  return text.replace(/[^\r\n]+/g, (line, offset: number) => {
+    const inspection = inspectMarkdownLine(state, offset === 0 ? line.replace(/^\uFEFF/, '') : line);
     state = inspection.nextState;
     return inspection.scanState === 'fenced' ? ' '.repeat(line.length) : line;
   });

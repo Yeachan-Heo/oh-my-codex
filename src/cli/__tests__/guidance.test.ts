@@ -145,6 +145,27 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('recognizes opening fences after a UTF-8 BOM and across CR-only lines', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const live = [OMX_MANAGED_AGENTS_START_MARKER, 'α', OMX_MANAGED_AGENTS_END_MARKER].join('\r');
+      for (const [prefix, newline] of [['\uFEFF', '\n'], ['', '\r']]) {
+        const text = [prefix + '```md', OMX_USER_POLICY_START_MARKER, '```', live, live].join(newline);
+        await writeFile(join(team, 'worker-agents.md'), text);
+        const result = inspect(root, workerArgs);
+        assert.equal(result.status, 0, result.stderr);
+        const report = JSON.parse(result.stdout);
+        assert.equal(report.sources.at(-1).managedCopies, 2);
+        assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(live));
+        assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not equate distinct model tables or arbitrary repeated user prose', async () => {
     const root = await fixture();
     try {
