@@ -84,7 +84,8 @@ describe('leader conductor contract', () => {
     assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Ordinary missing-result continuation with unchanged inputs and no verified handle reports.*never spawns a replacement/);
     assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Reviewer-requested, source-only repairs with unchanged scope.*verifiable inputs/i);
     assert.match(LEADER_CONDUCTOR_SILVER_RULE, /clean-start replacement may receive prior findings\/dispositions and the repair diff/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /newly introduced CRITICAL\/HIGH issues/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /keeping unresolved requests open/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /newly introduced CRITICAL\/HIGH regressions/);
     assert.doesNotMatch(LEADER_CONDUCTOR_SILVER_RULE, /committed repair|P0\/P1/);
     assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Leader's judgment/);
     assert.doesNotMatch(LEADER_CONDUCTOR_SILVER_RULE, /reuse or resume the assigned specialized agent/);

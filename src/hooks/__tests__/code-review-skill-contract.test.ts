@@ -155,8 +155,10 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Repair Re-review.*all source changes are authorized fixes requested by the prior review.*same scope.*dirty inputs/i);
       assert.match(codeReviewSkill, /Continue the exact first-round code-reviewer and architect lanes when available/i);
       assert.match(codeReviewSkill, /creates a new result bound to the current source; never reuse the old verdict/i);
-      assert.match(codeReviewSkill, /Do not reopen resolved findings or add unrelated style\/low-severity nits/i);
-      assert.match(codeReviewSkill, /only newly introduced CRITICAL\/HIGH issues in the repair delta/i);
+      assert.match(codeReviewSkill, /Keep any requested finding that remains unresolved open/i);
+      assert.match(codeReviewSkill, /do not reopen findings marked resolved after verifying their fixes/i);
+      assert.match(codeReviewSkill, /report only newly introduced CRITICAL\/HIGH issues in the repair delta/i);
+      assert.match(codeReviewSkill, /Do not add unrelated style\/low-severity nits/i);
       assert.match(codeReviewSkill, /A commit is not required when source binding is verifiable/i);
       assert.match(codeReviewSkill, /clean-start replacement with the prior findings\/dispositions and repair diff/i);
       assert.match(codeReviewSkill, /If the exact delta cannot be reconstructed, provide the full current diff and keep the task repair-focused/i);
