@@ -1446,8 +1446,66 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   }
 
-  for (const scope of ['project', 'user'] as const) {
-    it(`backs up ${scope}-scope edits inside a managed AGENTS.md region on forced refresh and re-checks them after recovery`, async () => {
+	for (const scope of ['user', 'project'] as const) {
+	  it(`preserves malformed OMX:AGENTS boundaries in ${scope}-scope plugin-mode AGENTS.md defaults`, async () => {
+	    const wd = await mkdtemp(join(tmpdir(), `omx-setup-${scope}-plugin-malformed-managed-`));
+	    const restoreTty = setMockTty(false);
+	    const home = join(wd, 'home');
+	    const restoreHome = setMockHome(home);
+	    try {
+	      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+	      const agentsPath = scope === 'project'
+	        ? join(wd, 'AGENTS.md')
+	        : join(home, '.codex', 'AGENTS.md');
+	      await mkdir(join(agentsPath, '..'), { recursive: true });
+	      const original = [
+	        '# Locally owned guidance',
+	        '<!-- omx:generated:agents-md -->',
+	        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+	        'AGENTS.md is the top-level operating contract for the workspace.',
+	        OMX_MANAGED_AGENTS_START_MARKER,
+	        OMX_USER_POLICY_START_MARKER,
+	        'private-rule-4523',
+	        OMX_USER_POLICY_END_MARKER,
+	      ].join('\n');
+	      await writeFile(agentsPath, original);
+
+	      for (const dryRun of [true, false]) {
+	        const warnings: string[] = [];
+	        const originalWarn = console.warn;
+	        console.warn = (...args: unknown[]) => {
+	          warnings.push(args.map(String).join(' '));
+	        };
+	        let output = '';
+	        try {
+	          output = await runSetupWithCapturedLogs(wd, {
+	            scope,
+	            installMode: 'plugin',
+	            force: true,
+	            pluginDeveloperInstructionsPrompt: async () => false,
+	            dryRun,
+	          });
+	        } finally {
+	          console.warn = originalWarn;
+	        }
+	        const combined = `${output}\n${warnings.join('\n')}`;
+	        assert.equal(await readFile(agentsPath, 'utf-8'), original);
+	        assert.ok(combined.includes(agentsPath), combined);
+	        assert.match(combined, /Malformed OMX:AGENTS managed block|Missing END\. Repair the managed block/);
+	        assert.match(combined, /Missing END\. Repair the managed block/);
+	        assert.doesNotMatch(combined, /private-rule-4523/);
+	        assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+	      }
+	    } finally {
+	      restoreHome();
+	      restoreTty();
+	      await rm(wd, { recursive: true, force: true });
+	    }
+	  });
+	}
+
+	for (const scope of ['project', 'user'] as const) {
+	  it(`backs up ${scope}-scope edits inside a managed AGENTS.md region on forced refresh and re-checks them after recovery`, async () => {
       const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-${scope}-managed-edit-`)));
       const restoreTty = setMockTty(false);
       const home = join(wd, 'home');
