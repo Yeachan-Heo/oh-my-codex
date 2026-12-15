@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFile, mkdtemp, mkdir, readFile, readlink, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, readlink, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -1448,7 +1448,7 @@ describe('omx setup AGENTS refresh behavior', () => {
 
   for (const scope of ['project', 'user'] as const) {
     it(`backs up ${scope}-scope edits inside a managed AGENTS.md region on forced refresh and re-checks them after recovery`, async () => {
-      const wd = await mkdtemp(join(tmpdir(), `omx-setup-${scope}-managed-edit-`));
+      const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-${scope}-managed-edit-`)));
       const restoreTty = setMockTty(false);
       const home = join(wd, 'home');
       const restoreHome = setMockHome(home);
@@ -1510,7 +1510,7 @@ describe('omx setup AGENTS refresh behavior', () => {
 
   for (const scope of ['project', 'user'] as const) {
     it(`saves an AGENTS.md conflict backup and recovers cleanly for ${scope} scope`, async () => {
-      const wd = await mkdtemp(join(tmpdir(), `omx-setup-${scope}-conflict-recovery-`));
+      const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-${scope}-conflict-recovery-`)));
       const restoreTty = setMockTty(false);
       const home = join(wd, 'home');
       const restoreHome = setMockHome(home);
@@ -1607,7 +1607,7 @@ describe('omx setup AGENTS refresh behavior', () => {
   });
 
   it('backs up local edits outside the managed model table in team mode on forced refresh', async () => {
-    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-team-outside-model-edit-'));
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-team-outside-model-edit-')));
     const restoreTty = setMockTty(false);
     const home = join(wd, 'home');
     const restoreHome = setMockHome(home);
@@ -1687,7 +1687,7 @@ describe('omx setup AGENTS refresh behavior', () => {
   });
 
   it('backs up local edits in plugin-mode AGENTS.md defaults on forced refresh', async () => {
-    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-managed-edit-'));
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-plugin-managed-edit-')));
     const restoreTty = setMockTty(false);
     const home = join(wd, 'home');
     const restoreHome = setMockHome(home);
