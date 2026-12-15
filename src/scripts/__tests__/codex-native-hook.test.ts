@@ -4569,7 +4569,9 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(additionalContext, /resume_agent\("thread-critic-reuse"\)/);
       assert.match(additionalContext, /Independent review and critic lanes start on a clean context.*never substitute the root or author for a required independent review/);
       assert.match(additionalContext, /independent review unavailable/);
-      assert.match(additionalContext, /resumes the same first-round reviewer when its handle is available/);
+      assert.match(additionalContext, /Reviewer-requested, source-only repairs.*re-review in the same first-round reviewer lanes when available/i);
+      assert.ok(additionalContext.includes('Verify repair authorization and unchanged ownership before re-review'));
+      assert.ok(additionalContext.includes('resume only verified first-round handles'));
       assert.match(additionalContext, /Do not spawn a replacement solely because continuation failed/);
       assert.doesNotMatch(additionalContext, /spawn.*critic.*replacement/i);
     } finally {
