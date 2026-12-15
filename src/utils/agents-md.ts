@@ -22,6 +22,22 @@ export function isOmxGeneratedAgentsMd(content: string): boolean {
   return content.includes(OMX_GENERATED_AGENTS_MARKER)
 }
 
+// A generated marker inside a damaged block cannot establish whole-file ownership.
+export function managedAgentsDelimiterError(content: string): string | undefined {
+  const start = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const end = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  if (start === -1 && end === -1) return
+  if (
+    start >= 0 && end > start &&
+    start === content.lastIndexOf(OMX_MANAGED_AGENTS_START_MARKER) &&
+    end === content.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  ) return
+
+  const reason = start === -1 ? 'Missing START' : end === -1 ? 'Missing END'
+    : end < start ? 'Reversed delimiters' : 'Duplicate delimiters'
+  return `${reason}. Repair the managed block with exactly one ${OMX_MANAGED_AGENTS_START_MARKER} followed by one ${OMX_MANAGED_AGENTS_END_MARKER}, then retry.`
+}
+
 export function hasOmxManagedAgentsSections(content: string): boolean {
   return (
     isOmxGeneratedAgentsMd(content) ||
@@ -87,6 +103,8 @@ export function upsertManagedAgentsBlock(
   existingContent: string,
   managedContent: string,
 ): string {
+  if (managedAgentsDelimiterError(existingContent)) return existingContent
+
   const normalizedManaged = managedContent.endsWith('\n')
     ? managedContent
     : `${managedContent}\n`
