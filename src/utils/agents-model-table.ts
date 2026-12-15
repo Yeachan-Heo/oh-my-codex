@@ -225,7 +225,7 @@ export function upsertAgentsModelTable(
 	if (content.includes(insertionAnchor)) {
 		return content.replace(
 			insertionAnchor,
-			`${TEAM_MODEL_RESOLUTION_END}\n\n${block}\n\n---`,
+			() => `${TEAM_MODEL_RESOLUTION_END}\n\n${block}\n\n---`,
 		);
 	}
 
