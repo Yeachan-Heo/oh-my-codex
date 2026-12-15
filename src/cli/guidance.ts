@@ -145,7 +145,7 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
     if (ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
     // An orphan does not erase evidence of other policy blocks. Keep ownership ambiguous.
-    if (policy?.length ?? extractUserOmxPolicyBlocks(text).length) {
+    if (policy?.length ?? extractUserOmxPolicyBlocks(boundaries).length) {
       note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
     }
     if (managed && channel !== 'worker-file' && managed.length > 1) {

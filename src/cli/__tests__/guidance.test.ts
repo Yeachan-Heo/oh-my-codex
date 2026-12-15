@@ -222,6 +222,7 @@ describe('omx guidance inspect CLI', () => {
         [[...policy, OMX_USER_POLICY_START_MARKER], true],
         [[OMX_USER_POLICY_END_MARKER, ...policy], true],
         [[OMX_USER_POLICY_END_MARKER, OMX_USER_POLICY_START_MARKER], false],
+        [[OMX_USER_POLICY_END_MARKER, '```md', ...policy, '```'], false],
       ] as const) {
         await writeFile(path, lines.join('\n'));
         const before = await snapshot(root);
