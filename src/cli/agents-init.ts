@@ -191,6 +191,15 @@ export async function renderManagedDirectoryAgents(
   return wrapManagedContent(body, manual);
 }
 
+async function readAgentsFile(path: string): Promise<string | undefined> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 async function ensureBackup(
   destinationPath: string,
   backupRoot: string,
@@ -205,7 +214,14 @@ async function ensureBackup(
   const backupPath = join(backupRoot, safeRelativePath);
   if (!dryRun) {
     await mkdir(dirname(backupPath), { recursive: true });
-    await copyFile(destinationPath, backupPath);
+    try {
+      await copyFile(destinationPath, backupPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !existsSync(destinationPath)) {
+        return false;
+      }
+      throw error;
+    }
   }
   return true;
 }
@@ -223,26 +239,40 @@ function resolveTargetDirectories(targetDir: string): Promise<string[]> {
 
 async function syncManagedAgentsFile(
   destinationPath: string,
+  renderedFrom: string | undefined,
   content: string,
   options: Required<Pick<AgentsInitOptions, "dryRun" | "force" | "verbose">>,
   summary: AgentsInitSummary,
   backupRoot: string,
   skipReason?: string,
 ): Promise<ManagedFileDecision> {
-  const destinationExists = existsSync(destinationPath);
-  const existingContent = destinationExists
-    ? await readFile(destinationPath, "utf-8")
-    : undefined;
-
   if (skipReason) {
     summary.skipped += 1;
     return { action: "skipped", reason: skipReason, backedUp: false };
   }
 
-  if (!destinationExists) {
+  const skipChanged = (backedUp: boolean): ManagedFileDecision => {
+    summary.skipped += 1;
+    return {
+      action: "skipped",
+      reason: "AGENTS.md changed during refresh; review and retry",
+      backedUp,
+    };
+  };
+  const existingContent = await readAgentsFile(destinationPath);
+  if (existingContent !== renderedFrom) return skipChanged(false);
+
+  if (existingContent === undefined) {
     if (!options.dryRun) {
       await mkdir(dirname(destinationPath), { recursive: true });
-      await writeFile(destinationPath, content);
+      try {
+        await writeFile(destinationPath, content, { flag: "wx" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          return skipChanged(false);
+        }
+        throw error;
+      }
     }
     summary.updated += 1;
     return { action: "updated", backedUp: false };
@@ -253,8 +283,9 @@ async function syncManagedAgentsFile(
     return { action: "unchanged", backedUp: false };
   }
 
+  const managed = isManagedAgentsInitFile(existingContent);
   // The renderer carries forward only the body before the first closing marker.
-  if (existingContent && isManagedAgentsInitFile(existingContent)) {
+  if (managed) {
     const end = existingContent.indexOf(MANUAL_END);
     if (end !== -1 && existingContent.slice(end + MANUAL_END.length).trim()) {
       summary.skipped += 1;
@@ -266,7 +297,7 @@ async function syncManagedAgentsFile(
     }
   }
 
-  if (!isManagedAgentsInitFile(existingContent ?? "") && !options.force) {
+  if (!managed && !options.force) {
     summary.skipped += 1;
     return {
       action: "skipped",
@@ -280,10 +311,14 @@ async function syncManagedAgentsFile(
     backupRoot,
     options.dryRun,
   );
-  if (backedUp) summary.backedUp += 1;
+  if (!backedUp) return skipChanged(false);
+  summary.backedUp += 1;
 
   if (!options.dryRun) {
-    await mkdir(dirname(destinationPath), { recursive: true });
+    // Backup can take long enough for an editor to save another revision.
+    if ((await readAgentsFile(destinationPath)) !== renderedFrom) {
+      return skipChanged(backedUp);
+    }
     await writeFile(destinationPath, content);
   }
   summary.updated += 1;
@@ -339,9 +374,7 @@ export async function agentsInit(
   for (let index = 0; index < plannedDirs.length; index += 1) {
     const dir = plannedDirs[index];
     const destinationPath = join(dir, "AGENTS.md");
-    const existingContent = existsSync(destinationPath)
-      ? await readFile(destinationPath, "utf-8")
-      : undefined;
+    const existingContent = await readAgentsFile(destinationPath);
     const isRootTarget = index === 0;
     const relativeDir = relative(cwd, dir).replaceAll("\\", "/") || ".";
 
@@ -362,6 +395,7 @@ export async function agentsInit(
 
     const decision = await syncManagedAgentsFile(
       destinationPath,
+      existingContent,
       content,
       { dryRun, force, verbose },
       summary,

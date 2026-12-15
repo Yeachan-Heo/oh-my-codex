@@ -58,6 +58,18 @@ it('preserves a guarded draft ending in ; before a direct Markdown bullet and tw
   assert.equal(bytes, '<draft;>- review this\r\rEND');
 });
 
+it('keeps LF and CRLF out of guarded and direct notification drafts without submitting', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const expectedIdentity = readReplyPaneIdentity(pane, 'probe');
+    assert.ok(expectedIdentity);
+    // #4330 probe: shortening each CRLF below to CR leaves a raw CR in both
+    // drafts on tmux 3.2a. Don't encode that as the intended draft contract.
+    assert.equal(sendToPane(pane, 'guarded\r\none\ntwo', false, { expectedIdentity }), true);
+    assert.equal(sendToPane(pane, '|direct\none\r\ntwo', false), true);
+  });
+  assert.equal(bytes, 'guarded one two|direct one twoEND');
+});
+
 it('idle worker sends a literal bullet with one Claude submit vs two Codex submits', requiresTmux, async (t) => {
   const previous = process.env.OMX_TEAM_SEND_STRATEGY;
   t.after(() => {
