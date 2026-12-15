@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- Read-only `omx guidance inspect` for AGENTS.md guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573, #4580).
+- Read-only `omx guidance inspect` for AGENTS.md guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573, #4580, #4581).
 
 ### Changed
 
@@ -20,7 +20,7 @@ All notable changes to this project are documented in this file.
 
 - Session resume recognizes symlinked session directories (#4470); scoped Chinese and Japanese goal routing follows the CJK counting fix (#4471); CLI cleans retained dead detached leaders when tmux clears `pane_pid` (#4566).
 - Doctor explains when setup preserves agent files without model fields (#4500); uninstall retains explicit user policy (#4526, #4577); Team opt-out refresh preserves local AGENTS guidance and native delegation wording stays independent of Team wording (#4531, #4534).
-- Shared worker guidance preserves user rules referencing shadowed skills, Markdown example indentation, inline overlay examples, and fenced examples, reports duplicate managed guidance, and preserves policy quoting its closing marker (#4527, #4535, #4546, #4549, #4554, #4562, #4576).
+- Shared worker guidance preserves user rules referencing shadowed skills, Markdown example indentation, inline overlay examples, and fenced examples, reports duplicate managed guidance, and preserves policy quoting its closing marker (#4527, #4535, #4546, #4549, #4554, #4562, #4576); model-table refresh preserves CRLF line endings (#4581).
 - Template leader and worker escalation rules are stated once (#4476); HUD watcher polling state is documented separately from authority files (#4485).
 
 ### Documentation / CI

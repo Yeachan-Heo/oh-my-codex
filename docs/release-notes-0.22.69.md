@@ -6,7 +6,7 @@ Compare range: `v0.22.68..release/0.22.69` (full changelog: https://github.com/Y
 
 ## Highlights
 
-- **Read-only guidance inspection and AGENTS.md lifecycle hardening:** `omx guidance inspect` reports guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics without writing (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573, #4580). Setup, uninstall, doctor, agents-init, and shared worker guidance now preserve user-authored and manual content when managed headers are duplicated, misplaced, malformed, fenced, or quoted (#4526, #4527, #4528, #4531, #4534, #4535, #4540, #4544, #4546, #4549, #4554, #4555, #4561, #4562, #4572, #4576, #4577).
+- **Read-only guidance inspection and AGENTS.md lifecycle hardening:** `omx guidance inspect` reports guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics without writing (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573, #4580, #4581). Setup, uninstall, doctor, agents-init, and shared worker guidance now preserve user-authored and manual content when managed headers are duplicated, misplaced, malformed, fenced, or quoted (#4526, #4527, #4528, #4531, #4534, #4535, #4540, #4544, #4546, #4549, #4554, #4555, #4561, #4562, #4572, #4576, #4577).
 - **HUD performance and terminal rendering:** frame/session/mode/Git discovery reuses observations, skips noncanonical detail reads, and avoids exceptions for missing paths (#4477, #4478, #4480-#4483, #4490, #4492-#4493, #4495-#4499, #4502, #4504, #4508, #4512, #4516, #4518, #4532, #4539, #4542). Attached panes avoid redundant clears and writes while resize repair respects backoff and adaptive authority (#4505, #4509, #4511, #4513, #4515, #4545, #4552). HUD authority ticks fingerprint the resolved Team state root (#4579).
 - **Code-review and ralplan continuation:** authorized code-review repairs reuse existing reviewer lanes and follow-through is bounded to four active-session PR review slots (#4503, #4550); ralplan revisions reuse the Planner lane (#4494).
 - **Runtime and CLI fixes:** resume follows symlinked session directories (#4470), scoped Chinese and Japanese goal routing follows the CJK counting fix (#4471), Darwin helper startup is separated from request deadlines (#4474), supervision targets one exact active session with clarified flags (#4488, #4489), and retained dead detached leaders are cleaned when tmux clears `pane_pid` (#4566).
@@ -117,6 +117,7 @@ Compare range: `v0.22.68..release/0.22.69` (full changelog: https://github.com/Y
 - [#4577](https://github.com/Yeachan-Heo/oh-my-codex/pull/4577) fix(uninstall): preserve explicit policy inside managed AGENTS.md sections (@Yeachan-Heo)
 - [#4579](https://github.com/Yeachan-Heo/oh-my-codex/pull/4579) fix(hud): fingerprint OMX_TEAM_STATE_ROOT in authority tick (@Yeachan-Heo)
 - [#4580](https://github.com/Yeachan-Heo/oh-my-codex/pull/4580) fix(guidance): flag multiple model table regions during inspection (@Yeachan-Heo)
+- [#4581](https://github.com/Yeachan-Heo/oh-my-codex/pull/4581) fix(guidance): preserve CRLF when refreshing the model table (@Yeachan-Heo)
 
 Note: #4491 references issue #4449 in its commit subject; #4449 is not a merged PR. Draft #4323 is excluded.
 
