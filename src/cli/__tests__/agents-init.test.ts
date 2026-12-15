@@ -49,6 +49,29 @@ async function writeActiveSessionFixture(cwd: string): Promise<void> {
 }
 
 describe('omx agents-init', () => {
+  it('skips a concurrently created root file and continues to children', async (t) => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await withCwd(wd, async () => {
+        const path = join(process.cwd(), 'AGENTS.md');
+        await mkdir('child');
+        const original = fs.writeFile;
+        t.mock.method(fs, 'writeFile', async (...args: unknown[]) => {
+          if (args[0] === path) await original(path, 'Concurrent note');
+          return Reflect.apply(original, fs, args);
+        });
+        syncBuiltinESMExports();
+        await agentsInit({ force: true });
+        assert.equal(await readFile(path, 'utf8'), 'Concurrent note');
+        assert.ok(existsSync(join('child', 'AGENTS.md')));
+      });
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   for (const phase of ['render', 'backup']) {
     it(`preserves a manual edit made during ${phase} even with --force`, async (t) => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));

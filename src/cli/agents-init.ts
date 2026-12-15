@@ -252,7 +252,14 @@ async function syncManagedAgentsFile(
   if (!destinationExists) {
     if (!options.dryRun) {
       await mkdir(dirname(destinationPath), { recursive: true });
-      await writeFile(destinationPath, content, { flag: "wx" });
+      try {
+        await writeFile(destinationPath, content, { flag: "wx" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+          return skipChanged(false);
+        }
+        throw error;
+      }
     }
     summary.updated += 1;
     return { action: "updated", backedUp: false };
