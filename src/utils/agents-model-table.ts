@@ -237,7 +237,8 @@ export function upsertAgentsModelTable(
 	definitions: Record<string, AgentDefinition> = AGENT_DEFINITIONS,
 	options: AgentsModelTableOptions = {},
 ): string {
-	const block = renderAgentsModelTableBlock(context, definitions, options);
+	const newline = content.includes("\r\n") ? "\r\n" : "\n";
+	const block = renderAgentsModelTableBlock(context, definitions, options).replaceAll("\n", newline);
 	const startIndex = content.indexOf(OMX_MODELS_START_MARKER);
 	const endIndex = content.indexOf(OMX_MODELS_END_MARKER);
 
@@ -246,14 +247,14 @@ export function upsertAgentsModelTable(
 		return `${content.slice(0, startIndex)}${block}${content.slice(replaceEnd)}`;
 	}
 
-	const insertionAnchor = `${TEAM_MODEL_RESOLUTION_END}\n\n---`;
+	const insertionAnchor = `${TEAM_MODEL_RESOLUTION_END}${newline}${newline}---`;
 	if (content.includes(insertionAnchor)) {
 		return content.replace(
 			insertionAnchor,
-			() => `${TEAM_MODEL_RESOLUTION_END}\n\n${block}\n\n---`,
+			() => `${TEAM_MODEL_RESOLUTION_END}${newline}${newline}${block}${newline}${newline}---`,
 		);
 	}
 
-	const trailingNewline = content.endsWith("\n") ? "" : "\n";
-	return `${content}${trailingNewline}\n${block}\n`;
+	const trailingNewline = content.endsWith("\n") ? "" : newline;
+	return `${content}${trailingNewline}${newline}${block}${newline}`;
 }
