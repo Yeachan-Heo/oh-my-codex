@@ -460,12 +460,17 @@ export async function stripWorkerOverlay(agentsMdPath: string): Promise<void> {
   });
 }
 
-function stripOverlayFromContent(content: string): string {
+function stripOverlayFromContent(content: string, preserveIndentation = false): string {
   const startIdx = content.indexOf(TEAM_OVERLAY_START);
   const endIdx = content.indexOf(TEAM_OVERLAY_END);
   if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) return content;
   const before = content.slice(0, startIdx).trimEnd();
-  const after = content.slice(endIdx + TEAM_OVERLAY_END.length).trimStart();
+  const suffix = content.slice(endIdx + TEAM_OVERLAY_END.length);
+  if (preserveIndentation) {
+    const after = suffix.replace(/^(?:[ \t]*\r?\n)+/, "");
+    return [before, after].filter(Boolean).join("\n\n");
+  }
+  const after = suffix.trimStart();
   return before + (after ? "\n\n" + after : "") + "\n";
 }
 
@@ -548,13 +553,12 @@ export async function writeTeamWorkerInstructionsFile(
       continue;
     }
 
-    content = stripOverlayFromContent(content).trim();
+    content = stripOverlayFromContent(content, true);
     if (sourcePath === userAgentsPath) {
-      content = dropShadowedSkillReferenceLines(
-        content,
-        projectSkillNames,
-      ).trim();
+      content = dropShadowedSkillReferenceLines(content, projectSkillNames);
     }
+    // Leading indentation can distinguish a Markdown code example from a rule.
+    content = content.trimEnd();
     if (!content) continue;
     baseParts.push(content);
   }
