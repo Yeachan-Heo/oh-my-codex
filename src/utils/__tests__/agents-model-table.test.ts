@@ -282,6 +282,39 @@ describe('agents model table', () => {
     assert.equal(upsertAgentsModelTable(inserted, context, {}, options), inserted);
   });
 
+  it('preserves CRLF line endings when replacing or inserting the capability table', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext('model = "root-model"\n', options);
+    const withMarkers = [
+      'before',
+      OMX_MODELS_START_MARKER,
+      'stale',
+      OMX_MODELS_END_MARKER,
+      'after',
+    ].join('\r\n');
+    const replaced = upsertAgentsModelTable(withMarkers, context, {}, options);
+    assert.doesNotMatch(replaced, /(?<!\r)\n/);
+    assert.ok(replaced.startsWith(`before\r\n${OMX_MODELS_START_MARKER}\r\n`));
+    assert.ok(replaced.endsWith(`\r\n${OMX_MODELS_END_MARKER}\r\nafter`));
+    assert.ok(replaced.includes('`root-model`'));
+    assert.equal(upsertAgentsModelTable(replaced, context, {}, options), replaced);
+
+    const withoutMarkers = [
+      '<team_model_resolution>',
+      'content',
+      '</team_model_resolution>',
+      '',
+      '---',
+      '',
+      '<verification>',
+    ].join('\r\n');
+    const inserted = upsertAgentsModelTable(withoutMarkers, context, {}, options);
+    assert.doesNotMatch(inserted, /(?<!\r)\n/);
+    assert.ok(inserted.includes(`</team_model_resolution>\r\n\r\n${OMX_MODELS_START_MARKER}`));
+    assert.ok(inserted.includes(`${OMX_MODELS_END_MARKER}\r\n\r\n---`));
+    assert.equal(upsertAgentsModelTable(inserted, context, {}, options), inserted);
+  });
+
   it('replaces existing marker-bounded content and inserts the block after team_model_resolution when missing', () => {
     const context = {
       frontierModel: 'gpt-frontier',
