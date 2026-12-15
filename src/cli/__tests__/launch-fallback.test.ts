@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HUD_RESIZE_RECONCILE_DELAY_SECONDS, HUD_TMUX_HEIGHT_LINES } from '../../hud/constants.js';
+import { readHudPaneOwner } from '../../hud/tmux.js';
 import { DETACHED_LAUNCH_CONTROL_PLANE_KEYS, DETACHED_TMUX_HISTORY_LIMIT, buildMadmaxDetachedLaunchContextKey } from '../index.js';
 import {
   closeLaunchSessionBindingOnce,
@@ -93,6 +94,18 @@ async function createGitRepo(wd: string): Promise<string> {
 async function writeExecutable(path: string, content: string): Promise<void> {
   await writeFile(path, content);
   await chmod(path, 0o755);
+}
+
+// The owned watcher installs its own hooks and probes panes on every tick.
+// Hold only that process while measuring the launcher's stored hook in isolation.
+async function gateHudWatcher(bin: string): Promise<void> {
+  await writeExecutable(join(bin, 'node'), `#!/bin/sh
+if [ "$2" = hud ] && [ "$3" = --watch ]; then
+  printf '%s:%s\\n' "$OMX_TMUX_HUD_OWNER" "$OMX_TMUX_HUD_LEADER_PANE" > "$0.owner"
+  while [ ! -f "$0.release" ]; do sleep 0.1; done
+fi
+exec "${process.execPath}" "$@"
+`);
 }
 async function wrapFakeTmuxWithDetachedLeader(fakeTmuxPath: string): Promise<void> {
   const implementationPath = `${fakeTmuxPath}.impl`;
@@ -1163,6 +1176,7 @@ describe('omx launcher when tmux is available', () => {
         await mkdir(bin, { recursive: true });
         await writeExecutable(join(bin, 'codex'), '#!/bin/sh\nsleep 300\n');
         await fixture.createPathShim(bin, shimLogPath);
+        await gateHudWatcher(bin);
 
         const result = runOmx(wd, ['--madmax', '--tmux'], {
           HOME: home,
@@ -1192,6 +1206,16 @@ describe('omx launcher when tmux is available', () => {
           .map((line) => line.split('\t'));
         const hud = panes.find(([, , command]) => command.includes('OMX_DETACHED_HUD_OPERATION='));
         assert.ok(hud, 'HUD split must carry its operation marker');
+        const leader = panes.find((pane) => pane !== hud);
+        assert.ok(leader);
+        const splitOwner = readHudPaneOwner({
+          paneId: hud[0],
+          startCommand: hud[2],
+          currentCommand: fixture.run(['display-message', '-p', '-t', hud[0], '#{pane_current_command}']),
+        });
+        assert.equal(splitOwner.leaderPaneId, leader[0], 'tmux must expose the captured leader to HUD reconciliation');
+        await waitForPath(join(bin, 'node.owner'));
+        const watcherOwner = (await readFile(join(bin, 'node.owner'), 'utf8')).trim();
         assert.equal(Number(hud[1]), HUD_TMUX_HEIGHT_LINES, 'authorized direct reconciliation must resize the HUD');
         assert.equal(
           fixture.run(['show-options', '-v', '-t', launchedSession, 'history-limit']),
@@ -1239,6 +1263,52 @@ describe('omx launcher when tmux is available', () => {
         for (const argv of paneSnapshots) {
           assert.deepEqual(argv, ['list-panes', '-a', '-F', executablePaneFormat], 'post-baseline stored client-resized hook execution must preserve the exact executable TAB-delimited nested argv');
         }
+
+        // Now let the real watcher correct a fresh mismatch without the launch hook.
+        fixture.run(['set-hook', '-u', '-t', launchedSession, storedResizeHookSlots[0]!]);
+        const height = () => Number(fixture.run(['display-message', '-p', '-t', hud[0]!, '#{pane_height}']));
+        fixture.run(['resize-pane', '-t', hud[0]!, '-y', '7']);
+        assert.equal(height(), 7);
+        await writeFile(join(bin, 'node.release'), '');
+        const deadline = Date.now() + 8_000;
+        while (height() !== HUD_TMUX_HEIGHT_LINES && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const detachedHeight = height();
+
+        // triggerClientResize has already detached. Keep a client connected while
+        // the running watcher recovers from a second mismatch, not just startup.
+        const client = spawn('tmux', ['-S', fixture.socketPath, '-C', 'attach-session', '-t', launchedSession], {
+          env: { ...process.env, TMUX: undefined, TMUX_PANE: undefined },
+          stdio: ['pipe', 'ignore', 'inherit'],
+        });
+        try {
+          client.stdin.write('refresh-client -C 209,58\n');
+          const geometry = () => fixture.run(['display-message', '-p', '-t', hud[0]!, '#{session_attached}:#{window_width}x#{window_height}']);
+          const attachedBy = Date.now() + 5_000;
+          while (geometry() !== '1:209x58' && Date.now() < attachedBy) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          assert.equal(geometry(), '1:209x58');
+          await new Promise((resolve) => setTimeout(resolve, (HUD_RESIZE_RECONCILE_DELAY_SECONDS * 1_000) + 250));
+          const identities = () => fixture.run(['list-panes', '-t', launchedSession, '-F', '#{pane_id}:#{pane_pid}']);
+          const before = identities();
+          assert.equal(fixture.run([
+            'resize-pane', '-t', hud[0]!, '-y', '28', ';',
+            'display-message', '-p', '-t', hud[0]!, '#{pane_height}',
+          ]), '28');
+          const restoredBy = Date.now() + 8_000;
+          while (height() !== HUD_TMUX_HEIGHT_LINES && Date.now() < restoredBy) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+          assert.equal(height(), HUD_TMUX_HEIGHT_LINES, 'attached watcher must recover without another client resize');
+          assert.equal(watcherOwner, `1:${leader[0]}`);
+          assert.equal(detachedHeight, HUD_TMUX_HEIGHT_LINES, 'owned watcher must restore the detached HUD');
+          assert.equal(geometry(), '1:209x58');
+          assert.equal(identities(), before);
+        } finally {
+          client.kill();
+        }
       });
     } finally {
       await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
@@ -1257,6 +1327,7 @@ describe('omx launcher when tmux is available', () => {
         await mkdir(bin, { recursive: true });
         await writeExecutable(join(bin, 'codex'), '#!/bin/sh\nsleep 300\n');
         await fixture.createPathShim(bin, shimLogPath);
+        await gateHudWatcher(bin);
 
         const result = runOmx(wd, ['--madmax', '--tmux'], {
           HOME: home,
@@ -1362,6 +1433,7 @@ describe('omx launcher when tmux is available', () => {
         await mkdir(bin, { recursive: true });
         await writeExecutable(join(bin, 'codex'), '#!/bin/sh\nsleep 300\n');
         await fixture.createPathShim(bin, shimLogPath);
+        await gateHudWatcher(bin);
         fixture.run(['new-session', '-d', '-s', foreignSession, 'sleep 300']);
         const foreignBefore = fixture.run(['list-panes', '-t', foreignSession, '-F', '#{pane_id}\t#{pane_pid}\t#{pane_height}']);
 
@@ -1499,6 +1571,9 @@ while [ -f ${JSON.stringify(releasePath)} ]; do sleep 1; done
         assert.match(captured.OMX_SESSION_ID ?? '', /^omx-/);
         assert.equal(captured.CODEX_SESSION_ID, '');
         assert.equal(captured.SESSION_ID, '');
+        // For detached launches, HUD is always marked as owned (OMX_TMUX_HUD_OWNER='1')
+        // even when leaderPaneId is not yet available. The leader pane ID will be captured
+        // from new-session and passed to the HUD on the next control plane rebuild. See #4323.
         assert.equal(captured.OMX_TMUX_HUD_OWNER, '1');
         assert.equal(captured.OMX_TMUX_HUD_LEADER_PANE, '');
         assert.match(captured.OMX_ROOT ?? '', new RegExp(`^${escapeRegExp(poisonRuns)}/run-`));
