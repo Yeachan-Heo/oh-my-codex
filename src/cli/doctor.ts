@@ -105,8 +105,7 @@ import {
 } from "./plugin-marketplace.js";
 import {
 	hasOmxAgentsContract,
-	OMX_USER_POLICY_START_MARKER,
-	OMX_USER_POLICY_END_MARKER,
+	userPolicyBoundaryError,
 } from "../utils/agents-md.js";
 import {
 	OMX_DEFAULT_SPARK_MODEL_ENV,
@@ -4320,16 +4319,8 @@ async function checkSkills(
 }
 
 function checkPolicyBoundaries(content: string, path: string): Check | undefined {
-	const markers = new RegExp(`${OMX_USER_POLICY_START_MARKER}|${OMX_USER_POLICY_END_MARKER}`, "g");
-	let inside = false;
-	for (const [marker] of content.matchAll(markers)) {
-		const starts = marker === OMX_USER_POLICY_START_MARKER;
-		if (starts === inside) {
-			return policyWarning(path, starts ? "nested START" : "unexpected END");
-		}
-		inside = starts;
-	}
-	if (inside) return policyWarning(path, "missing END");
+	const reason = userPolicyBoundaryError(content);
+	if (reason) return policyWarning(path, reason);
 }
 
 function policyWarning(path: string, reason: string): Check {

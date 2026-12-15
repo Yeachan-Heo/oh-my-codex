@@ -38,6 +38,30 @@ export function managedAgentsDelimiterError(content: string): string | undefined
   return `${reason}. Repair the managed block with exactly one ${OMX_MANAGED_AGENTS_START_MARKER} followed by one ${OMX_MANAGED_AGENTS_END_MARKER}, then retry.`
 }
 
+export function userPolicyBoundaryError(content: string): string | undefined {
+  let inside = false
+  let cursor = 0
+  while (cursor < content.length) {
+    const start = content.indexOf(OMX_USER_POLICY_START_MARKER, cursor)
+    const end = content.indexOf(OMX_USER_POLICY_END_MARKER, cursor)
+    if (start === -1 && end === -1) break
+    const next = start === -1 ? end : end === -1 ? start : Math.min(start, end)
+    const starts = next === start
+    if (starts === inside) return starts ? 'nested START' : 'unexpected END'
+    inside = starts
+    cursor = next + (starts
+      ? OMX_USER_POLICY_START_MARKER.length
+      : OMX_USER_POLICY_END_MARKER.length)
+  }
+  if (inside) return 'missing END'
+}
+
+export function userPolicyDelimiterError(content: string): string | undefined {
+  const reason = userPolicyBoundaryError(content)
+  if (!reason) return
+  return `Malformed USER:OMX:POLICY (${reason}). Repair: Back up the file and pair each START with one END without nesting before setup, update or uninstall.`
+}
+
 export function hasOmxManagedAgentsSections(content: string): boolean {
   return (
     isOmxGeneratedAgentsMd(content) ||
@@ -103,7 +127,10 @@ export function upsertManagedAgentsBlock(
   existingContent: string,
   managedContent: string,
 ): string {
-  if (managedAgentsDelimiterError(existingContent)) return existingContent
+  if (
+    managedAgentsDelimiterError(existingContent) ||
+    userPolicyDelimiterError(existingContent)
+  ) return existingContent
 
   const normalizedManaged = managedContent.endsWith('\n')
     ? managedContent
