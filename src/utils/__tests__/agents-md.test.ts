@@ -5,6 +5,7 @@ import {
   hasOmxAgentsContract,
   hasOmxManagedAgentsSections,
   isOmxGeneratedAgentsMd,
+  managedAgentsDigest,
   OMX_GENERATED_AGENTS_MARKER,
   extractUserOmxPolicyBlocks,
   OMX_MANAGED_AGENTS_END_MARKER,
@@ -228,5 +229,38 @@ describe('agents-md helpers', () => {
       upsertManagedAgentsBlock(original, `${OMX_GENERATED_AGENTS_MARKER}\n# Updated\n`),
       original,
     );
+  });
+
+  it('excludes standalone user-owned OMX policy block separators from the managed digest', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      '',
+      'First generated paragraph.',
+      '',
+      'Second generated paragraph.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const withPolicyBetween = generated.replace(
+      'First generated paragraph.\n\nSecond generated paragraph.',
+      `First generated paragraph.\n\n${policyBlock}\n\nSecond generated paragraph.`,
+    );
+    const edited = generated.replace(
+      'First generated paragraph.',
+      'Locally edited generated paragraph.',
+    );
+
+    assert.notEqual(withPolicyBetween, generated);
+    assert.equal(
+      managedAgentsDigest(withPolicyBetween),
+      managedAgentsDigest(generated),
+    );
+    assert.notEqual(managedAgentsDigest(edited), managedAgentsDigest(generated));
   });
 });
