@@ -127,7 +127,7 @@ import {
 import { getPackageRoot } from "../utils/package.js";
 import { readSessionState, classifySessionStateLiveness } from "../hooks/session.js";
 import { getCatalogHeadlineCounts } from "./catalog-contract.js";
-import { tryReadCatalogManifest } from "../catalog/reader.js";
+import { readCatalogManifest, tryReadCatalogManifest } from "../catalog/reader.js";
 import { DEFAULT_LEADER_MODEL } from "../config/models.js";
 import {
 	teamModeEnabled,
@@ -172,6 +172,7 @@ import {
 	hasLocalOmxPluginMcpServerRegistrations,
 } from "./plugin-marketplace.js";
 import { resolveCodexHookFeatureSupportForCli } from "./codex-feature-probe.js";
+import { getExplicitSkillDefinition } from "../hooks/keyword-registry.js";
 
 async function resolveStatusLinePresetForSetup(
 	projectRoot: string,
@@ -341,6 +342,111 @@ function pluginDiscovery(scope: SetupScope): string {
 }
 
 // Only packaged prose enters this renderer, before any merge with user content.
+const REQUIRED_AGENTS_MARKER_REFERENCES = [
+	"GUIDANCE:OPERATING",
+	"GUIDANCE:SPECIALIST-ROUTING",
+	"GUIDANCE:VERIFYSEQ",
+	"MODELS",
+	"RUNTIME",
+] as const;
+const TEAM_MARKER_REFERENCE = "TEAM:WORKER";
+const AGENT_ROLE_SECTIONS = ["agent_catalog", "model_routing", "specialist_routing"] as const;
+const DIRECT_SKILL_DOLLAR_TOKENS = new Set(["ai-slop-cleaner"]);
+const NON_WORKFLOW_DOLLAR_TOKENS = new Set([
+	"name",
+	"skill",
+	"message",
+	"ralph",
+	"ultrawork",
+	"pipeline",
+]);
+
+function assertAgentsMarkerReference(markdown: string, marker: string, required: boolean): void {
+	const start = `<!-- OMX:${marker}:START -->`;
+	const end = `<!-- OMX:${marker}:END -->`;
+	const startCount = markdown.split(start).length - 1;
+	const endCount = markdown.split(end).length - 1;
+	if (!required) {
+		if (startCount !== 0 || endCount !== 0) {
+			throw new Error(`Unexpected AGENTS.md marker reference: ${marker}`);
+		}
+		return;
+	}
+	if (
+		startCount !== 1 ||
+		endCount !== 1 ||
+		markdown.indexOf(start) > markdown.indexOf(end)
+	) {
+		throw new Error(`Invalid AGENTS.md marker reference: ${marker}`);
+	}
+}
+
+function validateAgentsTemplateReferences(
+	markdown: string,
+	scope: SetupScope,
+	installMode: SetupInstallMode,
+	teamMode: SetupTeamMode,
+): void {
+	const team = teamModeEnabled(teamMode);
+	for (const marker of REQUIRED_AGENTS_MARKER_REFERENCES) {
+		assertAgentsMarkerReference(markdown, marker, true);
+	}
+	assertAgentsMarkerReference(markdown, TEAM_MARKER_REFERENCE, team);
+
+	const catalog = readCatalogManifest();
+	const installable = getInstallableNativeAgentNames(catalog);
+	const availableRoles = new Set(
+		Object.keys(getAgentsModelTableDefinitionsForTeamMode(teamMode)).filter((role) =>
+			installable.has(role),
+		),
+	);
+	for (const section of AGENT_ROLE_SECTIONS) {
+		const body = new RegExp(`<${section}>([\\s\\S]*?)</${section}>`).exec(
+			markdown,
+		)?.[1];
+		if (!body) {
+			throw new Error(`Missing AGENTS.md section: ${section}`);
+		}
+		for (const [, role] of body.matchAll(/`([a-zA-Z0-9][a-zA-Z0-9_-]*)`/g)) {
+			if (!availableRoles.has(role)) {
+				throw new Error(`Unavailable AGENTS.md role reference: ${role}`);
+			}
+		}
+	}
+
+	const activeSkills = new Set(
+		catalog.skills
+			.filter((skill) => skill.status === "active")
+			.map((skill) => skill.name),
+	);
+	for (const [, token] of markdown.matchAll(/\$([a-z][a-z0-9-]*)/g)) {
+		if (NON_WORKFLOW_DOLLAR_TOKENS.has(token)) continue;
+		if (DIRECT_SKILL_DOLLAR_TOKENS.has(token)) {
+			if (!activeSkills.has(token)) {
+				throw new Error(`Unavailable AGENTS.md workflow reference: $${token}`);
+			}
+			continue;
+		}
+		const trigger = getExplicitSkillDefinition(token);
+		if (!trigger || !activeSkills.has(trigger.skill)) {
+			throw new Error(`Unavailable AGENTS.md workflow reference: $${token}`);
+		}
+	}
+
+	const home = scope === "project" ? "./.codex" : "~/.codex";
+	const discoveryPaths =
+		installMode === "legacy"
+			? ["prompts", "skills", "agents"].map((dir) => `\`${home}/${dir}\``)
+			: scope === "project"
+				? ["`./.codex/skills`", "`~/.codex/skills`"]
+				: ["`~/.codex/skills`"];
+	for (const path of discoveryPaths) {
+		if (!markdown.includes(path)) {
+			throw new Error(`Missing AGENTS.md discovery path: ${path}`);
+		}
+	}
+}
+
 // Each option appears once, in order. Null selects the template's default text.
 export function renderAgentsTemplate(
 	content: string,
@@ -391,7 +497,9 @@ export function renderAgentsTemplate(
 	if (!ids.next().done || markdown.includes("OMX:OPTION:")) {
 		throw new Error("Missing or malformed AGENTS.md option");
 	}
-	return { markdown: team ? markdown : markdown.replace(/(?:\r?\n){3,}/g, newline.repeat(2)), included };
+	const rendered = team ? markdown : markdown.replace(/(?:\r?\n){3,}/g, newline.repeat(2));
+	validateAgentsTemplateReferences(rendered, scope, installMode, teamMode);
+	return { markdown: rendered, included };
 }
 
 function getAgentsModelTableDefinitionsForTeamMode(teamMode: SetupTeamMode) {

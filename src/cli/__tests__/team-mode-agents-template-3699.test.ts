@@ -148,6 +148,8 @@ describe("#4522 setup guidance matrix", () => {
           const edited = template
             .replace("THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "OMX TEAM MODE\nIS ALSO AVAILABLE!")
             .replace("### Team protocol", "### Protocole collectif")
+            .replace("### Cancellation boundary", "### Límites de cancelación")
+            .replace("For prompt-side `$team`,", "Desde el chat,\npara `$team`…")
             .replace("Role prompts under", "Role prompts\nunder");
           const baseline = renderAgentsTemplate(template, scope, install, mode);
           const result = renderAgentsTemplate(edited, scope, install, mode);
@@ -166,10 +168,74 @@ describe("#4522 setup guidance matrix", () => {
               "Cancellation parses and validates", "legacy roots", "tmux sessions untouched",
             ]) assert.ok(markdown.includes(required), required);
           }
+          assert.ok(result.markdown.includes("Límites de cancelación"));
           assert.equal(result.markdown.includes("Protocole collectif"), mode === "enabled");
+          assert.equal(result.markdown.includes("Desde el chat,\npara `$team`…"), mode === "enabled");
           assert.equal(result.markdown.includes("IS ALSO AVAILABLE!"), mode === "enabled");
         });
       }
     }
   }
+});
+
+describe("#4522 setup guidance reference validation", () => {
+  it("rejects broken role, workflow, discovery, and marker references", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const invalid: Array<[string, string, RegExp]> = [
+      [
+        "role",
+        template.replace("Key roles: `explore`", "Key roles: `missing-role`"),
+        /AGENTS\.md role reference: missing-role/,
+      ],
+      [
+        "workflow",
+        template.replace("`$plan` for lightweight", "`$missing-workflow` for lightweight"),
+        /AGENTS\.md workflow reference: \$missing-workflow/,
+      ],
+      [
+        "discovery",
+        template.replace("`~/.codex/skills`", "`~/.codex/other`"),
+        /AGENTS\.md discovery path/,
+      ],
+      [
+        "marker",
+        template.replace("<!-- OMX:MODELS:END -->", ""),
+        /AGENTS\.md marker reference: MODELS/,
+      ],
+    ];
+    for (const [label, edited, error] of invalid) {
+      assert.notEqual(edited, template, label);
+      assert.throws(() => renderAgentsTemplate(edited, "project", "legacy", "enabled"), error, label);
+    }
+  });
+
+  it("rejects role references unavailable when Team is disabled", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const edited = template.replace(
+      "and `critic`. Use the installed",
+      "and `team-executor`. Use the installed",
+    );
+    assert.notEqual(edited, template);
+    assert.ok(
+      renderAgentsTemplate(edited, "user", "legacy", "enabled").markdown.includes("`team-executor`"),
+    );
+    assert.throws(
+      () => renderAgentsTemplate(edited, "user", "legacy", "disabled"),
+      /AGENTS\.md role reference: team-executor/,
+    );
+  });
+
+  it("rejects duplicate markers and Team markers in Team-disabled renders", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const duplicated = `${template}\n<!-- OMX:RUNTIME:START -->\n<!-- OMX:RUNTIME:END -->\n`;
+    assert.throws(
+      () => renderAgentsTemplate(duplicated, "user", "legacy", "disabled"),
+      /Invalid AGENTS\.md marker reference: RUNTIME/,
+    );
+    const leakedTeamMarker = `${template}\n<!-- OMX:TEAM:WORKER:START -->\n<!-- OMX:TEAM:WORKER:END -->\n`;
+    assert.throws(
+      () => renderAgentsTemplate(leakedTeamMarker, "user", "legacy", "disabled"),
+      /Unexpected AGENTS\.md marker reference: TEAM:WORKER/,
+    );
+  });
 });
