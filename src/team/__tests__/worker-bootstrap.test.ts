@@ -1161,6 +1161,34 @@ describe("worker bootstrap", () => {
     assert.ok(message.length < 200);
   });
 
+  it("preserves inline worker marker examples and paragraphs around stale overlays", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home", ".codex");
+    const restoreCodexHome = setMockCodexHome(home);
+    try {
+      await mkdir(home, { recursive: true });
+      const example = "- `<!-- OMX:TEAM:WORKER:START --> ... <!-- OMX:TEAM:WORKER:END -->`";
+      // A stray start must not consume policy up to the next overlay's end.
+      const project = `${example}\n<!-- OMX:TEAM:WORKER:START -->\nKeep this policy.`;
+      // Trailing Markdown whitespace still leaves each marker on its own line.
+      const stale = generateWorkerOverlay("old").trimEnd().replaceAll("\n", "  \r\n") + "\t";
+      await writeFile(join(home, "AGENTS.md"), example);
+      await writeFile(
+        join(cwd, "AGENTS.md"),
+        `${project}\r\n${stale}\r\nAnother policy.\n${generateWorkerOverlay("older")}`,
+      );
+      const overlay = generateWorkerOverlay("current");
+      const path = await writeTeamWorkerInstructionsFile("current", cwd, overlay);
+      assert.equal(
+        await readFile(path, "utf8"),
+        `${example}\n\n${project}\r\n\r\nAnother policy.\n\n${overlay}\n`,
+      );
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("preserves first-line Markdown code indentation in both shared worker sources", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
     const home = join(cwd, "home", ".codex");
