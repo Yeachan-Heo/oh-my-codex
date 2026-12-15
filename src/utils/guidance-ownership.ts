@@ -27,7 +27,10 @@ function generatedRegion(content: string): string | undefined {
 
 function digest(content: string): string | undefined {
   const region = generatedRegion(content);
-  if (region === undefined) return undefined;
+  return region === undefined ? undefined : hash(stripUserPolicies(region).trimEnd());
+}
+
+function stripUserPolicies(region: string): string {
   let generated = '';
   let cursor = 0;
   for (const block of extractUserOmxPolicyBlocks(region)) {
@@ -40,7 +43,7 @@ function digest(content: string): string | undefined {
       else if (region[cursor] === '\n') cursor++;
     }
   }
-  return hash((generated + region.slice(cursor)).trimEnd());
+  return generated + region.slice(cursor);
 }
 
 function snapshot(path: string) {
@@ -225,8 +228,7 @@ function knownModelSection(text: string) {
 
 // Recognize historical standalone headers, but never infer ownership from a marker in project prose.
 function knownLegacyRender(content: string): boolean {
-  for (const block of extractUserOmxPolicyBlocks(content)) content = content.replace(block, '');
-  content = content.replaceAll('\r\n', '\n');
+  content = stripUserPolicies(content).replaceAll('\r\n', '\n');
   if (!knownModelSection(content)) return false;
   const [prefix, body] = content.split(OMX_GENERATED_AGENTS_MARKER);
   if (body === undefined || !body.trimStart().startsWith(OMX_AGENTS_CONTRACT_HEADING)) return false;

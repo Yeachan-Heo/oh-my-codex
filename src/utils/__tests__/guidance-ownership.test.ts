@@ -303,6 +303,22 @@ it('validates model-only boundaries before publishing or previewing an in-place 
   assert.equal(await readFile(path, 'utf8'), original);
 });
 
+it('adopts untracked guidance with standalone policy lines but protects adjacent edits', async t => {
+  const { path, plan } = await fixture(t);
+  const template = await readFile(new URL('../../../templates/AGENTS.md', import.meta.url), 'utf8');
+  const original = addGeneratedAgentsMarker(renderGuidance(template, {
+    scope: 'user', installMode: 'legacy', teamEnabled: true,
+  }).markdown);
+  for (const eol of ['\n', '\r\n']) {
+    const before = original.replace('<operating_principles>', `${policy}${eol}<operating_principles>`);
+    await writeFile(path, before);
+    assert.equal(plan().problem, undefined);
+    assert.equal(uninstallGuidance(plan())?.trimEnd(), policy);
+    await writeFile(path, before.replace('<operating_principles>', 'Local rule\n<operating_principles>'));
+    assert.match(plan().problem ?? '', /legacy/);
+  }
+});
+
 it('checks real model sections before adopting untracked standalone and merged guidance', async t => {
   const { path, plan } = await fixture(t);
   const template = await readFile(new URL('../../../templates/AGENTS.md', import.meta.url), 'utf8');
