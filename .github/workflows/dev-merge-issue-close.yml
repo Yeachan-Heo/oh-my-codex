@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # The reviewed dev workflow decides whether to close; only the shared
+      # link parser and comment helper come from the default branch.
       - uses: actions/checkout@v7
         with:
           ref: refs/heads/${{ github.event.repository.default_branch }}
@@ -45,9 +47,32 @@ jobs:
             });
             if (!pullRequest.merged || !isDevMerge(pullRequest)) return;
 
+            // Read text and edit evidence together. PR updated_at also changes
+            // on unrelated activity, so check body edits and renames separately.
+            const { node } = await github.graphql(`
+              query($id: ID!) {
+                node(id: $id) {
+                  ... on PullRequest {
+                    title body lastEditedAt
+                    timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) {
+                      nodes { ... on RenamedTitleEvent { createdAt } }
+                    }
+                  }
+                }
+              }
+            `, { id: pullRequest.node_id });
+            const mergedAt = Date.parse(pullRequest.merged_at);
+            const renames = node?.timelineItems?.nodes;
+            // GitHub timestamps have second precision. Reject ties and missing evidence.
+            if (!Number.isFinite(mergedAt) || !Array.isArray(renames) ||
+                !(node.lastEditedAt === null || Date.parse(node.lastEditedAt) < mergedAt) ||
+                !renames.every(event => Date.parse(event?.createdAt) < mergedAt)) {
+              return core.notice('Cannot confirm unchanged PR text since merge.');
+            }
+
             const issueNumbers = collectLinkedLocalIssueNumbers({
-              title: pullRequest.title,
-              body: pullRequest.body,
+              title: node.title,
+              body: node.body,
               owner: context.repo.owner,
               repo: context.repo.repo,
             });
