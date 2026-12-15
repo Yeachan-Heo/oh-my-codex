@@ -2761,6 +2761,36 @@ describe('omx uninstall', () => {
     });
   }
 
+  for (const withCompleteBlock of [false, true]) {
+    it(`skips unclosed user policy ${withCompleteBlock ? 'after a complete block' : 'alone'}`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        await mkdir(codexHome, { recursive: true });
+        const path = join(codexHome, 'AGENTS.md');
+        const complete = '<!-- USER:OMX:POLICY:START -->\nFirst\n<!-- USER:OMX:POLICY:END -->\n';
+        const original = Buffer.from('<!-- omx:generated:agents-md -->\r\n# OMX\r\n'
+          + (withCompleteBlock ? complete : '')
+          + '<!-- USER:OMX:POLICY:START -->\r\nKeep this too.  ');
+        await writeFile(path, original);
+
+        const args = ['uninstall', '--scope', 'user', '--keep-config'];
+        const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.deepEqual(await readFile(path), original);
+        const result = runOmx(wd, args, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.deepEqual(await readFile(path), original);
+        assert.match(preview.stdout, /Would skip AGENTS\.md.*USER:OMX:POLICY/);
+        assert.match(result.stdout, /Skipped AGENTS\.md.*USER:OMX:POLICY/);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('removes managed user-scope AGENTS.md from CODEX_HOME', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));
     try {

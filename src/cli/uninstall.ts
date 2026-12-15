@@ -60,6 +60,8 @@ import {
   isOmxGeneratedAgentsMd,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
+  OMX_USER_POLICY_END_MARKER,
+  OMX_USER_POLICY_START_MARKER,
 } from "../utils/agents-md.js";
 import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
 import TOML from "@iarna/toml";
@@ -845,6 +847,14 @@ async function removeAgentsMd(
       return "none";
     }
     const policies = extractUserOmxPolicyBlocks(content);
+    // Extraction ignores unmatched markers; never discard text it could not pair.
+    if (
+      content.split(OMX_USER_POLICY_START_MARKER).length - 1 !== policies.length ||
+      content.split(OMX_USER_POLICY_END_MARKER).length - 1 !== policies.length
+    ) {
+      console.log(`  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md: unmatched USER:OMX:POLICY markers.`);
+      return "none";
+    }
     if (policies.length > 0) {
       if (!options.dryRun) {
         await writeFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
