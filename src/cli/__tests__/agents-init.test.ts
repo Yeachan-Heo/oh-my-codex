@@ -49,6 +49,34 @@ async function writeActiveSessionFixture(cwd: string): Promise<void> {
 }
 
 describe('omx agents-init', () => {
+  it('preserves guidance before a managed header or between duplicate headers', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      const marker = '<!-- OMX:AGENTS-INIT:MANAGED -->';
+      const scaffold = `${marker}\r\n# Layout\r\n<!-- OMX:AGENTS-INIT:MANUAL:START -->\r\nNotes\r\n<!-- OMX:AGENTS-INIT:MANUAL:END -->\r\n`;
+      const fixtures = [
+        ['.', `private rule\r\n${scaffold}`],
+        ['child', `${marker}\r\nprivate rule\r\n${scaffold}`],
+      ];
+      for (const [dir, text] of fixtures) {
+        await mkdir(join(wd, dir), { recursive: true });
+        await writeFile(join(wd, dir, 'AGENTS.md'), text);
+      }
+      for (const flags of [[], ['--force', '--dry-run'], ['--force']]) {
+        const result = runOmx(wd, ['agents-init', ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.doesNotMatch(result.stdout + result.stderr, /private rule/);
+        for (const [dir, text] of fixtures) {
+          assert.equal(await readFile(join(wd, dir, 'AGENTS.md'), 'utf8'), text);
+          assert.ok(result.stdout.includes(`skipped ${dir}/AGENTS.md (restore one MANAGED`), result.stdout);
+        }
+        assert.equal(existsSync(join(wd, '.omx', 'backups', 'agents-init')), false);
+      }
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('preserves malformed manual blocks even on forced adoption', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     try {
