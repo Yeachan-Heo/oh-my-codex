@@ -138,6 +138,7 @@ import {
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
+	managedAgentsDigest,
 	managedAgentsDelimiterError,
 	preserveUserOmxPolicyBlocks,
 	upsertManagedAgentsBlock,
@@ -5288,9 +5289,15 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					const delimiterError = managedAgentsDelimiterError(existing);
 					const mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
+					const localEditsConflict =
+						!delimiterError &&
+						canApplyManagedAgentsMerge &&
+						(await hasLocalAgentsEdits(pluginAgentsMdDst, existing));
 					if (delimiterError) {
 						summary.agentsMd.skipped += 1;
 						console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
+					} else if (localEditsConflict) {
+						reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd);
 					} else if (
 						resolvedScope.scope === "project" &&
 						sessionIsActive &&
@@ -5322,6 +5329,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							{ dryRun, verbose },
 							`plugin AGENTS merge ${pluginAgentsMdDst}`,
 						);
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
+							dryRun,
+						});
 						console.log(
 							resolvedScope.scope === "project"
 								? "  Merged plugin-mode OMX-managed AGENTS.md sections into project root."
@@ -5339,7 +5349,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				const defaultWouldChange = pluginAgentsMdExists
 					? existingPluginAgentsMd !== pluginAgentsMdContent
 					: true;
-				if (
+				const localEditsConflict =
+					pluginAgentsMdExists &&
+					defaultWouldChange &&
+					(await hasLocalAgentsEdits(pluginAgentsMdDst, existingPluginAgentsMd));
+				if (localEditsConflict) {
+					reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd);
+				} else if (
 					resolvedScope.scope === "project" &&
 					sessionIsActive &&
 					defaultWouldChange
@@ -5369,6 +5385,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						},
 					);
 					if (result === "updated") {
+					await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+						dryRun,
+					});
 					console.log(
 						resolvedScope.scope === "project"
 							? "  Generated plugin-mode AGENTS.md defaults in project root."
@@ -5430,6 +5449,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let canApplyManagedAgentsMerge = false;
 			let mergedAgentsContent = "";
 			let delimiterError: string | undefined;
+			let localEditsConflict = false;
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
 				changed = existing !== rewritten;
@@ -5469,11 +5489,22 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							existingIsGeneratedAgentsMd;
 					}
 				}
+				if (
+					!delimiterError &&
+					(canApplyManagedAgentsMerge ||
+						canApplyManagedModelRefresh ||
+						(!effectiveMergeAgents && !hasOmxManagedAgentsSections(existing))) &&
+					(await hasLocalAgentsEdits(agentsMdDst, existing))
+				) {
+					localEditsConflict = true;
+				}
 			}
 
 			if (delimiterError) {
 				summary.agentsMd.skipped += 1;
 				console.warn(`  Skipping ${agentsMdDst}: ${delimiterError}`);
+			} else if (localEditsConflict) {
+				reportAgentsGuidanceConflict(agentsMdDst, summary.agentsMd);
 			} else if (
 				resolvedScope.scope === "project" &&
 				sessionIsActive &&
@@ -5511,6 +5542,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					{ dryRun, verbose },
 					`merged AGENTS ${agentsMdDst}`,
 				);
+				await writeAgentsGuidanceRecord(agentsMdDst, mergedAgentsContent, {
+					dryRun,
+				});
 				console.log(
 					resolvedScope.scope === "project"
 						? "  Merged OMX-managed AGENTS.md sections into project root."
@@ -5525,6 +5559,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					{ dryRun, verbose },
 					`AGENTS model table ${agentsMdDst}`,
 				);
+				await writeAgentsGuidanceRecord(agentsMdDst, managedRefreshContent, {
+					dryRun,
+				});
 				console.log(
 					resolvedScope.scope === "project"
 						? "  Refreshed AGENTS.md model capability table in project root."
@@ -5545,6 +5582,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				);
 
 				if (result === "updated") {
+					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
+						dryRun,
+					});
 					console.log(
 						resolvedScope.scope === "project"
 							? "  Generated AGENTS.md in project root."
@@ -6138,6 +6178,77 @@ async function syncNativeAgentToml(
 	}
 }
 
+
+interface AgentsGuidanceRecord {
+	version: 1;
+	sha256: string;
+}
+
+function agentsGuidanceRecordPath(agentsMdDst: string): string {
+	return join(dirname(agentsMdDst), ".omx", "agents-guidance.json");
+}
+
+async function readAgentsGuidanceRecord(
+	agentsMdDst: string,
+): Promise<AgentsGuidanceRecord | "missing" | "invalid"> {
+	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
+	if (!existsSync(recordPath)) return "missing";
+	try {
+		const parsed = JSON.parse(await readFile(recordPath, "utf-8")) as {
+			version?: unknown;
+			sha256?: unknown;
+		};
+		if (
+			parsed.version !== 1 ||
+			typeof parsed.sha256 !== "string" ||
+			!/^[0-9a-f]{64}$/i.test(parsed.sha256)
+		) return "invalid";
+		return { version: 1, sha256: parsed.sha256.toLowerCase() };
+	} catch {
+		return "invalid";
+	}
+}
+
+async function hasLocalAgentsEdits(
+	agentsMdDst: string,
+	existing: string,
+): Promise<boolean> {
+	const record = await readAgentsGuidanceRecord(agentsMdDst);
+	if (record === "missing") return false;
+	if (record === "invalid") return true;
+	return managedAgentsDigest(existing) !== record.sha256;
+}
+
+function reportAgentsGuidanceConflict(
+	agentsMdDst: string,
+	summary: SetupCategorySummary,
+): void {
+	summary.skipped += 1;
+	console.log(
+		`  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
+	);
+	console.log(
+		`  Skipping AGENTS.md refresh to preserve them. Restore the managed region or remove ${agentsGuidanceRecordPath(agentsMdDst)} to establish a new baseline.`,
+	);
+}
+
+async function writeAgentsGuidanceRecord(
+	agentsMdDst: string,
+	content: string,
+	options: Pick<SetupOptions, "dryRun">,
+): Promise<void> {
+	if (options.dryRun) return;
+	const sha256 = managedAgentsDigest(content);
+	if (!sha256) return;
+	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
+	const scopeRoot = await getValidationScopeRoot(agentsMdDst);
+	await assertManagedDestination(recordPath, scopeRoot);
+	await mkdir(dirname(recordPath), { recursive: true });
+	await writeFile(
+		recordPath,
+		`${JSON.stringify({ version: 1, sha256 }, null, 2)}\n`,
+	);
+}
 
 async function syncManagedAgentsContent(
 	content: string,
