@@ -318,6 +318,11 @@ export async function runWatchMode(
   let lastHealthyPaneFingerprint = '';
   let lastHealthyProbeTime = 0;
   let cachedLeaderOwner: 'current' | 'mismatch' | 'unknown' | undefined;
+  let cachedLeaderOwnerProbe: {
+    fingerprint: string;
+    owner: 'current' | 'mismatch' | 'unknown';
+    checkedAt: number;
+  } | undefined;
   let cachedHookHealth: HudHookHealth | undefined;
   const authorityIntervalMs = 5000;
   const retryDelaysMs = [1000, 2000, 4000, 8000, 16000, 30000];
@@ -354,9 +359,19 @@ export async function runWatchMode(
       }
       const leaderIdForOwner = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
       const ownerIdForProbe = dependencies.env.OMX_SESSION_ID?.trim();
-      const exactOwner = dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
-        ? dependencies.readHudLeaderOwnerFn(leaderIdForOwner ?? '', ownerIdForProbe ?? '')
-        : 'current';
+      let ownerProbedThisTick = false;
+      let exactOwner: 'current' | 'mismatch' | 'unknown' = 'current';
+      if (dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1') {
+        if (
+          cachedLeaderOwnerProbe
+          && Date.now() - cachedLeaderOwnerProbe.checkedAt < authorityIntervalMs
+        ) {
+          exactOwner = cachedLeaderOwnerProbe.owner;
+        } else {
+          exactOwner = dependencies.readHudLeaderOwnerFn(leaderIdForOwner ?? '', ownerIdForProbe ?? '');
+          ownerProbedThisTick = true;
+        }
+      }
       if (exactOwner === 'mismatch') {
         renderedThisTick = 'stopped';
         stop();
@@ -415,6 +430,34 @@ export async function runWatchMode(
         ? JSON.stringify(panes.map(pane => [pane.paneId, pane.panePid, pane.paneLeft, pane.paneTop, pane.paneWidth, pane.paneHeight]))
         : '';
       const now = Date.now();
+      if (
+        !ownerProbedThisTick
+        && dependencies.env.TMUX
+        && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
+        && currentPaneFingerprint
+        && cachedLeaderOwnerProbe?.fingerprint !== currentPaneFingerprint
+      ) {
+        exactOwner = dependencies.readHudLeaderOwnerFn(leaderIdForOwner ?? '', ownerIdForProbe ?? '');
+        ownerProbedThisTick = true;
+        if (exactOwner === 'mismatch') {
+          renderedThisTick = 'stopped';
+          stop();
+          dependencies.closeOwnedPaneFn();
+          return;
+        }
+      }
+      if (
+        ownerProbedThisTick
+        && dependencies.env.TMUX
+        && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
+        && currentPaneFingerprint
+      ) {
+        cachedLeaderOwnerProbe = {
+          fingerprint: currentPaneFingerprint,
+          owner: exactOwner,
+          checkedAt: now,
+        };
+      }
       const canSkipHealthProbes = ownedHudPane
         && currentPaneFingerprint === lastHealthyPaneFingerprint
         && now - lastHealthyProbeTime < authorityIntervalMs
