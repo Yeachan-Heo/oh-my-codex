@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,14 @@ async function writeSessionPointer(cwd: string, sessionId: string): Promise<void
     cwd,
     state_root: stateDir,
   }));
+}
+
+async function writeSavedPlan(cwd: string, content: string): Promise<string> {
+  const planPath = '.omx/plans/plan.md';
+  const absolutePath = join(cwd, planPath);
+  await mkdir(join(cwd, '.omx', 'plans'), { recursive: true });
+  await writeFile(absolutePath, content);
+  return planPath;
 }
 
 async function readScopedRalplanState(cwd: string, sessionId: string): Promise<Record<string, unknown>> {
@@ -217,6 +225,342 @@ describe('ralplan runtime', () => {
     assert.equal(await verifyAdvisoryCatchRecovery(input), true);
     __setRalplanAdvisoryLifecycleHooksForTests({ reconcile: async () => null, readBinding: async () => null });
     assert.equal(await verifyAdvisoryCatchRecovery(input), false);
+  });
+
+  it('reuses the whole-plan Planner lane for revisions and keeps independent reviewers on their own lifecycle', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-continuity-'));
+    const sessionId = 'sess-ralplan-planner-continuity';
+    const plannerContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['draft']>[0][] = [];
+    const architectContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['architectReview']>[0][] = [];
+    const criticContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['criticReview']>[0][] = [];
+    const architectFeedback = {
+      verdict: 'iterate' as const,
+      agent_role: 'architect' as const,
+      thread_id: 'architect-lane',
+      summary: 'Resolve the concurrency blocker before approval.',
+      artifacts: { blocker: 'The lock acquisition order can deadlock.' },
+    };
+    const criticFeedback = {
+      verdict: 'iterate' as const,
+      agent_role: 'critic' as const,
+      thread_id: 'critic-lane',
+      summary: 'The retry policy needs an explicit bound.',
+      artifacts: { decision: 'Keep bounded retries; revise the timeout.' },
+    };
+    try {
+      await writeSessionPointer(cwd, sessionId);
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          plannerContexts.push(ctx);
+          const revision = ctx.iteration;
+          const planPath = await writeSavedPlan(cwd, `# Plan revision ${revision}\n`);
+          return {
+            planPath,
+            summary: `draft ${revision}`,
+            assignment_responsibility: 'whole-plan',
+            agent_role: 'planner',
+            thread_id: 'planner-lane',
+          };
+        },
+        async architectReview(ctx) {
+          architectContexts.push(ctx);
+          return ctx.iteration === 1
+            ? architectFeedback
+            : { ...architectFeedback, verdict: 'approve' as const, summary: 'Concurrency blocker resolved.' };
+        },
+        async criticReview(ctx) {
+          criticContexts.push(ctx);
+          return ctx.iteration === 2
+            ? criticFeedback
+            : { ...criticFeedback, verdict: 'approve' as const, summary: 'Retry bound is explicit.' };
+        },
+      }, { task: 'revise the saved plan', cwd, sessionId, maxIterations: 3 });
+
+      assert.equal(result.status, 'completed', result.error ?? 'Ralplan should complete');
+      assert.equal(plannerContexts[0]?.reusableRoleLanes.planner, undefined);
+      assert.equal(plannerContexts[0]?.currentPlan, undefined);
+      assert.equal(plannerContexts[1]?.reusableRoleLanes.planner?.thread_id, 'planner-lane');
+      assert.equal(plannerContexts[1]?.currentPlan?.content, '# Plan revision 1\n');
+      assert.equal(plannerContexts[1]?.architectReviews[0]?.verdict, 'iterate');
+      assert.equal(plannerContexts[1]?.architectReviews[0]?.summary, architectFeedback.summary);
+      assert.deepEqual(plannerContexts[1]?.architectReviews[0]?.artifacts, architectFeedback.artifacts);
+      assert.equal(plannerContexts[2]?.criticReviews[0]?.verdict, 'iterate');
+      assert.equal(plannerContexts[2]?.criticReviews[0]?.summary, criticFeedback.summary);
+      assert.deepEqual(plannerContexts[2]?.criticReviews[0]?.artifacts, criticFeedback.artifacts);
+
+      assert.equal(architectContexts[0]?.currentPlan, undefined);
+      assert.equal(architectContexts[1]?.currentPlan, undefined);
+      assert.equal(criticContexts[1]?.currentPlan, undefined);
+      assert.equal(architectContexts[1]?.draft.planPath, '.omx/plans/plan.md');
+      assert.equal(criticContexts[1]?.draft.planPath, '.omx/plans/plan.md');
+      assert.equal(architectContexts[0]?.reusableRoleLanes.architect, undefined);
+      assert.equal(architectContexts[1]?.reusableRoleLanes.architect?.thread_id, 'architect-lane');
+      assert.equal(criticContexts[0]?.reusableRoleLanes.critic, undefined);
+      assert.equal(criticContexts[1]?.reusableRoleLanes.critic?.thread_id, 'critic-lane');
+      assert.equal(plannerContexts[2]?.reusableRoleLanes.planner?.thread_id, 'planner-lane');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts an absolute saved-plan path returned through a worktree symlink alias', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-worktree-'));
+    const cwdAlias = join(tmpdir(), `omx-ralplan-planner-worktree-alias-${Date.now()}`);
+    const sessionId = 'sess-ralplan-planner-worktree-alias';
+    const plannerContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['draft']>[0][] = [];
+    try {
+      await symlink(cwd, cwdAlias, 'dir');
+      await writeSessionPointer(cwdAlias, sessionId);
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          plannerContexts.push(ctx);
+          const planPath = await writeSavedPlan(cwdAlias, `# Alias plan revision ${ctx.iteration}\n`);
+          return {
+            planPath: join(cwdAlias, planPath),
+            assignment_responsibility: 'whole-plan',
+            agent_role: 'planner',
+            thread_id: 'planner-alias-lane',
+          };
+        },
+        async architectReview(ctx) {
+          return ctx.iteration === 1
+            ? { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-alias-lane' }
+            : { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-alias-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-alias-lane' }; },
+      }, { task: 'revise through a worktree alias', cwd: cwdAlias, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'completed', result.error ?? 'Ralplan should complete');
+      assert.equal(plannerContexts[1]?.currentPlan?.content, '# Alias plan revision 1\n');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await unlink(cwdAlias);
+    }
+  });
+
+  it('accepts a fresh Planner lane only with an explicit host-continuation fallback reason', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-fallback-'));
+    const sessionId = 'sess-ralplan-planner-fallback';
+    const plannerContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['draft']>[0][] = [];
+    try {
+      await writeSessionPointer(cwd, sessionId);
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          plannerContexts.push(ctx);
+          const planPath = await writeSavedPlan(cwd, `# Plan revision ${ctx.iteration}\n`);
+          return ctx.iteration === 1
+            ? { planPath, assignment_responsibility: 'whole-plan', agent_role: 'planner', thread_id: 'planner-old' }
+            : {
+              planPath,
+              assignment_responsibility: 'whole-plan',
+              agent_role: 'planner',
+              thread_id: 'planner-new',
+              new_lane_reason: 'This host does not expose a continuation operation for the saved Planner lane.',
+            };
+        },
+        async architectReview(ctx) {
+          return ctx.iteration === 1
+            ? { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-lane' }
+            : { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-lane' }; },
+      }, { task: 'revise with a host fallback', cwd, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'completed', result.error ?? 'Ralplan should complete');
+      assert.equal(plannerContexts[1]?.reusableRoleLanes.planner?.thread_id, 'planner-old');
+      const state = await readScopedRalplanState(cwd, sessionId);
+      const history = state.review_history as Array<Record<string, unknown>>;
+      const secondDraft = history[1]?.draft as Record<string, unknown>;
+      assert.equal(
+        secondDraft.new_lane_reason,
+        'This host does not expose a continuation operation for the saved Planner lane.',
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects Planner lane replacement without a recorded reason', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-unexplained-replacement-'));
+    const sessionId = 'sess-ralplan-planner-unexplained-replacement';
+    try {
+      await writeSessionPointer(cwd, sessionId);
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          const planPath = await writeSavedPlan(cwd, `# Plan revision ${ctx.iteration}\n`);
+          return {
+            planPath,
+            assignment_responsibility: 'whole-plan',
+            agent_role: 'planner',
+            thread_id: ctx.iteration === 1 ? 'planner-old' : 'planner-new',
+          };
+        },
+        async architectReview(ctx) {
+          return ctx.iteration === 1
+            ? { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-lane' }
+            : { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-lane' }; },
+      }, { task: 'reject unexplained replacement', cwd, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'failed');
+      assert.match(result.error ?? '', /ralplan_planner_lane_reuse_required/);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not impose Planner lane reuse on a bounded assignment', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-bounded-'));
+    const sessionId = 'sess-ralplan-planner-bounded';
+    const plannerContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['draft']>[0][] = [];
+    try {
+      await writeSessionPointer(cwd, sessionId);
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          plannerContexts.push(ctx);
+          const planPath = await writeSavedPlan(cwd, `# Plan revision ${ctx.iteration}\n`);
+          return {
+            planPath,
+            assignment_responsibility: 'bounded',
+            agent_role: 'planner',
+            thread_id: ctx.iteration === 1 ? 'bounded-lane-old' : 'bounded-lane-new',
+          };
+        },
+        async architectReview(ctx) {
+          return ctx.iteration === 1
+            ? { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-lane' }
+            : { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-lane' }; },
+      }, { task: 'bounded planning contribution', cwd, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'completed', result.error ?? 'Ralplan should complete');
+      assert.equal(plannerContexts[1]?.reusableRoleLanes.planner, undefined);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('allows a bounded draft to use a fresh lane after a whole-plan assignment', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-bounded-after-whole-plan-'));
+    const sessionId = 'sess-ralplan-planner-bounded-after-whole-plan';
+    const plannerContexts: Parameters<Parameters<typeof runRalplanConsensus>[0]['draft']>[0][] = [];
+    try {
+      await writeSessionPointer(cwd, sessionId);
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          plannerContexts.push(ctx);
+          const planPath = await writeSavedPlan(cwd, `# Plan revision ${ctx.iteration}\n`);
+          return ctx.iteration === 1
+            ? {
+              planPath,
+              assignment_responsibility: 'whole-plan',
+              agent_role: 'planner',
+              thread_id: 'whole-plan-planner-lane',
+            }
+            : {
+              planPath,
+              assignment_responsibility: 'bounded',
+              agent_role: 'planner',
+              thread_id: 'bounded-planner-lane',
+            };
+        },
+        async architectReview(ctx) {
+          return ctx.iteration === 1
+            ? { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-lane' }
+            : { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-lane' }; },
+      }, { task: 'allow bounded lane discretion', cwd, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'completed', result.error ?? 'Ralplan should complete');
+      assert.equal(plannerContexts[1]?.reusableRoleLanes.planner?.thread_id, 'whole-plan-planner-lane');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects an outside-worktree saved plan before invoking the revision callback', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-outside-'));
+    const outsideDir = await mkdtemp(join(tmpdir(), 'omx-ralplan-outside-plan-'));
+    const sessionId = 'sess-ralplan-planner-outside';
+    let revisionCalls = 0;
+    try {
+      await writeSessionPointer(cwd, sessionId);
+      const outsidePlanPath = join(outsideDir, 'plan.md');
+      await writeFile(outsidePlanPath, '# Outside plan content\n');
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          if (ctx.iteration > 1) revisionCalls += 1;
+          return {
+            planPath: outsidePlanPath,
+            assignment_responsibility: 'whole-plan',
+            agent_role: 'planner',
+            thread_id: 'planner-lane',
+          };
+        },
+        async architectReview(ctx) {
+          return ctx.iteration === 1
+            ? { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-lane' }
+            : { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-lane' }; },
+      }, { task: 'reject outside saved plans', cwd, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'failed');
+      assert.match(result.error ?? '', /ralplan_planner_revision_saved_plan_path_outside_worktree/);
+      assert.equal(revisionCalls, 0);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a symlinked saved plan before opening its outside target', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-planner-symlink-'));
+    const outsideDir = await mkdtemp(join(tmpdir(), 'omx-ralplan-symlink-target-'));
+    const sessionId = 'sess-ralplan-planner-symlink';
+    let revisionCalls = 0;
+    try {
+      await writeSessionPointer(cwd, sessionId);
+      const outsidePlanPath = join(outsideDir, 'plan.md');
+      await writeFile(outsidePlanPath, '# Symlink target content\n');
+      await chmod(outsidePlanPath, 0);
+      const savedPlanPath = join(cwd, '.omx', 'plans', 'plan.md');
+      const relativePlanPath = '.omx/plans/plan.md';
+      await mkdir(join(cwd, '.omx', 'plans'), { recursive: true });
+      const result = await runRalplanConsensus({
+        async draft(ctx) {
+          if (ctx.iteration > 1) revisionCalls += 1;
+          if (ctx.iteration === 1) {
+            await writeFile(savedPlanPath, '# Initial saved plan\n');
+          }
+          return {
+            planPath: relativePlanPath,
+            assignment_responsibility: 'whole-plan',
+            agent_role: 'planner',
+            thread_id: 'planner-lane',
+          };
+        },
+        async architectReview(ctx) {
+          if (ctx.iteration === 1) {
+            await unlink(savedPlanPath);
+            await symlink(outsidePlanPath, savedPlanPath);
+            return { verdict: 'iterate', agent_role: 'architect', thread_id: 'architect-lane' };
+          }
+          return { verdict: 'approve', agent_role: 'architect', thread_id: 'architect-lane' };
+        },
+        async criticReview() { return { verdict: 'approve', agent_role: 'critic', thread_id: 'critic-lane' }; },
+      }, { task: 'reject symlinked saved plans', cwd, sessionId, maxIterations: 2 });
+
+      assert.equal(result.status, 'failed');
+      assert.match(result.error ?? '', /ralplan_planner_revision_saved_plan_path_symlink/);
+      assert.equal(revisionCalls, 0);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await rm(outsideDir, { recursive: true, force: true });
+    }
   });
 
 

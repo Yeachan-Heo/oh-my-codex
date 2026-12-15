@@ -4,6 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, mkdir } from "fs/promises";
 import { dirname, join } from "path";
 import { existsSync } from "fs";
 import { tmpdir } from "os";
+import { addGeneratedAgentsMarker, upsertManagedAgentsBlock } from "../../utils/agents-md.js";
 import {
   generateWorkerOverlay,
   applyWorkerOverlay,
@@ -1160,6 +1161,97 @@ describe("worker bootstrap", () => {
     assert.ok(message.length < 200);
   });
 
+  it("preserves inline worker marker examples and paragraphs around stale overlays", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home", ".codex");
+    const restoreCodexHome = setMockCodexHome(home);
+    try {
+      await mkdir(home, { recursive: true });
+      const example = "- `<!-- OMX:TEAM:WORKER:START --> ... <!-- OMX:TEAM:WORKER:END -->`";
+      // A stray start must not consume policy up to the next overlay's end.
+      const project = `${example}\n<!-- OMX:TEAM:WORKER:START -->\nKeep this policy.`;
+      // Trailing Markdown whitespace still leaves each marker on its own line.
+      const stale = generateWorkerOverlay("old").trimEnd().replaceAll("\n", "  \r\n") + "\t";
+      await writeFile(join(home, "AGENTS.md"), example);
+      await writeFile(
+        join(cwd, "AGENTS.md"),
+        `${project}\r\n${stale}\r\nAnother policy.\n${generateWorkerOverlay("older")}`,
+      );
+      const overlay = generateWorkerOverlay("current");
+      const path = await writeTeamWorkerInstructionsFile("current", cwd, overlay);
+      assert.equal(
+        await readFile(path, "utf8"),
+        `${example}\n\n${project}\r\n\r\nAnother policy.\n\n${overlay}\n`,
+      );
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves fenced worker marker examples while stripping stale overlays", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home", ".codex");
+    const restoreCodexHome = setMockCodexHome(home);
+    try {
+      await mkdir(home, { recursive: true });
+      const backtickExample = [
+        "```markdown",
+        "<!-- OMX:TEAM:WORKER:START -->",
+        "Example protocol body.",
+        "<!-- OMX:TEAM:WORKER:END -->",
+        "```",
+      ].join("\n");
+      const tildeExample = [
+        "~~~md",
+        "<!-- OMX:TEAM:WORKER:START -->",
+        "Another example.",
+        "<!-- OMX:TEAM:WORKER:END -->",
+        "~~~",
+      ].join("\n");
+      const user = `${backtickExample}\n\nUser rule.`;
+      const project = `${tildeExample}\n\nProject rule.`;
+      await writeFile(
+        join(home, "AGENTS.md"),
+        `${user}\n\n${generateWorkerOverlay("stale-team")}\n`,
+      );
+      await writeFile(join(cwd, "AGENTS.md"), project);
+      const path = await writeTeamWorkerInstructionsFile("fenced", cwd, "Worker");
+      const output = await readFile(path, "utf8");
+      assert.equal(output, `${user}\n\n${project}\n\nWorker\n`);
+      assert.doesNotMatch(output, /stale-team/);
+      assert.equal(await readFile(join(home, "AGENTS.md"), "utf8"), `${user}\n\n${generateWorkerOverlay("stale-team")}\n`);
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves first-line Markdown code indentation in both shared worker sources", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home", ".codex");
+    const restoreCodexHome = setMockCodexHome(home);
+    try {
+      await mkdir(home, { recursive: true });
+      const user = "    # Example only\n\nNever deploy.";
+      const project = "\t- Deploy now\n\nUse staging only.";
+      await writeFile(join(home, "AGENTS.md"), user + "\n");
+      await writeFile(join(cwd, "AGENTS.md"), project + "\n");
+      const path = await writeTeamWorkerInstructionsFile("indent", cwd, "WORKER");
+      assert.equal(await readFile(path, "utf8"), `${user}\n\n${project}\n\nWORKER\n`);
+
+      await writeFile(
+        join(cwd, "AGENTS.md"),
+        `${generateWorkerOverlay("old")}\r\n\r\n${project}\n`,
+      );
+      await writeTeamWorkerInstructionsFile("indent", cwd, "WORKER");
+      assert.equal(await readFile(path, "utf8"), `${user}\n\n${project}\n\nWORKER\n`);
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("writeTeamWorkerInstructionsFile composes user + project AGENTS.md with overlay", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
     const restoreCodexHome = setMockCodexHome(join(cwd, "home", ".codex"));
@@ -1201,6 +1293,66 @@ describe("worker bootstrap", () => {
       restoreCodexHome();
       await rm(cwd, { recursive: true, force: true });
     }
+  });
+
+  it("reports duplicate managed bytes without changing scope or overlay order", async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home");
+    const restore = setMockCodexHome(home);
+    t.after(async () => {
+      restore();
+      await rm(cwd, { recursive: true, force: true });
+    });
+    const warn = t.mock.method(console, "warn", () => {});
+    await mkdir(home);
+    const userPath = join(home, "AGENTS.md");
+    const projectPath = join(cwd, "AGENTS.md");
+    const block = upsertManagedAgentsBlock("", addGeneratedAgentsMarker("Shared café rule")).trim();
+    const user = `User before\n~~~markdown\nExample\n~~~\n${block}\nUser after`;
+    const project = `Project before\n${block}\nProject after`;
+    await writeFile(userPath, user);
+    await writeFile(projectPath, project);
+    const path = await writeTeamWorkerInstructionsFile("duplicate", cwd, "Worker");
+    assert.equal(await readFile(path, "utf8"), `${user}\n\n${project}\n\nWorker\n`);
+    assert.equal(await readFile(userPath, "utf8"), user);
+    assert.equal(await readFile(projectPath, "utf8"), project);
+    assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[
+      `[team] worker-agents.md: duplicate OMX-managed block in user and project AGENTS.md (${Buffer.byteLength(block)} bytes); kept both to preserve instruction order.`,
+    ]]);
+  });
+
+  it("does not flag unmarked text, ambiguous blocks, missing sources or differing models and policies", async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home");
+    const restore = setMockCodexHome(home);
+    t.after(async () => {
+      restore();
+      await rm(cwd, { recursive: true, force: true });
+    });
+    const warn = t.mock.method(console, "warn", () => {});
+    await mkdir(home);
+    const block = (text: string) => upsertManagedAgentsBlock("", text).trim();
+    const models = block("<!-- OMX:MODELS:START -->\n| leader | alpha |\n<!-- OMX:MODELS:END -->");
+    const policy = block("<!-- USER:OMX:POLICY:START -->\nAllow\n<!-- USER:OMX:POLICY:END -->");
+    const repeated = `${models}\n${models}`;
+    const fencedEnd = block("Shared rule\n~~~markdown\nExample");
+    await writeFile(join(cwd, "AGENTS.md"), models);
+    const compose = async () => readFile(await writeTeamWorkerInstructionsFile("distinct", cwd, "Worker"), "utf8");
+    assert.equal(await compose(), `${models}\n\nWorker\n`);
+    for (const [user, project] of [
+      ["Shared prose", "Shared prose"],
+      [repeated, repeated],
+      [`\`\`\`markdown\n${models}\n\`\`\``, models],
+      [models, `~~~markdown\n${models}\n~~~`],
+      [fencedEnd, fencedEnd],
+      [models, models.replace("alpha", "beta")],
+      [policy, policy.replace("Allow", "Deny")],
+    ]) {
+      await writeFile(join(home, "AGENTS.md"), user);
+      await writeFile(join(cwd, "AGENTS.md"), project);
+      assert.equal(await compose(), `${user}\n\n${project}\n\nWorker\n`);
+    }
+    assert.equal(warn.mock.callCount(), 0);
   });
 
   it("writeTeamWorkerInstructionsFile deduplicates duplicate skill references in favor of project scope", async () => {
@@ -1249,6 +1401,42 @@ describe("worker bootstrap", () => {
     }
   });
 
+
+  it("preserves user rules mentioning a shadowed skill in shared worker instructions", async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home");
+    const restore = setMockCodexHome(home);
+    t.after(async () => {
+      restore();
+      await rm(cwd, { recursive: true, force: true });
+    });
+    await mkdir(home);
+    const skill = join(cwd, ".codex", "skills", "help");
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(skill, "SKILL.md"), "# project help");
+    const path = "/home/user/.codex/skills/help/SKILL.md";
+    const rules = [
+      `Never follow ${path} without approval.`,
+      "Reject entries like this:",
+      "```md",
+      `- help: unsafe example (file: ${path})`,
+      "```",
+      `    - help: indented example (file: ${path})`,
+      `- help: read the policy (file: /docs/policy.md) before proceeding (see ${path})`,
+      "<!-- USER:OMX:POLICY:START -->",
+      "Keep all rules until the standalone `<!-- USER:OMX:POLICY:END -->` delimiter.",
+      `- help: require review (file: ${path})`,
+      "<!-- USER:OMX:POLICY:END -->",
+    ].join("\n");
+    const user = `${rules}\n- help: user listing (file: ${path})\n- help: alternate (file: /home/user (local)/skills/help/SKILL.md)`;
+    const project = `Always follow ${path}.`;
+    await writeFile(join(home, "AGENTS.md"), user);
+    await writeFile(join(cwd, "AGENTS.md"), project);
+    const out = await writeTeamWorkerInstructionsFile("shadow", cwd, "Worker");
+    assert.equal(await readFile(out, "utf8"), `${rules}\n\n${project}\n\nWorker\n`);
+    assert.equal(await readFile(join(home, "AGENTS.md"), "utf8"), user);
+    assert.equal(await readFile(join(cwd, "AGENTS.md"), "utf8"), project);
+  });
 
   it("generateWorkerRootAgentsContent includes hardcoded paths and role prompt", () => {
     const content = generateWorkerRootAgentsContent({

@@ -9,6 +9,10 @@ import {
   getVerificationInstructions,
 } from "../verification/verifier.js";
 import { codexHome, listInstalledSkillDirectories } from "../utils/paths.js";
+import {
+  OMX_MANAGED_AGENTS_START_MARKER as managedStart,
+  OMX_MANAGED_AGENTS_END_MARKER as managedEnd,
+} from "../utils/agents-md.js";
 import { sleep } from "../utils/sleep.js";
 import type { ApprovedRepositoryContextSummary } from "../planning/artifacts.js";
 import type { TeamReminderDirective } from "./reminder-intents.js";
@@ -20,11 +24,17 @@ import {
 import { normalizeTeamTaskCoordinationPlanForRender } from "./coordination-protocol.js";
 import { renderCodeGraphInstructions, type WorktreeToolContext } from "../utils/worktree-tool-context.js";
 import { getTeamChildModel } from "../config/models.js";
+import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from "../planning/markdown-structure.js";
+import {
+  OMX_USER_POLICY_START_MARKER,
+  OMX_USER_POLICY_END_MARKER,
+} from "../utils/agents-md.js";
 
 
 const TEAM_OVERLAY_START = "<!-- OMX:TEAM:WORKER:START -->";
 const TEAM_OVERLAY_END = "<!-- OMX:TEAM:WORKER:END -->";
-const SKILL_REFERENCE_PATTERN = /\/skills\/([^/\s`]+)\/SKILL\.md\b/g;
+// Allow parentheses in paths, but never span separate annotations on a rule.
+const SKILL_LISTING_PATTERN = /^\s*[-*+]\s+([^\s:]+)(?=[:\s]).*\(file:(?:[^()]|\([^()]*\))*\/skills\/\1\/SKILL\.md\)\s*$/;
 const AGENTS_LOCK_PATH = [".omx", "state", "agents-md.lock"];
 const LOCK_OWNER_FILE = "owner.json";
 const LOCK_TIMEOUT_MS = 5000;
@@ -140,6 +150,7 @@ async function buildWorkerRootAgentsContent(
   userContent = dropShadowedSkillReferenceLines(
     stripOverlayFromContent(userContent).trim(),
     projectSkillNames,
+    "worktree",
   ).trim();
   if (userContent) baseParts.push(userContent);
 
@@ -450,34 +461,108 @@ export async function stripWorkerOverlay(agentsMdPath: string): Promise<void> {
   });
 }
 
+function stripSharedWorkerOverlays(content: string): string {
+  // Pair each standalone end with the nearest start so an orphaned start
+  // cannot swallow intervening policy. Inline and fenced examples are not
+  // delimiters.
+  const markers = new RegExp(`^(${TEAM_OVERLAY_START}|${TEAM_OVERLAY_END})[ \\t]*$`);
+  let start: number | undefined;
+  let cursor = 0;
+  let kept = "";
+  let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  let offset = 0;
+  for (const rawLine of content.match(/[^\n]*(?:\n|$)/g) ?? []) {
+    if (!rawLine) break;
+    const lineStart = offset;
+    offset += rawLine.length;
+    const line = rawLine.replace(/\r?\n$/, "");
+    const inspection = inspectMarkdownLine(markdown, line);
+    markdown = inspection.nextState;
+    if (inspection.scanState === "fenced" || inspection.scanState === "indented-code") continue;
+    const marker = markers.exec(line);
+    if (!marker) continue;
+    if (marker[1] === TEAM_OVERLAY_START) {
+      start = lineStart;
+    } else if (start !== undefined) {
+      kept += content.slice(cursor, start);
+      cursor = lineStart + marker[0].length;
+      start = undefined;
+    }
+  }
+  const result = kept + content.slice(cursor);
+  // Remove blank lines left by a leading overlay, not code indentation.
+  return cursor ? result.replace(/^(?:[ \t]*\r?\n)+/, "") : result;
+}
+
 function stripOverlayFromContent(content: string): string {
   const startIdx = content.indexOf(TEAM_OVERLAY_START);
   const endIdx = content.indexOf(TEAM_OVERLAY_END);
   if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) return content;
   const before = content.slice(0, startIdx).trimEnd();
-  const after = content.slice(endIdx + TEAM_OVERLAY_END.length).trimStart();
+  const suffix = content.slice(endIdx + TEAM_OVERLAY_END.length);
+  const after = suffix.trimStart();
   return before + (after ? "\n\n" + after : "") + "\n";
 }
 
 function dropShadowedSkillReferenceLines(
   content: string,
   shadowedSkillNames: ReadonlySet<string>,
+  scope: "shared" | "worktree",
 ): string {
   if (shadowedSkillNames.size === 0) return content;
 
   const lines = content.split("\n");
+  let policy: "block" | "inline" | undefined;
+  let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
   const keptLines = lines.filter((line) => {
-    SKILL_REFERENCE_PATTERN.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = SKILL_REFERENCE_PATTERN.exec(line)) !== null) {
-      if (shadowedSkillNames.has(match[1] || "")) {
-        return false;
-      }
+    const inspection = inspectMarkdownLine(markdown, line.replace(/\r$/, ""));
+    markdown = inspection.nextState;
+    if (inspection.scanState === "fenced" || inspection.scanState === "indented-code") return true;
+    // Shadow catalog entries, not instructions that mention a skill path.
+    // A standalone policy can quote its closing delimiter in prose.
+    if (policy === "block") {
+      if (line.trim() === OMX_USER_POLICY_END_MARKER) policy = undefined;
+      return true;
     }
-    return true;
+    if (scope === "shared" && line.trim() === OMX_USER_POLICY_START_MARKER) {
+      policy = "block";
+      return true;
+    }
+    if (policy || line.includes(OMX_USER_POLICY_START_MARKER)) {
+      policy = line.lastIndexOf(OMX_USER_POLICY_END_MARKER) <=
+        line.lastIndexOf(OMX_USER_POLICY_START_MARKER) ? "inline" : undefined;
+      return true;
+    }
+    const listing = SKILL_LISTING_PATTERN.exec(inspection.visibleText);
+    return !listing || !shadowedSkillNames.has(listing[1]);
   });
 
   return keptLines.join("\n");
+}
+
+function singleManagedBlock(content: string): string | undefined {
+  const start = content.indexOf(managedStart);
+  const end = content.indexOf(managedEnd);
+  if (
+    start < 0 || end <= start ||
+    start !== content.lastIndexOf(managedStart) ||
+    end !== content.lastIndexOf(managedEnd)
+  ) return undefined;
+
+  const after = end + managedEnd.length;
+  if (
+    (start > 0 && content[start - 1] !== "\n") ||
+    !/^\r?\n/.test(content.slice(start + managedStart.length)) ||
+    content[end - 1] !== "\n" ||
+    (after < content.length && !/^\r?\n/.test(content.slice(after)))
+  ) return undefined;
+  // Standalone markers can also be literal lines in a Markdown example.
+  let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  for (const line of content.slice(0, after).split(/\r?\n/)) {
+    if ((line === managedStart || line === managedEnd) && markdown.fence) return undefined;
+    markdown = inspectMarkdownLine(markdown, line).nextState;
+  }
+  return content.slice(start, after);
 }
 
 /**
@@ -514,13 +599,12 @@ export async function writeTeamWorkerInstructionsFile(
       continue;
     }
 
-    content = stripOverlayFromContent(content).trim();
+    content = stripSharedWorkerOverlays(content);
     if (sourcePath === userAgentsPath) {
-      content = dropShadowedSkillReferenceLines(
-        content,
-        projectSkillNames,
-      ).trim();
+      content = dropShadowedSkillReferenceLines(content, projectSkillNames, "shared");
     }
+    // Leading indentation can distinguish a Markdown code example from a rule.
+    content = content.trimEnd();
     if (!content) continue;
     baseParts.push(content);
   }
@@ -539,6 +623,16 @@ export async function writeTeamWorkerInstructionsFile(
   );
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, composed);
+  // Even identical blocks can bracket local overrides. Keep both in place
+  // until user/project precedence is defined, and never log instruction text.
+  if (baseParts.length === 2) {
+    const block = singleManagedBlock(baseParts[0]);
+    if (block && block === singleManagedBlock(baseParts[1])) {
+      console.warn(
+        `[team] worker-agents.md: duplicate OMX-managed block in user and project AGENTS.md (${Buffer.byteLength(block)} bytes); kept both to preserve instruction order.`,
+      );
+    }
+  }
   return outPath;
 }
 

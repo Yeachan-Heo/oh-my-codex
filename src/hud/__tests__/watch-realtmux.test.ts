@@ -267,6 +267,75 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
 }
 
 describe("HUD watch real PTY/tmux publication", () => {
+	it("overwrites a single status line and skips unchanged frames in an oversized attached HUD with no leader id", async (t) => {
+		if (!skipUnlessRealTmux(t)) return;
+		const dir = await mkdtemp(join(tmpdir(), "omx-hud-overwrite-"));
+		const runner = join(dir, "watch.mjs");
+		const marker = join(dir, "second-frame");
+		const repeated = join(dir, "third-frame");
+		const resized = join(dir, "after-resize");
+		const repeatedSummary = join(dir, "repeated-summary");
+		let client: ChildProcess | undefined;
+		try {
+			await writeFile(runner, `
+import { runWatchMode } from ${JSON.stringify(pathToFileURL(join(process.cwd(), "dist/hud/index.js")).href)};
+import { writeFileSync } from 'node:fs';
+let frame = 0;
+let output = '';
+await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, preset: 'focused' }, {
+  isOwnerAliveFn: async () => true,
+  runAuthorityTickFn: async () => {},
+  renderHudFn: () => {
+    if (++frame === 4) {
+      writeFileSync(${JSON.stringify(repeated)}, output);
+      process.stdout.emit('resize');
+    }
+    if (frame === 7) writeFileSync(${JSON.stringify(repeatedSummary)}, output);
+    if (frame === 5 || frame === 6) return 'short\\nsummary';
+    return frame === 1 ? 'long initial status' : 'short';
+  },
+  writeStdout: text => {
+    process.stdout.write(text);
+    output += text;
+    if (text.includes('long initial status')) output = '';
+    if (frame === 2 && text.includes('short')) {
+      writeFileSync(${JSON.stringify(marker)}, output);
+      output = '';
+    }
+    if (frame === 4 && text.includes('short')) writeFileSync(${JSON.stringify(resized)}, text);
+    if (frame === 5 && text.includes('summary')) output = '';
+  },
+});
+`);
+			await withTempTmuxSession(async fixture => {
+				client = startAttachedClient(fixture);
+				await waitForTmuxValue(fixture, ["display-message", "-p", "-t", fixture.sessionName, "#{session_attached}"], "1");
+				fixture.run(["resize-window", "-t", fixture.leaderPaneId, "-x", "209", "-y", "58"]);
+				const hud = fixture.run(["split-window", "-vdP", "-F", "#{pane_id}", "-l", "28", "-t", fixture.leaderPaneId, "-c", dir,
+					`exec env OMX_SESSION_ID=overwrite OMX_TMUX_HUD_OWNER=1 OMX_TMUX_HUD_LEADER_PANE='' ${quoteSh(process.execPath)} ${quoteSh(runner)} hud --watch`]);
+				const panes = () => fixture.run(["list-panes", "-t", hud, "-F", "#{pane_id}:#{pane_pid}"]);
+				const before = panes();
+				assert.equal(fixture.run(["display-message", "-pt", hud, "#{pane_height}"]), "28");
+				await waitForFile(marker);
+				await waitForTmuxValue(fixture, ["capture-pane", "-pt", hud], "short");
+				assert.equal(panes(), before);
+				assert.ok(!(await readFile(marker, "utf8")).includes("\x1b[2J"), "steady refresh blanked the pane");
+				await waitForFile(repeated);
+				assert.equal(await readFile(repeated, "utf8"), "", "unchanged frame repainted the HUD");
+				await waitForFile(resized);
+				await waitForTmuxValue(fixture, ["capture-pane", "-pt", hud], "short\nsummary");
+				await waitForFile(repeatedSummary);
+				assert.equal(await readFile(repeatedSummary, "utf8"), "", "unchanged summary cleared and repainted the HUD");
+				await waitForTmuxValue(fixture, ["capture-pane", "-pt", hud], "short");
+				assert.equal(fixture.run(["display-message", "-pt", hud, "#{pane_height}"]), "28");
+				assert.equal(panes(), before);
+			});
+		} finally {
+			if (client) await stopAttachedClient(client);
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("publishes only the newest frame across timer ticks, 2↔3 row reflow, and detach/reattach", async (t) => {
 		if (!skipUnlessRealTmux(t)) return;
 

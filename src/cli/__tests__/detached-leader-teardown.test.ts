@@ -9,8 +9,11 @@ import { describe, it, type TestContext } from 'node:test';
 import {
   applyDetachedTerminalExitStatus,
   buildDetachedSessionBootstrapSteps,
+  buildDetachedSessionFinalizeSteps,
+  guardDetachedHudDeferredMutation,
   DETACHED_LEADER_READY_TIMEOUT_MS,
   cleanupDetachedPreReportSession,
+  detachedPreReportSessionCleanupCondition,
   cleanupDetachedHudPane,
   cleanupFinalizedDetachedHud,
   decodeDetachedLeaderPayload,
@@ -21,6 +24,8 @@ import {
   probeExactDetachedSessionExists,
   resolveDetachedAttachExitStatus,
 } from '../index.js';
+import { registerHudResizeHook } from '../../hud/tmux.js';
+import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_ULTRAGOAL_HEIGHT_LINES } from '../../hud/constants.js';
 import { isRealTmuxAvailable, tmuxSessionExists, withTempTmuxSession } from '../../team/__tests__/tmux-test-fixture.js';
 import type { TempTmuxSessionFixture } from '../../team/__tests__/tmux-test-fixture.js';
 
@@ -219,6 +224,43 @@ function writeChild(wd: string, body: string): string {
 }
 
 describe('detached leader HUD teardown', () => {
+  it('yields detached resize work to the adaptive Ultragoal hook at execution time', async (t) => {
+    if (!skipUnlessTmux(t)) return;
+    await withTempTmuxSession(async (fixture) => {
+      const ownerId = 'adaptive-owner';
+      const paneId = fixture.leaderPaneId;
+      fixture.run(['set-option', '-t', paneId, '@omx_instance_id', ownerId]);
+      const hud = createOwnedHud(fixture, ownerId);
+      const leader = {
+        ...hud, ownerId, paneId,
+        panePid: Number(fixture.run(['display-message', '-p', '-t', paneId, '#{pane_pid}'])),
+        windowIndex: fixture.run(['display-message', '-p', '-t', paneId, '#{window_index}']),
+      };
+      const step = buildDetachedSessionFinalizeSteps(hud.sessionName, hud.paneId, leader.windowIndex, false)
+        .find(({ name }) => name === 'reconcile-hud-resize')!;
+      const resize = guardDetachedHudDeferredMutation(leader, hud, step.args);
+      const height = () => Number(fixture.run(['display-message', '-p', '-t', hud.paneId, '#{pane_height}']));
+      fixture.run(resize);
+      assert.equal(height(), HUD_TMUX_HEIGHT_LINES);
+
+      const adaptive = HUD_TMUX_ULTRAGOAL_HEIGHT_LINES;
+      fixture.run(['resize-pane', '-t', hud.paneId, '-y', String(adaptive)]);
+      assert.equal(registerHudResizeHook(hud.paneId, paneId, adaptive, {
+        env: { ...fixture.env, OMX_SESSION_ID: ownerId },
+      }, args => {
+        const result = fixture.runResult(args);
+        if (result.status !== 0) throw new Error(result.stderr);
+        return result.stdout;
+      }), true);
+      fixture.run(resize);
+      assert.equal(height(), adaptive);
+
+      fixture.run(['set-hook', '-u', '-t', hud.sessionId, 'client-resized']);
+      fixture.run(resize);
+      assert.equal(height(), HUD_TMUX_HEIGHT_LINES, 'stale registration metadata must not block recovery');
+    });
+  });
+
   it('keeps the detached readiness window above slow macOS prelaunch completion', () => {
     assert.equal(DETACHED_LEADER_READY_TIMEOUT_MS, 120_000);
   });
@@ -629,6 +671,15 @@ describe('detached leader HUD teardown', () => {
       );
       assert.equal(fixture.sessionExists(sessionName), true);
       fixture.run(['set-option', '-t', fixture.sessionName, '@omx_instance_id', authority.ownerId]);
+      // Exercise both tmux PID formats regardless of the installed version.
+      // Only substitute the PID field; tmux evaluates the production guard.
+      const condition = detachedPreReportSessionCleanupCondition(authority, false, true);
+      const evaluate = (pid: string) => fixture.run([
+        'display-message', '-p', '-t', paneId, condition.replaceAll('#{pane_pid}', pid),
+      ]);
+      assert.equal(evaluate(''), '1', 'tmux 3.8a clears the retained PID');
+      assert.equal(evaluate(panePidRaw), '1');
+      assert.equal(evaluate(String(panePid + 1)), '0', 'a different retained PID must block cleanup');
       cleanupDetachedPreReportSession(authority);
       await poll('pre-report session destruction', () => !fixture.sessionExists(sessionName) ? true : undefined);
     });

@@ -245,7 +245,7 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.doesNotMatch(output, /Skipped AGENTS\.md overwrite/);
       assert.match(
         agentsContent,
-        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| high \\|`),
+        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| medium \\|`),
       );
       assert.match(
         agentsContent,
@@ -300,7 +300,7 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.equal(countOccurrences(agentsContent, OMX_MANAGED_AGENTS_END_MARKER), 0);
       assert.match(
         agentsContent,
-        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| high \\|`),
+        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| medium \\|`),
       );
       assert.match(
         agentsContent,
@@ -354,7 +354,7 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.match(agentsContent, /Footer guidance stays user-owned\./);
       assert.match(
         agentsContent,
-        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| high \\|`),
+        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| medium \\|`),
       );
       assert.doesNotMatch(agentsContent, /legacy-frontier/);
       assert.doesNotMatch(agentsContent, /<!-- omx:generated:agents-md -->/);
@@ -1131,7 +1131,7 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.match(agentsContent, /Keep this custom guidance\./);
       assert.match(
         agentsContent,
-        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| high \\|`),
+        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| medium \\|`),
       );
       assert.doesNotMatch(agentsContent, /legacy-frontier/);
       assert.doesNotMatch(agentsContent, /legacy-spark/);

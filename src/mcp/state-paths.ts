@@ -685,7 +685,10 @@ export async function readCanonicalSessionBindingSnapshot(
 }
 
 export function getStateDir(workingDirectory?: string, sessionId?: string): string {
-  const base = getBaseStateDir(workingDirectory);
+  return getStateDirFromBase(getBaseStateDir(workingDirectory), sessionId);
+}
+
+export function getStateDirFromBase(base: string, sessionId?: string): string {
   return sessionId ? join(base, 'sessions', sessionId) : base;
 }
 

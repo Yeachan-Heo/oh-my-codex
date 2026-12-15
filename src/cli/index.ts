@@ -205,6 +205,7 @@ import {
   listCurrentWindowHudPaneIds,
   listCurrentWindowPanes,
   buildHudRuntimeEnv,
+  detachedHudNeedsBootstrapResize,
   parsePaneIdFromTmuxOutput,
   reapDeadHudPanes,
   registerHudResizeHook,
@@ -297,6 +298,7 @@ Usage:
                 Retry native runtime cache hydration in the foreground and report errors
   omx uninstall Remove OMX configuration and clean up installed artifacts
   omx doctor    Check installation health
+  omx guidance inspect [--json]  Inspect guidance files without launching Codex
   omx list      List packaged OMX skills and native agent prompts (--json)
   omx quality-gates list --stage <deep-interview|ralplan|code-review> --json
                 List configured custom quality gates for a workflow stage
@@ -348,8 +350,8 @@ Usage:
   omx sparkshell --tmux-pane <pane-id> [--tail-lines <100-1000>]
                 Run native sparkshell sidecar for direct command execution or explicit tmux-pane summarization
                 (also used as an adaptive backend for qualifying read-only explore tasks)
-  omx supervision [--window <s>] [--no-analyze] [--file] [--json] [<user-prompt>]
-                Check live OMX sessions for known repeat problems, rank findings P0-P3, optionally file issues
+  omx supervision [--omx-session-id <id>] [--cpu-sampling-seconds <n>] [--no-analyze] [--publish-issues] [--json] [<user-prompt>]
+                Check live OMX sessions, rank findings P0-P3, optionally open public GitHub issues
   omx help      Show this help message
   omx status    Show active modes and state
   omx cancel    Cancel active execution modes
@@ -2778,7 +2780,7 @@ function runDetachedLeaderTagMutation(authority: DetachedLeaderAuthority, ownerI
  * pane-targeted destructive sink; a replacement session has a different
  * session_id/session_created and fails the session fence.
  */
-function detachedPreReportSessionCleanupCondition(
+export function detachedPreReportSessionCleanupCondition(
   authority: DetachedLeaderAuthority,
   allowUnownedPreTag: boolean,
   requireCapturedDeadPane: boolean,
@@ -2801,13 +2803,12 @@ function detachedPreReportSessionCleanupCondition(
   ];
   if (requireCapturedDeadPane) {
     // The session target resolves the active pane without using a pane target.
-    // If the captured dead pane was respawned, its PID or liveness changes and
-    // this single queued tmux predicate refuses the destructive sink. If a
-    // different pane is active, preserving is the only safe result.
+    // tmux 3.8a clears pane_pid on exit. Require the captured PID whenever
+    // available, and always recheck pane identity and death in the same queue.
     conditions.push(
       `#{==:#{pane_id},${authority.paneId}}`,
-      `#{==:#{pane_pid},${authority.panePid}}`,
       "#{==:#{pane_dead},1}",
+      `#{||:#{==:#{pane_pid},${authority.panePid}},#{==:#{pane_pid},}}`,
     );
   }
   return conditions.reduce((combined, condition) => `#{&&:${combined},${condition}}`);
@@ -3118,6 +3119,11 @@ function buildDeferredDetachedHudGuard(
   command: string,
 ): string {
   const deferredReceipt = detachedAuthorityReceipt();
+  // Check inside each guarded sink, including work queued before watch registration.
+  const needsBootstrap = detachedHudNeedsBootstrapResize(
+    hudAuthority.sessionId, hudAuthority.windowId, leaderAuthority.paneId, hudAuthority.paneId,
+  );
+  const hudCondition = `#{&&:${detachedHudAuthorityCondition(hudAuthority)},${needsBootstrap}}`;
   let guardedSinkCount = 0;
   const guardedResize = (_match: string, sink: string): string => {
     guardedSinkCount += 1;
@@ -3128,7 +3134,7 @@ function buildDeferredDetachedHudGuard(
     // them to constants, denying the resize before the sink is parsed (#3292).
     const outerFormatEscaped = (condition: string): string => condition.replaceAll("#{", "##{");
     const success = `${sink} ; display-message -p ${quoteShellArg(deferredReceipt)}`;
-    const hudGuard = `if-shell -F -t ${quoteShellArg(hudAuthority.paneId)} ${quoteShellArg(outerFormatEscaped(detachedHudAuthorityCondition(hudAuthority)))} ${quoteShellArg(success)} ${quoteShellArg("")}`;
+    const hudGuard = `if-shell -F -t ${quoteShellArg(hudAuthority.paneId)} ${quoteShellArg(outerFormatEscaped(hudCondition))} ${quoteShellArg(success)} ${quoteShellArg("")}`;
     return `tmux if-shell -F -t ${quoteShellArg(leaderAuthority.paneId)} ${quoteShellArg(outerFormatEscaped(detachedLeaderAuthorityCondition(leaderAuthority)))} ${quoteShellArg(hudGuard)} ${quoteShellArg("")}`;
   };
   const outerFormatEscapedCommand = command
@@ -5052,6 +5058,11 @@ function renderDetachedLaunchSafetyReport(error: DetachedLaunchSafetyError): str
 }
 
 export async function main(args: string[]): Promise<void> {
+  // Inspection must bypass launch argument processing and isolation setup.
+  if (args[0] === "guidance") {
+    const { guidanceCommand } = await import("./guidance.js");
+    return guidanceCommand(args.slice(1));
+  }
   const knownCommands = new Set([
     "launch",
     "exec",

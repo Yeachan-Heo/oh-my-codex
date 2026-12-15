@@ -198,6 +198,19 @@ export function hashGeneratedDeveloperPrompt(
   return createHash("sha256").update(normalized).digest("hex");
 }
 
+export const NATIVE_AGENT_MODEL_KEYS = ["model", "model_provider", "model_reasoning_effort"] as const;
+
+/** Preserve edited or untracked legacy files, but let setup upgrade pristine installs (#2820, #4193). */
+export function shouldPreserveLegacyAgentToml(
+  installed: Record<string, unknown>,
+  generated: Record<string, unknown>,
+  pristine: boolean,
+): boolean {
+  const hasModelFields = (toml: Record<string, unknown>) =>
+    NATIVE_AGENT_MODEL_KEYS.some(key => toml[key] !== undefined && toml[key] !== "");
+  return !pristine && !hasModelFields(installed) && hasModelFields(generated);
+}
+
 /** Whether setup can safely patch top-level generated settings without reserializing user TOML. */
 export function isSafelyEditableNativeAgentToml(
   content: string,

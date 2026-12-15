@@ -355,8 +355,13 @@ These are useful, but they are not the main onboarding path.
 
 ### Session supervision
 
-Supervision inspects all discovered active OMX sessions, including sessions in
-other projects. When there are findings, Codex analysis receives the problem
+By default, supervision inspects all discovered active OMX sessions, including sessions in
+other projects. Use `omx supervision --omx-session-id <id> "<problem>"` to inspect
+one active OMX runtime session (not a Codex conversation or rollout ID). Missing
+or ambiguous targets fail without fallback. Host-wide checks still run separately.
+Positional text always describes the problem.
+
+When there are findings, Codex analysis receives the problem
 description, finding evidence, and a diagnostic summary by default. Evidence can
 include command lines and hook-log excerpts. Each analysis lane receives session
 IDs, working directories, workflow status, and friction details from all
@@ -365,11 +370,11 @@ and memory use. Use `omx supervision --no-analyze "<problem>"` to skip model
 analysis. GitHub still receives finding fingerprints for duplicate lookup.
 
 Keep terminal output and the files under `.omx/supervision/` local. With
-`--file`, supervision can publish eligible P0/P1 issues to the public OMX
+`--publish-issues`, supervision can publish eligible P0/P1 issues to the public OMX
 repository without prompting for draft review. It generates a fresh issue body
 from the problem description, finding evidence, session metadata, and any
 analysis output. Automatic filing ignores edits to saved drafts. To review and
-redact an issue before sharing, run without `--file`, edit the relevant file in
+redact an issue before sharing, run without `--publish-issues`, edit the relevant file in
 `drafts/`, and submit it manually. See `omx supervision --help` for options.
 
 ### Mission queue runner
@@ -513,6 +518,7 @@ These are operator/support surfaces:
   - setup refresh preserves non-OMX hook entries in `.codex/hooks.json` and only rewrites OMX-managed wrappers
   - plugin setup keeps `AGENTS.md` as persistent durable guidance even though bundled skills/hooks come from the plugin cache; `omx doctor` treats a missing persistent scope `AGENTS.md` in plugin mode as a failed check because the session-scoped AGENTS file would otherwise contain only runtime overlay guidance
   - `omx setup --merge-agents` preserves existing project `AGENTS.md` guidance while inserting or refreshing generated OMX sections between `<!-- OMX:AGENTS:START -->` / `<!-- OMX:AGENTS:END -->`; `--no-merge-agents` records an explicit contextual non-merge choice, and `--clear-merge-agents-policy` always removes the recorded choice and cannot combine with a set selector. The policy is stored per working root (even for user scope), replayed by immediate and deferred updates only when its saved scope is valid and matches, and is never a force/default policy.
+  - In a standalone OMX-generated `AGENTS.md`, wrap personal instructions between `<!-- USER:OMX:POLICY:START -->` and `<!-- USER:OMX:POLICY:END -->`. Setup refreshes retain these blocks. In both user and project scopes, `omx uninstall` leaves them in order in `AGENTS.md` and removes the generated guidance.
   - `omx uninstall` removes OMX-managed wrappers from `.codex/hooks.json` but keeps the file when user hooks remain
 - `omx update` checks npm immediately, installs the newest global OMX build, then reruns the same interactive setup refresh path
 - launch-time update checks are throttled and prompt by default; use `OMX_AUTO_UPDATE=0` to disable them or `OMX_AUTO_UPDATE=defer` to schedule deferred updates without a prompt
@@ -521,6 +527,7 @@ These are operator/support surfaces:
 - `.omx-config.json` model/env routing is documented in [the model/env routing reference](./docs/reference/omx-config-schema-routing.md); only edit keys supported by your installed OMX version
 - If your Codex client or account does not offer GPT-6.3 Astra, see [frontier model compatibility](./docs/reference/omx-config-schema-routing.md#frontier-model-compatibility) to keep using GPT-6.2 Astra.
 - Model selection belongs in `.omx-config.json` (`agentModels` and tier defaults), not generated `.codex/agents/*.toml` headers. Setup/update regenerates those model fields; `omx doctor` reports drift and whether `developer_instructions` is customized or an ambiguous legacy version. See [agent tiers](./docs/shared/agent-tiers.md).
+  - If a role file has no model, provider, or reasoning settings and does not match the recorded installation, normal setup preserves the whole file. To regenerate that role, move its TOML to a backup location and rerun `omx setup` in the same scope.
 - `omx doctor` verifies the install when something seems wrong; it does not prove that the active Codex profile can make an authenticated model call
 - `omx hud --watch` is a monitoring/status surface, not the primary user workflow
 - Active session teams show their name and worker count beside the OMX version (for example, `[OMX#0.21.4] team:checkout (3 workers) | repo/branch`) in every HUD preset, before long repository labels. When ultragoal is active, the combined ultragoal/team summary also takes priority over repository labels and other modes. Team discovery remains session-scoped; this does not show teams from other sessions or change when team startup publishes active state.

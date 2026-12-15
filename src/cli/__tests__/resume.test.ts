@@ -20,6 +20,8 @@ function runOmx(
     encoding: 'utf-8',
     env: {
       ...process.env,
+      OMX_ROOT: undefined,
+      OMX_STATE_ROOT: undefined,
       ...envOverrides,
     },
   });
@@ -245,7 +247,11 @@ printf 'fake-codex:%s\n' "$*"
 
   it('includes generated project runtime Codex home sessions for plain resume', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-resume-generated-runtime-'));
+    const previousRoot = process.env.OMX_ROOT;
+    const previousStateRoot = process.env.OMX_STATE_ROOT;
     try {
+      process.env.OMX_ROOT = join(wd, 'unrelated-parent-root');
+      process.env.OMX_STATE_ROOT = join(wd, 'unrelated-parent-state');
       const home = join(wd, 'home');
       const projectCodexHome = join(wd, '.codex');
       const runtimeCodexHome = join(wd, '.omx', 'runtime', 'codex-home', 'omx-existing-runtime');
@@ -285,6 +291,10 @@ if [ -f "$CODEX_HOME/sessions/2026/06/17/rollout-runtime-session.jsonl" ]; then 
       assert.match(result.stdout, /codex-home:.*\.omx\/runtime\/codex-home\//);
       assert.match(result.stdout, /runtime-rollout-present=yes/);
     } finally {
+      if (previousRoot === undefined) delete process.env.OMX_ROOT;
+      else process.env.OMX_ROOT = previousRoot;
+      if (previousStateRoot === undefined) delete process.env.OMX_STATE_ROOT;
+      else process.env.OMX_STATE_ROOT = previousStateRoot;
       await rm(wd, { recursive: true, force: true });
     }
   });

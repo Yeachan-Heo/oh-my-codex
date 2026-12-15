@@ -92,7 +92,7 @@ export async function writePersistedSetupPreferences(
 	}
 }
 
-function parsePersistedSetupPreferences(
+export function parsePersistedSetupPreferences(
 	raw: string,
 	onLegacyScope?: (from: string, to: SetupScope) => void,
 ): PartialPersistedSetupScope | undefined {
@@ -109,8 +109,8 @@ function parsePersistedSetupPreferences(
 		if (isSetupScope(parsed.scope)) {
 			persisted.scope = parsed.scope;
 		}
-		const migrated = LEGACY_SCOPE_MIGRATION[parsed.scope];
-		if (migrated) {
+		if (Object.hasOwn(LEGACY_SCOPE_MIGRATION, parsed.scope)) {
+			const migrated = LEGACY_SCOPE_MIGRATION[parsed.scope];
 			onLegacyScope?.(parsed.scope, migrated);
 			persisted.scope = migrated;
 		}

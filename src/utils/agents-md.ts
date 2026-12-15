@@ -22,6 +22,22 @@ export function isOmxGeneratedAgentsMd(content: string): boolean {
   return content.includes(OMX_GENERATED_AGENTS_MARKER)
 }
 
+// A generated marker inside a damaged block cannot establish whole-file ownership.
+export function managedAgentsDelimiterError(content: string): string | undefined {
+  const start = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const end = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  if (start === -1 && end === -1) return
+  if (
+    start >= 0 && end > start &&
+    start === content.lastIndexOf(OMX_MANAGED_AGENTS_START_MARKER) &&
+    end === content.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  ) return
+
+  const reason = start === -1 ? 'Missing START' : end === -1 ? 'Missing END'
+    : end < start ? 'Reversed delimiters' : 'Duplicate delimiters'
+  return `${reason}. Repair the managed block with exactly one ${OMX_MANAGED_AGENTS_START_MARKER} followed by one ${OMX_MANAGED_AGENTS_END_MARKER}, then retry.`
+}
+
 export function hasOmxManagedAgentsSections(content: string): boolean {
   return (
     isOmxGeneratedAgentsMd(content) ||
@@ -87,32 +103,33 @@ export function upsertManagedAgentsBlock(
   existingContent: string,
   managedContent: string,
 ): string {
-  const normalizedExisting = existingContent.endsWith('\n')
-    ? existingContent
-    : `${existingContent}\n`
+  if (managedAgentsDelimiterError(existingContent)) return existingContent
+
   const normalizedManaged = managedContent.endsWith('\n')
     ? managedContent
     : `${managedContent}\n`
+  const startIndex = existingContent.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const endIndex = existingContent.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  if (startIndex >= 0 && endIndex > startIndex) {
+    const bodyStart = startIndex + OMX_MANAGED_AGENTS_START_MARKER.length
+    const body = preserveUserOmxPolicyBlocks(
+      existingContent.slice(bodyStart, endIndex),
+      normalizedManaged,
+    )
+    return `${existingContent.slice(0, bodyStart)}\n${body.trimEnd()}\n${existingContent.slice(endIndex)}`
+  }
+
+  if (isOmxGeneratedAgentsMd(existingContent)) {
+    return preserveUserOmxPolicyBlocks(existingContent, normalizedManaged)
+  }
+
   const block = [
     OMX_MANAGED_AGENTS_START_MARKER,
     normalizedManaged.trimEnd(),
     OMX_MANAGED_AGENTS_END_MARKER,
   ].join('\n')
 
-  const startIndex = normalizedExisting.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
-  const endIndex = normalizedExisting.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
-
-  if (startIndex >= 0 && endIndex > startIndex) {
-    const replaceEnd = endIndex + OMX_MANAGED_AGENTS_END_MARKER.length
-    const next = `${normalizedExisting.slice(0, startIndex)}${block}${normalizedExisting.slice(replaceEnd)}`
-    return next.endsWith('\n') ? next : `${next}\n`
-  }
-
-  if (isOmxGeneratedAgentsMd(normalizedExisting)) {
-    return preserveUserOmxPolicyBlocks(normalizedExisting, normalizedManaged)
-  }
-
-  return `${normalizedExisting.trimEnd()}\n\n${block}\n`
+  return `${existingContent.trimEnd()}\n\n${block}\n`
 }
 
 export function addGeneratedAgentsMarker(content: string): string {

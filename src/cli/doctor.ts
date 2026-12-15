@@ -103,7 +103,11 @@ import {
 	readOmxPluginCacheState,
 	resolvePackagedOmxMarketplace,
 } from "./plugin-marketplace.js";
-import { hasOmxAgentsContract } from "../utils/agents-md.js";
+import {
+	hasOmxAgentsContract,
+	OMX_USER_POLICY_START_MARKER,
+	OMX_USER_POLICY_END_MARKER,
+} from "../utils/agents-md.js";
 import {
 	OMX_DEFAULT_SPARK_MODEL_ENV,
 	OMX_SPARK_MODEL_ENV,
@@ -121,6 +125,8 @@ import {
 	hashGeneratedDeveloperInstructions,
 	hashGeneratedDeveloperPrompt,
 	isSafelyEditableNativeAgentToml,
+	NATIVE_AGENT_MODEL_KEYS,
+	shouldPreserveLegacyAgentToml,
 } from "../agents/native-config.js";
 import { readCatalogManifest } from "../catalog/reader.js";
 import {
@@ -975,7 +981,7 @@ export async function doctor(options: DoctorOptions = {}): Promise<void> {
 
 	} else if (warnCount > 0) {
 		console.log(
-			'\nReview warnings above. Follow the check-specific recovery guidance; for AGENTS.md preservation prefer "omx setup --merge-agents".',
+			"\nReview warnings above. Follow the check-specific recovery guidance.",
 		);
 	} else {
 		console.log("\nAll checks passed! oh-my-codex is ready.");
@@ -4201,7 +4207,7 @@ export async function checkNativeAgentConfigDrift(paths: DoctorPaths, cwd: strin
 		const entry = manifest[`${role}.toml`];
 		const fullHash = createHash("sha256").update(content).digest("hex");
 		const markerOwned = content.split(/\r?\n/, 1)[0]?.trim() === `# oh-my-codex agent: ${role}`;
-		const manifestOwned = entry?.sha256 === fullHash;
+		const manifestOwned = typeof entry?.sha256 === "string" && entry.sha256.toLowerCase() === fullHash;
 		if (installed.name !== role || (!markerOwned && !manifestOwned)) {
 			issues.push(`${role}.toml is not a proven OMX-generated file; no automatic rewrite is safe`);
 			continue;
@@ -4228,16 +4234,22 @@ export async function checkNativeAgentConfigDrift(paths: DoctorPaths, cwd: strin
 			promptDigest !== undefined &&
 			promptDigest === hashGeneratedDeveloperPrompt(actualInstructions, entry?.generatedResolvedModel)
 		);
-		const pristineLegacy = entry?.sha256 === fullHash;
+		const preserveFile = shouldPreserveLegacyAgentToml(installed, expected, manifestOwned);
 		const bodyNeedsRefresh = actualBodyHash !== expectedBodyHash && (
-			bodyMatchesPrevious || (!digest && !promptDigest && pristineLegacy)
+			bodyMatchesPrevious || (!digest && !promptDigest && manifestOwned)
 		);
-		const safeToPatch = isSafelyEditableNativeAgentToml(content, role, bodyNeedsRefresh);
+		const safeToPatch = !preserveFile && isSafelyEditableNativeAgentToml(content, role, bodyNeedsRefresh);
 		const drift: string[] = [];
-		for (const field of ["model", "model_provider", "model_reasoning_effort"] as const) {
+		for (const field of NATIVE_AGENT_MODEL_KEYS) {
 			if (installed[field] !== expected[field]) drift.push(field);
 		}
-		if (drift.length > 0) {
+		if (preserveFile) {
+			const promptNote = bodyNeedsRefresh ? ", including the previous generated developer_instructions" : "";
+			issues.push(
+				`${role}.toml has no model fields set and no matching install hash; setup preserves the entire file${promptNote}. ` +
+				"To regenerate it, move it to a backup location before running `omx setup` in the same scope",
+			);
+		} else if (drift.length > 0) {
 			issues.push(safeToPatch
 				? `${role}.toml has unsupported/stale ${drift.join(", ")} value(s); set role/tier models in .omx-config.json and run \`omx setup\``
 				: `${role}.toml has ${drift.join(", ")} drift, but its valid TOML source layout is unsafe for the needed automatic refresh; setup preserves it. Keep model choices in .omx-config.json and repair the TOML source layout without changing developer_instructions`);
@@ -4245,13 +4257,13 @@ export async function checkNativeAgentConfigDrift(paths: DoctorPaths, cwd: strin
 		if (digest || promptDigest) {
 			if (!bodyMatchesPrevious) {
 				issues.push(`${role}.toml contains a customized user developer_instructions version; setup preserves it`);
-			} else if (actualBodyHash !== expectedBodyHash) {
+			} else if (actualBodyHash !== expectedBodyHash && !preserveFile) {
 				issues.push(safeToPatch
 					? `${role}.toml has the previous generated developer_instructions version; run \`omx setup\` to refresh it`
 					: `${role}.toml has an older generated developer_instructions version, but its valid TOML body representation is unsafe for automatic replacement; setup preserves it`);
 			}
 		} else if (actualBodyHash !== expectedBodyHash) {
-			issues.push(pristineLegacy
+			issues.push(manifestOwned
 				? safeToPatch
 					? `${role}.toml has a previous generated developer_instructions version; run \`omx setup\` to refresh it`
 					: `${role}.toml has a previous generated developer_instructions version, but its valid TOML body representation is unsafe for automatic replacement; setup preserves it`
@@ -4307,6 +4319,27 @@ async function checkSkills(
 	}
 }
 
+function checkPolicyBoundaries(content: string, path: string): Check | undefined {
+	const markers = new RegExp(`${OMX_USER_POLICY_START_MARKER}|${OMX_USER_POLICY_END_MARKER}`, "g");
+	let inside = false;
+	for (const [marker] of content.matchAll(markers)) {
+		const starts = marker === OMX_USER_POLICY_START_MARKER;
+		if (starts === inside) {
+			return policyWarning(path, starts ? "nested START" : "unexpected END");
+		}
+		inside = starts;
+	}
+	if (inside) return policyWarning(path, "missing END");
+}
+
+function policyWarning(path: string, reason: string): Check {
+	return {
+		name: "AGENTS.md",
+		status: "warn",
+		message: `Malformed USER:OMX:POLICY (${reason}) in ${path}. Back up the file and pair each START with one END without nesting before setup, update or uninstall.`,
+	};
+}
+
 function checkAgentsMd(
 	scope: DoctorSetupScope,
 	codexHomeDir: string,
@@ -4325,6 +4358,8 @@ function checkAgentsMd(
 		const userAgentsMd = join(codexHomeDir, "AGENTS.md");
 		if (existsSync(userAgentsMd)) {
 			const content = readFileSync(userAgentsMd, "utf-8");
+			const warning = checkPolicyBoundaries(content, userAgentsMd);
+			if (warning) return warning;
 			if (installMode === "plugin") {
 				if (!hasOmxAgentsContract(content)) {
 					return {
@@ -4369,6 +4404,8 @@ function checkAgentsMd(
 	const projectAgentsMd = join(process.cwd(), "AGENTS.md");
 	if (existsSync(projectAgentsMd)) {
 		const content = readFileSync(projectAgentsMd, "utf-8");
+		const warning = checkPolicyBoundaries(content, projectAgentsMd);
+		if (warning) return warning;
 		if (installMode === "plugin") {
 			if (!hasOmxAgentsContract(content)) {
 				return {

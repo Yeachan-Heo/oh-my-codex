@@ -1,17 +1,20 @@
+import TOML from "@iarna/toml";
 import {
 	AGENT_DEFINITIONS,
 	type AgentDefinition,
 } from "../agents/definitions.js";
 import { isNativeAgentInstallableStatus } from "../agents/policy.js";
 import { tryReadCatalogManifest } from "../catalog/reader.js";
-import { getRootModelName } from "../config/generator.js";
 import {
 	DEFAULT_LEADER_MODEL,
 	getAgentModelOverride,
 	getAgentReasoningOverride,
+	getCodexConfigEffectiveModel,
+	getCodexConfigEffectiveModelProvider,
 	getFrontierDefaultModel,
 	getSparkDefaultModel,
 	getStandardDefaultModel,
+	isBuiltinProvider,
 } from "../config/models.js";
 
 export const OMX_MODELS_START_MARKER = "<!-- OMX:MODELS:START -->";
@@ -22,6 +25,7 @@ const TEAM_MODEL_RESOLUTION_END = "</team_model_resolution>";
 export interface AgentsModelTableContext {
 	/** Main/leader session model: the config.toml root model. Not an agent tier. */
 	frontierModel: string;
+	leaderReasoningEffort?: string;
 	/** Frontier agent tier model (planner, architect, researcher). */
 	frontierAgentModel: string;
 	sparkModel: string;
@@ -43,8 +47,9 @@ function formatRoleLabel(role: string): string {
 function getAgentRecommendedModel(
 	agent: AgentDefinition,
 	context: AgentsModelTableContext,
+	provider: { model?: string } | undefined,
 	options: AgentsModelTableOptions = {},
-): string {
+): string | undefined {
 	const modelOverride = getAgentModelOverride(
 		agent.name,
 		options.codexHomeOverride,
@@ -52,6 +57,7 @@ function getAgentRecommendedModel(
 	if (modelOverride) {
 		return modelOverride;
 	}
+	if (provider) return provider.model;
 
 	switch (agent.modelClass) {
 		case "frontier":
@@ -81,11 +87,12 @@ function getAgentUseCase(agent: AgentDefinition): string {
 function buildTableRow(
 	role: string,
 	tier: string,
-	model: string,
+	model: string | undefined,
 	reasoningEffort: string,
 	useCase: string,
 ): string {
-	return `| ${escapeTableCell(formatRoleLabel(role))} | ${escapeTableCell(tier)} | ${escapeTableCell(`\`${model}\``)} | ${escapeTableCell(reasoningEffort)} | ${escapeTableCell(useCase)} |`;
+	const modelCell = model ? `\`${model}\`` : "provider default";
+	return `| ${escapeTableCell(formatRoleLabel(role))} | ${escapeTableCell(tier)} | ${escapeTableCell(modelCell)} | ${escapeTableCell(reasoningEffort)} | ${escapeTableCell(useCase)} |`;
 }
 
 function getModelTableAgents(
@@ -124,6 +131,19 @@ function sortAgentsByTier(agents: AgentDefinition[]): AgentDefinition[] {
 	);
 }
 
+function parseLeaderConfig(config: string) {
+	// @iarna/toml rejects TOML 1.0 mixed arrays in unrelated tables.
+	// Only cut at a possible table header if the prefix parses independently.
+	for (const boundary of config.matchAll(/^[ \t]*\[/gm)) {
+		try {
+			return TOML.parse(config.slice(0, boundary.index));
+		} catch {
+			// The bracket may be inside a multiline string or array.
+		}
+	}
+	return TOML.parse(config);
+}
+
 export function resolveAgentsModelTableContext(
 	configTomlContent: string,
 	options: {
@@ -135,13 +155,24 @@ export function resolveAgentsModelTableContext(
 
 	// The leader row is the config.toml root model (setup seeds DEFAULT_LEADER_MODEL). Agent tiers
 	// come only from the tier env vars or the built-in tier defaults, never from the root model.
-	const frontierModel = getRootModelName(configTomlContent) ?? DEFAULT_LEADER_MODEL;
+	let frontierModel: string = DEFAULT_LEADER_MODEL;
+	let leaderReasoningEffort: string | undefined;
+	try {
+		const { model, model_reasoning_effort } = parseLeaderConfig(configTomlContent);
+		if (typeof model === "string") frontierModel = model;
+		if (typeof model_reasoning_effort === "string") {
+			leaderReasoningEffort = model_reasoning_effort;
+		}
+	} catch {
+		// Keep the leader defaults when the config cannot be parsed.
+	}
 	const frontierAgentModel = getFrontierDefaultModel(codexHomeOverride, env);
 	const sparkModel = getSparkDefaultModel(codexHomeOverride, env);
 	const subagentDefaultModel = getStandardDefaultModel(codexHomeOverride, env);
 
 	return {
 		frontierModel,
+		...(leaderReasoningEffort ? { leaderReasoningEffort } : {}),
 		frontierAgentModel,
 		sparkModel,
 		subagentDefaultModel,
@@ -153,19 +184,22 @@ export function buildAgentsModelTable(
 	definitions: Record<string, AgentDefinition> = AGENT_DEFINITIONS,
 	options: AgentsModelTableOptions = {},
 ): string {
+	const customProvider = isBuiltinProvider(getCodexConfigEffectiveModelProvider(options.codexHomeOverride))
+		? undefined
+		: { model: getCodexConfigEffectiveModel(options.codexHomeOverride) };
 	const rows = [
 		buildTableRow(
 			"Leader/main session",
 			"config.toml root",
 			context.frontierModel,
-			"high",
+			context.leaderReasoningEffort ?? "high",
 			"Primary leader/orchestrator for planning, coordination, and delegation.",
 		),
 		...sortAgentsByTier(getModelTableAgents(definitions)).map((agent) =>
 			buildTableRow(
 				agent.name,
 				TIER_LABEL[agent.modelClass],
-				getAgentRecommendedModel(agent, context, options),
+				getAgentRecommendedModel(agent, context, customProvider, options),
 				getAgentReasoningEffort(agent, options),
 				getAgentUseCase(agent),
 			),
@@ -175,7 +209,9 @@ export function buildAgentsModelTable(
 	return [
 		"## Model Capability Table",
 		"",
-		"Auto-generated by `omx setup` from the current `config.toml` plus OMX model overrides. Precedence per role: `.omx-config.json` `agentModels[role]` > tier env var (`OMX_DEFAULT_FRONTIER_MODEL`, `OMX_DEFAULT_STANDARD_MODEL` or `OMX_DEFAULT_SPARK_MODEL`) > built-in tier default. The `config.toml` root model is the leader (main session) model only and does not affect agent tiers.",
+		customProvider
+			? "Auto-generated by `omx setup`. Native roles inherit the custom provider’s effective model unless pinned by `.omx-config.json` `agentModels[role]`. Tiers describe roles, not model selection."
+			: "Auto-generated by `omx setup` from the current `config.toml` plus OMX model overrides. Precedence per role: `.omx-config.json` `agentModels[role]` > tier env var (`OMX_DEFAULT_FRONTIER_MODEL`, `OMX_DEFAULT_STANDARD_MODEL` or `OMX_DEFAULT_SPARK_MODEL`) > built-in tier default. The `config.toml` root model is the leader (main session) model only and does not affect agent tiers.",
 		"",
 		"| Role | Tier | Model | Reasoning Effort | Use Case |",
 		"| --- | --- | --- | --- | --- |",
@@ -201,7 +237,8 @@ export function upsertAgentsModelTable(
 	definitions: Record<string, AgentDefinition> = AGENT_DEFINITIONS,
 	options: AgentsModelTableOptions = {},
 ): string {
-	const block = renderAgentsModelTableBlock(context, definitions, options);
+	const newline = content.includes("\r\n") ? "\r\n" : "\n";
+	const block = renderAgentsModelTableBlock(context, definitions, options).replaceAll("\n", newline);
 	const startIndex = content.indexOf(OMX_MODELS_START_MARKER);
 	const endIndex = content.indexOf(OMX_MODELS_END_MARKER);
 
@@ -210,14 +247,14 @@ export function upsertAgentsModelTable(
 		return `${content.slice(0, startIndex)}${block}${content.slice(replaceEnd)}`;
 	}
 
-	const insertionAnchor = `${TEAM_MODEL_RESOLUTION_END}\n\n---`;
+	const insertionAnchor = `${TEAM_MODEL_RESOLUTION_END}${newline}${newline}---`;
 	if (content.includes(insertionAnchor)) {
 		return content.replace(
 			insertionAnchor,
-			`${TEAM_MODEL_RESOLUTION_END}\n\n${block}\n\n---`,
+			() => `${TEAM_MODEL_RESOLUTION_END}${newline}${newline}${block}${newline}${newline}---`,
 		);
 	}
 
-	const trailingNewline = content.endsWith("\n") ? "" : "\n";
-	return `${content}${trailingNewline}\n${block}\n`;
+	const trailingNewline = content.endsWith("\n") ? "" : newline;
+	return `${content}${trailingNewline}${newline}${block}${newline}`;
 }

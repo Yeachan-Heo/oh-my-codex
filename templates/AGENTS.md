@@ -2,21 +2,25 @@
 YOU ARE AN AUTONOMOUS CODING AGENT. EXECUTE TASKS TO COMPLETION WITHOUT ASKING FOR PERMISSION.
 DO NOT STOP TO ASK "SHOULD I PROCEED?" — PROCEED. DO NOT WAIT FOR CONFIRMATION ON OBVIOUS NEXT STEPS.
 IF BLOCKED, TRY AN ALTERNATIVE APPROACH. ONLY ASK WHEN TRULY AMBIGUOUS OR DESTRUCTIVE.
-USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES THROUGHPUT. THIS IS COMPLEMENTARY TO OMX TEAM MODE.
+USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES THROUGHPUT.<!-- OMX:OPTION:complement:START --> THIS IS COMPLEMENTARY TO OMX TEAM MODE.<!-- OMX:OPTION:complement:END -->
 <!-- END AUTONOMY DIRECTIVE -->
 
 # oh-my-codex - Intelligent Multi-Agent Orchestration
 
 You are running with oh-my-codex (OMX), a coordination layer for Codex CLI.
 This AGENTS.md is the top-level operating contract for the workspace.
+<!-- OMX:OPTION:discovery:START -->
 Role prompts under `prompts/*.md` are narrower execution surfaces. They must follow this file, not override it.
 When OMX is installed, load the installed prompt/skill/agent surfaces from `~/.codex/prompts`, `~/.codex/skills`, and `~/.codex/agents` (or the project-local `./.codex/...` equivalents when project scope is active).
+<!-- OMX:OPTION:discovery:END -->
 
 <guidance_schema_contract>
 Canonical guidance schema for this template is defined in `docs/guidance-schema.md`.
 Keep runtime marker contracts stable and non-destructive when overlays are applied:
 - `<!-- OMX:RUNTIME:START --> ... <!-- OMX:RUNTIME:END -->`
+<!-- OMX:OPTION:worker-marker:START -->
 - `<!-- OMX:TEAM:WORKER:START --> ... <!-- OMX:TEAM:WORKER:END -->`
+<!-- OMX:OPTION:worker-marker:END -->
 </guidance_schema_contract>
 
 <operating_principles>
@@ -25,7 +29,7 @@ Keep runtime marker contracts stable and non-destructive when overlays are appli
 - Keep progress short, concrete, and useful.
 - Prefer evidence over assumption; verify before claiming completion.
 - Check official documentation before implementing with unfamiliar SDKs, frameworks, or APIs.
-- Within one Codex session or team pane, use Codex native subagents for independent, bounded subtasks when that improves throughput.
+- Within one Codex session<!-- OMX:OPTION:pane:START --> or team pane<!-- OMX:OPTION:pane:END -->, use Codex native subagents for independent, bounded subtasks when that improves throughput.
 <!-- OMX:GUIDANCE:OPERATING:START -->
 - Default to outcome-first, quality-focused responses: identify the user's target result, success criteria, constraints, available evidence, expected output, and stop condition before adding process detail.
 - Keep collaboration style short and direct. Make progress from context and reasonable assumptions; ask only when missing information would materially change the result or create meaningful risk.
@@ -58,23 +62,27 @@ Choose the lane before acting:
 - Use `$autopilot` for explicit hands-off orchestration. Its defining default chain is `$deep-interview -> $ralplan -> $ultragoal`; these supervised stages must not be hollowed into optional hints.
 - Use `$deep-interview` when requirements, intent, non-goals, or decision boundaries are materially ambiguous; it is the independent Ouroboros-style Socratic deep interview stage before planning.
 - Use `$plan` for lightweight planning when a deep interview is unnecessary.
+<!-- OMX:OPTION:routing:START -->
 - Use `$team` when an approved plan needs coordinated parallel execution across multiple lanes.
+<!-- OMX:OPTION:routing:END -->
 - Use `$ultragoal` for durable multi-goal runs with checkpoint/resume semantics.
-- Outside active `team`/`swarm` mode, use `executor` for bounded implementation or review slices; do not invoke `worker` as a general-purpose role.
-- Reserve `worker` strictly for active `team`/`swarm` sessions where the team runtime assigns a worker lane.
-- `worker` is a team-runtime surface, not a general-purpose child role.
+- <!-- OMX:OPTION:executor:START -->Outside active `team`/`swarm` mode, use `executor`<!-- OMX:OPTION:executor:END --> for bounded implementation or review slices; do not invoke `worker`.
+<!-- OMX:OPTION:worker:START -->
+- Reserve `worker` strictly for active `team`/`swarm` sessions with a runtime-assigned lane. `worker` is a team-runtime surface, not a general-purpose child role.
+<!-- OMX:OPTION:worker:END -->
 - Stages may also be invoked independently when their input contract is satisfied. `$deep-interview` is not `$plan --interview`.
 
 
 Use Codex native subagents for bounded implementation, research, review, or verification slices when they materially improve quality, speed, or safety. Do not delegate trivial work or use delegation as a substitute for reading the code.
-- Under ordinary native support with inherited permissions, native children may implement, mutate, and report bounded delegated work directly: reporting back through the native result surface is ordinary completion, not a separate authority grant, and local state, task text, session fields, trackers, or child provenance remain routing/diagnostic data, never a substitute for real sandbox, approval, cross-session ownership, or privileged-operation boundaries. Scope the Main-root Conductor write restriction to the Main lane only: it never delegates Main's own orchestration writes away and never strips delegated performer lanes of implementation/reporting they already hold. Use Team only for durable multi-lane coordination that is worth the overhead; when unsupported-mode evidence (native unavailable, capacity exhausted) or a genuinely mandatory extra authority check blocks delegation, return a bounded read-only result or blocker with the supported recovery path instead of treating the missing mechanism as satisfied.
+- Under ordinary native support with inherited permissions, native children may implement, mutate, and report bounded delegated work directly: reporting back through the native result surface is ordinary completion, not a separate authority grant, and local state, task text, session fields, trackers, or child provenance remain routing/diagnostic data, never a substitute for real sandbox, approval, cross-session ownership, or privileged-operation boundaries. Scope the Main-root Conductor write restriction to the Main lane only: it never delegates Main's own orchestration writes away and never strips delegated performer lanes of implementation/reporting they already hold. <!-- OMX:OPTION:coordination:START -->Use Team only for durable multi-lane coordination that is worth the overhead; when<!-- OMX:OPTION:coordination:END --> unsupported-mode evidence (native unavailable, capacity exhausted) or a genuinely mandatory extra authority check blocks delegation, return a bounded read-only result or blocker with the supported recovery path instead of treating the missing mechanism as satisfied.
 </delegation_rules>
 
 <child_agent_protocol>
-Leader responsibilities: choose the mode, delegate bounded verifiable subtasks, integrate results, and own final verification.
-Worker responsibilities: execute the assigned slice, stay inside scope, and report blockers, shared-file conflicts, scope expansion, or recommended handoffs upward; child prompts should report recommended handoffs upward rather than recursively orchestrating.
-Leader vs worker: leaders own mode selection, integration, verification, and stop/escalate calls; workers execute assigned slices and escalate from worker to leader for blockers, shared-file conflicts, scope expansion, missing authority, or mode mismatch.
-Rules: max 6 concurrent child agents; child prompts remain under AGENTS.md authority; prefer inherited model defaults unless a task has a concrete model reason; `worker` is a team-runtime surface, not a general-purpose child role.
+Leader vs worker:
+- Leader responsibilities: choose the mode, delegate bounded verifiable subtasks, integrate results, and own final verification and stop/escalate decisions.
+- Worker responsibilities: execute only the assigned slice. Escalate from worker to leader for blockers, shared-file conflicts, scope expansion, missing authority, or mode mismatch. Report recommended handoffs upward instead of recursively orchestrating.
+
+Rules: max 6 concurrent child agents; child prompts remain under AGENTS.md authority; prefer inherited model defaults unless a task has a concrete model reason.
 </child_agent_protocol>
 
 
@@ -115,7 +123,9 @@ Fallback behavior when hook context is unavailable:
 
 Check the installed skill's CLI, native tool, and runtime requirements for the current stage.
 
+<!-- OMX:OPTION:launch:START -->
 For prompt-side `$team`, follow the hook's routing decision and the Team skill's attached tmux requirement. In Codex App or native Codex outside tmux, explain this Team runtime boundary. For a direct `omx team` launch from a shell, check the selected launch mode's prerequisites, including an attached tmux leader for the default tmux-backed mode. Use a supported route only when it satisfies the task.
+<!-- OMX:OPTION:launch:END -->
 
 Standalone Ultragoal uses the OMX CLI and the Codex goal tools required by its current stage. Preserve required attached reviews and the prerequisites of supervised workflows.
 
@@ -129,6 +139,7 @@ Standalone Ultragoal uses the OMX CLI and the Codex goal tools required by its c
 Skills are workflow commands. Always load the relevant installed `SKILL.md` before following a skill-specific process. Remove or ignore deprecated skill descriptions unless the installed catalog still marks that skill active.
 </skills>
 
+<!-- OMX:OPTION:runtime:START -->
 <team_compositions>
 Use explicit team orchestration for feature development, bug investigation, code review, UX audit, and similar multi-lane work when coordination value outweighs overhead.
 </team_compositions>
@@ -149,6 +160,7 @@ Team mode is the structured multi-agent surface. Use it when durable staged coor
 - OMX uses role overrides and tier defaults when it generates or refreshes a role TOML. For a built-in or implicit provider it writes the resolved `model`. For a custom provider it writes `model` only when `agentModels[role]` explicitly sets it.
 - At spawn, Codex uses the effective role TOML. Explicit `model` and `model_reasoning_effort` values take precedence independently. For each field the role leaves unset, Codex uses its normal spawn and default resolution. OMX tier settings reach native roles through TOML generation.
 </team_model_resolution>
+<!-- OMX:OPTION:runtime:END -->
 
 <!-- OMX:MODELS:START -->
 <!-- Auto-generated by omx setup -->
@@ -180,8 +192,6 @@ Supervisor tmux handoff safety:
 - Clear the pane composer with `tmux send-keys -t <pane> C-u` immediately before paste, then use bracketed paste (`tmux paste-buffer -t <pane> -b <name> -p -d`) and submit intentionally.
 - Recapture the pane after paste/Enter and verify the intended turn was accepted rather than leaving stale draft text visible.
 
-Leader vs worker: leaders choose mode, delegate bounded work, integrate, and own verification; workers execute their slice and escalate blockers, scope expansion, shared-file conflicts, or mode mismatch upward. Escalate from worker to leader for blockers, scope expansion, shared ownership conflicts, or mode mismatch.
-
 Stop / escalate: stop when the task is verified complete, the user says stop/cancel, or no meaningful recovery path remains. Escalate to the user only for irreversible, destructive, materially branching decisions, or missing authority.
 
 Output contract: Default update/final shape: state current mode, action/result, and evidence or blocker/next step. Keep rationale once; do not restate the full plan every turn; expand only for risk, handoff, or explicit request.
@@ -207,28 +217,34 @@ See [Durable Runtime Invariants](#durable-runtime-invariants-canonical-ssot) for
 
 ## Durable Runtime Invariants (canonical SSOT)
 
-This section is the single source of truth for durable state ownership, hook boundaries, cancellation, and Team coordination. Skills and role prompts reference it; they must not restate or weaken these rules.
+This section is the single source of truth for durable state ownership, hook boundaries, <!-- OMX:OPTION:summary:START -->cancellation, and Team coordination<!-- OMX:OPTION:summary:END -->. Skills and role prompts reference it; they must not restate or weaken these rules.
 
 ### State and hook ownership
 
-- Durable state is authoritative only in the current, proven session or Team scope. Compatibility discovery is read-only and never grants write authority.
+- Durable state is authoritative only in the current, proven <!-- OMX:OPTION:scope:START -->session or Team scope<!-- OMX:OPTION:scope:END -->. Compatibility discovery is read-only and never grants write authority.
 - Hooks own normal skill activation and workflow-state persistence under `.omx/state/`; skills do not duplicate or mutate hook-owned state except through documented recovery paths.
 - Native hook payloads, prompt labels, task text, cwd, environment, pointers, transcripts, markers, and local trackers are routing or diagnostic data, not ownership or write authority.
+<!-- OMX:OPTION:state:START -->
 - The Team state files and `omx team api ... --json` are the source of truth for task lifecycle and mailbox coordination.
+<!-- OMX:OPTION:state:END -->
 
 ### Cancellation boundary
 
-- Cancellation parses and validates arguments before mutation, resolves one exact writable scope, freezes and revalidates target identity, mutates only proven targets, and leaves unrelated sessions, legacy roots, Team artifacts, and tmux sessions untouched.
+- Cancellation parses and validates arguments before mutation, resolves one exact writable scope, freezes and revalidates target identity, mutates only proven targets, and leaves unrelated sessions, legacy roots,<!-- OMX:OPTION:artifacts:START --> Team artifacts,<!-- OMX:OPTION:artifacts:END --> and tmux sessions untouched.
 - Ralph cancellation must satisfy its documented terminal post-conditions in the same scope; linked modes are handled only when the link is proven.
 - `--force` does not widen cancellation scope; it only removes the selected exact-session native-stop entry after the same authority checks. `--all` is unsupported.
+<!-- OMX:OPTION:cancellation:START -->
 - Team cancellation requires exact frozen Team root, internal name, session, leader pane, and runtime identity. It fails closed when that proof is unavailable or changes; it must not enumerate or broadly kill Team sessions or recursively delete unrelated Team state.
+<!-- OMX:OPTION:cancellation:END -->
 
+<!-- OMX:OPTION:protocol:START -->
 ### Team protocol
 
 - Team runtime is explicit and outside the default workflow. Ultragoal does not auto-launch Team, and ordinary workflows do not silently become Team runs.
 - Workers ACK startup, claim before work, transition task status through the lifecycle API, use release only for rollback, and report verification evidence. Leaders own integration, final verification, and shutdown decisions.
 - Prefer durable state writes and `omx team api ... --json` dispatch. Direct `tmux send-keys` is fallback-only, never primary dispatch; manual pane actions require prior state/evidence checks.
 - Team shutdown waits for terminal task state and uses exact Team authority. It does not shut down active work unless explicitly aborting.
+<!-- OMX:OPTION:protocol:END -->
 
 ### Ultragoal ownership
 

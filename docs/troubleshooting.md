@@ -6,6 +6,20 @@ Use this page when OMX appears installed but real Codex execution still fails.
 
 `question_submit_lock_recovery_required:<path>` means an abandoned question submit lock was preserved to avoid overwriting an in-flight answer. A live owner's lock is retained even when it is old. Confirm that no question command or renderer is using the reported lock, then remove that specific lock directory and retry. Do not remove a lock while its owner is still running.
 
+## HUD authority files exist but watcher state looks missing
+
+Check the HUD's working directory and launch environment before assuming the watcher stopped. The HUD and notify-fallback watcher can write to different directories:
+
+| What to inspect | Where to look |
+| --- | --- |
+| HUD authority owner and cooldown (`notify-fallback-authority-owner.json` and `notify-fallback-authority-state.json`) | `.omx/state` under the HUD working directory, regardless of root overrides |
+| Watcher runtime state and logs | `.omx/state` and `.omx/logs` under `OMX_ROOT`, falling back to `OMX_STATE_ROOT`, then the watcher working directory |
+| Watcher polling activity (`notify-fallback-state.json`) | `OMX_TEAM_STATE_ROOT` directly, then `.omx/state` under `OMX_ROOT` or `OMX_STATE_ROOT`, in that order. With no root overrides, see below. |
+
+With no root overrides, the watcher checks `.omx/state/session.json` in its working directory and ancestors for a valid match to `OMX_SESSION_ID`. A unique match puts the polling file beside that `session.json`. Without a match or session ID, look in `.omx/state` under the watcher working directory.
+
+For example, with the HUD in `/work`, `OMX_ROOT=/run/project` and `OMX_TEAM_STATE_ROOT=/shared/state`, check `/work/.omx/state` for the authority files, `/run/project/.omx/logs` for logs and `/shared/state/notify-fallback-state.json` for polling activity. Only the team override names the state directory itself.
+
 ## Install success vs real execution success
 
 `omx setup` and `omx doctor` validate OMX's local install surface: prompts, skills, AGENTS scaffolding, config files, hooks, and runtime prerequisites. They do not guarantee that the active Codex profile can authenticate and complete a model request.
@@ -63,6 +77,45 @@ On POSIX systems, single-file updates use `cp -p` to carry ownership and permiss
 On Windows, single-file updates stage replacements with the existing file's discretionary access control list (DACL) and ownership. OMX checks these before writing the staged config and again before replacement. If Windows cannot preserve these permissions, the update stops and leaves `config.toml` in place.
 
 This coordination applies to writers using the OMX lock protocol. Codex and external editors can still change the file between OMX's final baseline check and replacement.
+
+## Inspect guidance without starting a session
+
+Run from the project root (the leader checkout for Team):
+
+```bash
+omx guidance inspect
+omx guidance inspect --scope project --profile main --json
+omx guidance inspect --profile native-child
+omx guidance inspect --session SESSION_ID --json
+omx guidance inspect --profile worker --team example --worker worker-1
+```
+
+This is an **observed-files** inventory, not a launch simulation. User means
+`CODEX_HOME` (default `~/.codex`); project means the current directory. Without
+`--scope` both are shown separately. Setup fields reflect only the local
+`.omx/setup-scope.json`. Main and native-child show native discovery candidates,
+not inherited context. Session IDs (1–64 ASCII letters, digits, underscores or
+hyphens) select a local `.omx/state/sessions` overlay;
+no active session is guessed. Team selects the named worker's local worktree
+artifact when present, otherwise the shared file. Team and worker names start
+with a lowercase ASCII letter or digit and may also contain hyphens. The limits
+are 30 characters for teams and 64 for workers. For relocated state roots,
+inspect from the checkout containing the artifacts. Explicit instruction
+overrides are flagged, not opened.
+
+JSON schema version 1 uses logical source IDs. `inputBytes` measures each file
+in UTF-8. `generatedFileBytes` measures the selected artifact including separators;
+do not add it to its inputs. `repeatedComponentBytes` counts each extra exact
+copy of a policy-free OMX:AGENTS block in that worker artifact, including the
+markers. This is not verified savings. `null` means unmeasured, including
+post-filter contributions, tokens and native discovery totals. CLI selection
+and model consumption remain unknown. Compare reports for the same checkout
+and selectors, not token estimates.
+
+Warnings do not cause failure or repairs. An invalid selector or incomplete
+inspection exits nonzero; links, nonregular files, invalid UTF-8 and files over
+4 MiB are refused. Review the JSON before attaching it to a bug report. Share
+that report rather than guidance files, session contents or environment dumps.
 
 ## AGENTS.md exists, but doctor says the OMX contract is missing
 

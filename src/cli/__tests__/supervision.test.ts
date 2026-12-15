@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   HOST_WIDE_CHECKS,
+  SUPERVISION_HELP,
   SUPERVISION_CHECKS,
   rolloutCwd,
   applyDedupe,
@@ -964,6 +965,9 @@ describe('argument parsing', () => {
     assert.equal(parse(['--no-analyze', '--file', '--window', '3', 'why?']).prompt, 'why?');
   });
   it('parses flags', () => {
+    assert.equal(parse(['--cpu-sampling-seconds=2.5']).windowSeconds, 2.5);
+    assert.equal(parse(['--cpu-sampling-seconds', '3']).windowSeconds, 3);
+    assert.throws(() => parse(['--cpu-sampling-seconds=0']), /--cpu-sampling-seconds expects/);
     const options = parse(['--window=5', '--no-analyze', '--file', '--json']);
     assert.deepEqual([options.windowSeconds, options.analyze, options.file, options.json], [5, false, true, true]);
     assert.equal(parse(['-h']).help, true);
@@ -978,6 +982,147 @@ describe('argument parsing', () => {
     assert.throws(() => parse(['--window', 'abc']), /--window expects/);
     assert.throws(() => parse(['--window=0']), /--window expects/);
     assert.throws(() => parse(['--window=99999']), /--window expects/);
+  });
+});
+
+describe('#4486 explicit OMX session scope', () => {
+  async function fixture(fn: (cwd: string, states: string[], deps: SupervisionDeps, prompts: string[]) => Promise<void>) {
+    await withIsolatedSupervisionEnv(async ({ root, projects }) => {
+      const cwd = join(root, 'invoker');
+      await mkdir(cwd, { recursive: true });
+      const states: string[] = [];
+      for (const id of ['omx-4486-alpha', 'omx-4486-beta']) {
+        const project = join(root, id);
+        const state = join(projects, id, '.omx', 'state');
+        await mkdir(project, { recursive: true });
+        await writeSessionPointer(state, { session_id: id, pid: process.pid, cwd: project });
+        const session = join(state, 'sessions', id);
+        await mkdir(session, { recursive: true });
+        await writeFile(join(session, 'autopilot-state.json'), JSON.stringify({ active: true, current_phase: `invalid-${id}` }));
+        states.push(state);
+      }
+      const prompts: string[] = [];
+      const deps: SupervisionDeps = {
+        ...defaultSupervisionDeps,
+        gh: () => JSON.stringify({ items: [] }),
+        lane: async ({ id, prompt }) => { prompts.push(prompt); return { id, ok: true, output: 'fixture analysis' }; },
+        sparkModel: () => 'fixture-model',
+        version: () => 'test',
+      };
+      await withEmptyProcessAndTmux(root, () => fn(cwd, states, deps, prompts));
+    });
+  }
+
+  it('parses both explicit forms without consuming the problem description', () => {
+    for (const selector of [['--omx-session-id', 'omx-4486-beta'], ['--omx-session-id=omx-4486-beta']]) {
+      const parsed = parseSupervisionArgs([...selector, '--json', 'hud', 'is slow']);
+      assert.ok('omxSessionId' in parsed && parsed.omxSessionId === 'omx-4486-beta');
+      assert.equal(parsed.prompt, 'hud is slow');
+      assert.equal(parsed.json, true);
+    }
+    for (const args of [['--omx-session-id'], ['--omx-session-id='], ['--omx-session-id', '--json'], ['--omx-session-id', 'a', '--omx-session-id=b']]) {
+      assert.throws(() => parseSupervisionArgs(args), /--omx-session-id/);
+    }
+  });
+
+  it('collects only the exact session into checks, evidence and every analysis prompt', async () => {
+    await fixture(async (cwd, _states, deps, prompts) => {
+      const report = await runSupervision(parseSupervisionArgs(['--cpu-sampling-seconds=1', '--omx-session-id=omx-4486-beta', 'diagnose workflow']), cwd, deps);
+      const saved = JSON.parse(await readFile(join(report.outputDir!, 'report.json'), 'utf-8'));
+      assert.equal(saved.scope, 'exact');
+      assert.equal(saved.session.sessionId, 'omx-4486-beta');
+      assert.deepEqual([...new Set(report.checks.filter((check) => !HOST_WIDE_CHECKS.has(check.id)).map((check) => check.sessionId))], ['omx-4486-beta']);
+      assert.ok(report.findings.some((finding) => finding.id === 'autopilot-phase-illegal' && finding.sessionId === 'omx-4486-beta'));
+      const bundle = JSON.parse(await readFile(join(report.outputDir!, 'evidence', 'bundle.json'), 'utf-8'));
+      assert.deepEqual(Object.keys(bundle.snapshots), ['omx-4486-beta']);
+      assert.doesNotMatch(JSON.stringify(bundle), /omx-4486-alpha/);
+      assert.ok(prompts.length > 0);
+      for (const prompt of prompts) {
+        assert.match(prompt, /omx-4486-beta/);
+        assert.doesNotMatch(prompt, /omx-4486-alpha/);
+      }
+      for (const id of HOST_WIDE_CHECKS) {
+        const checks = report.checks.filter((check) => check.id === id);
+        assert.equal(checks.length, 1);
+        assert.equal(checks[0].sessionId, undefined);
+      }
+      const markdown = renderReportMarkdown(report);
+      assert.match(markdown, /Scope: exact OMX session .*omx-4486-beta/);
+      assert.match(markdown, /## Host-wide observations/);
+    });
+  });
+
+  it('isolates shared Stop guards and subagent records before exact-session checks', async () => {
+    await fixture(async (cwd, states, deps, prompts) => {
+      const guard = { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date().toISOString() } };
+      await writeFile(join(states[1], 'native-stop-state.json'), JSON.stringify({
+        sessions: { 'omx-4486-alpha': guard, 'omx-4486-beta': guard },
+      }));
+      await writeFile(join(states[1], 'subagent-tracking.json'), JSON.stringify({
+        schemaVersion: 1, sessions: { 'omx-4486-alpha': {} },
+      }));
+      const report = await runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-beta']), cwd, deps);
+      const loop = report.findings.find((finding) => finding.id === 'autopilot-gate-loop');
+      assert.equal(loop?.evidence.length, 1);
+      assert.match(loop.evidence[0], /omx-4486-beta/);
+      assert.doesNotMatch(JSON.stringify(report), /omx-4486-alpha/);
+      assert.doesNotMatch(prompts.join('\n'), /omx-4486-alpha/);
+      assert.doesNotMatch(await readFile(join(report.outputDir!, 'evidence', 'bundle.json'), 'utf-8'), /omx-4486-alpha/);
+    });
+  });
+
+  it('includes only team histories led by the exact OMX session', async () => {
+    await fixture(async (cwd, states, deps, prompts) => {
+      for (const [team, owner] of [['foreign-team', 'omx-4486-alpha'], ['owned-team', 'omx-4486-beta'], ['unknown-team', '']]) {
+        const dir = join(states[1], 'team', team);
+        await mkdir(dir, { recursive: true });
+        if (owner) await writeFile(join(dir, 'manifest.v2.json'), JSON.stringify({ leader: { session_id: owner } }));
+        await writeFile(join(dir, 'phase.json'), JSON.stringify({ transitions: [{ from: 'team-plan', to: 'team-verify' }] }));
+      }
+      const report = await runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-beta']), cwd, deps);
+      const finding = report.findings.find((entry) => entry.id === 'team-phase-transition-illegal');
+      assert.equal(finding?.evidence.length, 1);
+      assert.match(finding.evidence[0], /owned-team/);
+      const bundle = await readFile(join(report.outputDir!, 'evidence', 'bundle.json'), 'utf-8');
+      assert.doesNotMatch([bundle, JSON.stringify(report), ...prompts].join('\n'), /foreign-team|unknown-team/);
+    });
+  });
+
+  it('keeps an ID-like positional prompt in the default all-active scope', async () => {
+    await fixture(async (cwd, _states, deps, prompts) => {
+      const report = await runSupervision(parseSupervisionArgs(['--window=1', 'omx-4486-beta']), cwd, deps);
+      const saved = JSON.parse(await readFile(join(report.outputDir!, 'report.json'), 'utf-8'));
+      assert.equal(saved.scope, 'all-active');
+      assert.equal(saved.prompt, 'omx-4486-beta');
+      const bundle = JSON.parse(await readFile(join(report.outputDir!, 'evidence', 'bundle.json'), 'utf-8'));
+      assert.deepEqual(Object.keys(bundle.snapshots).sort(), ['omx-4486-alpha', 'omx-4486-beta']);
+      assert.ok(prompts.length > 0);
+      for (const prompt of prompts) {
+        assert.match(prompt, /omx-4486-alpha/);
+        assert.match(prompt, /omx-4486-beta/);
+      }
+      assert.match(renderReportMarkdown(report), /Scope: all active OMX sessions/);
+    });
+  });
+
+  it('fails closed for unknown and conflicting exact IDs before analysis or GitHub calls', async () => {
+    await fixture(async (cwd, states, deps, prompts) => {
+      deps.gh = () => { assert.fail('selection failure must not call GitHub'); };
+      await assert.rejects(() => runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=missing']), cwd, deps), /missing not found/);
+      await writeSessionPointer(states[0], { session_id: 'omx-4486-alpha', pid: 99999999, cwd });
+      await assert.rejects(() => runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-alpha']), cwd, deps), /alpha not found/);
+      await writeSessionPointer(join(cwd, '.omx', 'state'), { session_id: 'omx-4486-beta', pid: process.pid, cwd });
+      await assert.rejects(() => runSupervision(parseSupervisionArgs(['--window=1', '--omx-session-id=omx-4486-beta']), cwd, deps), /beta is ambiguous/);
+      assert.deepEqual(prompts, []);
+      await assert.rejects(readdir(join(cwd, '.omx', 'supervision')), { code: 'ENOENT' });
+    });
+  });
+
+  it('documents default and exact invocation examples', () => {
+    assert.match(SUPERVISION_HELP, /--omx-session-id/);
+    assert.match(SUPERVISION_HELP, /omx supervision --omx-session-id(?:=|\s+)\S+/);
+    assert.match(SUPERVISION_HELP, /omx supervision ["']/);
+    assert.match(SUPERVISION_HELP.replace(/\s+/g, ' '), /all discovered active OMX sessions/);
   });
 });
 
@@ -1067,11 +1212,7 @@ describe('analysis lanes and orchestration', () => {
     assert.equal(JSON.parse(await readFile(join(report.outputDir as string, 'report.json'), 'utf-8')).findings.length, report.findings.length);
   });
 
-  it('does not file without --file; with --file files only P0/P1 non-duplicates', async () => {
-    const without = deps();
-    await runSupervision(options({ analyze: false }), cwd, without.deps);
-    assert.equal(without.calls.gh.filter((args) => args[0] === 'issue').length, 0);
-
+  it('does not publish lower-priority findings even when enabled', async () => {
     const withFile = deps();
     const report = await runSupervision(options({ analyze: false, file: true }), cwd, withFile.deps);
     const creates = withFile.calls.gh.filter((args) => args[0] === 'issue');
@@ -1079,14 +1220,23 @@ describe('analysis lanes and orchestration', () => {
     assert.equal(creates.length, 0);
     assert.deepEqual(report.filed, []);
 
-    const loop = deps({}, () => snapshot({ state: { ...snapshot().state, nativeStop: { sessions: { s: { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date(NOW).toISOString() } } } } } }));
-    const looped = await runSupervision(options({ analyze: false, file: true }), cwd, loop.deps);
-    const filed = loop.calls.gh.filter((args) => args[0] === 'issue');
-    assert.equal(filed.length, 1);
-    assert.deepEqual(filed[0]?.slice(0, 3), ['issue', 'create', '-R']);
-    assert.equal(filed[0]?.[3], 'Yeachan-Heo/oh-my-codex');
-    assert.equal(looped.filed.length, 1);
   });
+
+  for (const [args, count] of [
+    [['--cpu-sampling-seconds', '5'], 0],
+    [['--', '--publish-issues'], 0],
+    [['--publish-issues'], 1],
+    [['--file'], 1],
+  ] as const) {
+    it(`creates ${count} public issues for an eligible finding with ${args.join(' ')}`, async () => {
+      const loop = deps({}, () => snapshot({ state: { ...snapshot().state, nativeStop: { sessions: { s: { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date(NOW).toISOString() } } } } } }));
+      const looped = await runSupervision(parseSupervisionArgs(['--no-analyze', ...args]), cwd, loop.deps);
+      const filed = loop.calls.gh.filter((args) => args[0] === 'issue');
+      assert.equal(filed.length, count);
+      assert.equal(looped.filed.length, count);
+      if (count) assert.deepEqual(filed[0]?.slice(0, 4), ['issue', 'create', '-R', 'Yeachan-Heo/oh-my-codex']);
+    });
+  }
 
   it('never files a duplicate or an issue whose duplicate search failed', async () => {
     const snapLoop = () => snapshot({ state: { ...snapshot().state, nativeStop: { sessions: { s: { ordinary_no_progress_guard: { repeat_count: 9, last_seen_at: new Date(NOW).toISOString() } } } } } });
@@ -1437,6 +1587,29 @@ describe('readHudModel includes the canonical team phase (Codex P2: match readAl
 });
 
 describe('collectSnapshotForSession uses the session own working directory for diagnostics (Codex P2)', () => {
+  it('scopes daily hook errors and samples to the exact OMX or linked native session', async () => {
+    await withIsolatedSupervisionEnv(async ({ root }) => {
+      const logs = join(root, '.omx', 'logs');
+      await mkdir(logs, { recursive: true });
+      const path = join(logs, `native-hook-${new Date().toISOString().slice(0, 10)}.jsonl`);
+      const selected = candidate({ cwd: root, stateDir: join(root, '.omx', 'state'), codexSessionId: 'native-1' });
+      const collect = (args: string[]) => collectSnapshotForSession(
+        parseSupervisionArgs(args), root, [], { panes: [], available: false }, selectSession([selected]),
+      );
+      const exact = ['--omx-session-id', selected.sessionId];
+      await writeFile(path, '{"session_id":"other","error":"invalid JSON"}\ninvalid JSON\n{"error":"invalid JSON"}\n');
+      assert.equal(result('stop-hook-invalid-json', await collect(exact)).status, 'pass');
+      const samples = [
+        '{"session_id":"sess-1","type":"native_hook_dispatch_error"}',
+        '{"session_id":"native-1","error":"invalid JSON"}',
+        '{"thread_id":"native-1","error":"invalid JSON"}',
+      ];
+      await writeFile(path, samples.join('\n'), { flag: 'a' });
+      assert.deepEqual((await collect(exact)).state.hookLog, { path, dispatchErrors: 3, samples });
+      assert.equal((await collect([])).state.hookLog?.dispatchErrors, 6);
+    });
+  });
+
   it('resolves doctor preferences from the selected session cwd, not the invoking cwd', async () => {
     const invoking = await mkdtemp(join(tmpdir(), 'omx-sup-invoking-'));
     const project = await mkdtemp(join(tmpdir(), 'omx-sup-project-'));
@@ -2089,12 +2262,22 @@ describe('omx supervision CLI', () => {
     assert.match(help, /--no-analyze Skip model analysis\. GitHub still receives finding fingerprints for duplicate lookup/);
     assert.match(out.stdout, /without prompting for draft review/);
     assert.ok(help.includes(
-      'With --file, supervision builds a fresh issue body from the problem description, finding evidence, ' +
+      'With --publish-issues, supervision builds a fresh issue body from the problem description, finding evidence, ' +
       'session metadata, and any analysis output. It ignores edits to saved drafts.',
     ));
-    assert.match(help, /run without --file, edit the relevant file in drafts\/, and submit it manually/);
+    assert.match(help, /run without --publish-issues, edit the relevant file in drafts\/, and submit it manually/);
+    assert.match(help, /--window = --cpu-sampling-seconds; --file = --publish-issues/);
+    assert.match(help, /Open public GitHub issues/);
     assert.match(out.stdout, /Keep terminal output, report\.md, report\.json, and the evidence bundle local/);
     assert.equal(out.stdout.includes('Checks'), false);
+  });
+
+  it('explains dry runs, comments and polling in review loop help', () => {
+    const out = run(['codex-review-loop', '--help']);
+    assert.equal(out.status, 0, out.stderr);
+    assert.match(out.stdout, /once in dry-run mode/);
+    assert.match(out.stdout, /Post an @codex review comment/);
+    assert.match(out.stdout, /--post = --post-codex-review-comment; --watch = --repeat-every-seconds/);
   });
 
   it('emits machine-readable output with --json and falls back cleanly with no session', async () => {

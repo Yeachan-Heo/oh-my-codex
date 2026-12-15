@@ -31,32 +31,31 @@ describe('execution-heavy skill guidance contract', () => {
     }
   });
 
-  it('ralplan re-review loop requires Architect/Critic lane reuse with a new_lane_reason fallback (#4129)', () => {
+  it('ralplan re-review loop preserves whole-plan Planner and reviewer lane contracts (#4129)', () => {
     for (const path of ['skills/ralplan/SKILL.md', 'plugins/oh-my-codex/skills/ralplan/SKILL.md']) {
       const content = loadSurface(path);
       const loop = content.slice(content.indexOf('**Re-review loop**'));
-      assert.match(loop, /continue the prior same-session Architect lane when the host exposes a continuation tool \(`followup_task` \(`collaboration.followup_task`\), `send_input`, or `resume_agent`, whichever the host exposes/);
+      assert.match(loop, /continue the prior same-session Architect lane when the host exposes a continuation tool/);
       assert.match(loop, /apply the same rule to Critic: continue the prior same-session Critic lane/);
-      const ops = /`followup_task` \(`collaboration\.followup_task`\), `send_input`, or `resume_agent`, whichever the host exposes/;
+      const ops = /`followup_task`[^\n]*`send_input`[^\n]*`resume_agent`, whichever the host exposes/;
+      const plannerStep = loop.slice(loop.indexOf('b. Revise the same saved plan'), loop.indexOf('c. Return to Architect review'));
       const architectStep = loop.slice(loop.indexOf('c. Return to Architect review'), loop.indexOf('d. Return to Critic evaluation'));
       const criticStep = loop.slice(loop.indexOf('d. Return to Critic evaluation'), loop.indexOf('e. Re-run the configured quality gates'));
       const gateStep = loop.slice(loop.indexOf('e. Re-run the configured quality gates'), loop.indexOf('f. If 5 iterations'));
+      assert.match(plannerStep, /Revise the same saved plan with its assigned whole-plan Planner lane/);
+      assert.match(plannerStep, /Continue the prior lane through whichever continuation operation the host exposes/);
+      assert.match(plannerStep, /use a fresh lane and record `new_lane_reason`/);
       assert.match(architectStep, ops);
       assert.match(criticStep, ops);
-      assert.match(gateStep, ops);
+      assert.match(gateStep, /Gate lane reuse remains Leader discretion unless whole-plan responsibility was explicitly assigned to that gate lane/);
       assert.match(loop, /never require `resume_agent` \(or any specific one\) where the host does not expose it/);
       assert.match(loop, /spawn a replacement Architect and record `new_lane_reason` in the planning receipt/);
       assert.match(loop, /spawn a replacement Critic and record `new_lane_reason` in the planning receipt/);
       assert.match(loop, /`assertRoleLaneReuse` in `src\/ralplan\/runtime\.ts`/);
-      assert.match(loop, /Planner is not a reuse invariant: step 5b may use a fresh Planner/);
-      assert.match(loop, /apply the same rule per gate: continue the prior same-session lane for the same gate skill \(keyed by gate skill name; a gate whose configured `model` changed may be replaced\)/);
-      assert.match(loop, /spawn a replacement gate subagent and record `new_lane_reason` for that gate in the planning receipt alongside its `qualityGateResults` entry/);
+      assert.doesNotMatch(loop, /continue the prior same-session lane for the same gate skill/);
       const gates = content.slice(content.indexOf('**Plan quality gates (after step 4):**'));
-      assert.match(gates, /the first iteration spawns each gate fresh/);
-      assert.match(gates, ops);
-      assert.match(gates, /continue the prior same-session lane for the same gate skill \(keyed by gate skill name/);
-      assert.match(gates, /never require `resume_agent` \(or any specific one\) where the host does not expose it/);
-      assert.match(gates, /spawn a replacement gate subagent and record `new_lane_reason` for that gate/);
+      assert.match(gates, /Gate lane reuse remains Leader discretion unless whole-plan responsibility was explicitly assigned/);
+      assert.doesNotMatch(gates, /continue the prior same-session lane for the same gate skill/);
     }
   });
 
@@ -66,8 +65,8 @@ describe('execution-heavy skill guidance contract', () => {
       const loop = content.slice(content.indexOf('**Re-review loop**'));
       // Verify that Architect ITERATE/REJECT triggers the loop
       assert.match(loop, /Any non-`APPROVE` Architect verdict \(`ITERATE` or `REJECT`\)/);
-      // Verify that the loop includes Planner revision
-      assert.match(loop, /Revise the plan with Planner/);
+      // Verify that the loop revises the saved plan through its assigned whole-plan Planner lane
+      assert.match(loop, /Revise the same saved plan with its assigned whole-plan Planner lane/);
       // Verify the resume rule is explicit
       assert.match(content, /Resume and continue rule:.*When Ralplan is resumed with `latest_architect_verdict` set to `iterate` or `reject` and planning is incomplete, the next action is Planner revision/);
       assert.match(content, /incomplete plans with non-APPROVE Architect feedback automatically proceed to revision and re-review/);

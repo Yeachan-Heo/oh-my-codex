@@ -1,9 +1,9 @@
 /**
  * `omx supervision codex-review-loop`: scan open PRs and post `@codex review` on heads that have
- * no Codex review and no pending trigger. Dry run unless `--post`. Posts with the caller's own gh auth.
+ * no Codex review and no pending trigger. Dry run unless `--post-codex-review-comment`. Posts with the caller's own gh auth.
  */
 import { setTimeout as sleep } from 'node:timers/promises';
-import { CODEX_REVIEW_LOOP_USAGE, defaultGhRunner, type GhRunner } from './supervision.js';
+import { CODEX_REVIEW_LOOP_HELP, CODEX_REVIEW_LOOP_USAGE, defaultGhRunner, type GhRunner } from './supervision.js';
 
 const LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -107,7 +107,7 @@ export async function runPass(repo: string, post: boolean, log = console.log, gh
   for (const pr of prs) {
     const why = skipReason(pr);
     if (why) { log(`#${pr.number} skip: ${why}`); continue; }
-    if (!post) { log(`#${pr.number} would post @codex review (dry run; use --post)`); continue; }
+    if (!post) { log(`#${pr.number} would post @codex review (dry run; use --post-codex-review-comment)`); continue; }
     gh(['api', `repos/${repo}/issues/${pr.number}/comments`, '-F', 'body=@-'], '@codex review');
     log(`#${pr.number} posted @codex review`);
   }
@@ -121,19 +121,24 @@ export function parseArgs(args: string[]): { repo: string; post: boolean; watch:
     return v;
   };
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--post') o.post = true;
+    if (args[i] === '--post-codex-review-comment' || args[i] === '--post') o.post = true;
     else if (args[i] === '--help' || args[i] === '-h') o.help = true;
     else if (args[i] === '--repo') o.repo = value(i++);
-    else if (args[i] === '--watch') o.watch = Number(value(i++));
+    else if (args[i] === '--repeat-every-seconds' || args[i] === '--watch') {
+      o.watch = Number(value(i));
+      if (!Number.isFinite(o.watch) || o.watch < 0) throw new Error(`${args[i]} needs a number of seconds`);
+      // Node clamps overflowing delays to 1 ms, turning long intervals into rapid polling.
+      if (o.watch * 1000 > 2_147_483_647) throw new Error(`${args[i]} exceeds the maximum interval of 2147483.647 seconds`);
+      i++;
+    }
     else throw new Error(`unknown argument ${args[i]}\nUsage: ${CODEX_REVIEW_LOOP_USAGE}`);
   }
-  if (!Number.isFinite(o.watch) || o.watch < 0) throw new Error('--watch needs a number of seconds');
   return o;
 }
 
 export async function codexReviewLoopCommand(args: string[]): Promise<void> {
   const o = parseArgs(args);
-  if (o.help) { console.log(`Usage: ${CODEX_REVIEW_LOOP_USAGE}`); return; }
+  if (o.help) { console.log(`Usage: ${CODEX_REVIEW_LOOP_USAGE}\n\n${CODEX_REVIEW_LOOP_HELP}`); return; }
   const repo = o.repo || defaultGhRunner(['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner']).trim();
   do {
     try {

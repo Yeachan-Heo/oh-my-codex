@@ -447,6 +447,11 @@ jobs:
       - name: Build current omx-runtime for state-mutating Node tests
         run: npm run build:runtime
       - run: npm run build
+      - name: Exercise Darwin pinned supervisor under mode lease contention
+        run: |
+          uname -mrs
+          node --version
+          node --test dist/state/__tests__/mode-binding-lease.test.js
       - name: Verify Darwin descriptor-relative neutralization
         run: |
           node --test dist/ralplan/__tests__/documented-leader-preflight.test.js

@@ -31,7 +31,15 @@ describe('supervision codex-review-loop', () => {
     assert.deepEqual(parseArgs(['--post', '--watch', '60', '--repo', 'a/b']), { repo: 'a/b', post: true, watch: 60, help: false });
     assert.equal(parseArgs(['-h']).help, true);
     assert.throws(() => parseArgs(['--watch', 'x']));
+    assert.equal(parseArgs(['--repeat-every-seconds', '60']).watch, 60);
+    assert.throws(() => parseArgs(['--repeat-every-seconds', 'x']), /--repeat-every-seconds needs/);
   });
+  for (const flag of ['--repeat-every-seconds', '--watch']) {
+    it(`rejects ${flag} intervals that would overflow Node timers`, () => {
+      assert.equal(parseArgs([flag, '2147483.647']).watch, 2147483.647);
+      assert.throws(() => parseArgs([flag, '2147483.648']), /exceeds the maximum interval/);
+    });
+  }
   it('rejects a missing or flag-like --repo/--watch value', () => {
     assert.throws(() => parseArgs(['--repo']), /--repo needs a value/);
     assert.throws(() => parseArgs(['--repo', '--post']), /--repo needs a value/);
@@ -76,18 +84,20 @@ describe('supervision codex-review-loop', () => {
       node(3, { reviews: page([rawReview('h3', 'ok')]) }),
       node(4, { isDraft: true }),
     ];
-    it('dry run does not POST', async () => {
+    it('repeating a dry run does not POST', async () => {
       const posts: string[] = [];
       const lines: string[] = [];
-      await runPass('o/r', false, (l) => lines.push(l), fakeGh(nodes, posts));
+      await runPass('o/r', parseArgs(['--repeat-every-seconds', '60']).post, (l) => lines.push(l), fakeGh(nodes, posts));
       assert.deepEqual(posts, []);
       assert.match(lines.join('\n'), /#1 would post/);
     });
-    it('--post POSTs only to PRs that need a review (failed review does not count)', async () => {
-      const posts: string[] = [];
-      await runPass('o/r', true, () => {}, fakeGh(nodes, posts));
-      assert.deepEqual(posts, ['repos/o/r/issues/1/comments', 'repos/o/r/issues/2/comments']);
-    });
+    for (const flag of ['--post-codex-review-comment', '--post']) {
+      it(`${flag} POSTs only to PRs that need a review (failed review does not count)`, async () => {
+        const posts: string[] = [];
+        await runPass('o/r', parseArgs([flag]).post, () => {}, fakeGh(nodes, posts));
+        assert.deepEqual(posts, ['repos/o/r/issues/1/comments', 'repos/o/r/issues/2/comments']);
+      });
+    }
     it('stops the pass on a usage-limit reply to our own trigger', async () => {
       const posts: string[] = [];
       const lines: string[] = [];

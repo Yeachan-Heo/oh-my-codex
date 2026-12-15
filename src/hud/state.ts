@@ -11,16 +11,17 @@ import { join, basename } from 'path';
 import { findGitLayout, readGitLayoutFile } from '../utils/git-layout.js';
 import type { GitLayout } from '../utils/git-layout.js';
 import { resolveOmxDisplayVersionSync } from '../utils/version.js';
-import { getDefaultBridge, isBridgeEnabled } from '../runtime/bridge.js';
+import { isBridgeEnabled } from '../runtime/bridge.js';
 import type { RuntimeSnapshot } from '../runtime/bridge.js';
-import { getBaseStateDir, getStateFilePath, readCurrentSessionId, resolveRuntimeStateScope } from '../mcp/state-paths.js';
+import { getBaseStateDir, getStateDir, getStateDirFromBase, readCurrentSessionId, resolveRuntimeStateScope, validateStateFileName, type ResolvedRuntimeStateScope } from '../mcp/state-paths.js';
 import { ABSOLUTE_MAX_WORKERS, teamReadPhase as readTeamPhase, teamReadWorkerStatus } from '../team/team-ops.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 
 import { listActiveSkills, readVisibleSkillActiveStateForStateDir } from '../state/skill-active.js';
 import {
-  readSubagentTrackingState,
+  readSubagentTrackingStateFromBase,
   summarizeSubagentSession,
+  type SubagentSessionSummary,
   type SubagentTrackingState,
 } from '../subagents/tracker.js';
 import type {
@@ -58,19 +59,11 @@ async function readJsonFile<T>(path: string): Promise<T | null> {
 
 async function readAuthoritativeModeState<T>(cwd: string, mode: string): Promise<T | null> {
   const sessionId = await readCurrentSessionId(cwd);
-  return readAuthoritativeModeStateForSession<T>(cwd, mode, sessionId);
+  return readModeStateInDir<T>(getStateDir(cwd, sessionId), mode);
 }
 
-async function readAuthoritativeModeStateForSession<T>(
-  cwd: string,
-  mode: string,
-  sessionId: string | undefined,
-): Promise<T | null> {
-  return readJsonFile<T>(getStateFilePath(`${mode}-state.json`, cwd, sessionId));
-}
-
-async function readCurrentAutopilotState(cwd: string): Promise<AutopilotStateForHud | null> {
-  return readJsonFile<AutopilotStateForHud>(join(getBaseStateDir(cwd), 'current-autopilot.json'));
+function readModeStateInDir<T>(modeDir: string, mode: string): Promise<T | null> {
+  return readJsonFile<T>(join(modeDir, validateStateFileName(`${mode}-state.json`)));
 }
 
 function isValidPreset(value: unknown): value is ResolvedHudConfig['preset'] {
@@ -187,10 +180,11 @@ async function readGuardexFinishFile(path: string): Promise<GuardexFinishStateFo
 export async function readGuardexFinishState(
   cwd: string,
   dependencies: GuardexFinishStateDependencies = {},
+  layout = findGitLayout(cwd),
 ): Promise<GuardexFinishStateForHud | null> {
   // Guardex writes to the repository-local state directory, independent of
   // OMX session/team state-root overrides inherited by the HUD process.
-  const repoRoot = findGitLayout(cwd)?.worktreeRoot ?? cwd;
+  const repoRoot = layout?.worktreeRoot ?? cwd;
   const directory = join(repoRoot, '.omx', 'state', 'finish-runs');
   try {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -493,13 +487,14 @@ export async function readMetrics(cwd: string): Promise<HudMetrics | null> {
 }
 
 export async function readHudNotifyState(cwd: string): Promise<HudNotifyState | null> {
-  const sessionId = await readCurrentSessionId(cwd);
-  const hudStatePath = getStateFilePath('hud-state.json', cwd, sessionId);
-  return readJsonFile<HudNotifyState>(hudStatePath);
+  return readAuthoritativeModeState<HudNotifyState>(cwd, 'hud');
 }
 
 export async function readSessionState(cwd: string): Promise<SessionStateForHud | null> {
-  const scope = await resolveRuntimeStateScope(cwd);
+  return projectSessionState(await resolveRuntimeStateScope(cwd));
+}
+
+function projectSessionState(scope: ResolvedRuntimeStateScope): SessionStateForHud | null {
   const metadata = scope.metadata;
   return metadata?.sessionId ? {
     session_id: metadata.sessionId,
@@ -519,6 +514,17 @@ export function readVersion(): string | null {
 
 export type GitRunner = (cwd: string, args: string[]) => string | null;
 
+type WindowsGitRefresh = { layout: GitLayout; config?: string | null };
+
+function readRemoteConfig(refresh: WindowsGitRefresh): string | null {
+  if (refresh.config === undefined) {
+    const { gitDir, commonDir } = refresh.layout;
+    refresh.config = readGitLayoutFile(gitDir, 'config')
+      ?? (commonDir !== gitDir ? readGitLayoutFile(commonDir, 'config') : null);
+  }
+  return refresh.config;
+}
+
 /**
  * On Windows, read common git queries directly from .git/ files to avoid
  * spawning console windows (conhost.exe flicker).  Falls back to execSync
@@ -526,10 +532,10 @@ export type GitRunner = (cwd: string, args: string[]) => string | null;
  *
  * See: https://github.com/Yeachan-Heo/oh-my-codex/issues/1100
  */
-function runGit(cwd: string, args: string[]): string | null {
+function runGit(cwd: string, args: string[], refresh?: WindowsGitRefresh): string | null {
   if (process.platform === 'win32') {
     try {
-      const gitLayout = findGitLayout(cwd);
+      const gitLayout = refresh?.layout ?? findGitLayout(cwd);
       if (gitLayout) {
         const cmd = args.join(' ');
 
@@ -542,8 +548,7 @@ function runGit(cwd: string, args: string[]): string | null {
 
         if (cmd.startsWith('remote get-url ')) {
           const remoteName = args[2];
-          const config = readGitLayoutFile(gitLayout.gitDir, 'config')
-            ?? readGitLayoutFile(gitLayout.commonDir, 'config');
+          const config = readRemoteConfig(refresh ?? { layout: gitLayout });
           if (config) {
             const escaped = remoteName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
             const re = new RegExp(
@@ -557,8 +562,7 @@ function runGit(cwd: string, args: string[]): string | null {
         }
 
         if (cmd === 'remote') {
-          const config = readGitLayoutFile(gitLayout.gitDir, 'config')
-            ?? readGitLayoutFile(gitLayout.commonDir, 'config');
+          const config = readRemoteConfig(refresh ?? { layout: gitLayout });
           if (config) {
             const matches = [...config.matchAll(/\[remote "([^"]+)"\]/g)];
             if (matches.length > 0) return matches.map((m) => m[1]).join('\n');
@@ -629,11 +633,13 @@ function resolveRepoLabel(cwd: string, config: ResolvedHudConfig, gitRunner: Git
     if (repoFromConfiguredRemote) return repoFromConfiguredRemote;
   }
 
-  const repoFromOrigin = extractRepoName(readGitRemoteUrl(cwd, 'origin', gitRunner));
-  if (repoFromOrigin) return repoFromOrigin;
+  if (config.git.remoteName !== 'origin') {
+    const repoFromOrigin = extractRepoName(readGitRemoteUrl(cwd, 'origin', gitRunner));
+    if (repoFromOrigin) return repoFromOrigin;
+  }
 
   const firstRemoteName = readFirstRemoteName(cwd, gitRunner);
-  if (firstRemoteName) {
+  if (firstRemoteName && firstRemoteName !== 'origin' && firstRemoteName !== config.git.remoteName) {
     const repoFromFirstRemote = extractRepoName(readGitRemoteUrl(cwd, firstRemoteName, gitRunner));
     if (repoFromFirstRemote) return repoFromFirstRemote;
   }
@@ -666,7 +672,9 @@ const gitLabelCache = new WeakMap<GitRunner, Map<string, { fingerprint: string; 
 
 function gitFileStamp(path: string): string {
   try {
-    const { ino, size, mtimeMs } = statSync(path);
+    const stamp = statSync(path, { throwIfNoEntry: false });
+    if (!stamp) return 'missing';
+    const { ino, size, mtimeMs } = stamp;
     return `${ino}:${size}:${mtimeMs}`;
   } catch {
     return 'missing';
@@ -683,15 +691,15 @@ function gitFileStamp(path: string): string {
  * too. They change on every ref update, which only costs a recompute.
  */
 function gitLabelFingerprint(layout: GitLayout): string {
-  return [
+  const stamps = [
     layout.gitDir,
     layout.commonDir,
     gitFileStamp(join(layout.gitDir, 'HEAD')),
-    gitFileStamp(join(layout.gitDir, 'config')),
-    gitFileStamp(join(layout.commonDir, 'config')),
-    gitFileStamp(join(layout.gitDir, 'reftable', 'tables.list')),
-    gitFileStamp(join(layout.commonDir, 'reftable', 'tables.list')),
-  ].join('|');
+  ];
+  for (const dir of new Set([layout.gitDir, layout.commonDir])) {
+    stamps.push(gitFileStamp(join(dir, 'config')), gitFileStamp(join(dir, 'reftable', 'tables.list')));
+  }
+  return stamps.join('|');
 }
 
 /**
@@ -703,9 +711,12 @@ export function buildGitBranchLabel(
   cwd: string,
   config: ResolvedHudConfig = DEFAULT_HUD_CONFIG,
   gitRunner: GitRunner = runGit,
+  layout = findGitLayout(cwd),
 ): string | null {
-  const layout = findGitLayout(cwd);
-  if (!layout) return computeGitBranchLabel(cwd, config, gitRunner);
+  if (!layout) {
+    // Windows would repeat the same failed ancestor walk before each Git fallback.
+    return computeGitBranchLabel(cwd, config, gitRunner === runGit ? runGitExec : gitRunner);
+  }
 
   const cacheKey = `${cwd}\0${JSON.stringify(config.git)}`;
   // Taken before the git calls: a write that lands mid-compute then fails the
@@ -717,7 +728,12 @@ export function buildGitBranchLabel(
   const age = now - cached?.computedAt;
   if (cached?.fingerprint === fingerprint && age >= 0 && age < GIT_LABEL_CACHE_TTL_MS) return cached.label;
 
-  const label = computeGitBranchLabel(cwd, config, gitRunner);
+  let runner = gitRunner;
+  if (gitRunner === runGit && process.platform === 'win32') {
+    const refresh = { layout };
+    runner = (dir, args) => runGit(dir, args, refresh);
+  }
+  const label = computeGitBranchLabel(cwd, config, runner);
   cache.delete(cacheKey);
   // A null label is not cached: in a repo with no commits yet, HEAD and config
   // stay unchanged when the first commit creates the branch, and a failed or
@@ -862,12 +878,10 @@ export function projectHudModes(
 
 const NATIVE_AGENT_HUD_IDLE_MS = 30 * 60_000;
 
-function readNativeAgents(tracking: SubagentTrackingState, sessionId?: string): NativeAgentForHud[] {
-  if (!sessionId) return [];
-  const summary = summarizeSubagentSession(tracking, sessionId);
+function readNativeAgents(tracking: SubagentTrackingState, summary: SubagentSessionSummary | null): NativeAgentForHud[] {
   if (!summary) return [];
   const activeIds = new Set(summary.activeSubagentThreadIds);
-  const threads = tracking.sessions[sessionId].threads;
+  const threads = tracking.sessions[summary.sessionId].threads;
   const cutoff = Date.now() - NATIVE_AGENT_HUD_IDLE_MS;
   return summary.allSubagentThreadIds.filter((threadId) => {
     const thread = threads[threadId];
@@ -893,25 +907,29 @@ export interface HudLayoutProjection {
 }
 
 export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutProjection> {
-  const stateDir = getBaseStateDir(cwd);
   const currentSessionId = await readCurrentSessionId(cwd);
-  const [canonicalSkillState, ultragoalArtifact, ultragoalDetail, teamDetail, subagentTracking] = await Promise.all([
+  const stateDir = getBaseStateDir(cwd);
+  const modeDir = getStateDirFromBase(stateDir, currentSessionId);
+  const [canonicalSkillState, ultragoalArtifact, subagentTracking] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readUltragoalState(cwd),
-    readAuthoritativeModeStateForSession<UltragoalStateForHud>(cwd, 'ultragoal', currentSessionId),
-    readAuthoritativeModeStateForSession<TeamStateForHud>(cwd, 'team', currentSessionId),
-    readSubagentTrackingState(cwd),
+    readSubagentTrackingStateFromBase(stateDir),
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
   );
+  const [ultragoalDetail, teamDetail] = await Promise.all([
+    canonicalSkills.has('ultragoal') ? readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal') : null,
+    canonicalSkills.has('team') ? readModeStateInDir<TeamStateForHud>(modeDir, 'team') : null,
+  ]);
   const ultragoal = resolveUltragoalForHud(canonicalSkills, ultragoalArtifact, ultragoalDetail);
   const team = resolveTeamForHud(canonicalSkills, teamDetail);
   const teamName = sanitizeOptionalString(team?.team_name);
   const members = team?.active === true && teamName && TEAM_NAME_SAFE_PATTERN.test(teamName)
     ? await readTeamMembers(stateDir, teamName)
     : null;
-  const nativeAgentCount = readNativeAgents(subagentTracking, currentSessionId).length;
+  const summary = currentSessionId ? summarizeSubagentSession(subagentTracking, currentSessionId) : null;
+  const nativeAgentCount = readNativeAgents(subagentTracking, summary).length;
 
   return {
     ultragoalActive: ultragoal?.active === true,
@@ -963,12 +981,10 @@ function supervisedAutopilotStage<T extends { active?: boolean; current_phase?: 
 
 function hasLiveCodeReviewSubagentEvidence(
   tracking: SubagentTrackingState,
-  sessionId: string | undefined,
+  summary: SubagentSessionSummary | null,
 ): boolean {
-  if (!sessionId) return false;
-  const summary = summarizeSubagentSession(tracking, sessionId);
   if (!summary || summary.activeSubagentThreadIds.length === 0) return false;
-  const session = tracking.sessions[sessionId];
+  const session = tracking.sessions[summary.sessionId];
   if (!session) return false;
   return summary.activeSubagentThreadIds.some((threadId) => {
     const mode = sanitizeOptionalString(session.threads[threadId]?.mode)?.toLowerCase();
@@ -979,11 +995,11 @@ function hasLiveCodeReviewSubagentEvidence(
 function codeReviewFromSubagentEvidence(
   canonicalSkills: Map<string, { phase?: string }>,
   tracking: SubagentTrackingState,
-  sessionId: string | undefined,
+  summary: SubagentSessionSummary | null,
   autopilot: AutopilotStateForHud | null,
 ): CodeReviewStateForHud | null {
   if (autopilot?.active === true) return null;
-  if (!hasLiveCodeReviewSubagentEvidence(tracking, sessionId)) return null;
+  if (!hasLiveCodeReviewSubagentEvidence(tracking, summary)) return null;
   const phase = normalizeCanonicalHudPhase(canonicalPhaseForSkill(canonicalSkills, 'autopilot'));
   return {
     active: true,
@@ -997,25 +1013,39 @@ function codeReviewFromSubagentEvidence(
 /** Read all state files and build the full render context */
 export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFAULT_HUD_CONFIG): Promise<HudRenderContext> {
   const version = readVersion();
-  const gitBranch = buildGitBranchLabel(cwd, config);
-  const [metrics, hudNotify, session, currentSessionId, subagentTracking, guardexFinish] = await Promise.all([
+  const layout = findGitLayout(cwd);
+  const gitBranch = buildGitBranchLabel(cwd, config, runGit, layout);
+  const [metrics, scope, guardexFinish] = await Promise.all([
     readMetrics(cwd),
-    readHudNotifyState(cwd),
-    readSessionState(cwd),
-    readCurrentSessionId(cwd),
-    readSubagentTrackingState(cwd),
-    config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
+    resolveRuntimeStateScope(cwd),
+    config.guardex?.enabled === true ? readGuardexFinishState(cwd, {}, layout) : Promise.resolve(null),
   ]);
-  const stateDir = getBaseStateDir(cwd);
-  const canonicalSkillState = await readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId);
+  // Legacy local session pointers can supply an ID without runtime metadata.
+  const currentSessionId = scope.sessionId ?? await readCurrentSessionId(cwd);
+  const session = projectSessionState(scope);
+  const stateDir = scope.baseStateDir;
+  const modeDir = getStateDirFromBase(stateDir, currentSessionId);
+  const [canonicalSkillState, hudNotify, subagentTracking, runtimeSnapshot, ultragoalArtifact] = await Promise.all([
+    readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
+    readModeStateInDir<HudNotifyState>(modeDir, 'hud'),
+    readSubagentTrackingStateFromBase(stateDir),
+    // Reading the Rust-authored file does not require locating the executable.
+    isBridgeEnabled() ? readJsonFile<RuntimeSnapshot>(join(stateDir, 'snapshot.json')) : null,
+    readUltragoalState(cwd),
+  ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
   );
 
+  // These details cannot surface without a canonical entry in this frame.
+  const readCanonicalDetail = <T>(mode: string) =>
+    canonicalSkills.has(mode) ? readModeStateInDir<T>(modeDir, mode) : null;
+  const readAutopilotMirror = () => readJsonFile<AutopilotStateForHud>(join(stateDir, 'current-autopilot.json'));
+  // Keep the common no-autopilot fallback parallel with other frame reads.
+  const mirrorRead = canonicalSkills.has('autopilot') ? null : readAutopilotMirror();
 
   const [
     ralphDetail,
-    ultragoalArtifact,
     ultragoalDetail,
     ultraworkDetail,
     autopilotDetail,
@@ -1024,19 +1054,16 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     autoresearchDetail,
     ultraqaDetail,
     teamDetail,
-    currentAutopilotDetail,
   ] = await Promise.all([
-    readAuthoritativeModeState<RalphStateForHud>(cwd, 'ralph'),
-    readUltragoalState(cwd),
-    readAuthoritativeModeState<UltragoalStateForHud>(cwd, 'ultragoal'),
-    readAuthoritativeModeState<UltraworkStateForHud>(cwd, 'ultrawork'),
-    readAuthoritativeModeState<AutopilotStateForHud>(cwd, 'autopilot'),
-    readAuthoritativeModeState<RalplanStateForHud>(cwd, 'ralplan'),
-    readAuthoritativeModeState<DeepInterviewRawState>(cwd, 'deep-interview'),
-    readAuthoritativeModeState<AutoresearchStateForHud>(cwd, 'autoresearch'),
-    readAuthoritativeModeState<UltraqaStateForHud>(cwd, 'ultraqa'),
-    readAuthoritativeModeState<TeamStateForHud>(cwd, 'team'),
-    readCurrentAutopilotState(cwd),
+    readCanonicalDetail<RalphStateForHud>('ralph'),
+    ultragoalArtifact ? null : readCanonicalDetail<UltragoalStateForHud>('ultragoal'),
+    readCanonicalDetail<UltraworkStateForHud>('ultrawork'),
+    readCanonicalDetail<AutopilotStateForHud>('autopilot'),
+    readCanonicalDetail<RalplanStateForHud>('ralplan'),
+    readCanonicalDetail<DeepInterviewRawState>('deep-interview'),
+    readCanonicalDetail<AutoresearchStateForHud>('autoresearch'),
+    readCanonicalDetail<UltraqaStateForHud>('ultraqa'),
+    readCanonicalDetail<TeamStateForHud>('team'),
   ]);
 
   const ralph = shouldSurfaceCanonicalSkill(canonicalSkills, 'ralph', ralphDetail)
@@ -1049,7 +1076,7 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
   const autopilot = shouldSurfaceCanonicalSkill(canonicalSkills, 'autopilot', autopilotDetail)
     ? mergePhase(autopilotDetail?.active === true ? autopilotDetail : null, canonicalPhaseForSkill(canonicalSkills, 'autopilot'))
     : null;
-  const staleAutopilot = autopilot ? null : buildStaleCurrentAutopilotState(currentAutopilotDetail);
+  const staleAutopilot = autopilot ? null : buildStaleCurrentAutopilotState(await (mirrorRead ?? readAutopilotMirror()));
   const ralplan = shouldSurfaceCanonicalSkill(canonicalSkills, 'ralplan', ralplanDetail)
     ? mergePhase(ralplanDetail?.active === true ? ralplanDetail : null, canonicalPhaseForSkill(canonicalSkills, 'ralplan'))
     : null;
@@ -1065,13 +1092,14 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
       return merged;
     })()
     : null;
+  const summary = currentSessionId ? summarizeSubagentSession(subagentTracking, currentSessionId) : null;
   const codeReview = shouldSurfaceCanonicalSkill(canonicalSkills, 'code-review', null)
     ? withLateGateSource(
       mergePhase<CodeReviewStateForHud>(null, canonicalPhaseForSkill(canonicalSkills, 'code-review')),
       'canonical-skill',
     )
     : supervisedAutopilotStage<CodeReviewStateForHud>(autopilot, 'code-review')
-      ?? codeReviewFromSubagentEvidence(canonicalSkills, subagentTracking, currentSessionId, autopilot);
+      ?? codeReviewFromSubagentEvidence(canonicalSkills, subagentTracking, summary, autopilot);
   const ultraqa = shouldSurfaceCanonicalSkill(canonicalSkills, 'ultraqa', ultraqaDetail)
     ? (() => {
       const detail = ultraqaDetail?.active === true ? ultraqaDetail : null;
@@ -1079,7 +1107,9 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
       return detail ? merged : withLateGateSource(merged, 'canonical-skill');
     })()
     : supervisedAutopilotStage<UltraqaStateForHud>(autopilot, 'ultraqa');
-  const canonicalTeamPhase = await readCanonicalTeamPhase(cwd, teamDetail?.active === true ? teamDetail : null);
+  const canonicalTeamPhase = shouldSurfaceCanonicalSkill(canonicalSkills, 'team', teamDetail)
+    ? await readCanonicalTeamPhase(cwd, teamDetail)
+    : undefined;
   const team = resolveTeamForHud(canonicalSkills, teamDetail, canonicalTeamPhase);
   const autoresearch = shouldSurfaceCanonicalSkill(canonicalSkills, 'autoresearch', autoresearchDetail)
     ? mergePhase(
@@ -1087,14 +1117,6 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
       canonicalPhaseForSkill(canonicalSkills, 'autoresearch'),
     )
     : null;
-
-  // When the Rust runtime bridge is enabled, prefer Rust-authored snapshot
-  // for authority/backlog/readiness display over JS-inferred state.
-  let runtimeSnapshot: RuntimeSnapshot | null = null;
-  if (isBridgeEnabled()) {
-    const bridge = getDefaultBridge(stateDir);
-    runtimeSnapshot = bridge.readCompatFile<RuntimeSnapshot>('snapshot.json');
-  }
 
   return {
     version,
@@ -1109,7 +1131,7 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     codeReview,
     ultraqa,
     team: await readTeamWorkers(cwd, team, stateDir),
-    nativeAgents: readNativeAgents(subagentTracking, currentSessionId),
+    nativeAgents: readNativeAgents(subagentTracking, summary),
     guardexFinish,
     metrics,
     hudNotify,

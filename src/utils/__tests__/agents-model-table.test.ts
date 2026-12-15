@@ -81,6 +81,71 @@ describe('agents model table', () => {
     assert.equal(context.frontierModel, 'gpt-6.2-sol');
   });
 
+  it('shows root reasoning effort only on the leader row, ignoring profile overrides', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const config = [
+      'model = "root-config"',
+      "model_reasoning_effort = 'low' # user choice",
+      '[profiles.review]',
+      'model_reasoning_effort = "xhigh"',
+    ].join('\n');
+    const context = resolveAgentsModelTableContext(config, options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+    assert.match(table, /\| `executor` \| standard \| [^|]+ \| medium \|/);
+  });
+
+  it('keeps root settings when a later table uses a TOML 1.0 mixed array', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'model = "root-config"',
+      'model_reasoning_effort = "xhigh"',
+      '[tools.example]',
+      'values = [1, "two"]',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | xhigh |'));
+  });
+
+  it('skips header-like lines in multiline instructions before an unsupported table', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'developer_instructions = """',
+      '[workflow]',
+      '"""',
+      'model = "root-config"',
+      'model_reasoning_effort = "low"',
+      '[tools.example]',
+      'values = [1, "two"]',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+  });
+
+  it('keeps profile-only effort out of the leader row when the header has a trailing comment', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'model = "root-config"',
+      '[profiles.review] # local overrides',
+      'model_reasoning_effort = "xhigh"',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | high |'));
+  });
+
+  it('respects quoted root keys and brackets inside quoted profile names', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      '"model" = "root-config" # leader',
+      '"model_reasoning_effort" = "low"',
+      '[profiles."review [local]"]',
+      'model = "profile-model"',
+      'model_reasoning_effort = "xhigh"',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+  });
+
   it('builds table rows for summary roles and tier-driven role rows', () => {
     const table = buildAgentsModelTable({
       frontierModel: 'gpt-leader',
@@ -136,6 +201,32 @@ describe('agents model table', () => {
     assert.match(table, /\| `vision` \| spark \| `spark-env` \| low \|/);
   });
 
+  it('shows custom profile inheritance instead of tier models except for pinned roles', async () => {
+    const config = 'model = "root-model"\nprofile = "local"\n[profiles.local]\nmodel_provider = "proxy"\nmodel = "local-model"\n';
+    await writeFile(join(isolatedCodexHome, 'config.toml'), config);
+    await writeFile(join(isolatedCodexHome, '.omx-config.json'), JSON.stringify({
+      agentModels: { explore: 'pinned-model' },
+    }));
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext(config, {
+      ...options, env: { OMX_DEFAULT_FRONTIER_MODEL: 'unused-tier' },
+    });
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| `planner` | frontier | `local-model` |'));
+    assert.ok(table.includes('| `executor` | standard | `local-model` |'));
+    assert.ok(table.includes('| `explore` | spark | `pinned-model` |'));
+    assert.ok(!table.includes('unused-tier'));
+    assert.ok(!table.includes('tier env var'));
+  });
+
+  it('labels inheritance when a custom provider has no configured model', async () => {
+    const config = 'model_provider = "proxy"\n';
+    await writeFile(join(isolatedCodexHome, 'config.toml'), config);
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const table = buildAgentsModelTable(resolveAgentsModelTableContext(config, options), undefined, options);
+    assert.ok(table.includes('| `explore` | spark | provider default |'));
+  });
+
   it('orders rows leader first, then frontier, standard, and spark roles', () => {
     const context = resolveAgentsModelTableContext('', { codexHomeOverride: isolatedCodexHome });
     const table = buildAgentsModelTable(context, undefined, { codexHomeOverride: isolatedCodexHome });
@@ -180,6 +271,48 @@ describe('agents model table', () => {
     } finally {
       await rm(codexHome, { recursive: true, force: true });
     }
+  });
+
+  it('inserts literal model names on legacy templates and stays byte-stable on refresh', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext('model = "custom-$&-$$"', options);
+    const legacy = 'Project policy\n</team_model_resolution>\n\n---\n\nLocal notes';
+    const inserted = upsertAgentsModelTable(legacy, context, {}, options);
+    assert.ok(inserted.includes('`custom-$&-$$`'));
+    assert.equal(upsertAgentsModelTable(inserted, context, {}, options), inserted);
+  });
+
+  it('preserves CRLF line endings when replacing or inserting the capability table', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext('model = "root-model"\n', options);
+    const withMarkers = [
+      'before',
+      OMX_MODELS_START_MARKER,
+      'stale',
+      OMX_MODELS_END_MARKER,
+      'after',
+    ].join('\r\n');
+    const replaced = upsertAgentsModelTable(withMarkers, context, {}, options);
+    assert.doesNotMatch(replaced, /(?<!\r)\n/);
+    assert.ok(replaced.startsWith(`before\r\n${OMX_MODELS_START_MARKER}\r\n`));
+    assert.ok(replaced.endsWith(`\r\n${OMX_MODELS_END_MARKER}\r\nafter`));
+    assert.ok(replaced.includes('`root-model`'));
+    assert.equal(upsertAgentsModelTable(replaced, context, {}, options), replaced);
+
+    const withoutMarkers = [
+      '<team_model_resolution>',
+      'content',
+      '</team_model_resolution>',
+      '',
+      '---',
+      '',
+      '<verification>',
+    ].join('\r\n');
+    const inserted = upsertAgentsModelTable(withoutMarkers, context, {}, options);
+    assert.doesNotMatch(inserted, /(?<!\r)\n/);
+    assert.ok(inserted.includes(`</team_model_resolution>\r\n\r\n${OMX_MODELS_START_MARKER}`));
+    assert.ok(inserted.includes(`${OMX_MODELS_END_MARKER}\r\n\r\n---`));
+    assert.equal(upsertAgentsModelTable(inserted, context, {}, options), inserted);
   });
 
   it('replaces existing marker-bounded content and inserts the block after team_model_resolution when missing', () => {
