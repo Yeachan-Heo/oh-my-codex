@@ -120,6 +120,31 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('ignores fenced marker examples but compares original bytes inside live regions', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const block = (value: string) => [
+        OMX_MANAGED_AGENTS_START_MARKER, '~~~', OMX_USER_POLICY_START_MARKER, value, '~~~',
+        OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\r\n');
+      const live = block('PRIVATE_α');
+      const example = [OMX_MANAGED_AGENTS_START_MARKER, 'example', OMX_MANAGED_AGENTS_END_MARKER].join('\n');
+      const text = ['```md', example, '```', live, block('PRIVATE_β'), live].join('\n');
+      await writeFile(join(team, 'worker-agents.md'), text);
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.sources.at(-1).managedCopies, 3);
+      assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(live));
+      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not equate distinct model tables or arbitrary repeated user prose', async () => {
     const root = await fixture();
     try {
