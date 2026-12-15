@@ -479,16 +479,19 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
   });
 
   for (const leader of ['', ' %1 ', '%2']) {
-    it(`renders without ownership when the leader is ${JSON.stringify(leader)}`, async () => {
+    it(`renders an oversized attached HUD without ownership when the leader is ${JSON.stringify(leader)}`, async () => {
       const effects: string[] = [];
       let interrupt!: () => void;
+      const panes = ownedHudPanes(28);
+      for (const pane of panes) pane.windowHeight = 49;
       const watch = runWatchMode('/repo', WATCH_FLAGS, {
         isTTY: true,
         env: { ...ownedHudEnv(), [OMX_TMUX_HUD_LEADER_PANE_ENV]: leader },
         isSessionAttachedFn: () => true,
         readHudLeaderOwnerFn: () => { effects.push('probe'); return 'current'; },
-        listCurrentWindowPanesFn: () => ownedHudPanes(),
-        readHudHookHealthFn: () => 'repair_needed',
+        listCurrentWindowPanesFn: () => { effects.push('layout'); return panes; },
+        readHudHookHealthFn: () => { effects.push('hook'); return 'repair_needed'; },
+        resizeTmuxPaneFn: () => { effects.push('resize'); return true; },
         reconcileTmuxHudFn: async () => { effects.push('repair'); },
         readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
         readAllStateFn: async () => emptyCtx(),

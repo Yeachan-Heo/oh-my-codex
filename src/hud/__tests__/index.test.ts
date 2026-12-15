@@ -1144,6 +1144,7 @@ await done;
     });
     await flush();
     // Initial render (tick 0) always calls these functions
+    // The first render probes before reads and again before authority work.
     const initialLeaderOwnerCalls = leaderOwnerCalls;
     const initialHookHealthCalls = hookHealthCalls;
     assert.equal(initialLeaderOwnerCalls, 2, 'first render checks ownership before reads and before authority work');
@@ -1202,7 +1203,7 @@ await done;
       clearIntervalFn: () => {},
     });
     await flush();
-    assert.equal(leaderOwnerCalls, 2);
+    assert.equal(leaderOwnerCalls, 2, 'first render probes before reads and before authority work');
     tick?.();
     await flush();
     assert.equal(leaderOwnerCalls, 2, 'stable layout reuses the cached owner result');
