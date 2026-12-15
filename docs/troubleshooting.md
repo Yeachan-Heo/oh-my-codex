@@ -95,13 +95,14 @@ This is an **observed-files** inventory, not a launch simulation. User means
 `--scope` both are shown separately. Setup fields reflect only the local
 `.omx/setup-scope.json`. Main and native-child show native discovery candidates,
 not inherited context. Session IDs (1–64 ASCII letters, digits, underscores or
-hyphens) select a local `.omx/state/sessions` overlay;
-no active session is guessed. Team selects the named worker's local worktree
-artifact when present, otherwise the shared file. Team and worker names start
-with a lowercase ASCII letter or digit and may also contain hyphens. The limits
-are 30 characters for teams and 64 for workers. For relocated state roots,
-inspect from the checkout containing the artifacts. Explicit instruction
-overrides are flagged, not opened.
+hyphens) select an overlay under the resolved state root; no active session is
+guessed. Team selects the named worker's local worktree artifact when present,
+otherwise the shared file. Session and Team paths honor `OMX_ROOT`,
+`OMX_STATE_ROOT` and `OMX_TEAM_STATE_ROOT` like the runtime. Team and worker
+names start with a lowercase ASCII letter or digit and may also contain hyphens.
+The limits are 30 characters for teams and 64 for workers. Run inspection with
+the same state-root environment and checkout as the session or Team. Explicit
+instruction overrides are flagged, not opened.
 
 JSON schema version 1 uses logical source IDs. `inputBytes` measures each file
 in UTF-8. `generatedFileBytes` measures the selected artifact including separators;

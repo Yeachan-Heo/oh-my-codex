@@ -24,6 +24,7 @@ import {
 import { normalizeTeamTaskCoordinationPlanForRender } from "./coordination-protocol.js";
 import { renderCodeGraphInstructions, type WorktreeToolContext } from "../utils/worktree-tool-context.js";
 import { getTeamChildModel } from "../config/models.js";
+import { resolveCanonicalTeamStateRoot } from "./state-root.js";
 import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from "../planning/markdown-structure.js";
 import {
   OMX_USER_POLICY_START_MARKER,
@@ -614,9 +615,7 @@ export async function writeTeamWorkerInstructionsFile(
     base.trim().length > 0 ? `${base}\n\n${overlay}\n` : `${overlay}\n`;
 
   const outPath = join(
-    cwd,
-    ".omx",
-    "state",
+    resolveCanonicalTeamStateRoot(cwd),
     "team",
     teamName,
     "worker-agents.md",
@@ -665,9 +664,7 @@ ${rolePromptContent.trim()}
 ${roleOverlay}`
       : roleOverlay.trimStart();
   const outPath = join(
-    cwd,
-    ".omx",
-    "state",
+    resolveCanonicalTeamStateRoot(cwd),
     "team",
     teamName,
     "workers",
@@ -687,9 +684,7 @@ export async function removeTeamWorkerInstructionsFile(
   cwd: string,
 ): Promise<void> {
   const outPath = join(
-    cwd,
-    ".omx",
-    "state",
+    resolveCanonicalTeamStateRoot(cwd),
     "team",
     teamName,
     "worker-agents.md",
