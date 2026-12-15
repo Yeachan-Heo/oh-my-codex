@@ -5465,7 +5465,8 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					? await readFile(pluginAgentsMdDst, "utf-8")
 					: "";
 				const delimiterError = pluginAgentsMdExists
-					? userPolicyDelimiterError(existingPluginAgentsMd)
+					? managedAgentsDelimiterError(existingPluginAgentsMd) ??
+						userPolicyDelimiterError(existingPluginAgentsMd)
 					: undefined;
 				const pluginAgentsMdContent = pluginAgentsMdExists
 					? preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
