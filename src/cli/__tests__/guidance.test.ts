@@ -177,6 +177,27 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('reports multiple project managed regions even with an incomplete policy', async () => {
+    const root = await fixture();
+    try {
+      const block = [OMX_MANAGED_AGENTS_START_MARKER, 'PRIVATE_RULE', OMX_MANAGED_AGENTS_END_MARKER].join('\n');
+      await writeFile(join(root, 'project', 'AGENTS.md'), [
+        block, block, OMX_USER_POLICY_START_MARKER, 'PRIVATE_POLICY',
+      ].join('\n'));
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      const warnings = report.findings.filter((f: { severity: string }) => f.severity === 'warning');
+      assert.deepEqual(warnings.map((f: { code: string }) => f.code).sort(), ['ambiguous-agents', 'ambiguous-policy']);
+      assert.equal(report.sources.at(-1).managedCopies, null);
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_RULE', 'PRIVATE_POLICY']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('warns when a policy crosses a project managed boundary', async () => {
     const root = await fixture();
     try {
