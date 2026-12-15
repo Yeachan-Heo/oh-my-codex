@@ -1,0 +1,75 @@
+name: PR Size Label
+
+on:
+  workflow_run:
+    workflows: [PR Check]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  size-label:
+    name: PR Size Label
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.path == '.github/workflows/pr-check.yml'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/github-script@v9
+        with:
+          script: |
+            // Fork runs can have an empty pull_requests array. Resolve from GitHub,
+            // never from run artifacts, and recheck the current head before writing.
+            const run = context.payload.workflow_run;
+            if (!run.head_repository?.id || !run.head_branch || !run.head_sha) return;
+            const matches = pr => pr.state === 'open' &&
+              pr.head.repo?.id === run.head_repository.id &&
+              pr.head.ref === run.head_branch && pr.head.sha === run.head_sha;
+            const candidates = await github.paginate(github.rest.pulls.list, {
+              ...context.repo,
+              state: 'open',
+              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+            });
+            const prs = candidates.filter(matches);
+            if (prs.length !== 1) return core.notice('No unique open PR for this head.');
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo, pull_number: prs[0].number,
+            });
+            if (!matches(pr)) return;
+            const { additions, deletions } = pr;
+            const total = additions + deletions;
+
+            let label;
+            if (total < 50) label = 'size/S';
+            else if (total < 200) label = 'size/M';
+            else if (total < 500) label = 'size/L';
+            else label = 'size/XL';
+
+            const existing = pr.labels
+              .map(l => l.name)
+              .filter(n => n.startsWith('size/'));
+
+            for (const old of existing) {
+              if (old !== label) {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  name: old,
+                });
+              }
+            }
+
+            if (!existing.includes(label)) {
+              await github.rest.issues.addLabels({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                labels: [label],
+              });
+            }
+
+            core.notice(`PR size: ${total} changes (${additions}+, ${deletions}-) → ${label}`);
