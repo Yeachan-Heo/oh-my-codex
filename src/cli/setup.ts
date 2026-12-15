@@ -5,6 +5,8 @@
 
 import {
 	mkdir,
+	mkdtemp,
+	link,
 	cp,
 	copyFile,
 	readdir,
@@ -27,7 +29,7 @@ import { createInterface } from "readline/promises";
 import { homedir } from "os";
 import TOML from "@iarna/toml";
 import { createHash } from "crypto";
-import { withCodexConfigLock } from "../config/config-file.js";
+import { stageFileWithPermissions, withCodexConfigLock } from "../config/config-file.js";
 import {
 	clearNativeHookClaimJournal as clearNativeHookClaimJournalWithDurability,
 	createNativeHookClaimJournalDurability,
@@ -2462,6 +2464,7 @@ async function ensureBackup(
 async function copyExistingAgentsToDeterministicBackup(
 	destinationPath: string,
 	options: Pick<SetupOptions, "dryRun" | "verbose">,
+	guidance: GuidancePlan,
 ): Promise<string | null> {
 	if (!existsSync(destinationPath)) return null;
 
@@ -2475,7 +2478,16 @@ async function copyExistingAgentsToDeterministicBackup(
 	}
 
 	if (!options.dryRun) {
-		await copyFile(destinationPath, backupPath, constants.COPYFILE_EXCL);
+		const directory = await mkdtemp(join(dirname(destinationPath), ".omx-guidance-"));
+		const staged = join(directory, "backup");
+		try {
+			await stageFileWithPermissions(destinationPath, staged, guidance.existing, await lstat(destinationPath));
+			guidance.recheck();
+			// Publish the ACL-preserving copy exclusively, never linking the original.
+			await link(staged, backupPath);
+		} finally {
+			await rm(directory, { recursive: true, force: true });
+		}
 	}
 
 	console.log(`  Backed up existing AGENTS.md to ${backupPath}.`);
@@ -5918,7 +5930,7 @@ async function syncManagedAgentsContent(
 	options.guidance.recheck();
 	if (
 		acceptedInteractiveOverwrite &&
-		(await copyExistingAgentsToDeterministicBackup(dstPath, options))
+		(await copyExistingAgentsToDeterministicBackup(dstPath, options, options.guidance))
 	) {
 		summary.backedUp += 1;
 	} else if (

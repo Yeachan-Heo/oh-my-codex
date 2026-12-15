@@ -1,4 +1,5 @@
 import { describe, it } from 'node:test';
+import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { link, mkdtemp, mkdir, readFile, readlink, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
@@ -185,6 +186,28 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.equal(existsSync(join(wd, '.omx', 'backups', 'setup')), false);
       const backupContent = await readFile(backupPath, 'utf-8');
       assert.equal(backupContent, existing);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves access ACLs on interactive AGENTS backups', { skip: process.platform !== 'linux' }, async t => {
+    if (['getfacl', 'setfacl'].some(tool => spawnSync(tool, ['--version']).status !== 0)) {
+      return t.skip('requires Linux acl tools');
+    }
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-agents-'));
+    const restoreTty = setMockTty(true);
+    const restoreHome = setMockHome(join(wd, 'home'));
+    try {
+      const path = join(wd, 'AGENTS.md');
+      await writeFile(path, 'Personal guidance\n', { mode: 0o600 });
+      execFileSync('setfacl', ['-m', 'u:65534:r--,g::---', path]);
+      const acl = (file: string) => execFileSync('getfacl', ['-cn', file], { encoding: 'utf8' });
+      const before = acl(path);
+      await runSetupWithCapturedLogs(wd, { scope: 'project', agentsOverwritePrompt: async () => true });
+      assert.equal(acl(join(wd, '.AGENTS.md.bkup')), before);
     } finally {
       restoreHome();
       restoreTty();
