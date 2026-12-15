@@ -72,6 +72,33 @@ describe('omx agents-init', () => {
     }
   });
 
+  for (const timing of ['before', 'after']) {
+    it(`skips root deletion ${timing} backup copy and continues to children`, async (t) => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+      try {
+        await withCwd(wd, async () => {
+          const path = join(process.cwd(), 'AGENTS.md');
+          await mkdir('child');
+          await writeFile(path, 'Existing notes');
+          const original = fs.copyFile;
+          t.mock.method(fs, 'copyFile', async (...args: unknown[]) => {
+            if (args[0] === path && timing === 'before') await rm(path);
+            await Reflect.apply(original, fs, args);
+            if (args[0] === path && timing === 'after') await rm(path);
+          });
+          syncBuiltinESMExports();
+          await agentsInit({ force: true });
+          assert.equal(existsSync(path), false);
+          assert.ok(existsSync(join('child', 'AGENTS.md')));
+        });
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   for (const phase of ['render', 'backup']) {
     it(`preserves a manual edit made during ${phase} even with --force`, async (t) => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
