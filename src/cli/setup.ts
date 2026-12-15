@@ -5409,7 +5409,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					if (delimiterError) {
 						summary.agentsMd.skipped += 1;
 						console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
-					} else if (localEditsConflict) {
+					} else if (localEditsConflict && (!force || dryRun)) {
 						await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 							dryRun,
 							scope: resolvedScope.scope,
@@ -5437,6 +5437,11 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								: `  Plugin-mode AGENTS.md already up to date in ${scopeDirs.codexHomeDir}.`,
 						);
 					} else {
+						if (localEditsConflict) {
+							await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
+								dryRun,
+							});
+						}
 						await syncManagedContent(
 							mergedAgentsContent,
 							pluginAgentsMdDst,
@@ -5476,7 +5481,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				if (delimiterError) {
 					summary.agentsMd.skipped += 1;
 					console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
-				} else if (localEditsConflict) {
+				} else if (localEditsConflict && (!force || dryRun)) {
 					await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 						dryRun,
 						scope: resolvedScope.scope,
@@ -5497,6 +5502,11 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					);
 					console.log("  Stop the active session first, then re-run setup.");
 				} else {
+					if (localEditsConflict) {
+						await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
+							dryRun,
+						});
+					}
 					const result = await syncManagedAgentsContent(
 						pluginAgentsMdContent,
 						pluginAgentsMdDst,
@@ -5639,7 +5649,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			if (delimiterError) {
 				summary.agentsMd.skipped += 1;
 				console.warn(`  Skipping ${agentsMdDst}: ${delimiterError}`);
-			} else if (localEditsConflict) {
+			} else if (localEditsConflict && (!force || dryRun)) {
 				await reportAgentsGuidanceConflict(agentsMdDst, summary.agentsMd, {
 					dryRun,
 					scope: resolvedScope.scope,
@@ -5673,6 +5683,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						: `  AGENTS.md already up to date in ${scopeDirs.codexHomeDir}.`,
 				);
 			} else if (canApplyManagedAgentsMerge) {
+				if (localEditsConflict) {
+					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
+				}
 				await syncManagedContent(
 					mergedAgentsContent,
 					agentsMdDst,
@@ -5690,6 +5703,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						: `  Merged OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
 				);
 			} else if (canApplyManagedModelRefresh) {
+				if (localEditsConflict) {
+					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
+				}
 				await syncManagedContent(
 					managedRefreshContent,
 					agentsMdDst,
@@ -5707,6 +5723,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						: `  Refreshed AGENTS.md model capability table in ${scopeDirs.codexHomeDir}.`,
 				);
 			} else {
+				if (localEditsConflict) {
+					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
+				}
 				const result = await syncManagedAgentsContent(
 					rewritten,
 					agentsMdDst,
@@ -6362,17 +6381,19 @@ function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+function agentsConflictBackupPath(agentsMdDst: string): string {
+	const base = `${agentsMdDst}.bak`;
+	if (!existsSync(base)) return base;
+	let suffix = 1;
+	while (existsSync(`${base}.${suffix}`)) suffix += 1;
+	return `${base}.${suffix}`;
+}
+
 async function writeAgentsGuidanceConflictBackup(
 	agentsMdDst: string,
 	options: Pick<SetupOptions, "dryRun">,
 ): Promise<string | undefined> {
-	const baseBackupPath = `${agentsMdDst}.bak`;
-	let backupPath = baseBackupPath;
-	let suffix = 1;
-	while (existsSync(backupPath)) {
-		backupPath = `${baseBackupPath}.${suffix}`;
-		suffix += 1;
-	}
+	const backupPath = agentsConflictBackupPath(agentsMdDst);
 	try {
 		const scopeRoot = await getValidationScopeRoot(agentsMdDst);
 		await assertManagedDestination(agentsMdDst, scopeRoot);
@@ -6408,6 +6429,28 @@ async function reportAgentsGuidanceConflict(
 	console.log(
 		`  Skipping AGENTS.md refresh to preserve them. Recovery: rm ${shellQuote(recordPath)} && omx setup ${scopeFlag}`,
 	);
+	console.log(
+		`  Re-run with --force to refresh after backing up local edits.`,
+	);
+}
+
+async function backupAgentsEditsBeforeForcedRefresh(
+	agentsMdDst: string,
+	options: Pick<SetupOptions, "dryRun">,
+): Promise<void> {
+	if (options.dryRun) return;
+	const scopeRoot = await getValidationScopeRoot(agentsMdDst);
+	await assertManagedDestination(agentsMdDst, scopeRoot);
+	const backupPath = agentsConflictBackupPath(agentsMdDst);
+	await assertManagedDestination(backupPath, scopeRoot);
+	await copyFile(agentsMdDst, backupPath);
+	console.log(
+		`  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
+	);
+	console.log(
+		`  Backed up local AGENTS.md edits to ${backupPath} before refreshing with --force.`,
+	);
+	console.log(`  Recover local edits with: cp ${backupPath} ${agentsMdDst}`);
 }
 
 async function writeAgentsGuidanceRecord(
