@@ -462,12 +462,17 @@ export async function stripWorkerOverlay(agentsMdPath: string): Promise<void> {
   });
 }
 
-function stripOverlayFromContent(content: string): string {
+function stripOverlayFromContent(content: string, preserveIndentation = false): string {
   const startIdx = content.indexOf(TEAM_OVERLAY_START);
   const endIdx = content.indexOf(TEAM_OVERLAY_END);
   if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) return content;
   const before = content.slice(0, startIdx).trimEnd();
-  const after = content.slice(endIdx + TEAM_OVERLAY_END.length).trimStart();
+  const suffix = content.slice(endIdx + TEAM_OVERLAY_END.length);
+  if (preserveIndentation) {
+    const after = suffix.replace(/^(?:[ \t]*\r?\n)+/, "");
+    return [before, after].filter(Boolean).join("\n\n");
+  }
+  const after = suffix.trimStart();
   return before + (after ? "\n\n" + after : "") + "\n";
 }
 
@@ -523,9 +528,9 @@ function composeWorkerGuidance(
   shadowedSkillNames: ReadonlySet<string>,
 ) {
   const userContent = dropShadowedSkillReferenceLines(
-    stripOverlayFromContent(user).trim(), shadowedSkillNames,
-  ).trim();
-  const projectContent = stripOverlayFromContent(project).trim();
+    stripOverlayFromContent(user, true), shadowedSkillNames,
+  ).trimEnd();
+  const projectContent = stripOverlayFromContent(project, true).trimEnd();
   const baseParts = [userContent, projectContent].filter(Boolean);
   const base = baseParts.join("\n\n");
   const content = base ? `${base}\n\n${overlay}\n` : `${overlay}\n`;
