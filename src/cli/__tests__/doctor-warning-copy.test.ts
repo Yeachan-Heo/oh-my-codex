@@ -573,6 +573,47 @@ command = "node"
 		}
 	});
 
+	const start = "<!-- USER:OMX:POLICY:START -->";
+	const end = "<!-- USER:OMX:POLICY:END -->";
+	for (const [scope, installMode, boundaries, reason, hasContract = true] of [
+		["user", "plugin", [start], "missing END"],
+		["project", "legacy", [end, start], "unexpected END"],
+		["project", "plugin", [start, start, end, end], "nested START"],
+		["user", "legacy", [start, end, end], "unexpected END"],
+		// Without a contract, the policy warning must supersede refresh advice.
+		["project", "legacy", [start], "missing END", false],
+		["user", "plugin", [end], "unexpected END", false],
+	] as const) {
+		it(`warns on ${scope} ${installMode} policy with ${reason} without disclosing or changing it`, async () => {
+			const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-policy-")));
+			try {
+				const home = join(wd, "home");
+				const codexDir = join(home, ".codex");
+				await mkdir(codexDir, { recursive: true });
+				await mkdir(join(wd, ".omx"));
+				await writeFile(join(wd, ".omx", "setup-scope.json"), JSON.stringify({ scope, installMode }));
+				const path = join(scope === "user" ? codexDir : wd, "AGENTS.md");
+				const contract = [
+					"<!-- omx:generated:agents-md -->",
+					"# oh-my-codex - Intelligent Multi-Agent Orchestration",
+					"AGENTS.md is the top-level operating contract for the workspace.",
+				];
+				const content = [
+					...(hasContract ? contract : []),
+					...boundaries, "private-rule-4523",
+				].join("\r\n");
+				await writeFile(path, content);
+				const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+				assert.ok(res.stdout.includes(`[!!] AGENTS.md: Malformed USER:OMX:POLICY (${reason}) in ${path}`), res.stdout);
+				assert.match(res.stdout, /Back up the file and pair each START/);
+				assert.doesNotMatch(res.stdout + res.stderr, /private-rule-4523|--merge-agents|AGENTS\.md: .*--force/);
+				assert.equal(await readFile(path, "utf8"), content);
+			} finally {
+				await rm(wd, { recursive: true, force: true });
+			}
+		});
+	}
+
 	it("passes when user AGENTS.md contains the generated OMX contract marker", async () => {
 		const wd = await mkdtemp(join(tmpdir(), "omx-doctor-agents-contract-ok-"));
 		try {
@@ -587,6 +628,8 @@ command = "node"
 					"<!-- omx:generated:agents-md -->",
 					"# oh-my-codex - Intelligent Multi-Agent Orchestration",
 					"AGENTS.md is the top-level operating contract for the workspace.",
+					start, "first rule", end,
+					start, "second rule", end,
 					"",
 				].join("\n"),
 			);
