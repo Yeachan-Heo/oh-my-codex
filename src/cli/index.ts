@@ -205,6 +205,7 @@ import {
   listCurrentWindowHudPaneIds,
   listCurrentWindowPanes,
   buildHudRuntimeEnv,
+  detachedHudNeedsBootstrapResize,
   parsePaneIdFromTmuxOutput,
   reapDeadHudPanes,
   registerHudResizeHook,
@@ -3119,6 +3120,11 @@ function buildDeferredDetachedHudGuard(
   command: string,
 ): string {
   const deferredReceipt = detachedAuthorityReceipt();
+  // Check inside each guarded sink, including work queued before watch registration.
+  const needsBootstrap = detachedHudNeedsBootstrapResize(
+    hudAuthority.sessionId, hudAuthority.windowId, leaderAuthority.paneId, hudAuthority.paneId,
+  );
+  const hudCondition = `#{&&:${detachedHudAuthorityCondition(hudAuthority)},${needsBootstrap}}`;
   let guardedSinkCount = 0;
   const guardedResize = (_match: string, sink: string): string => {
     guardedSinkCount += 1;
@@ -3129,7 +3135,7 @@ function buildDeferredDetachedHudGuard(
     // them to constants, denying the resize before the sink is parsed (#3292).
     const outerFormatEscaped = (condition: string): string => condition.replaceAll("#{", "##{");
     const success = `${sink} ; display-message -p ${quoteShellArg(deferredReceipt)}`;
-    const hudGuard = `if-shell -F -t ${quoteShellArg(hudAuthority.paneId)} ${quoteShellArg(outerFormatEscaped(detachedHudAuthorityCondition(hudAuthority)))} ${quoteShellArg(success)} ${quoteShellArg("")}`;
+    const hudGuard = `if-shell -F -t ${quoteShellArg(hudAuthority.paneId)} ${quoteShellArg(outerFormatEscaped(hudCondition))} ${quoteShellArg(success)} ${quoteShellArg("")}`;
     return `tmux if-shell -F -t ${quoteShellArg(leaderAuthority.paneId)} ${quoteShellArg(outerFormatEscaped(detachedLeaderAuthorityCondition(leaderAuthority)))} ${quoteShellArg(hudGuard)} ${quoteShellArg("")}`;
   };
   const outerFormatEscapedCommand = command
