@@ -123,8 +123,12 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     const models = regions(text, OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
     if (!managed) note(id, 'ambiguous-agents', 'Review OMX:AGENTS boundaries before refreshing.');
     // Individually paired markers can still straddle managed regions.
-    const ambiguousModels = !models || models.some(containsManagedBoundary);
-    const ambiguousPolicy = !policy || policy.some(containsManagedBoundary);
+    // Generated model tables and user-owned policy must not overlap.
+    const overlap = models?.some(block =>
+      block.includes(OMX_USER_POLICY_START_MARKER) || block.includes(OMX_USER_POLICY_END_MARKER)) ||
+      policy?.some(block => block.includes(OMX_MODELS_START_MARKER) || block.includes(OMX_MODELS_END_MARKER));
+    const ambiguousModels = !models || overlap || models.some(containsManagedBoundary);
+    const ambiguousPolicy = !policy || overlap || policy.some(containsManagedBoundary);
     if (ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
     if (ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
     if (policy?.length) note(id, 'policy-present', 'Preserve personal policy separately.', 'info');

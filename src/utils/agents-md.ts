@@ -31,15 +31,29 @@ export type AgentsOwnership =
   | { kind: 'omx-managed-block' | 'omx-model-block' | 'omx-init'; start: number; end: number }
   | { kind: 'user-owned' | 'omx-generated' | 'ambiguous' | 'malformed'; start?: never; end?: never }
 
+// A generated marker inside a damaged block cannot establish whole-file ownership.
+export function managedAgentsDelimiterError(content: string): string | undefined {
+  const start = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const end = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  if (start === -1 && end === -1) return
+  if (
+    start >= 0 && end > start &&
+    start === content.lastIndexOf(OMX_MANAGED_AGENTS_START_MARKER) &&
+    end === content.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  ) return
+
+  const reason = start === -1 ? 'Missing START' : end === -1 ? 'Missing END'
+    : end < start ? 'Reversed delimiters' : 'Duplicate delimiters'
+  return `${reason}. Repair the managed block with exactly one ${OMX_MANAGED_AGENTS_START_MARKER} followed by one ${OMX_MANAGED_AGENTS_END_MARKER}, then retry.`
+}
+
 // Check delimiters before the generated marker, which also occurs inside merged files.
 export function classifyAgentsFile(content: string): AgentsOwnership {
+  if (managedAgentsDelimiterError(content)) return { kind: 'malformed' }
   const start = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
   const end = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
   const generated = content.indexOf(OMX_GENERATED_AGENTS_MARKER)
   if (generated !== content.lastIndexOf(OMX_GENERATED_AGENTS_MARKER)) return { kind: 'ambiguous' }
-  if (start !== end && (start < 0 || end < start ||
-    start !== content.lastIndexOf(OMX_MANAGED_AGENTS_START_MARKER) ||
-    end !== content.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER))) return { kind: 'malformed' }
 
   const models = content.indexOf(OMX_MODELS_START_MARKER)
   const modelsEnd = content.indexOf(OMX_MODELS_END_MARKER)

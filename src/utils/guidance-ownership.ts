@@ -8,7 +8,7 @@ import { guidanceAgentDefinitions, renderGuidance } from './guidance-renderer.js
 import { getPackageRoot } from './package.js';
 import { renderAgentsModelTable, OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER } from './agents-model-table.js';
 import {
-  classifyAgentsFile, extractUserOmxPolicyBlocks, extractPolicyProjection, withoutGuidancePolicies,
+  classifyAgentsFile, managedAgentsDelimiterError, extractUserOmxPolicyBlocks, extractPolicyProjection, withoutGuidancePolicies,
   OMX_POLICY_SOURCE_START_MARKER as sourceStart, OMX_POLICY_SOURCE_END_MARKER as sourceEnd,
   OMX_AGENTS_CONTRACT_HEADING, OMX_AGENTS_INIT_MARKER,
   addGeneratedAgentsMarker, OMX_GENERATED_AGENTS_MARKER, OMX_MANAGED_AGENTS_END_MARKER, OMX_MANAGED_AGENTS_START_MARKER,
@@ -77,7 +77,9 @@ export function planGuidanceChange(path: string, scope: Scope, purpose: 'write' 
   let problem: string | undefined;
   let separator: string | undefined;
   if (owner.kind === 'ambiguous' || owner.kind === 'malformed') {
-    problem = `${owner.kind} AGENTS.md ownership. Repair the OMX:AGENTS, USER:OMX:POLICY and OMX:POLICY-SOURCE boundary markers before retrying.`;
+    const repair = managedAgentsDelimiterError(existing) ??
+      'Repair the OMX:AGENTS, USER:OMX:POLICY and OMX:POLICY-SOURCE boundary markers before retrying.';
+    problem = `${owner.kind} AGENTS.md ownership. ${repair}`;
   } else if (record) {
     try {
       const base = JSON.parse(record.content);
