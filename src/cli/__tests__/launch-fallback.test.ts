@@ -1236,7 +1236,7 @@ describe('omx launcher when tmux is available', () => {
           fixture.run(['set-hook', '-u', '-t', launchedSession, hookSlot]);
         }
         const installedHooks = fixture.run(['show-hooks', '-t', launchedSession]);
-        const storedResizeHookSlots = [...installedHooks.matchAll(/client-resized\[[0-9]+\]/g)].map(([slot]) => slot);
+        const storedResizeHookSlots = [...installedHooks.matchAll(/^client-resized\[[0-9]+\]/gm)].map(([slot]) => slot);
         assert.equal(storedResizeHookSlots.length, 1, 'exactly one installed client-resized hook must remain for the natural resize trigger');
         assert.match(installedHooks, /client-resized\[[0-9]+\].*run-shell -b/);
         assert.doesNotMatch(installedHooks, /client-attached\[[0-9]+\]/, 'the resize trigger must not be conflated with client-attached hook execution');
@@ -1360,7 +1360,7 @@ describe('omx launcher when tmux is available', () => {
           fixture.run(['set-hook', '-u', '-t', launchedSession, hookSlot]);
         }
         const installedHooks = fixture.run(['show-hooks', '-t', launchedSession]);
-        const storedResizeHookSlots = [...installedHooks.matchAll(/client-resized\[[0-9]+\]/g)].map(([slot]) => slot);
+        const storedResizeHookSlots = [...installedHooks.matchAll(/^client-resized\[[0-9]+\]/gm)].map(([slot]) => slot);
         assert.equal(storedResizeHookSlots.length, 1, 'exactly one installed client-resized hook must remain for the natural resize trigger');
 
         await new Promise((resolve) => setTimeout(resolve, (HUD_RESIZE_RECONCILE_DELAY_SECONDS * 1_000) + 250));
@@ -1469,7 +1469,7 @@ describe('omx launcher when tmux is available', () => {
             fixture.run(['set-hook', '-u', '-t', launchedSession, hookSlot]);
           }
           const installedHooks = fixture.run(['show-hooks', '-t', launchedSession]);
-          const storedResizeHookSlots = [...installedHooks.matchAll(/client-resized\[[0-9]+\]/g)].map(([slot]) => slot);
+          const storedResizeHookSlots = [...installedHooks.matchAll(/^client-resized\[[0-9]+\]/gm)].map(([slot]) => slot);
           assert.equal(storedResizeHookSlots.length, 1, 'exactly one installed client-resized hook must remain for the natural resize trigger');
 
           await new Promise((resolve) => setTimeout(resolve, (HUD_RESIZE_RECONCILE_DELAY_SECONDS * 1_000) + 250));
