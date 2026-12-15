@@ -344,9 +344,10 @@ export function renderAgentsTemplate(
 	teamMode: SetupTeamMode,
 ) {
 	const team = teamModeEnabled(teamMode);
+	const newline = content.includes("\r\n") ? "\r\n" : "\n";
 	const options = new Map<string, string | null>([
 		["complement", team ? null : ""],
-		["discovery", installMode === "plugin" ? pluginDiscovery(scope) : null],
+		["discovery", installMode === "plugin" ? pluginDiscovery(scope).replaceAll("\n", newline) : null],
 		["worker-marker", team ? null : ""],
 		["pane", team ? null : ""],
 		["routing", team ? null : ""],
@@ -384,7 +385,7 @@ export function renderAgentsTemplate(
 	if (!ids.next().done || markdown.includes("OMX:OPTION:")) {
 		throw new Error("Missing or malformed AGENTS.md option");
 	}
-	return { markdown: team ? markdown : markdown.replace(/\n{3,}/g, "\n\n"), included };
+	return { markdown: team ? markdown : markdown.replace(/(?:\r?\n){3,}/g, newline.repeat(2)), included };
 }
 
 function getAgentsModelTableDefinitionsForTeamMode(teamMode: SetupTeamMode) {

@@ -109,6 +109,16 @@ describe("#3699 disabling Team keeps non-Team AGENTS.md guidance intact", () => 
 });
 
 describe("#4522 setup guidance matrix", () => {
+  it("keeps plugin discovery and Team block spacing consistent on CRLF checkouts", async () => {
+    const lf = (await readFile(packagedTemplatePath, "utf-8")).replaceAll("\r\n", "\n");
+    const crlf = lf.replaceAll("\n", "\r\n");
+    for (const mode of ["enabled", "disabled"] as const) {
+      const expected = renderAgentsTemplate(lf, "project", "plugin", mode).markdown;
+      const actual = renderAgentsTemplate(crlf, "project", "plugin", mode).markdown;
+      assert.equal(actual, expected.replaceAll("\n", "\r\n"));
+    }
+  });
+
   it("scopes packaged paths outside discovery without rewriting the plugin's user fallback", async () => {
     const template = await readFile(packagedTemplatePath, "utf-8") + "\nSee `~/.codex/config.toml`.\n";
     for (const install of ["legacy", "plugin"] as const) {
