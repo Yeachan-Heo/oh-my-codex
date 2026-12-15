@@ -148,12 +148,12 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (policy?.length ?? extractUserOmxPolicyBlocks(text).length) {
       note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
     }
+    if (managed && channel !== 'worker-file' && managed.length > 1) {
+      note(id, 'ambiguous-agents', 'Check for multiple managed regions before refreshing.');
+    }
     if (!managed || ambiguousPolicy || ambiguousModels) return source;
     source.managedCopies = managed.length;
     if (managed.length) source.reasonCode = 'managed-regions';
-    if (channel !== 'worker-file' && managed.length > 1) {
-      note(id, 'ambiguous-agents', 'Check for multiple managed regions before refreshing.');
-    }
     if (channel === 'worker-file') {
       const seen = new Set<string>();
       repeatedComponentBytes = 0;
