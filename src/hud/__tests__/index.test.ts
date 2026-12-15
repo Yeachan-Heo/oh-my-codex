@@ -892,6 +892,7 @@ await done;
     let sigintHandler: (() => void) | undefined;
     let timerTick: (() => void) | undefined;
     let callCount = 0;
+    let paneCallCount = 0;
     const secondReadStarted = deferred();
 
     const promise = runWatchMode('/tmp', WATCH_FLAGS, {
@@ -905,14 +906,17 @@ await done;
       },
       isSessionAttachedFn: () => true,
       isOwnerAliveFn: async () => true,
-      listCurrentWindowPanesFn: () => [
-        { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', panePid: '101', sessionId: '$1', windowId: '@1',
-          paneLeft: 0, paneTop: 0, paneWidth: 80, paneHeight: 20, paneBottom: 19, windowWidth: 80, windowHeight: 24 },
-        { paneId: '%2', currentCommand: 'node', panePid: '102', sessionId: '$1', windowId: '@1',
-          startCommand: "OMX_TMUX_HUD_OWNER='1' OMX_SESSION_ID='watch-test' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch",
-          paneLeft: 0, paneTop: 21, paneWidth: 80, paneHeight: callCount === 1 ? 3 : 2,
-          paneBottom: callCount === 1 ? 23 : 22, windowWidth: 80, windowHeight: 24 },
-      ],
+      listCurrentWindowPanesFn: () => {
+        paneCallCount += 1;
+        return [
+          { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', panePid: '101', sessionId: '$1', windowId: '@1',
+            paneLeft: 0, paneTop: 0, paneWidth: 80, paneHeight: 20, paneBottom: 19, windowWidth: 80, windowHeight: 24 },
+          { paneId: '%2', currentCommand: 'node', panePid: '102', sessionId: '$1', windowId: '@1',
+            startCommand: "OMX_TMUX_HUD_OWNER='1' OMX_SESSION_ID='watch-test' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch",
+            paneLeft: 0, paneTop: 21, paneWidth: 80, paneHeight: paneCallCount === 1 ? 3 : 2,
+            paneBottom: paneCallCount === 1 ? 23 : 22, windowWidth: 80, windowHeight: 24 },
+        ];
+      },
       readHudHookHealthFn: () => 'healthy',
       readHudLeaderOwnerFn: () => 'current',
       readAllStateFn: async () => {
