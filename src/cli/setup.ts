@@ -5470,6 +5470,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			);
 			let changed = true;
 			let canApplyManagedModelRefresh = false;
+			let managedTeamRefreshUnchanged = false;
 			let canApplyManagedRefreshDuringActiveSession = false;
 			let managedRefreshContent = "";
 			let canApplyManagedAgentsMerge = false;
@@ -5500,10 +5501,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								modelTableDefinitions,
 								{ codexHomeOverride: scopeDirs.codexHomeDir },
 							)
-							: existingIsGeneratedAgentsMd
-								? rewritten
-								: upsertManagedAgentsBlock(existing, rewritten);
+							: upsertManagedAgentsBlock(existing, rewritten);
 						canApplyManagedModelRefresh = managedRefreshContent !== existing;
+						// A preserved policy or wrapper differs from the bare template even
+						// when current. Don't fall through to a forced full-file overwrite.
+						managedTeamRefreshUnchanged =
+							!teamModeEnabled(resolvedTeamMode) && !canApplyManagedModelRefresh;
 						canApplyManagedRefreshDuringActiveSession =
 							canApplyManagedModelRefresh &&
 							!teamModeEnabled(resolvedTeamMode) &&
@@ -5516,6 +5519,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				resolvedScope.scope === "project" &&
 				sessionIsActive &&
 				agentsMdExists &&
+				!managedTeamRefreshUnchanged &&
 				(changed || canApplyManagedAgentsMerge || canApplyManagedModelRefresh) &&
 				!canApplyManagedRefreshDuringActiveSession
 			) {
@@ -5530,9 +5534,8 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				);
 				console.log("  Stop the active session first, then re-run setup.");
 			} else if (
-				effectiveMergeAgents &&
-				agentsMdExists &&
-				!canApplyManagedAgentsMerge
+				managedTeamRefreshUnchanged ||
+				(effectiveMergeAgents && agentsMdExists && !canApplyManagedAgentsMerge)
 			) {
 				summary.agentsMd.unchanged += 1;
 				console.log(
