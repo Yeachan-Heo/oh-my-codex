@@ -1275,6 +1275,8 @@ describe("worker bootstrap", () => {
     for (const [user, project] of [
       ["Shared prose", "Shared prose"],
       [repeated, repeated],
+      [`\`\`\`markdown\n${models}\n\`\`\``, models],
+      [models, `~~~markdown\n${models}\n~~~`],
       [models, models.replace("alpha", "beta")],
       [policy, policy.replace("Allow", "Deny")],
     ]) {
