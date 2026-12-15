@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeTeamWorkerInstructionsFile } from '../../team/worker-bootstrap.js';
+import { writeSessionModelInstructionsFile } from '../../hooks/agents-overlay.js';
 import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER } from '../../utils/agents-model-table.js';
 import {
   addGeneratedAgentsMarker,
@@ -523,6 +524,46 @@ describe('omx guidance inspect CLI', () => {
       const cleaned = JSON.parse(inspect(root, args).stdout);
       assert.equal(cleaned.totals.generatedFileBytes, null);
       assert.equal(cleaned.findings[0].code, 'artifact-absent');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('finds a session overlay under the configured OMX state root', async () => {
+    const root = await fixture();
+    try {
+      const project = join(root, 'project');
+      const stateRoot = join(root, 'state-root');
+      await mkdir(stateRoot);
+      const savedOmxRoot = process.env.OMX_ROOT;
+      const savedStateRoot = process.env.OMX_STATE_ROOT;
+      const savedTeamRoot = process.env.OMX_TEAM_STATE_ROOT;
+      delete process.env.OMX_STATE_ROOT;
+      delete process.env.OMX_TEAM_STATE_ROOT;
+      process.env.OMX_ROOT = stateRoot;
+      try {
+        await writeSessionModelInstructionsFile(project, 'private-session', 'PRIVATE_OVERLAY');
+      } finally {
+        if (savedOmxRoot === undefined) delete process.env.OMX_ROOT;
+        else process.env.OMX_ROOT = savedOmxRoot;
+        if (savedStateRoot === undefined) delete process.env.OMX_STATE_ROOT;
+        else process.env.OMX_STATE_ROOT = savedStateRoot;
+        if (savedTeamRoot === undefined) delete process.env.OMX_TEAM_STATE_ROOT;
+        else process.env.OMX_TEAM_STATE_ROOT = savedTeamRoot;
+      }
+      const before = await snapshot(root);
+      const result = inspect(root, [
+        '--profile', 'native-child', '--session', 'private-session', '--scope', 'project', '--json',
+      ], { OMX_ROOT: stateRoot });
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      const session = report.sources.find((source: { id: string }) => source.id === 'session');
+      assert.equal(session.decision, 'observed');
+      assert.equal(report.totals.overlayBytes, Buffer.byteLength('PRIVATE_OVERLAY\n'));
+      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength('PRIVATE_OVERLAY\n'));
+      assert.ok(!report.findings.some((finding: { code: string }) => finding.code === 'artifact-absent'));
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_OVERLAY', 'private-session']);
+      assert.deepEqual(await snapshot(root), before);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
