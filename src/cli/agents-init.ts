@@ -10,6 +10,7 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { getPackageRoot } from "../utils/package.js";
 import { readSessionState, isSessionStale } from "../hooks/session.js";
+import { renderAgentsTemplate } from "./setup.js";
 
 export const AGENTS_INIT_USAGE = [
   "Usage: omx agents-init [path] [--dry-run] [--force] [--verbose]",
@@ -104,12 +105,6 @@ function wrapManagedContent(body: string, manualBody: string): string {
   return `${MANAGED_MARKER}\n${body.trimEnd()}\n\n${MANUAL_START}${manualBody}${MANUAL_END}\n`;
 }
 
-export function applyProjectScopePathRewritesToAgentsTemplate(
-  content: string,
-): string {
-  return content.replaceAll("~/.codex", "./.codex");
-}
-
 async function readProjectRootTemplate(): Promise<string> {
   const pkgRoot = getPackageRoot();
   const templatePath = join(pkgRoot, "templates", "AGENTS.md");
@@ -119,8 +114,11 @@ async function readProjectRootTemplate(): Promise<string> {
 export async function renderManagedProjectRootAgents(
   existingContent?: string,
 ): Promise<string> {
-  const template = applyProjectScopePathRewritesToAgentsTemplate(
+  const { markdown: template } = renderAgentsTemplate(
     await readProjectRootTemplate(),
+    "project",
+    "legacy",
+    "enabled",
   );
   const manual = extractManualSection(
     existingContent,
