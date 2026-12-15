@@ -1270,7 +1270,7 @@ describe("worker bootstrap", () => {
     const userPath = join(home, "AGENTS.md");
     const projectPath = join(cwd, "AGENTS.md");
     const block = upsertManagedAgentsBlock("", addGeneratedAgentsMarker("Shared café rule")).trim();
-    const user = `User before\n${block}\nUser after`;
+    const user = `User before\n~~~markdown\nExample\n~~~\n${block}\nUser after`;
     const project = `Project before\n${block}\nProject after`;
     await writeFile(userPath, user);
     await writeFile(projectPath, project);
@@ -1297,12 +1297,16 @@ describe("worker bootstrap", () => {
     const models = block("<!-- OMX:MODELS:START -->\n| leader | alpha |\n<!-- OMX:MODELS:END -->");
     const policy = block("<!-- USER:OMX:POLICY:START -->\nAllow\n<!-- USER:OMX:POLICY:END -->");
     const repeated = `${models}\n${models}`;
+    const fencedEnd = block("Shared rule\n~~~markdown\nExample");
     await writeFile(join(cwd, "AGENTS.md"), models);
     const compose = async () => readFile(await writeTeamWorkerInstructionsFile("distinct", cwd, "Worker"), "utf8");
     assert.equal(await compose(), `${models}\n\nWorker\n`);
     for (const [user, project] of [
       ["Shared prose", "Shared prose"],
       [repeated, repeated],
+      [`\`\`\`markdown\n${models}\n\`\`\``, models],
+      [models, `~~~markdown\n${models}\n~~~`],
+      [fencedEnd, fencedEnd],
       [models, models.replace("alpha", "beta")],
       [policy, policy.replace("Allow", "Deny")],
     ]) {

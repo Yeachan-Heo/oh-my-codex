@@ -544,6 +544,12 @@ function singleManagedBlock(content: string): string | undefined {
     content[end - 1] !== "\n" ||
     (after < content.length && !/^\r?\n/.test(content.slice(after)))
   ) return undefined;
+  // Standalone markers can also be literal lines in a Markdown example.
+  let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  for (const line of content.slice(0, after).split(/\r?\n/)) {
+    if ((line === managedStart || line === managedEnd) && markdown.fence) return undefined;
+    markdown = inspectMarkdownLine(markdown, line).nextState;
+  }
   return content.slice(start, after);
 }
 
