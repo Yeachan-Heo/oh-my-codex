@@ -177,6 +177,16 @@ describe('code-review skill contract', () => {
       assert.doesNotMatch(codeReviewSkill, /An uncommitted repair is not eligible|committed source-only repair|P0\/P1 issues in the delta/i);
     });
 
+    it('requires explicit repair authorization and delta evidence in the receipt', () => {
+      assert.match(codeReviewSkill, /Repair Re-review Evidence/i);
+      assert.match(codeReviewSkill, /Review Path: Fresh Review \| Repair Re-review/i);
+      assert.match(codeReviewSkill, /Confirmed Repair Owner/i);
+      assert.match(codeReviewSkill, /Authorization Evidence/i);
+      assert.match(codeReviewSkill, /Prior Requested Findings & Dispositions/i);
+      assert.match(codeReviewSkill, /Verified Repair Delta/i);
+      assert.match(codeReviewSkill, /If any repair-owner, authorization, finding\/disposition, or delta evidence is absent or unverifiable, use a Fresh Review for the full current scope/i);
+    });
+
     it('covers complete evidence termination', () => {
       assert.match(codeReviewSkill, /Complete Evidence.*all lanes returned, all validation complete/i);
       assert.match(codeReviewSkill, /Return the existing scoped result and stop/i);
