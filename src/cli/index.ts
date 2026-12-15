@@ -2780,7 +2780,7 @@ function runDetachedLeaderTagMutation(authority: DetachedLeaderAuthority, ownerI
  * pane-targeted destructive sink; a replacement session has a different
  * session_id/session_created and fails the session fence.
  */
-function detachedPreReportSessionCleanupCondition(
+export function detachedPreReportSessionCleanupCondition(
   authority: DetachedLeaderAuthority,
   allowUnownedPreTag: boolean,
   requireCapturedDeadPane: boolean,
@@ -2803,13 +2803,12 @@ function detachedPreReportSessionCleanupCondition(
   ];
   if (requireCapturedDeadPane) {
     // The session target resolves the active pane without using a pane target.
-    // If the captured dead pane was respawned, its PID or liveness changes and
-    // this single queued tmux predicate refuses the destructive sink. If a
-    // different pane is active, preserving is the only safe result.
+    // tmux 3.8a clears pane_pid on exit. Require the captured PID whenever
+    // available, and always recheck pane identity and death in the same queue.
     conditions.push(
       `#{==:#{pane_id},${authority.paneId}}`,
-      `#{==:#{pane_pid},${authority.panePid}}`,
       "#{==:#{pane_dead},1}",
+      `#{||:#{==:#{pane_pid},${authority.panePid}},#{==:#{pane_pid},}}`,
     );
   }
   return conditions.reduce((combined, condition) => `#{&&:${combined},${condition}}`);

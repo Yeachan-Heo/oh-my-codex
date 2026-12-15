@@ -13,6 +13,7 @@ import {
   guardDetachedHudDeferredMutation,
   DETACHED_LEADER_READY_TIMEOUT_MS,
   cleanupDetachedPreReportSession,
+  detachedPreReportSessionCleanupCondition,
   cleanupDetachedHudPane,
   cleanupFinalizedDetachedHud,
   decodeDetachedLeaderPayload,
@@ -670,6 +671,15 @@ describe('detached leader HUD teardown', () => {
       );
       assert.equal(fixture.sessionExists(sessionName), true);
       fixture.run(['set-option', '-t', fixture.sessionName, '@omx_instance_id', authority.ownerId]);
+      // Exercise both tmux PID formats regardless of the installed version.
+      // Only substitute the PID field; tmux evaluates the production guard.
+      const condition = detachedPreReportSessionCleanupCondition(authority, false, true);
+      const evaluate = (pid: string) => fixture.run([
+        'display-message', '-p', '-t', paneId, condition.replaceAll('#{pane_pid}', pid),
+      ]);
+      assert.equal(evaluate(''), '1', 'tmux 3.8a clears the retained PID');
+      assert.equal(evaluate(panePidRaw), '1');
+      assert.equal(evaluate(String(panePid + 1)), '0', 'a different retained PID must block cleanup');
       cleanupDetachedPreReportSession(authority);
       await poll('pre-report session destruction', () => !fixture.sessionExists(sessionName) ? true : undefined);
     });
