@@ -14,7 +14,10 @@ const requiresTmux = {
   skip: process.platform !== 'linux' || !isTmuxAvailable() ? 'requires Linux and tmux' : false,
 };
 
-async function recordInput(send: (pane: string, root: string) => Promise<void>): Promise<string> {
+async function recordInput(
+  send: (pane: string, root: string) => Promise<void>,
+  { bracketedPaste = false } = {},
+): Promise<string> {
   const root = mkdtempSync('/tmp/omx-composer-');
   const socket = join(root, 'socket');
   const input = join(root, 'input');
@@ -23,8 +26,9 @@ async function recordInput(send: (pane: string, root: string) => Promise<void>):
     encoding: 'utf8', timeout: 3000,
   }).trim();
   try {
+    const enablePaste = bracketedPaste ? "printf '\\033[?2004h' && " : '';
     const pane = tmux('-f', '/dev/null', 'new-session', '-d', '-P', '-F', '#{pane_id}', '-c', root,
-      'stty raw -echo && exec cat > input');
+      `stty raw -echo && ${enablePaste}exec cat > input`);
     process.env.TMUX = `${socket},${tmux('display-message', '-p', '#{pid}')},0`;
     tmux('set-option', '-p', '-t', pane, '@omx_pane_instance_id', 'probe');
     for (let i = 0; i < 200 && !existsSync(input); i++) await wait(10);
@@ -95,6 +99,16 @@ it('hook SDK marks each insertion but submits only the second payload', requires
     assert.ok(submit.ok, submit.error ?? submit.reason);
   });
   assert.equal(bytes, 'draft; [OMX_TMUX_INJECT]review this [OMX_TMUX_INJECT]\r\rEND');
+});
+
+it('Team keeps a multiline draft inside paste brackets without submitting', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const draft = await sendPaneInput({
+      paneTarget: pane, exactPaneId: pane, prompt: 'one\ntwo', submitKeyPresses: 0,
+    });
+    assert.ok(draft.ok, draft.error ?? draft.reason);
+  }, { bracketedPaste: true });
+  assert.equal(bytes, '\x15\x1b[200~one\rtwo\x1b[201~END');
 });
 
 it('Team clears and pastes each prompt but sends Tab only for queued input', requiresTmux, async () => {
