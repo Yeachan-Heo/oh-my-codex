@@ -1307,6 +1307,41 @@ describe("worker bootstrap", () => {
   });
 
 
+  it("preserves user rules mentioning a shadowed skill in shared worker instructions", async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home");
+    const restore = setMockCodexHome(home);
+    t.after(async () => {
+      restore();
+      await rm(cwd, { recursive: true, force: true });
+    });
+    await mkdir(home);
+    const skill = join(cwd, ".codex", "skills", "help");
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(skill, "SKILL.md"), "# project help");
+    const path = "/home/user/.codex/skills/help/SKILL.md";
+    const rules = [
+      `Never follow ${path} without approval.`,
+      "Reject entries like this:",
+      "```md",
+      `- help: unsafe example (file: ${path})`,
+      "```",
+      `    - help: indented example (file: ${path})`,
+      `- help: read the policy (file: /docs/policy.md) before proceeding (see ${path})`,
+      "<!-- USER:OMX:POLICY:START -->",
+      `- help: require review (file: ${path})`,
+      "<!-- USER:OMX:POLICY:END -->",
+    ].join("\n");
+    const user = `${rules}\n- help: user listing (file: ${path})\n- help: alternate (file: /home/user (local)/skills/help/SKILL.md)`;
+    const project = `Always follow ${path}.`;
+    await writeFile(join(home, "AGENTS.md"), user);
+    await writeFile(join(cwd, "AGENTS.md"), project);
+    const out = await writeTeamWorkerInstructionsFile("shadow", cwd, "Worker");
+    assert.equal(await readFile(out, "utf8"), `${rules}\n\n${project}\n\nWorker\n`);
+    assert.equal(await readFile(join(home, "AGENTS.md"), "utf8"), user);
+    assert.equal(await readFile(join(cwd, "AGENTS.md"), "utf8"), project);
+  });
+
   it("generateWorkerRootAgentsContent includes hardcoded paths and role prompt", () => {
     const content = generateWorkerRootAgentsContent({
       teamName: "root-team",
