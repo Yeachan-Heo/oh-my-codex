@@ -1,0 +1,55 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "01M9WEF6KCQ18GSZ80XAKNS4T9",
+  "session_id": "01a26772-91b9-77f3-864d-cc1b3c487d33",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-15T08:52:55.301479Z",
+  "branch": "dev",
+  "checkpoints_count": 9,
+  "save_step_count": 1,
+  "files_touched": [
+    ".beads/beads.db",
+    ".beads/beads.db-shm",
+    ".beads/beads.db-wal",
+    ".beads/daemon.lock",
+    ".beads/daemon.log",
+    ".beads/daemon.pid",
+    ".beads/issues.jsonl",
+    ".beads/last-touched"
+  ],
+  "agent": "Codex",
+  "model": "gpt-6-luna",
+  "turn_id": "e0d084de2f32",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 427088,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 7168000,
+    "output_tokens": 74047,
+    "api_call_count": 70
+  },
+  "session_token_usage": {
+    "input_tokens": 427088,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 7168000,
+    "output_tokens": 74047,
+    "api_call_count": 70
+  },
+  "redaction": {
+    "replacements": 8,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 8,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 9
+  }
+}
