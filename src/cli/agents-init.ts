@@ -86,6 +86,17 @@ function isManagedAgentsInitFile(content: string): boolean {
   return content.includes(MANAGED_MARKER);
 }
 
+function hasValidManualBlock(content: string): boolean {
+  const start = content.indexOf(MANUAL_START);
+  const end = content.indexOf(MANUAL_END);
+  return (
+    start > content.indexOf(MANAGED_MARKER) &&
+    end > start &&
+    start === content.lastIndexOf(MANUAL_START) &&
+    end === content.lastIndexOf(MANUAL_END)
+  );
+}
+
 function extractManualSection(
   existingContent: string | undefined,
   fallbackBody: string,
@@ -281,7 +292,17 @@ async function syncManagedAgentsFile(
     return { action: "unchanged", backedUp: false };
   }
 
-  if (!isManagedAgentsInitFile(existingContent) && !options.force) {
+  const managed = isManagedAgentsInitFile(existingContent);
+  if (managed && !hasValidManualBlock(existingContent)) {
+    summary.skipped += 1;
+    return {
+      action: "skipped",
+      reason: "restore one ordered MANUAL:START / MANUAL:END pair around local notes",
+      backedUp: false,
+    };
+  }
+
+  if (!managed && !options.force) {
     summary.skipped += 1;
     return {
       action: "skipped",
