@@ -63,6 +63,14 @@ describe('code-review skill contract', () => {
     assert.match(codeReviewSkill, /\*\*REQUEST CHANGES\*\* for a blocker, unresolved high\/critical finding, unavailable lane, or non-passing\/unavailable blocking quality gate/i);
   });
 
+  it('publishes a complete ordinary comment when GitHub blocks author self-review', () => {
+    assert.match(codeReviewSkill, /Author-owned PR fallback/i);
+    assert.match(codeReviewSkill, /If GitHub rejects a `REQUEST_CHANGES` review with\s+`Can not request changes on your own pull request`/i);
+    assert.match(codeReviewSkill, /publish the complete review\s+result as an ordinary PR conversation comment instead/i);
+    assert.match(codeReviewSkill, /Preserve the final\s+recommendation, findings and `file:line` anchors, reviewed head SHA, lane\/gate\s+status, and validation evidence/i);
+    assert.match(codeReviewSkill, /comment is not a formal GitHub\s+review and does not change the PR review state/i);
+  });
+
   it('installs batch instructions bound to the session slot and cleanup policy', async (t) => {
     const root = await mkdtemp(join(homedir(), '.omx-review-'));
     t.after(() => rm(root, { recursive: true, force: true }));

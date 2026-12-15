@@ -361,6 +361,13 @@ selects this mode.
   review threads (`path`/`line`). The REST API can delete only pending reviews; if a
   submitted body-only review already exists, update its body to point at the
   structured review or supersede it instead of duplicating content.
+- **Author-owned PR fallback:** If GitHub rejects a `REQUEST_CHANGES` review with
+  `Can not request changes on your own pull request`, publish the complete review
+  result as an ordinary PR conversation comment instead. Preserve the final
+  recommendation, findings and `file:line` anchors, reviewed head SHA, lane/gate
+  status, and validation evidence. State that the comment is not a formal GitHub
+  review and does not change the PR review state; do not claim a successful review
+  submission or omit findings because inline comments are unavailable.
 - After a standalone `APPROVE` is verified, re-fetch the PR head; if it still matches
   the approved `commit_id`, post a separate top-level issue comment `@codex review`.
   If the head changed, skip the trigger and re-review. This follow-up applies only to
