@@ -909,16 +909,18 @@ export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutPro
   const currentSessionId = await readCurrentSessionId(cwd);
   const stateDir = getBaseStateDir(cwd);
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);
-  const [canonicalSkillState, ultragoalArtifact, ultragoalDetail, teamDetail, subagentTracking] = await Promise.all([
+  const [canonicalSkillState, ultragoalArtifact, subagentTracking] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readUltragoalState(cwd),
-    readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
-    readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
     readSubagentTrackingStateFromBase(stateDir),
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
   );
+  const [ultragoalDetail, teamDetail] = await Promise.all([
+    canonicalSkills.has('ultragoal') ? readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal') : null,
+    canonicalSkills.has('team') ? readModeStateInDir<TeamStateForHud>(modeDir, 'team') : null,
+  ]);
   const ultragoal = resolveUltragoalForHud(canonicalSkills, ultragoalArtifact, ultragoalDetail);
   const team = resolveTeamForHud(canonicalSkills, teamDetail);
   const teamName = sanitizeOptionalString(team?.team_name);

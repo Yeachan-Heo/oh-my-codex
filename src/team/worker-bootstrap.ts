@@ -9,6 +9,10 @@ import {
   getVerificationInstructions,
 } from "../verification/verifier.js";
 import { codexHome, listInstalledSkillDirectories } from "../utils/paths.js";
+import {
+  OMX_MANAGED_AGENTS_START_MARKER as managedStart,
+  OMX_MANAGED_AGENTS_END_MARKER as managedEnd,
+} from "../utils/agents-md.js";
 import { sleep } from "../utils/sleep.js";
 import type { ApprovedRepositoryContextSummary } from "../planning/artifacts.js";
 import type { TeamReminderDirective } from "./reminder-intents.js";
@@ -480,6 +484,25 @@ function dropShadowedSkillReferenceLines(
   return keptLines.join("\n");
 }
 
+function singleManagedBlock(content: string): string | undefined {
+  const start = content.indexOf(managedStart);
+  const end = content.indexOf(managedEnd);
+  if (
+    start < 0 || end <= start ||
+    start !== content.lastIndexOf(managedStart) ||
+    end !== content.lastIndexOf(managedEnd)
+  ) return undefined;
+
+  const after = end + managedEnd.length;
+  if (
+    (start > 0 && content[start - 1] !== "\n") ||
+    !/^\r?\n/.test(content.slice(start + managedStart.length)) ||
+    content[end - 1] !== "\n" ||
+    (after < content.length && !/^\r?\n/.test(content.slice(after)))
+  ) return undefined;
+  return content.slice(start, after);
+}
+
 /**
  * Write a team-scoped model instructions file that composes user-level
  * CODEX_HOME AGENTS.md, the project's AGENTS.md (if any), and the worker
@@ -539,6 +562,16 @@ export async function writeTeamWorkerInstructionsFile(
   );
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, composed);
+  // Even identical blocks can bracket local overrides. Keep both in place
+  // until user/project precedence is defined, and never log instruction text.
+  if (baseParts.length === 2) {
+    const block = singleManagedBlock(baseParts[0]);
+    if (block && block === singleManagedBlock(baseParts[1])) {
+      console.warn(
+        `[team] worker-agents.md: duplicate OMX-managed block in user and project AGENTS.md (${Buffer.byteLength(block)} bytes); kept both to preserve instruction order.`,
+      );
+    }
+  }
   return outPath;
 }
 
