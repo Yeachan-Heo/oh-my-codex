@@ -81,6 +81,8 @@ describe('code-review skill contract', () => {
       { force: false, dryRun: false, verbose: false },
     );
     const installed = await readFile(join(destination, 'code-review', 'SKILL.md'), 'utf8');
+    assert.ok(installed.includes('If the exact delta cannot be reconstructed, use a Fresh Review for the full current scope.'));
+    assert.ok(!installed.includes('provide the full current diff and keep the task repair-focused'));
     const [batch, policy] = installed.split('### Post-publication follow-through');
     assert.ok(batch.includes('(#post-publication-follow-through)'));
     assert.ok(!batch.includes('until merge or explicit user stop'));
@@ -169,7 +171,6 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Do not add unrelated style\/low-severity nits/i);
       assert.match(codeReviewSkill, /A commit is not required when source binding is verifiable/i);
       assert.match(codeReviewSkill, /clean-start replacement with the prior findings\/dispositions and repair diff/i);
-      assert.match(codeReviewSkill, /If the exact delta cannot be reconstructed, provide the full current diff and keep the task repair-focused/i);
       assert.match(codeReviewSkill, /Any unrelated new changes mixed into the diff require a Fresh Review for the full scope/i);
       assert.match(codeReviewSkill, /Never fork the Leader\/author context/i);
       assert.match(codeReviewSkill, /A source change makes the prior result stale, but does not by itself require new reviewer lanes/i);
