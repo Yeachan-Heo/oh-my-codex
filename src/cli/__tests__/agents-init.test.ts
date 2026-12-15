@@ -139,6 +139,30 @@ describe('omx agents-init', () => {
     }
   });
 
+  it('still refreshes a whitespace-only sibling when another file has appended guidance', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await withCwd(wd, async () => {
+        await mkdir('alpha');
+        await mkdir('beta');
+        await agentsInit();
+        const protectedPath = join('alpha', 'AGENTS.md');
+        const refreshPath = join('beta', 'AGENTS.md');
+        const edited = await readFile(protectedPath, 'utf8') + 'Keep this rule';
+        await writeFile(protectedPath, edited);
+        await writeFile(refreshPath, '\r\n \t\r\n', { flag: 'a' });
+        await writeFile(join('beta', 'added.ts'), '');
+
+        await agentsInit({ force: true });
+
+        assert.equal(await readFile(protectedPath, 'utf8'), edited);
+        assert.ok((await readFile(refreshPath, 'utf8')).includes('`added.ts`'));
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('refreshes managed subtree files while preserving the manual notes block', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     try {
