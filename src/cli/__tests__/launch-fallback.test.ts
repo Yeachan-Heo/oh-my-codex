@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HUD_RESIZE_RECONCILE_DELAY_SECONDS, HUD_TMUX_HEIGHT_LINES } from '../../hud/constants.js';
+import { readHudPaneOwner } from '../../hud/tmux.js';
 import { DETACHED_LAUNCH_CONTROL_PLANE_KEYS, DETACHED_TMUX_HISTORY_LIMIT, buildMadmaxDetachedLaunchContextKey } from '../index.js';
 import {
   closeLaunchSessionBindingOnce,
@@ -1207,6 +1208,12 @@ describe('omx launcher when tmux is available', () => {
         assert.ok(hud, 'HUD split must carry its operation marker');
         const leader = panes.find((pane) => pane !== hud);
         assert.ok(leader);
+        const splitOwner = readHudPaneOwner({
+          paneId: hud[0],
+          startCommand: hud[2],
+          currentCommand: fixture.run(['display-message', '-p', '-t', hud[0], '#{pane_current_command}']),
+        });
+        assert.equal(splitOwner.leaderPaneId, leader[0], 'tmux must expose the captured leader to HUD reconciliation');
         await waitForPath(join(bin, 'node.owner'));
         const watcherOwner = (await readFile(join(bin, 'node.owner'), 'utf8')).trim();
         assert.equal(Number(hud[1]), HUD_TMUX_HEIGHT_LINES, 'authorized direct reconciliation must resize the HUD');
