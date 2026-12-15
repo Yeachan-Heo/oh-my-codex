@@ -463,17 +463,29 @@ export async function stripWorkerOverlay(agentsMdPath: string): Promise<void> {
 
 function stripSharedWorkerOverlays(content: string): string {
   // Pair each standalone end with the nearest start so an orphaned start
-  // cannot swallow intervening policy. Inline examples are not delimiters.
-  const markers = new RegExp(`^(${TEAM_OVERLAY_START}|${TEAM_OVERLAY_END})[ \\t]*$`, "gm");
+  // cannot swallow intervening policy. Inline and fenced examples are not
+  // delimiters.
+  const markers = new RegExp(`^(${TEAM_OVERLAY_START}|${TEAM_OVERLAY_END})[ \\t]*$`);
   let start: number | undefined;
   let cursor = 0;
   let kept = "";
-  for (const marker of content.matchAll(markers)) {
+  let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  let offset = 0;
+  for (const rawLine of content.match(/[^\n]*(?:\n|$)/g) ?? []) {
+    if (!rawLine) break;
+    const lineStart = offset;
+    offset += rawLine.length;
+    const line = rawLine.replace(/\r?\n$/, "");
+    const inspection = inspectMarkdownLine(markdown, line);
+    markdown = inspection.nextState;
+    if (inspection.scanState === "fenced" || inspection.scanState === "indented-code") continue;
+    const marker = markers.exec(line);
+    if (!marker) continue;
     if (marker[1] === TEAM_OVERLAY_START) {
-      start = marker.index;
+      start = lineStart;
     } else if (start !== undefined) {
       kept += content.slice(cursor, start);
-      cursor = marker.index + marker[0].length;
+      cursor = lineStart + marker[0].length;
       start = undefined;
     }
   }
