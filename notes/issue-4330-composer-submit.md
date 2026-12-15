@@ -4,7 +4,7 @@ At dev `25894074`, start with hook plugin `tmux.sendKeys`, not a global change t
 
 ## Reproduction
 
-After `npm ci && npm run build`, run in Bash on Linux with tmux. The private server feeds a raw byte recorder, not a shell prompt. The assertions describe the observed baseline, not desired future behavior.
+After `npm ci && npm run build`, run in Bash on Linux with tmux. The private server feeds a raw byte recorder, not a shell prompt. Poll the recorder at each checkpoint because a successful tmux command can return before `cat` writes the bytes. The assertions describe the observed baseline, not desired future behavior.
 
 ```bash
 (
@@ -31,6 +31,14 @@ import { formatQuestionAnswerForInjection, injectQuestionAnswerToPane } from './
 const cwd = process.env.TMUX_TMPDIR;
 for (let i = 0; i < 100 && !existsSync(`${cwd}/ready`); i++) await wait(10);
 assert.ok(existsSync(`${cwd}/ready`));
+async function expectBytes(expected) {
+  const input = `${cwd}/input`;
+  for (let i = 0; i < 200; i++) {
+    if (existsSync(input) && readFileSync(input, 'utf8') === expected) return;
+    await wait(10);
+  }
+  assert.equal(readFileSync(input, 'utf8'), expected);
+}
 const sdk = createHookPluginTmuxApi({cwd, sideEffectsEnabled:true, pluginName:'probe', event:{event:'probe'}});
 const send = text => sdk.sendKeys({paneId:'%0', text, cooldownMs:0, submit:true});
 const failed = await send('- review this');
@@ -47,22 +55,20 @@ for (const text of [';', 'end\\;', 'end\\\\;']) {
 for (const text of ['<draft;', '>']) {
   assert.equal(sendToPane('%0', text, false), true);
 }
-await wait(100);
-const staged = readFileSync(`${cwd}/input`, 'utf8');
-assert.ok(staged.endsWith('<draft>'), JSON.stringify(staged));
+const staged = '- review this\r\rreview this [OMX_TMUX_INJECT]\r\rselect 1\r\rselect 1; ok\r\r'
+  + '\r\rend;\r\rend\\;\r\r<draft>';
+await expectBytes(staged);
 const answer = { kind: 'other', value: 'select 1;', other_text: 'select 1;' };
 assert.equal(formatQuestionAnswerForInjection(answer), '[omx question answered] select 1;');
 assert.equal(injectQuestionAnswerToPane('%0', answer), true);
-await wait(100);
-const bytes = readFileSync(`${cwd}/input`, 'utf8');
-console.log(JSON.stringify(bytes));
-assert.equal(bytes, '- review this\r\rreview this [OMX_TMUX_INJECT]\r\rselect 1\r\rselect 1; ok\r\r'
-  + '\r\rend;\r\rend\\;\r\r<draft>[omx question answered] select 1\r');
+const bytes = staged + '[omx question answered] select 1\r';
+await expectBytes(bytes);
+console.log(JSON.stringify(readFileSync(`${cwd}/input`, 'utf8')));
 for (const text of ['a;b', 'a;', ';']) {
   await sendToWorker('probe', 1, text, '%0', 'claude', Number(process.env.PROBE_PID), 'probe');
 }
-await wait(100);
-assert.equal(readFileSync(`${cwd}/input`, 'utf8'), bytes + 'a;b\ra\r\r');
+const workerBytes = bytes + 'a;b\ra\r\r';
+await expectBytes(workerBytes);
 const expectedIdentity = readReplyPaneIdentity('%0', 'probe');
 assert.ok(expectedIdentity);
 for (const deps of [{ expectedIdentity }, {}]) {
@@ -70,8 +76,7 @@ for (const deps of [{ expectedIdentity }, {}]) {
     assert.equal(sendToPane('%0', text, false, deps), true);
   }
 }
-await wait(100);
-assert.equal(readFileSync(`${cwd}/input`, 'utf8'), bytes + 'a;b\ra\r\r<draft;><draft>');
+await expectBytes(workerBytes + '<draft;><draft>');
 JS
 )
 ```
