@@ -311,6 +311,18 @@ describe('omx guidance inspect CLI', () => {
       assert.deepEqual(report.sources.map((s: { decision: string }) => s.decision), ['observed', 'shadowed', 'observed']);
       assert.equal(report.totals.overlayBytes, 6);
       assert.equal(report.findings[0].code, 'instruction-override');
+      const text = inspect(root, args.slice(0, -1), { OMX_MODEL_INSTRUCTIONS_FILE: 'private-path' });
+      assert.equal(text.status, 0, text.stderr);
+      assertPrivate(text.stdout, ['private-', '秘密', root]);
+      assert.deepEqual(text.stdout.split('\n').slice(5, 12), [
+        'Generated file bytes: 6',
+        'Repeated component bytes: unknown',
+        'Included component bytes: unknown',
+        'Assembly separator bytes: unknown',
+        'Native discovery bytes: unknown',
+        'Overlay bytes: 6',
+        'Observed input tokens: unknown',
+      ]);
       assert.deepEqual(await snapshot(root), before);
       await rm(dir, { recursive: true });
       const cleaned = JSON.parse(inspect(root, args).stdout);
