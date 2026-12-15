@@ -46,7 +46,7 @@ import {
   type HudHookHealth,
 } from './tmux.js';
 import { OMX_TMUX_HUD_OWNER_ENV, assessOwnedHudLayout, needsHudTopologyRecreate, reconcileHudForPromptSubmit } from './reconcile.js';
-import { buildHudRuntimeEnv } from './tmux.js';
+import { buildHudRuntimeEnv, parseCanonicalTmuxPaneId } from './tmux.js';
 
 export const HUD_USAGE = [
   'Usage:',
@@ -230,6 +230,7 @@ export async function runWatchMode(
   // Enable read-only process observation cache for HUD watch process.
   enableReadOnlyProcessObservationCache();
 
+  const repairController = new AbortController();
   const dependencies: RunWatchModeDependencies = {
     isTTY: deps.isTTY ?? Boolean(process.stdout.isTTY),
     env: deps.env ?? process.env,
@@ -270,6 +271,7 @@ export async function runWatchMode(
         cwd: reconcileCwd,
         env: dependencies.env,
         timeoutMs: dependencies.repairTimeoutMs,
+        signal: repairController.signal,
         leaderPaneId,
         leaderPanePid,
       });
@@ -334,6 +336,9 @@ export async function runWatchMode(
   const stop = () => {
     if (stopped) return;
     stopped = true;
+    // Detached repairs don't receive terminal signals, and their unreferenced
+    // timeout disappears when the watcher exits, including on owner loss.
+    repairController.abort();
     if (timer) dependencies.clearIntervalFn(timer);
     process.stdout.off('resize', invalidateLine);
     unregisterSigint?.();
@@ -352,24 +357,38 @@ export async function runWatchMode(
     let renderedThisTick: 'rendered' | 'suppressed' | 'stopped' = 'suppressed';
     try {
       const frameCwd = dependencies.resolveWatchCwdFn(cwd);
-      if (!await dependencies.isOwnerAliveFn(frameCwd)) {
+      // SIGINT can stop the watcher while a frame read is pending.
+      const ownerAlive = await dependencies.isOwnerAliveFn(frameCwd);
+      if (stopped) return;
+      if (!ownerAlive) {
         renderedThisTick = 'stopped';
         stop();
         dependencies.closeOwnedPaneFn();
         return;
       }
-      const leaderIdForOwner = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
-      const ownerIdForProbe = dependencies.env.OMX_SESSION_ID?.trim();
+      // Use the same exact identity as the liveness probe; trimming a malformed
+      // target would allow repairs even though that probe cannot track it.
+      const leaderPaneId = parseCanonicalTmuxPaneId(dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]) ?? undefined;
+      const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
+      const hudPaneId = parseCanonicalTmuxPaneId(dependencies.env.TMUX_PANE) ?? undefined;
+      const markedOwned = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1');
+      const ownedWatcher = markedOwned && Boolean(leaderPaneId && leaderPaneId !== hudPaneId);
+      const authorityDueAtStart = Date.now() >= nextAuthorityAt;
       let ownerProbedThisTick = false;
       let exactOwner: 'current' | 'mismatch' | 'unknown' = 'current';
-      if (dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1') {
+      if (ownedWatcher) {
         if (
           cachedLeaderOwnerProbe
-          && Date.now() - cachedLeaderOwnerProbe.checkedAt < authorityIntervalMs
+          && cachedLeaderOwnerProbe.owner === 'current'
+          && (Date.now() - cachedLeaderOwnerProbe.checkedAt < authorityIntervalMs || authorityDueAtStart)
         ) {
+          // On an authority tick the post-frame liveness recheck refreshes
+          // ownership after the state/layout reads; do not probe twice here.
+          // Do not cache unknown ownership: a recovered owner must be able to
+          // restore the HUD on the next tick.
           exactOwner = cachedLeaderOwnerProbe.owner;
         } else {
-          exactOwner = dependencies.readHudLeaderOwnerFn(leaderIdForOwner ?? '', ownerIdForProbe ?? '');
+          exactOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
           ownerProbedThisTick = true;
         }
       }
@@ -379,13 +398,7 @@ export async function runWatchMode(
         dependencies.closeOwnedPaneFn();
         return;
       }
-      const hudPaneId = dependencies.env.TMUX_PANE?.trim();
-      const leaderPaneId = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
-      const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
-      const ownedHudPane = Boolean(
-        dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
-        && hudPaneId?.startsWith('%'),
-      );
+      const ownedHudPane = ownedWatcher && Boolean(hudPaneId);
       // The default pane snapshot already includes session attachment, so the
       // owned watch path avoids a separate `tmux display-message` probe per
       // tick. An injected attachment probe or a snapshot without the field
@@ -417,11 +430,14 @@ export async function runWatchMode(
       let preset: HudPreset | undefined;
       if (firstRender || attached) {
         const config = await dependencies.readHudConfigFn(frameCwd);
+        if (stopped) return;
         ctx = await dependencies.readAllStateFn(frameCwd, config);
+        if (stopped) return;
         preset = flags.preset ?? config.preset;
         desiredHeight = getHudRenderMaxLines(ctx);
       } else if (ownedHudPane) {
         const layout = await dependencies.readHudLayoutProjectionFn(frameCwd);
+        if (stopped) return;
         desiredHeight = (layout.ultragoalActive ? HUD_TMUX_ULTRAGOAL_HEIGHT_LINES : HUD_TMUX_HEIGHT_LINES)
           + layout.teamWorkerCount + (layout.nativeAgentCount ?? 0);
       } else {
@@ -443,13 +459,12 @@ export async function runWatchMode(
         : '';
       const now = Date.now();
       if (
-        !ownerProbedThisTick
-        && dependencies.env.TMUX
-        && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
+        ownedWatcher
+        && !ownerProbedThisTick
         && currentPaneFingerprint
         && cachedLeaderOwnerProbe?.fingerprint !== currentPaneFingerprint
       ) {
-        exactOwner = dependencies.readHudLeaderOwnerFn(leaderIdForOwner ?? '', ownerIdForProbe ?? '');
+        exactOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
         ownerProbedThisTick = true;
         if (exactOwner === 'mismatch') {
           renderedThisTick = 'stopped';
@@ -458,12 +473,7 @@ export async function runWatchMode(
           return;
         }
       }
-      if (
-        ownerProbedThisTick
-        && dependencies.env.TMUX
-        && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
-        && currentPaneFingerprint
-      ) {
+      if (ownedWatcher && ownerProbedThisTick && currentPaneFingerprint) {
         cachedLeaderOwnerProbe = {
           fingerprint: currentPaneFingerprint,
           owner: exactOwner,
@@ -492,7 +502,28 @@ export async function runWatchMode(
           env: dependencies.env,
         })
         : assessment ? 'unknown' : null;
-      if (hookHealth === 'owner_mismatch') {
+      // State/layout reads can outlive a handoff even when geometry is healthy.
+      // Recheck before authority work or repairs, but never promote an unknown
+      // initial identity to mutation authority within the same frame.
+      const authorityDue = Date.now() >= nextAuthorityAt;
+      if (ownedWatcher && hookHealth !== 'owner_mismatch' && (authorityDue || repairInFlight
+        || assessment?.status === 'repair_needed' || hookHealth === 'repair_needed')) {
+        // A dead session can still have a matching tmux owner option.
+        const stillAlive = await dependencies.isOwnerAliveFn(frameCwd);
+        if (stopped) return;
+        const frameOwner = stillAlive
+          ? dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '')
+          : 'mismatch';
+        if (frameOwner !== 'current') exactOwner = frameOwner;
+        if (currentPaneFingerprint) {
+          cachedLeaderOwnerProbe = {
+            fingerprint: currentPaneFingerprint,
+            owner: frameOwner,
+            checkedAt: Date.now(),
+          };
+        }
+      }
+      if (hookHealth === 'owner_mismatch' || exactOwner === 'mismatch') {
         renderedThisTick = 'stopped';
         stop();
         dependencies.closeOwnedPaneFn();
@@ -510,17 +541,19 @@ export async function runWatchMode(
           const replacement = panes.find(pane => pane.paneId === replacements[0]);
           const replacementAssessment = assessOwnedHudLayout(panes, leaderPaneId, replacements[0]!, ownerId, maxLines);
           if (replacement && replacementAssessment.status === 'healthy'
-            && leaderPane.panePid && leaderPane.sessionId && leaderPane.windowId && replacement.panePid
-            && dependencies.readHudHookHealthFn({
+            && leaderPane.panePid && leaderPane.sessionId && leaderPane.windowId && replacement.panePid) {
+            const replacementHealth = dependencies.readHudHookHealthFn({
               leaderPaneId, leaderPanePid: leaderPane.panePid,
               hudPaneId: replacement.paneId, hudPanePid: replacement.panePid,
               sessionId: leaderPane.sessionId, windowId: leaderPane.windowId,
               heightLines: maxLines, cwd: frameCwd, env: dependencies.env,
-            }) === 'healthy') {
-            renderedThisTick = 'stopped';
-            stop();
-            dependencies.closeOwnedPaneFn();
-            return;
+            });
+            if (replacementHealth === 'healthy' || replacementHealth === 'owner_mismatch') {
+              renderedThisTick = 'stopped';
+              stop();
+              dependencies.closeOwnedPaneFn();
+              return;
+            }
           }
         }
       }
@@ -567,7 +600,8 @@ export async function runWatchMode(
           ? '\x1b[3J\x1b[2J\x1b[H'
           : '\x1b[2J\x1b[H';
         // Skip only redundant terminal writes, never layout or authority checks.
-        const reusable = ownedHudPane && attached && process.stdout.isTTY;
+        // Suppressing duplicate stdout writes doesn't require leader mutation authority.
+        const reusable = markedOwned && hudPaneId && attached && process.stdout.isTTY;
         if (changingHeight) {
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.
@@ -623,17 +657,19 @@ export async function runWatchMode(
           });
         }
       }
-      if (Date.now() >= nextAuthorityAt) {
+      if (authorityDue) {
         nextAuthorityAt = Date.now() + authorityIntervalMs;
         try {
           await dependencies.runAuthorityTickFn({ cwd: frameCwd });
         } catch (authorityError) {
+          if (stopped) return;
           const message = authorityError instanceof Error ? authorityError.message : String(authorityError);
           dependencies.writeStderr(`HUD watch authority tick failed: ${message}\n`);
           invalidateLine(); // stderr can scroll the HUD off the shared terminal.
         }
       }
     } catch (error) {
+      if (stopped) return;
       const message = error instanceof Error ? error.message : String(error);
       dependencies.writeStderr(`HUD watch render failed: ${message}\n`);
       process.exitCode = 1;
@@ -656,10 +692,9 @@ export async function runWatchMode(
     void renderTick();
   }, 1000);
 
-  await renderTick();
-  if (!stopped) {
-    await done;
-  }
+  // Like interval ticks, a pending first frame must not block SIGINT shutdown.
+  void renderTick();
+  await done;
 }
 
 function parseHudPreset(value: string | undefined): HudPreset | undefined {

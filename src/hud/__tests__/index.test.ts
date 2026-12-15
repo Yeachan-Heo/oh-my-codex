@@ -1144,9 +1144,10 @@ await done;
     });
     await flush();
     // Initial render (tick 0) always calls these functions
+    // The first render probes before reads and again before authority work.
     const initialLeaderOwnerCalls = leaderOwnerCalls;
     const initialHookHealthCalls = hookHealthCalls;
-    assert.equal(initialLeaderOwnerCalls, 1, 'readHudLeaderOwnerFn called once on first render');
+    assert.equal(initialLeaderOwnerCalls, 2, 'first render checks ownership before reads and before authority work');
     assert.equal(initialHookHealthCalls, 1, 'readHudHookHealthFn called once on first render');
 
     // Run 10 more ticks in the steady state (layout and health stable, within 5-second window)
@@ -1155,7 +1156,7 @@ await done;
       await flush();
     }
     // After optimization, both probes should be reused while the pane fingerprint is stable.
-    assert.equal(leaderOwnerCalls, 1, 'readHudLeaderOwnerFn should not be called again on ticks 1-10 when layout is stable');
+    assert.equal(leaderOwnerCalls, initialLeaderOwnerCalls, 'readHudLeaderOwnerFn should not be called again on ticks 1-10 when layout is stable');
     assert.equal(hookHealthCalls, 1, 'readHudHookHealthFn should not be called again on ticks 1-10 when layout is stable');
 
     stop?.();
@@ -1202,15 +1203,15 @@ await done;
       clearIntervalFn: () => {},
     });
     await flush();
-    assert.equal(leaderOwnerCalls, 1);
+    assert.equal(leaderOwnerCalls, 2, 'first render probes before reads and before authority work');
     tick?.();
     await flush();
-    assert.equal(leaderOwnerCalls, 1, 'stable layout reuses the cached owner result');
+    assert.equal(leaderOwnerCalls, 2, 'stable layout reuses the cached owner result');
 
     layoutChanged = true;
     tick?.();
     await flush();
-    assert.equal(leaderOwnerCalls, 2, 'changed layout must re-probe leader ownership');
+    assert.equal(leaderOwnerCalls, 3, 'changed layout must re-probe leader ownership');
     assert.equal(closes, 1, 'mismatch detected on layout change closes the owned pane');
 
     await promise;
@@ -1259,7 +1260,7 @@ await done;
       tick?.();
       await flush();
     }
-    assert.equal(leaderOwnerCalls, 3, 'leader ownership must be re-probed every 5s, not cached forever');
+    assert.equal(leaderOwnerCalls, 4, 'leader ownership must be re-probed every 5s, not cached forever');
     assert.equal(hookHealthCalls, 3, 'hook health must be re-probed every 5s, not cached forever');
     stop?.();
     await promise;
