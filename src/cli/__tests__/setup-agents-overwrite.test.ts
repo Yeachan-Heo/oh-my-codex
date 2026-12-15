@@ -1384,6 +1384,68 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  for (const scope of ['user', 'project'] as const) {
+    const modes = [
+      { name: 'legacy', options: { installMode: 'legacy', teamMode: 'disabled' } },
+      { name: 'legacy merge', options: { installMode: 'legacy', teamMode: 'disabled', mergeAgents: true } },
+      { name: 'plugin defaults', options: { installMode: 'plugin', force: true, pluginDeveloperInstructionsPrompt: async () => false } },
+      { name: 'plugin merge', options: { installMode: 'plugin', mergeAgents: true } },
+    ] as const;
+    for (const mode of modes) {
+      it(`preserves malformed USER:OMX:POLICY in ${scope}-scope AGENTS.md during ${mode.name} setup`, async () => {
+        const wd = await mkdtemp(join(tmpdir(), `omx-setup-${scope}-malformed-policy-`));
+        const restoreTty = setMockTty(false);
+        const home = join(wd, 'home');
+        const restoreHome = setMockHome(home);
+        try {
+          await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+          const agentsPath = scope === 'project'
+            ? join(wd, 'AGENTS.md')
+            : join(home, '.codex', 'AGENTS.md');
+          await mkdir(join(agentsPath, '..'), { recursive: true });
+          const original = [
+            '# Locally owned guidance',
+            '<!-- omx:generated:agents-md -->',
+            '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+            'AGENTS.md is the top-level operating contract for the workspace.',
+            OMX_USER_POLICY_START_MARKER,
+            'private-rule-4523',
+          ].join('\n');
+          await writeFile(agentsPath, original);
+
+          for (const dryRun of [true, false]) {
+            const warnings: string[] = [];
+            const originalWarn = console.warn;
+            console.warn = (...args: unknown[]) => {
+              warnings.push(args.map(String).join(' '));
+            };
+            let output = '';
+            try {
+              output = await runSetupWithCapturedLogs(wd, {
+                scope,
+                ...mode.options,
+                dryRun,
+              });
+            } finally {
+              console.warn = originalWarn;
+            }
+            const combined = `${output}\n${warnings.join('\n')}`;
+            assert.equal(await readFile(agentsPath, 'utf-8'), original);
+            assert.ok(combined.includes(agentsPath), combined);
+            assert.match(combined, /Malformed USER:OMX:POLICY \(missing END\)/);
+            assert.match(combined, /Back up the file and pair each START with one END/);
+            assert.doesNotMatch(combined, /private-rule-4523/);
+            assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+          }
+        } finally {
+          restoreHome();
+          restoreTty();
+          await rm(wd, { recursive: true, force: true });
+        }
+      });
+    }
+  }
+
   for (const scope of ['project', 'user'] as const) {
     it(`preserves ${scope}-scope edits inside a managed AGENTS.md region and skips refresh even with --force`, async () => {
       const wd = await mkdtemp(join(tmpdir(), `omx-setup-${scope}-managed-edit-`));
