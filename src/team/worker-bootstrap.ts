@@ -150,6 +150,7 @@ async function buildWorkerRootAgentsContent(
   userContent = dropShadowedSkillReferenceLines(
     stripOverlayFromContent(userContent).trim(),
     projectSkillNames,
+    "worktree",
   ).trim();
   if (userContent) baseParts.push(userContent);
 
@@ -477,20 +478,30 @@ function stripOverlayFromContent(content: string, preserveIndentation = false): 
 function dropShadowedSkillReferenceLines(
   content: string,
   shadowedSkillNames: ReadonlySet<string>,
+  scope: "shared" | "worktree",
 ): string {
   if (shadowedSkillNames.size === 0) return content;
 
   const lines = content.split("\n");
-  let inPolicy = false;
+  let policy: "block" | "inline" | undefined;
   let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
   const keptLines = lines.filter((line) => {
     const inspection = inspectMarkdownLine(markdown, line.replace(/\r$/, ""));
     markdown = inspection.nextState;
     if (inspection.scanState === "fenced" || inspection.scanState === "indented-code") return true;
     // Shadow catalog entries, not instructions that mention a skill path.
-    if (inPolicy || line.includes(OMX_USER_POLICY_START_MARKER)) {
-      inPolicy = line.lastIndexOf(OMX_USER_POLICY_END_MARKER) <=
-        line.lastIndexOf(OMX_USER_POLICY_START_MARKER);
+    // A standalone policy can quote its closing delimiter in prose.
+    if (policy === "block") {
+      if (line.trim() === OMX_USER_POLICY_END_MARKER) policy = undefined;
+      return true;
+    }
+    if (scope === "shared" && line.trim() === OMX_USER_POLICY_START_MARKER) {
+      policy = "block";
+      return true;
+    }
+    if (policy || line.includes(OMX_USER_POLICY_START_MARKER)) {
+      policy = line.lastIndexOf(OMX_USER_POLICY_END_MARKER) <=
+        line.lastIndexOf(OMX_USER_POLICY_START_MARKER) ? "inline" : undefined;
       return true;
     }
     const listing = SKILL_LISTING_PATTERN.exec(inspection.visibleText);
@@ -555,7 +566,7 @@ export async function writeTeamWorkerInstructionsFile(
 
     content = stripOverlayFromContent(content, true);
     if (sourcePath === userAgentsPath) {
-      content = dropShadowedSkillReferenceLines(content, projectSkillNames);
+      content = dropShadowedSkillReferenceLines(content, projectSkillNames, "shared");
     }
     // Leading indentation can distinguish a Markdown code example from a rule.
     content = content.trimEnd();

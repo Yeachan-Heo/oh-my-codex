@@ -1354,6 +1354,7 @@ describe("worker bootstrap", () => {
       `    - help: indented example (file: ${path})`,
       `- help: read the policy (file: /docs/policy.md) before proceeding (see ${path})`,
       "<!-- USER:OMX:POLICY:START -->",
+      "Keep all rules until the standalone `<!-- USER:OMX:POLICY:END -->` delimiter.",
       `- help: require review (file: ${path})`,
       "<!-- USER:OMX:POLICY:END -->",
     ].join("\n");
