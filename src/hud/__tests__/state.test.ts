@@ -1857,7 +1857,7 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
-  it('collects active ultragoal plan with canonical team state for combined rendering', async () => {
+  it('renders the Ultragoal plan alongside Team without probing shadowed session detail', async (t) => {
     await withTempRepo('omx-hud-ultragoal-team-combined-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
       const sessionId = 'sess-ultragoal-team';
@@ -1890,8 +1890,18 @@ describe('readAllState canonical skill precedence', () => {
         ],
       }));
 
-      const state = await readAllState(cwd);
-
+      const detail = join(sessionDir, 'ultragoal-state.json');
+      await writeFile(detail, JSON.stringify({ active: true, current_phase: 'executing' }));
+      const probe = t.mock.method(fs.promises, 'readFile');
+      syncBuiltinESMExports();
+      let state;
+      try {
+        state = await readAllState(cwd);
+        assert.equal(probe.mock.calls.filter(call => call.arguments[0] === detail).length, 0);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
       assert.deepEqual(state.team, {
         active: true,
         team_name: 'hud-fix',
@@ -1901,6 +1911,9 @@ describe('readAllState canonical skill precedence', () => {
       assert.equal(state.ultragoal?.active, true);
       assert.equal(state.ultragoal?.activeGoal?.id, 'G002-team-hud');
       assert.equal(state.ultragoal?.complete, 1);
+
+      await writeFile(join(ultragoalDir, 'goals.json'), '{malformed');
+      assert.equal((await readAllState(cwd)).ultragoal?.current_phase, 'executing');
     });
   });
 
@@ -2002,6 +2015,7 @@ describe('readAllState canonical skill precedence', () => {
       syncBuiltinESMExports();
       try {
         assert.equal((await readAllState(cwd)).ralph, null);
+        assert.deepEqual(await readHudLayoutProjection(cwd), { ultragoalActive: false, teamWorkerCount: 0 });
         assert.equal(probe.mock.calls.filter(call => files.includes(String(call.arguments[0]))).length, 0);
 
         await writeFile(join(dir, 'skill-active-state.json'), JSON.stringify({

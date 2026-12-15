@@ -97,18 +97,19 @@ function extractManualSection(
   existingContent: string | undefined,
   fallbackBody: string,
 ): string {
-  if (!existingContent) return fallbackBody.trim();
-  const start = existingContent.indexOf(MANUAL_START);
-  const end = existingContent.indexOf(MANUAL_END);
-  if (start === -1 || end === -1 || end < start) return fallbackBody.trim();
-  return (
-    existingContent.slice(start + MANUAL_START.length, end).trim() ||
-    fallbackBody.trim()
-  );
+  if (existingContent) {
+    const start = existingContent.indexOf(MANUAL_START);
+    const end = existingContent.indexOf(MANUAL_END);
+    if (start !== -1 && end > start) {
+      // The user owns all whitespace between the markers, even an empty body.
+      return existingContent.slice(start + MANUAL_START.length, end);
+    }
+  }
+  return `\n${fallbackBody}\n`;
 }
 
 function wrapManagedContent(body: string, manualBody: string): string {
-  return `${MANAGED_MARKER}\n${body.trimEnd()}\n\n${MANUAL_START}\n${manualBody.trim()}\n${MANUAL_END}\n`;
+  return `${MANAGED_MARKER}\n${body.trimEnd()}\n\n${MANUAL_START}${manualBody}${MANUAL_END}\n`;
 }
 
 export function applyProjectScopePathRewritesToAgentsTemplate(

@@ -1,231 +1,212 @@
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { readTeamModeConfig } from '../config/team-mode.js';
-import { SESSION_ID_PATTERN, getBaseStateDir, getStateDirFromBase } from '../mcp/state-paths.js';
+import { codexHome } from '../utils/paths.js';
+import { getStateDirFromBase, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
-import { analyzeWorkerGuidance, generateWorkerOverlay } from '../team/worker-bootstrap.js';
-import { parse as parseToml } from '@iarna/toml';
-import { extractUserOmxPolicyBlocks } from '../utils/agents-md.js';
-import { planGuidanceChange } from '../utils/guidance-ownership.js';
-import { resolveGuidanceModules } from '../utils/guidance-renderer.js';
-import { codexHome, omxStateDir, projectSkillsDir } from '../utils/paths.js';
-import { getSetupScopeFilePath, isSetupScope, readPersistedSetupPreferencesSync } from './setup-preferences.js';
-import { resolveCodexConfigPathForLaunch } from './codex-home.js';
+import {
+  OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
+  OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER,
+} from '../utils/agents-md.js';
+import { OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER } from '../utils/agents-model-table.js';
+import { getSetupScopeFilePath, parsePersistedSetupPreferences, isSetupScope } from './setup-preferences.js';
 
-const HELP = `Usage: omx guidance inspect [--scope user|project] [--profile main|native-child|worker]
-       [--team NAME [--worker NAME] | --session ID] [--explain MODULE] [--json]
-
-Inspect local guidance without launching a session. Team selectors require the worker profile.
-See docs/guidance-inspect.md for byte accounting and sharing guidance.`;
+const usage = `omx guidance inspect [--json] [--scope user|project] [--profile main|native-child|worker]
+  [--session ID | --team NAME [--worker NAME]]
+  Add --plan to inspect rendered guidance and ownership, optionally with --explain MODULE.`;
 
 function selectors(args: string[]) {
   if (args[0] !== 'inspect') throw new Error();
-  const { values, tokens } = parseArgs({ args: args.slice(1), tokens: true, options: {
-    scope: { type: 'string' }, profile: { type: 'string' }, team: { type: 'string' },
-    worker: { type: 'string' }, session: { type: 'string' }, explain: { type: 'string' }, json: { type: 'boolean' },
-  } });
-  const { scope, profile = 'main', session, team, worker, explain } = values;
-  if (tokens.length !== Object.keys(values).length || (scope !== undefined && !isSetupScope(scope))
-    || !['main', 'native-child', 'worker'].includes(profile)
-    || (session !== undefined && (!SESSION_ID_PATTERN.test(session) || profile === 'worker'))
-    || (team !== undefined && (profile !== 'worker' || !TEAM_NAME_SAFE_PATTERN.test(team)))
-    || (worker !== undefined && (!team || !WORKER_NAME_SAFE_PATTERN.test(worker)))
-    || (explain !== undefined && !/^[a-z-]+$/.test(explain))) throw new Error();
-  return { scope, profile, session, team, worker, explain };
+  const { values, tokens } = parseArgs({ args: args.slice(1), options: {
+    json: { type: 'boolean' }, profile: { type: 'string' }, scope: { type: 'string' },
+    team: { type: 'string' }, worker: { type: 'string' }, session: { type: 'string' },
+  }, tokens: true, strict: true });
+  const supplied = tokens.filter(t => t.kind === 'option').map(t => t.name);
+  if (new Set(supplied).size !== supplied.length) throw new Error();
+  const { profile = 'main', scope, team, worker, session } = values;
+  if (!['main', 'native-child', 'worker'].includes(profile) ||
+      (scope !== undefined && !isSetupScope(scope)) ||
+      (profile === 'worker' ? !team || session !== undefined : team !== undefined || worker !== undefined)) throw new Error();
+  if (session !== undefined && !SESSION_ID_PATTERN.test(session)) throw new Error();
+  if (team !== undefined && !TEAM_NAME_SAFE_PATTERN.test(team)) throw new Error();
+  if (worker !== undefined && !WORKER_NAME_SAFE_PATTERN.test(worker)) throw new Error();
+  return { profile, scope, team, worker, session, json: values.json };
 }
 
-// Check every ancestor before looking below it, including selector directories.
-function exists(path: string, directory = false): boolean {
-  const parent = dirname(path);
-  if (parent === path) return true;
-  if (!exists(parent, true)) return false;
-  const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat) return false;
-  if (directory ? !stat.isDirectory() : !stat.isFile()) throw new Error();
-  return true;
+// Only fixed logical locations. Never follow a link, open a special file, or
+// accept an instruction path from the contents of another file.
+function readCandidate(path: string): string | null {
+  const absolute = resolve(path);
+  let parent = parse(absolute).root;
+  try {
+    for (const part of absolute.slice(parent.length).split(sep).slice(0, -1)) {
+      parent = join(parent, part);
+      if (!lstatSync(parent).isDirectory()) throw new Error();
+    }
+    const file = lstatSync(absolute);
+    if (!file.isFile() || file.size > 4 * 1024 * 1024) throw new Error();
+    const fd = openSync(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const opened = fstatSync(fd);
+      if (opened.dev !== file.dev || opened.ino !== file.ino || !opened.isFile()) throw new Error();
+      const data = Buffer.alloc(file.size + 1);
+      let length = 0;
+      while (length < data.length) {
+        const count = readSync(fd, data, length, data.length - length, null);
+        if (!count) break;
+        length += count;
+      }
+      if (length !== file.size) throw new Error();
+      return new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(data.subarray(0, length));
+    } finally { closeSync(fd); }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
-// Keep a leading BOM in byte totals and reject invalid sequences before counting.
-const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-function read(path: string) {
-  return exists(path) ? utf8.decode(readFileSync(path)) : undefined;
+// Diagnostic only: no recovery of damaged regions or inference from similar prose.
+function regions(text: string, start: string, end: string): string[] | null {
+  const parts = text.split(start);
+  if (parts[0].includes(end)) return null;
+  const blocks: string[] = [];
+  for (const part of parts.slice(1)) {
+    const at = part.indexOf(end);
+    if (at < 0 || at !== part.lastIndexOf(end)) return null;
+    blocks.push(start + part.slice(0, at + end.length));
+  }
+  return blocks;
 }
 
-type Source = {
+function containsManagedBoundary(block: string): boolean {
+  return block.includes(OMX_MANAGED_AGENTS_START_MARKER) || block.includes(OMX_MANAGED_AGENTS_END_MARKER);
+}
+
+interface Finding { code: string; severity: string; sourceIds: string[]; nextStep: string }
+interface Source {
   id: string; scope: string; channel: string; decision: string; reasonCode: string;
-  inputBytes: number | null; contributedBytes: number | null; userPolicyPresent?: boolean;
-};
-type Finding = { code: string; severity: string; sourceIds: string[]; nextStep: string };
+  inputBytes: number | null; contributedBytes: number | null; managedCopies: number | null;
+}
 
-function inspect({ scope, profile, session, team, worker, explain }: ReturnType<typeof selectors>) {
+function inspect({ profile, scope, session, team, worker }: ReturnType<typeof selectors>) {
   const cwd = process.cwd();
-  const home = resolve(codexHome());
   const sources: Source[] = [];
   const findings: Finding[] = [];
-  function warn(code: string, sourceIds: string[], nextStep: string) {
-    findings.push({ code, severity: 'warning', sourceIds, nextStep });
+  function note(id: string, code: string, nextStep: string, severity = 'warning') {
+    findings.push({ code, severity, sourceIds: [id], nextStep });
   }
-  const configured = exists(getSetupScopeFilePath(cwd));
-  const preferences = configured ? readPersistedSetupPreferencesSync(cwd) : undefined;
-  if (configured && !preferences?.scope && !scope) warn('ambiguous-scope', [], 'Select --scope user or --scope project.');
-  exists(join(home, '.omx-config.json'));
-  const teamMode = readTeamModeConfig(cwd);
-  const installMode = preferences?.installMode ?? 'legacy';
-  const teamEnabled = teamMode.enabled;
-  const selectedScope = scope ?? preferences?.scope;
-  const modules = resolveGuidanceModules({ scope: selectedScope ?? 'user', installMode, teamEnabled });
-  const explanation = explain === undefined ? undefined : { module: [...new Set([
-    ...resolveGuidanceModules({ scope: 'user', installMode: 'plugin', teamEnabled: true }),
-    ...resolveGuidanceModules({ scope: 'project', installMode: 'legacy', teamEnabled: false }),
-  ])].find(id => id === explain), decision: modules.some(id => id === explain) ? 'planned' : 'deferred' };
-  if (explanation && !explanation.module) throw new Error();
-
-  const isWorker = profile === 'worker';
-  const userPath = join(home, 'AGENTS.md');
-  const projectPath = join(cwd, 'AGENTS.md');
-  const userPlan = scope !== 'project' && exists(userPath) ? planGuidanceChange(userPath, 'user', 'inspect') : undefined;
-  const projectPlan = scope !== 'user' && (!userPlan || userPath !== projectPath) && exists(projectPath)
-    ? planGuidanceChange(projectPath, 'project', 'inspect') : undefined;
-  const user = userPlan?.existing;
-  const project = projectPlan?.existing;
-  if (user && project && !configured && !scope && !isWorker)
-    warn('ambiguous-scope', ['user-agents', 'project-agents'], 'Select --scope user or --scope project to isolate a source.');
-  const shadowed = new Set<string>();
-  const skills = projectSkillsDir(cwd);
-  if (isWorker && exists(skills, true)) {
-    for (const entry of readdirSync(skills, { withFileTypes: true })) {
-      if (entry.isDirectory() && exists(join(skills, entry.name, 'SKILL.md'))) shadowed.add(entry.name);
+  let preferences;
+  try {
+    const raw = readCandidate(getSetupScopeFilePath(cwd));
+    if (raw !== null) preferences = parsePersistedSetupPreferences(raw);
+  } catch {
+    note('setup', 'unreadable', 'Check setup preferences and permissions.', 'error');
+  }
+  const setup = { scope: preferences?.scope ?? 'unknown', installMode: preferences?.installMode ?? 'unknown', teamMode: preferences?.teamMode ?? 'unknown' };
+  let repeatedComponentBytes: number | null = null;
+  function observe(id: string, origin: string, channel: string, path: string) {
+    const source: Source = { id, scope: origin, channel, decision: 'missing', reasonCode: 'absent', inputBytes: null, contributedBytes: null, managedCopies: null };
+    sources.push(source);
+    let text;
+    try { text = readCandidate(path); } catch {
+      source.decision = 'unknown';
+      source.reasonCode = 'unreadable';
+      note(id, 'unreadable', 'Check permissions, links, file type, size and UTF-8 encoding.', 'error');
+      return source;
     }
-  }
-  const overlay = team ? generateWorkerOverlay(team) : '';
-  const analysis = analyzeWorkerGuidance(user ?? '', project ?? '', overlay, shadowed);
-  const ids = ['user-agents', 'project-agents'];
-  for (const [origin, text, bytes] of [['user', user, analysis.userBytes], ['project', project, analysis.projectBytes]] as const) {
-    if (scope && scope !== origin) continue;
-    const id = `${origin}-agents`;
-    const plan = origin === 'user' ? userPlan : projectPlan;
-    const kind = plan?.owner.kind ?? 'missing';
-    if (plan?.problem && kind !== 'ambiguous' && kind !== 'malformed')
-      warn('unverified-managed-region', [id], 'Compare the managed region with the setup backup before refreshing.');
-    sources.push({ id, scope: origin, channel: isWorker ? 'worker-file' : 'native-discovery',
-      decision: text === undefined ? 'absent' : isWorker ? 'included' : 'unknown', reasonCode: kind,
-      inputBytes: text === undefined ? null : Buffer.byteLength(text), contributedBytes: isWorker ? bytes : null,
-      userPolicyPresent: text !== undefined && extractUserOmxPolicyBlocks(text).length > 0 });
-    if (kind === 'ambiguous' || kind === 'malformed') warn(kind + '-ownership', [id],
-      'Review generated, managed and policy boundaries before refresh or uninstall. See docs/prompt-guidance-contract.md.');
-    if (text && /\{\{(?:skillPaths|[A-Z_]+)\}\}|<!-- OMX:MODULE:/.test(text))
-      warn('unresolved-anchor', [id], 'Review template markers before refreshing managed guidance.');
-  }
-  if (analysis.repeatedComponentBytes) warn('duplicate-managed', ids, 'Compare both managed regions and preserve local policies.');
-  if (analysis.conflict) warn('managed-conflict', ids, 'Review differences including model tables before updating either file.');
-  if (shadowed.size && user && analyzeWorkerGuidance(user, '', '').userBytes !== analysis.userBytes)
-    warn('shadowed-skill', ['user-agents'], 'Review project skill precedence before changing user references.');
-
-  // Launch walks up to the first setup marker. Check those paths before it reads them.
-  if (!scope && !process.env.CODEX_HOME?.trim() && !configured) {
-    for (let dir = dirname(cwd); ; dir = dirname(dir)) {
-      if (exists(getSetupScopeFilePath(dir)) || dir === dirname(dir)) break;
+    if (text === null) return source;
+    source.inputBytes = Buffer.byteLength(text);
+    source.decision = 'observed';
+    source.reasonCode = text.trim() ? 'opaque' : 'empty';
+    const managed = regions(text, OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER);
+    const policy = regions(text, OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
+    const models = regions(text, OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
+    if (!managed) note(id, 'ambiguous-agents', 'Review OMX:AGENTS boundaries before refreshing.');
+    // Individually paired markers can still straddle managed regions.
+    const ambiguousModels = !models || models.some(containsManagedBoundary);
+    const ambiguousPolicy = !policy || policy.some(containsManagedBoundary);
+    if (ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
+    if (ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
+    if (policy?.length) note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
+    if (!managed || ambiguousPolicy || ambiguousModels) return source;
+    source.managedCopies = managed.length;
+    if (managed.length) source.reasonCode = 'managed-regions';
+    if (channel !== 'worker-file' && managed.length > 1) {
+      note(id, 'ambiguous-agents', 'Check for multiple managed regions before refreshing.');
     }
+    if (channel === 'worker-file') {
+      const seen = new Set<string>();
+      repeatedComponentBytes = 0;
+      for (const block of managed) {
+        if (block.includes(OMX_USER_POLICY_START_MARKER) || block.includes(OMX_USER_POLICY_END_MARKER)) continue;
+        if (seen.has(block)) repeatedComponentBytes += Buffer.byteLength(block);
+        seen.add(block);
+      }
+      if (repeatedComponentBytes) note(id, 'duplicate-managed', 'Compare user and project boundaries; precedence is unresolved.');
+      if (seen.size > 1) note(id, 'distinct-managed', 'Compare model tables and scope-specific rules; keep distinct copies.');
+    }
+    return source;
   }
-  const configPath = scope
-    ? join(scope === 'project' ? join(cwd, '.codex') : home, 'config.toml')
-    : resolve(resolveCodexConfigPathForLaunch(cwd));
-  const config = parseToml(read(configPath) ?? '');
-  const override = Boolean(process.env.OMX_MODEL_INSTRUCTIONS_FILE || config.model_instructions_file);
-  if (override) warn('instruction-override', [], 'Check the explicit instructions selection locally.');
-  const features = config.features as { hooks?: boolean; codex_hooks?: boolean } | undefined;
-  if ((features?.hooks ?? features?.codex_hooks) === false) warn('hooks-disabled', [], 'Review the hooks feature in Codex config.');
-  const budget = typeof config.project_doc_max_bytes === 'number' ? config.project_doc_max_bytes : null;
-  if (project && budget !== null && Buffer.byteLength(project) > budget)
-    warn('project-budget-exceeded', ['project-agents'], 'Review the project document limit in Codex config.');
-  let artifact: string | undefined;
-  let role: string | undefined;
-  if (team) {
-    const dir = join(cwd, '.omx', 'state', 'team', team);
-    artifact = read(join(dir, 'worker-agents.md'));
-    if (worker) role = read(join(dir, 'workers', worker, 'AGENTS.md'));
-    if (!scope && artifact !== undefined && artifact !== analysis.content)
-      warn('worker-file-differs', ['worker-file'], 'Compare the existing worker file with current sources and overlay.');
-  } else if (!isWorker) {
-    // Check paths before authority discovery can canonicalize a symlink or read a pointer.
-    if (process.env.OMX_TEAM_STATE_ROOT?.trim() || process.env.OMX_ROOT?.trim() || process.env.OMX_STATE_ROOT?.trim()) {
-      exists(resolve(process.env.OMX_TEAM_STATE_ROOT?.trim() || omxStateDir(cwd)), true);
-    } else if (process.env.OMX_SESSION_ID) {
-      for (let dir = cwd; ; dir = dirname(dir)) {
-        exists(join(dir, '.omx', 'state', 'session.json'));
-        if (dir === dirname(dir)) break;
+  for (const origin of ['user', 'project']) {
+    if (scope && origin !== scope) continue;
+    const root = origin === 'user' ? codexHome() : cwd;
+    if (team) {
+      observe(origin, origin, 'worker-input', join(root, 'AGENTS.md'));
+    } else {
+      const override = observe(`${origin}-override`, origin, 'native-discovery', join(root, 'AGENTS.override.md'));
+      const base = observe(origin, origin, 'native-discovery', join(root, 'AGENTS.md'));
+      if (override.decision === 'observed' && override.reasonCode !== 'empty' && base.decision === 'observed') {
+        base.decision = 'shadowed';
+        base.reasonCode = 'override-first';
       }
     }
-    const base = getBaseStateDir(cwd);
-    const sessions = join(base, 'sessions');
-    if (session) {
-      artifact = read(join(getStateDirFromBase(base, session), 'AGENTS.md'));
-    } else if (exists(sessions, true) && readdirSync(sessions, { withFileTypes: true })
-      .filter(entry => entry.isDirectory() && SESSION_ID_PATTERN.test(entry.name)).length > 1) {
-      warn('ambiguous-session', [], 'Use --session with the exact ID to inspect one overlay.');
-    }
   }
-  if (isWorker) {
-    if (!teamEnabled) warn('team-disabled', [], 'Check Team mode before planning a worker launch.');
-    sources.push({ id: 'worker-protocol', scope: 'team', channel: 'worker-file', decision: team ? 'included' : 'deferred',
-      reasonCode: team ? 'team-selected' : 'select-team', inputBytes: team ? analysis.overlayBytes : null,
-      contributedBytes: team ? analysis.overlayBytes : null });
-    if (![join(home, 'skills'), skills, join(cwd, 'skills')].some(root => exists(join(root, 'worker', 'SKILL.md'))))
-      warn('worker-skill-unavailable', ['worker-protocol'], 'Check the worker skill paths for this installation.');
+  let generated: Source | undefined;
+  // Inspect only the explicitly addressed local artifact, never session pointers.
+  const state = join(cwd, '.omx', 'state');
+  if (team) {
+    const root = join(state, 'team', team);
+    if (worker) generated = observe('worktree', 'team', 'worker-file', join(root, 'workers', worker, 'AGENTS.md'));
+    if (!generated || generated.decision === 'missing') generated = observe('shared', 'team', 'worker-file', join(root, 'worker-agents.md'));
+  } else if (session) {
+    generated = observe('session', 'session', 'session-overlay', join(getStateDirFromBase(state, session), 'AGENTS.md'));
   }
-  if (team || session) {
-    const id = team ? 'worker-file' : 'session-overlay';
-    sources.push({ id, scope: team ? 'team' : 'session', channel: 'model-instructions-file',
-      decision: artifact === undefined ? 'absent' : 'observed', reasonCode: artifact === undefined ? 'missing' : 'on-disk',
-      inputBytes: artifact === undefined ? null : Buffer.byteLength(artifact), contributedBytes: null });
-    if (artifact === undefined) warn('missing-artifact', [id], 'Check the exact selector and whether cleanup already ran.');
-  }
-  if (isWorker || profile === 'native-child') sources.push({ id: 'role', scope: 'role', channel: isWorker ? 'worker-file' : 'native-discovery',
-    decision: role === undefined ? 'deferred' : 'observed', reasonCode: role === undefined ? 'role-unknown' : 'on-disk',
-    inputBytes: role === undefined ? null : Buffer.byteLength(role), contributedBytes: null });
-
-  const included = team ? analysis.userBytes + analysis.projectBytes + analysis.overlayBytes : null;
-  const planned = team ? Buffer.byteLength(analysis.content) : null;
-  return { schemaVersion: 1, profile, mode: team || session ? 'observed-files' : 'planned',
-    scope: selectedScope ?? 'unknown', installMode, teamEnabled, explanation, sources, projectDocMaxBytes: budget,
-    totals: { includedComponentBytes: included, repeatedComponentBytes: isWorker ? analysis.repeatedComponentBytes : null,
-      assemblySeparatorBytes: planned !== null && included !== null ? planned - included : null,
-      plannedFileBytes: planned, generatedFileBytes: artifact === undefined ? null : Buffer.byteLength(artifact),
-      overlayBytes: team ? analysis.overlayBytes : artifact === undefined ? null : Buffer.byteLength(artifact),
-      nativeDiscoveryBytes: null, observedInputTokens: null },
-    cliArgumentSelection: 'unknown', modelConsumption: 'unknown', findings };
+  if (generated?.decision === 'missing') note(generated.id, 'artifact-absent', 'Check the selector and whether cleanup already ran.');
+  if (process.env.OMX_MODEL_INSTRUCTIONS_FILE) note('environment', 'instruction-override', 'Check the explicit instruction override locally; its target was not inspected.');
+  return {
+    schemaVersion: 1, profile, mode: 'observed-files', setup, sources,
+    totals: { includedComponentBytes: null, repeatedComponentBytes, generatedFileBytes: generated?.inputBytes ?? null,
+      overlayBytes: session ? generated?.inputBytes ?? null : null, assemblySeparatorBytes: null, nativeDiscoveryBytes: null, observedInputTokens: null },
+    cliSelection: 'unknown', modelConsumption: 'unknown', findings,
+  };
 }
 
-function format(report: ReturnType<typeof inspect>) {
+function render(report: ReturnType<typeof inspect>) {
+  const { profile, setup, sources, findings, totals } = report;
   return [
-    `${report.profile} (${report.mode}) scope=${report.scope} install=${report.installMode} team=${report.teamEnabled ? 'enabled' : 'disabled'}`,
-    ...(report.explanation ? [`${report.explanation.module} ${report.explanation.decision}`] : []),
-    'Source Scope Channel InputBytes ContributedBytes Decision Reason',
-    ...report.sources.map(s => `${s.id} ${s.scope} ${s.channel} ${s.inputBytes ?? 'unknown'} ${s.contributedBytes ?? 'unknown'} ${s.decision} ${s.reasonCode}${s.userPolicyPresent ? ' user-policy-present' : ''}`),
-    `projectDocMaxBytes ${report.projectDocMaxBytes ?? 'unknown'}`,
-    ...Object.entries(report.totals).map(([key, value]) => `${key} ${value ?? 'unknown'}`),
-    `CLI argument selection ${report.cliArgumentSelection}`, `Model consumption ${report.modelConsumption}`,
-    ...report.findings.map(f => `${f.severity} ${f.code} ${f.sourceIds.join(', ')} ${f.nextStep}`),
+    `${profile} (observed-files) | setup: ${setup.scope}, ${setup.installMode}, team ${setup.teamMode}`,
+    'Source\tChannel\tBytes\tManaged copies\tDecision\tReason',
+    ...sources.map(s => [s.id, s.channel, s.inputBytes ?? 'unknown', s.managedCopies ?? 'unknown', s.decision, s.reasonCode].join('\t')),
+    `Generated file bytes: ${totals.generatedFileBytes ?? 'unknown'}`,
+    `Repeated component bytes: ${totals.repeatedComponentBytes ?? 'unknown'}`,
+    'CLI selection: unknown | Model consumption: unknown',
+    ...findings.map(f => `${f.severity}: ${f.code} (${f.sourceIds.join(', ')}) ${f.nextStep}`),
   ].join('\n');
 }
 
-export function guidanceCommand(args: string[]) {
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log(HELP);
-    return;
+export async function guidanceCommand(args: string[]) {
+  if (args.includes('--plan') || args.includes('--explain') || args.some(arg => arg.startsWith('--explain='))) {
+    const { guidancePlanCommand } = await import('./guidance-plan.js');
+    return guidancePlanCommand(args);
   }
-  const json = args.includes('--json');
-  let code = 'invalid-selector';
+  if (args.includes('--help') || args.includes('-h')) return console.log(usage);
   try {
     const options = selectors(args);
-    code = 'inspection-incomplete';
     const report = inspect(options);
-    console.log(json ? JSON.stringify(report, null, 2) : format(report));
+    console.log(options.json ? JSON.stringify(report, null, 2) : render(report));
+    if (report.findings.some(f => f.severity === 'error')) process.exitCode = 1;
   } catch {
+    console.error(`Cannot inspect guidance. Usage: ${usage}`);
     process.exitCode = 1;
-    const nextStep = code === 'invalid-selector' ? 'Run omx guidance inspect --help.' : 'Check the selected files for invalid UTF-8, permission errors or symlinks.';
-    if (json) console.log(JSON.stringify({ schemaVersion: 1, findings: [{ code, severity: 'error', sourceIds: [], nextStep }] }));
-    else console.error(`${code}. ${nextStep}`);
   }
 }

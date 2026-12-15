@@ -2,12 +2,14 @@
 
 Run `omx guidance inspect` in the project or worktree root. It reads local guidance and reports what OMX can verify without starting a session, executing hooks or calling a model. It never repairs or refreshes files.
 
+The default report measures existing files. Add `--plan` for the separate assembly and ownership report described below. `--explain` implies `--plan`.
+
 ```sh
 omx guidance inspect
-omx guidance inspect --scope project --profile main --json
+omx guidance inspect --plan --scope project --profile main --json
 omx guidance inspect --profile native-child --explain native-delegation
-omx guidance inspect --profile worker --team example --worker worker-1
-omx guidance inspect --session example-session --json
+omx guidance inspect --plan --profile worker --team example --worker worker-1
+omx guidance inspect --plan --session example-session --json
 ```
 
 By default the inventory covers both `CODEX_HOME/AGENTS.md` and the current directory's `AGENTS.md`. Use `--scope user` or `--scope project` to isolate one source. The persisted scope selects setup defaults. By default, config checks follow launch precedence. An explicit `CODEX_HOME` wins, followed by the nearest project setup when applicable, then the user home. `--scope project` checks the current directory's `.codex/config.toml` and `--scope user` checks the user config. Without recorded preferences the module plan assumes legacy installation and Team defaults to enabled unless overridden. `--explain` shows whether the renderer would select a known module. Legacy file contents remain opaque.

@@ -909,16 +909,18 @@ export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutPro
   const currentSessionId = await readCurrentSessionId(cwd);
   const stateDir = getBaseStateDir(cwd);
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);
-  const [canonicalSkillState, ultragoalArtifact, ultragoalDetail, teamDetail, subagentTracking] = await Promise.all([
+  const [canonicalSkillState, ultragoalArtifact, subagentTracking] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readUltragoalState(cwd),
-    readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
-    readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
     readSubagentTrackingStateFromBase(stateDir),
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
   );
+  const [ultragoalDetail, teamDetail] = await Promise.all([
+    canonicalSkills.has('ultragoal') ? readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal') : null,
+    canonicalSkills.has('team') ? readModeStateInDir<TeamStateForHud>(modeDir, 'team') : null,
+  ]);
   const ultragoal = resolveUltragoalForHud(canonicalSkills, ultragoalArtifact, ultragoalDetail);
   const team = resolveTeamForHud(canonicalSkills, teamDetail);
   const teamName = sanitizeOptionalString(team?.team_name);
@@ -1021,12 +1023,13 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
   const session = projectSessionState(scope);
   const stateDir = scope.baseStateDir;
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);
-  const [canonicalSkillState, hudNotify, subagentTracking, runtimeSnapshot] = await Promise.all([
+  const [canonicalSkillState, hudNotify, subagentTracking, runtimeSnapshot, ultragoalArtifact] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readModeStateInDir<HudNotifyState>(modeDir, 'hud'),
     readSubagentTrackingStateFromBase(stateDir),
     // Reading the Rust-authored file does not require locating the executable.
     isBridgeEnabled() ? readJsonFile<RuntimeSnapshot>(join(stateDir, 'snapshot.json')) : null,
+    readUltragoalState(cwd),
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
@@ -1041,7 +1044,6 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
 
   const [
     ralphDetail,
-    ultragoalArtifact,
     ultragoalDetail,
     ultraworkDetail,
     autopilotDetail,
@@ -1052,8 +1054,7 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     teamDetail,
   ] = await Promise.all([
     readCanonicalDetail<RalphStateForHud>('ralph'),
-    readUltragoalState(cwd),
-    readCanonicalDetail<UltragoalStateForHud>('ultragoal'),
+    ultragoalArtifact ? null : readCanonicalDetail<UltragoalStateForHud>('ultragoal'),
     readCanonicalDetail<UltraworkStateForHud>('ultrawork'),
     readCanonicalDetail<AutopilotStateForHud>('autopilot'),
     readCanonicalDetail<RalplanStateForHud>('ralplan'),
