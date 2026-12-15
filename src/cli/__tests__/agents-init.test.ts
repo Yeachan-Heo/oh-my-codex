@@ -112,6 +112,33 @@ describe('omx agents-init', () => {
     });
   }
 
+  it('skips appended guidance after MANUAL:END even on forced refresh', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, 'src'));
+      await withCwd(wd, () => agentsInit());
+      const paths = [join(wd, 'AGENTS.md'), join(wd, 'src', 'AGENTS.md')];
+      const edited = await Promise.all(paths.map(async path => {
+        const text = await readFile(path, 'utf8') + '\r\nPrivate appended rule\r\n';
+        await writeFile(path, text);
+        return text;
+      }));
+      for (const flags of [[], ['--dry-run', '--force'], ['--force']]) {
+        const result = runOmx(wd, ['agents-init', ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        for (const [index, path] of paths.entries()) {
+          assert.equal(await readFile(path, 'utf8'), edited[index]);
+        }
+        assert.match(result.stdout, /skipped \.\/AGENTS\.md .*move local notes/);
+        assert.match(result.stdout, /skipped src\/AGENTS\.md .*move local notes/);
+        assert.doesNotMatch(result.stdout + result.stderr, /Private appended rule/);
+        assert.equal(existsSync(join(wd, '.omx', 'backups')), false);
+      }
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('refreshes managed subtree files while preserving the manual notes block', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     try {
