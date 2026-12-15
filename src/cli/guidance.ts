@@ -196,6 +196,11 @@ function render(report: ReturnType<typeof inspect>) {
     ...sources.map(s => [s.id, s.channel, s.inputBytes ?? 'unknown', s.managedCopies ?? 'unknown', s.decision, s.reasonCode].join('\t')),
     `Generated file bytes: ${totals.generatedFileBytes ?? 'unknown'}`,
     `Repeated component bytes: ${totals.repeatedComponentBytes ?? 'unknown'}`,
+    `Included component bytes: ${totals.includedComponentBytes ?? 'unknown'}`,
+    `Assembly separator bytes: ${totals.assemblySeparatorBytes ?? 'unknown'}`,
+    `Native discovery bytes: ${totals.nativeDiscoveryBytes ?? 'unknown'}`,
+    `Overlay bytes: ${totals.overlayBytes ?? 'unknown'}`,
+    `Observed input tokens: ${totals.observedInputTokens ?? 'unknown'}`,
     'CLI selection: unknown | Model consumption: unknown',
     ...findings.map(f => `${f.severity}: ${f.code} (${f.sourceIds.join(', ')}) ${f.nextStep}`),
   ].join('\n');
