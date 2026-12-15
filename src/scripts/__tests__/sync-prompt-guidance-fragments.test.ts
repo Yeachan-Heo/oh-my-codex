@@ -58,6 +58,17 @@ it('does not erase nested guidance when comment spacing differs', (t) => {
   assert.equal(read(template), nested);
 });
 
+it('does not rewrite a managed block nested inside local guidance', (t) => {
+  const { read, write, run } = fixture(t);
+  const wrapped = `<!--OMX:GUIDANCE:LOCAL:START-->\n${read(template)}\n<!--OMX:GUIDANCE:LOCAL:END-->`;
+  write(template, wrapped);
+  write(source, 'Changed operating principles');
+  const result = run();
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(template));
+  assert.equal(read(template), wrapped);
+});
+
 it('rejects embedded guidance comments in fragments before copying them', (t) => {
   const { read, write, run } = fixture(t);
   const before = read(template);

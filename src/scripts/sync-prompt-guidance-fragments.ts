@@ -6,13 +6,26 @@ async function read(path: string): Promise<string> { return await readFile(path,
 
 const guidanceMarker = /<!--\s*OMX:GUIDANCE:/;
 
+function validatePairs(file: string, text: string): void {
+  let open: string | undefined;
+  const seen = new Set<string>();
+  for (const [, id, edge] of text.matchAll(/<!--\s*OMX:GUIDANCE:([^\s<>]+):(START|END)\s*-->/g)) {
+    if (edge === 'START' && !open && !seen.has(id)) {
+      open = id;
+      seen.add(id);
+    } else if (edge === 'END' && open === id) {
+      open = undefined;
+    } else {
+      throw new Error(`${file}: expected one non-nested pair for ${id}`);
+    }
+  }
+  if (open) throw new Error(`${file}: missing guidance end for ${open}`);
+}
+
 function replaceBetween(file: string, text: string, startMarker: string, endMarker: string, replacement: string): string {
   const start = text.indexOf(startMarker);
   const end = text.indexOf(endMarker);
-  // Require canonical delimiters, but count compact or padded duplicates too.
-  const markers = Array.from(text.matchAll(/<!--\s*(OMX:GUIDANCE:[^\s<>]+?)\s*-->/g), m => `<!-- ${m[1]} -->`);
-  if (start === -1 || end < start || markers.filter(m => m === startMarker).length !== 1
-    || markers.filter(m => m === endMarker).length !== 1
+  if (start === -1 || end < start
     || guidanceMarker.test(text.slice(start + startMarker.length, end))) {
     throw new Error(`${file}: expected one non-nested pair: ${startMarker} .. ${endMarker}`);
   }
@@ -81,6 +94,7 @@ async function main(): Promise<void> {
   for (const target of targets) {
     if (target.file === 'AGENTS.md' && !existsSync(target.file)) continue;
     const text = await read(target.file);
+    validatePairs(target.file, text);
     let expected = text;
     for (const [start, end, replacement] of target.replacements) {
       expected = replaceBetween(target.file, expected, start, end, replacement);
