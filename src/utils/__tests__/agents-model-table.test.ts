@@ -81,6 +81,71 @@ describe('agents model table', () => {
     assert.equal(context.frontierModel, 'gpt-6.2-sol');
   });
 
+  it('shows root reasoning effort only on the leader row, ignoring profile overrides', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const config = [
+      'model = "root-config"',
+      "model_reasoning_effort = 'low' # user choice",
+      '[profiles.review]',
+      'model_reasoning_effort = "xhigh"',
+    ].join('\n');
+    const context = resolveAgentsModelTableContext(config, options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+    assert.match(table, /\| `executor` \| standard \| [^|]+ \| medium \|/);
+  });
+
+  it('keeps root settings when a later table uses a TOML 1.0 mixed array', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'model = "root-config"',
+      'model_reasoning_effort = "xhigh"',
+      '[tools.example]',
+      'values = [1, "two"]',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | xhigh |'));
+  });
+
+  it('skips header-like lines in multiline instructions before an unsupported table', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'developer_instructions = """',
+      '[workflow]',
+      '"""',
+      'model = "root-config"',
+      'model_reasoning_effort = "low"',
+      '[tools.example]',
+      'values = [1, "two"]',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+  });
+
+  it('keeps profile-only effort out of the leader row when the header has a trailing comment', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'model = "root-config"',
+      '[profiles.review] # local overrides',
+      'model_reasoning_effort = "xhigh"',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | high |'));
+  });
+
+  it('respects quoted root keys and brackets inside quoted profile names', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      '"model" = "root-config" # leader',
+      '"model_reasoning_effort" = "low"',
+      '[profiles."review [local]"]',
+      'model = "profile-model"',
+      'model_reasoning_effort = "xhigh"',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+  });
+
   it('builds table rows for summary roles and tier-driven role rows', () => {
     const table = buildAgentsModelTable({
       frontierModel: 'gpt-leader',
