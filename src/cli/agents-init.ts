@@ -293,6 +293,15 @@ async function syncManagedAgentsFile(
   }
 
   const managed = isManagedAgentsInitFile(existingContent);
+  if (managed && existingContent.lastIndexOf(MANAGED_MARKER) !== 0) {
+    summary.skipped += 1;
+    return {
+      action: "skipped",
+      reason: "restore one MANAGED header at the start and move local notes inside the manual block",
+      backedUp: false,
+    };
+  }
+
   if (managed && !hasValidManualBlock(existingContent)) {
     summary.skipped += 1;
     return {
