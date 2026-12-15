@@ -1170,7 +1170,8 @@ describe("worker bootstrap", () => {
       const example = "- `<!-- OMX:TEAM:WORKER:START --> ... <!-- OMX:TEAM:WORKER:END -->`";
       // A stray start must not consume policy up to the next overlay's end.
       const project = `${example}\n<!-- OMX:TEAM:WORKER:START -->\nKeep this policy.`;
-      const stale = generateWorkerOverlay("old").replaceAll("\n", "\r\n");
+      // Trailing Markdown whitespace still leaves each marker on its own line.
+      const stale = generateWorkerOverlay("old").trimEnd().replaceAll("\n", "  \r\n") + "\t";
       await writeFile(join(home, "AGENTS.md"), example);
       await writeFile(
         join(cwd, "AGENTS.md"),

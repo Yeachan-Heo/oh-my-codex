@@ -463,12 +463,12 @@ export async function stripWorkerOverlay(agentsMdPath: string): Promise<void> {
 function stripSharedWorkerOverlays(content: string): string {
   // Pair each standalone end with the nearest start so an orphaned start
   // cannot swallow intervening policy. Inline examples are not delimiters.
-  const markers = new RegExp(`^(${TEAM_OVERLAY_START}|${TEAM_OVERLAY_END})$`, "gm");
+  const markers = new RegExp(`^(${TEAM_OVERLAY_START}|${TEAM_OVERLAY_END})[ \\t]*$`, "gm");
   let start: number | undefined;
   let cursor = 0;
   let kept = "";
   for (const marker of content.matchAll(markers)) {
-    if (marker[0] === TEAM_OVERLAY_START) {
+    if (marker[1] === TEAM_OVERLAY_START) {
       start = marker.index;
     } else if (start !== undefined) {
       kept += content.slice(cursor, start);
