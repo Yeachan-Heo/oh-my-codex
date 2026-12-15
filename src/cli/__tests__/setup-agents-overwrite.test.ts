@@ -581,7 +581,7 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
-  it('continues plugin setup when defaults are declined for a hard-linked AGENTS.md', async () => {
+  it('checks hard-linked AGENTS.md only when plugin defaults are accepted', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-hardlink-'));
     const home = join(wd, 'home');
     const restoreHome = setMockHome(home);
@@ -591,18 +591,23 @@ describe('omx setup AGENTS refresh behavior', () => {
       await mkdir(join(home, '.codex'), { recursive: true });
       await writeFile(path, '# Personal guidance\n');
       await link(path, join(home, 'personal.md'));
-      let prompted = false;
-      const output = await runSetupWithCapturedLogs(wd, {
+      let prompts = 0;
+      const run = (accept: boolean) => runSetupWithCapturedLogs(wd, {
         scope: 'user',
         installMode: 'plugin',
+        persistedSetupReviewPrompt: async () => 'keep',
         pluginDeveloperInstructionsPrompt: async () => false,
         pluginAgentsMdPrompt: async () => {
-          prompted = true;
-          return false;
+          prompts += 1;
+          return accept;
         },
       });
-      assert.ok(prompted);
+      const output = await run(false);
+      assert.equal(prompts, 1);
       assert.match(output, /Plugin-mode AGENTS\.md defaults not selected/);
+      assert.ok(existsSync(join(home, '.codex', 'config.toml')));
+      await assert.rejects(run(true), /Unverified guidance file/);
+      assert.equal(prompts, 2);
       assert.equal((await stat(path)).nlink, 2);
       assert.equal(await readFile(path, 'utf-8'), '# Personal guidance\n');
     } finally {
