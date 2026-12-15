@@ -6,8 +6,8 @@ Original target date: 2026-12-15
 
 - **AGENTS.md lifecycle hardening:** setup preserves locally edited managed AGENTS.md regions (#4582); managed-region conflicts get backup recovery and forced refresh backs up edited regions before rewriting (#4589, #4590); refresh preserves AGENTS.md when user policy boundaries are malformed (#4586).
 - **Capability-aware guidance:** agents-init renders root guidance from persisted setup capabilities (#4587); refresh updates the explicit model block when Team mode is disabled (#4588); guidance references are validated before rendering (#4592); the session overlay resolves under the configured state root (#4584).
-- **HUD performance:** leader-owner probes are reused while pane layout is stable (#4585), and pane snapshots are reused for session attachment (#4591).
-- **Documentation:** troubleshooting now covers AGENTS.md managed-region conflict backup recovery, with README guidance for user policy boundaries (#4589).
+- **HUD performance and ownership:** leader-owner probes are reused while pane layout is stable (#4585), and pane snapshots are reused for session attachment (#4591). Owned HUD watchers now require a canonical leader pane id and never run without one; detached launches capture the leader pane id before creating the HUD pane (#4323; fixes #4320).
+- **Documentation:** troubleshooting now covers AGENTS.md managed-region conflict backup recovery, with README guidance for user policy boundaries (#4589). Added a reproduction and tmux caller map for hook SDK composer submission failures (#4479).
 
 ## Fixes / compatibility notes
 
@@ -17,6 +17,8 @@ Original target date: 2026-12-15
 
 ## Merged PR inventory
 
+- [#4323](https://github.com/Yeachan-Heo/oh-my-codex/pull/4323) fix(hud): never run an owned HUD without a leader pane id (@Yeachan-Heo; fixes #4320)
+- [#4479](https://github.com/Yeachan-Heo/oh-my-codex/pull/4479) docs: reproduce hook SDK composer submission failure and map tmux callers (@Yeachan-Heo)
 - [#4582](https://github.com/Yeachan-Heo/oh-my-codex/pull/4582) fix(setup): preserve locally edited managed AGENTS.md regions (@Yeachan-Heo)
 - [#4584](https://github.com/Yeachan-Heo/oh-my-codex/pull/4584) fix(guidance): resolve session overlay under configured state root (@Yeachan-Heo)
 - [#4585](https://github.com/Yeachan-Heo/oh-my-codex/pull/4585) perf(hud): reuse leader-owner probe while pane layout is stable (@Yeachan-Heo)

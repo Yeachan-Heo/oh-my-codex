@@ -11,9 +11,14 @@ All notable changes to this project are documented in this file.
 - Guidance refresh preserves AGENTS.md when user policy boundaries are malformed, resolves the session overlay under the configured state root, and refreshes the explicit model block when Team mode is disabled (#4584, #4586, #4588).
 - HUD reuses the leader-owner probe while pane layout is stable and reuses pane snapshots for session attachment (#4585, #4591).
 
+### Fixed
+
+- Owned HUD watchers now require a canonical leader pane id and never run without one; detached launches capture the leader pane id before creating the HUD pane (#4323; fixes #4320).
+
 ### Documentation
 
 - Documented AGENTS.md managed-region conflict backup recovery and updated README guidance for user policy boundaries (#4589).
+- Added a reproduction and tmux caller map for hook SDK composer submission failures (#4479).
 
 ### Contributors
 
