@@ -332,6 +332,62 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('flags multiple complete model table regions in non-worker guidance', async () => {
+    const root = await fixture();
+    try {
+      const project = join(root, 'project', 'AGENTS.md');
+      const table = (model: string) => [
+        OMX_MODELS_START_MARKER, `| Model | ${model} |`, OMX_MODELS_END_MARKER,
+      ].join('\n');
+      const cases = [
+        [
+          OMX_MANAGED_AGENTS_START_MARKER,
+          table('PRIVATE_MODEL_A'),
+          table('PRIVATE_MODEL_B'),
+          OMX_MANAGED_AGENTS_END_MARKER,
+        ].join('\n'),
+        [table('PRIVATE_MODEL_A'), table('PRIVATE_MODEL_B')].join('\n'),
+      ];
+      for (const text of cases) {
+        await writeFile(project, text);
+        const before = await snapshot(root);
+        const json = inspect(root, ['--scope', 'project', '--json']);
+        const rendered = inspect(root, ['--scope', 'project']);
+        assert.equal(json.status, 0, json.stderr);
+        assert.equal(rendered.status, 0, rendered.stderr);
+        const report = JSON.parse(json.stdout);
+        assert.deepEqual(report.findings, [{
+          code: 'ambiguous-models',
+          severity: 'warning',
+          sourceIds: ['project'],
+          nextStep: 'Check for multiple model tables before refreshing.',
+        }]);
+        assert.equal(report.sources.find((s: { id: string }) => s.id === 'project').managedCopies, null);
+        assert.ok(rendered.stdout.includes(
+          'warning: ambiguous-models (project) Check for multiple model tables before refreshing.'));
+        assertPrivate(json.stdout + json.stderr + rendered.stdout + rendered.stderr, [root, 'PRIVATE_MODEL']);
+        assert.deepEqual(await snapshot(root), before);
+      }
+      await writeFile(project, [
+        OMX_MANAGED_AGENTS_START_MARKER, table('PRIVATE_MODEL_A'), OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\n'));
+      const single = JSON.parse(inspect(root, ['--scope', 'project', '--json']).stdout);
+      assert.deepEqual(single.findings, []);
+      assert.equal(single.sources.find((s: { id: string }) => s.id === 'project').managedCopies, 1);
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      await writeFile(join(team, 'worker-agents.md'), [
+        OMX_MANAGED_AGENTS_START_MARKER, table('PRIVATE_MODEL_A'), OMX_MANAGED_AGENTS_END_MARKER,
+        OMX_MANAGED_AGENTS_START_MARKER, table('PRIVATE_MODEL_B'), OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\n'));
+      const worker = JSON.parse(inspect(root, workerArgs).stdout);
+      assert.equal(worker.totals.repeatedComponentBytes, 0);
+      assert.ok(!worker.findings.some((finding: { code: string }) => finding.code === 'ambiguous-models'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reports ambiguous markers and policy without leaking private content or repairing files', async () => {
     const root = await fixture();
     try {

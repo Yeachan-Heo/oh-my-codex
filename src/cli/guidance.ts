@@ -146,9 +146,13 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     const overlap = models?.some(block =>
       block.includes(OMX_USER_POLICY_START_MARKER) || block.includes(OMX_USER_POLICY_END_MARKER)) ||
       policy?.some(block => block.includes(OMX_MODELS_START_MARKER) || block.includes(OMX_MODELS_END_MARKER));
-    const ambiguousModels = !models || overlap || models.some(containsManagedBoundary);
+    // Worker files can legitimately contain one model table per managed region.
+    const multipleModels = channel !== 'worker-file' && models !== null && models.length > 1;
+    const ambiguousModels = !models || overlap || multipleModels || models.some(containsManagedBoundary);
     const ambiguousPolicy = !policy || overlap || policy.some(containsManagedBoundary);
-    if (models && ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
+    if (models && ambiguousModels) note(id, 'ambiguous-models', multipleModels
+      ? 'Check for multiple model tables before refreshing.'
+      : 'Review OMX:MODELS boundaries before refreshing.');
     if (policy && ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
     // An orphan does not erase evidence of other policy blocks. Keep ownership ambiguous.
     if (policy?.length ?? extractUserOmxPolicyBlocks(boundaries).length) {
