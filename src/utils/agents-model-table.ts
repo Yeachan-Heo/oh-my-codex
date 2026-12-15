@@ -128,10 +128,9 @@ function sortAgentsByTier(agents: AgentDefinition[]): AgentDefinition[] {
 function parseLeaderConfig(config: string) {
 	// @iarna/toml rejects TOML 1.0 mixed arrays in unrelated tables.
 	// Only cut at a possible table header if the prefix parses independently.
-	const boundary = config.search(/^[ \t]*\[/m);
-	if (boundary >= 0) {
+	for (const boundary of config.matchAll(/^[ \t]*\[/gm)) {
 		try {
-			return TOML.parse(config.slice(0, boundary));
+			return TOML.parse(config.slice(0, boundary.index));
 		} catch {
 			// The bracket may be inside a multiline string or array.
 		}

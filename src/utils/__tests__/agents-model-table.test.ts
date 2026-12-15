@@ -107,6 +107,21 @@ describe('agents model table', () => {
     assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | xhigh |'));
   });
 
+  it('skips header-like lines in multiline instructions before an unsupported table', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'developer_instructions = """',
+      '[workflow]',
+      '"""',
+      'model = "root-config"',
+      'model_reasoning_effort = "low"',
+      '[tools.example]',
+      'values = [1, "two"]',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+  });
+
   it('keeps profile-only effort out of the leader row when the header has a trailing comment', () => {
     const options = { codexHomeOverride: isolatedCodexHome };
     const context = resolveAgentsModelTableContext([
