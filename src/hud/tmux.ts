@@ -15,6 +15,7 @@ const HUD_HOOK_NODE_STARTUP_GRACE_MS = 5_000;
 // A sibling launch rewrites the session option but not this leader's pane option.
 // Fall back only for untagged panes (legacy and detached launches).
 const HUD_LEADER_OWNER_FORMAT = '#{?#{==:#{@omx_pane_instance_id},},#{@omx_instance_id},#{@omx_pane_instance_id}}';
+const HUD_SESSION_ATTACHED_FIELD_PREFIX = 'OMX_ATTACHED:';
 
 export interface TmuxPaneSnapshot {
   paneId: string;
@@ -32,6 +33,7 @@ export interface TmuxPaneSnapshot {
   paneBottom?: number;
   windowWidth?: number;
   windowHeight?: number;
+  sessionAttached?: boolean;
 }
 
 /** Leave at least half the leader/HUD space for the leader, excluding the border. */
@@ -202,18 +204,18 @@ export function parseTmuxPaneSnapshot(
       : line.includes(TMUX_PANE_FIELD_SEPARATOR_OCTAL_ESCAPE)
         ? TMUX_PANE_FIELD_SEPARATOR_OCTAL_ESCAPE
         : '\t';
-    const parts = line.split(fieldSeparator);
-    const [rawPaneId = '', currentCommand = ''] = parts;
+    const splitParts = line.split(fieldSeparator);
+    const [rawPaneId = '', currentCommand = ''] = splitParts;
     const paneId = parseCanonicalTmuxPaneId(rawPaneId);
     if (!paneId) return [];
-    const hasGeometryFields = parts.length >= 9;
-    const paneLeft = parseNonNegativeInteger(parts[2]);
-    const paneTop = parseNonNegativeInteger(parts[3]);
-    const paneWidth = parsePositiveInteger(parts[4]);
-    const paneHeight = parsePositiveInteger(parts[5]);
-    const paneBottom = parseNonNegativeInteger(parts[6]);
-    const windowWidth = parsePositiveInteger(parts[7]);
-    const windowHeight = parsePositiveInteger(parts[8]);
+    const hasGeometryFields = splitParts.length >= 9;
+    const paneLeft = parseNonNegativeInteger(splitParts[2]);
+    const paneTop = parseNonNegativeInteger(splitParts[3]);
+    const paneWidth = parsePositiveInteger(splitParts[4]);
+    const paneHeight = parsePositiveInteger(splitParts[5]);
+    const paneBottom = parseNonNegativeInteger(splitParts[6]);
+    const windowWidth = parsePositiveInteger(splitParts[7]);
+    const windowHeight = parsePositiveInteger(splitParts[8]);
     const hasGeometry = (
       paneLeft !== null
       && paneTop !== null
@@ -225,11 +227,22 @@ export function parseTmuxPaneSnapshot(
     );
     if (hasGeometryFields && !hasGeometry) return [];
     const hasAuthorityFields = hasGeometry
-      && isTmuxSessionId(parts[9] ?? '')
-      && isTmuxWindowId(parts[10] ?? '')
-      && /^(?:0|1)$/.test(parts[11] ?? '')
-      && parsePositiveInteger(parts[12]) !== null;
-    if (hasGeometry && fieldSeparator === TMUX_PANE_FIELD_SEPARATOR && parts.length >= 15 && !hasAuthorityFields) return [];
+      && isTmuxSessionId(splitParts[9] ?? '')
+      && isTmuxWindowId(splitParts[10] ?? '')
+      && /^(?:0|1)$/.test(splitParts[11] ?? '')
+      && parsePositiveInteger(splitParts[12]) !== null;
+    if (hasGeometry && fieldSeparator === TMUX_PANE_FIELD_SEPARATOR && splitParts.length >= 15 && !hasAuthorityFields) return [];
+    let parts = splitParts;
+    let sessionAttached: boolean | undefined;
+    if (hasAuthorityFields && splitParts.length > 13) {
+      const last = splitParts.at(-1) ?? '';
+      if (last.startsWith(HUD_SESSION_ATTACHED_FIELD_PREFIX)) {
+        const rawAttached = last.slice(HUD_SESSION_ATTACHED_FIELD_PREFIX.length);
+        if (!/^(?:0|[1-9]\d*)$/.test(rawAttached)) return [];
+        sessionAttached = rawAttached !== '0';
+        parts = splitParts.slice(0, -1);
+      }
+    }
     const payloadParts = hasGeometry ? parts.slice(hasAuthorityFields ? 13 : 9) : parts.slice(2);
     const hasTrailingIncarnationFields = hasGeometry
       && payloadParts.length >= 4
@@ -262,6 +275,7 @@ export function parseTmuxPaneSnapshot(
             windowHeight,
           }
         : {}),
+      ...(sessionAttached !== undefined ? { sessionAttached } : {}),
     });
   }
 
@@ -1460,6 +1474,7 @@ export function buildHudWatchCommand(
 export function listCurrentWindowPanes(
   execTmuxSync: TmuxExecSync = defaultExecTmuxSync,
   currentPaneId?: string,
+  options?: { includeSessionAttached?: boolean },
 ): TmuxPaneSnapshot[] {
   const canonicalCurrentPaneId = currentPaneId ? parseCanonicalTmuxPaneId(currentPaneId) : null;
   if (currentPaneId && !canonicalCurrentPaneId) return [];
@@ -1473,27 +1488,29 @@ export function listCurrentWindowPanes(
       '#{pane_id}',
     ]));
     if (!paneIds) return [];
+    const fields = [
+      '#{pane_id}',
+      '#{pane_current_command}',
+      '#{pane_left}',
+      '#{pane_top}',
+      '#{pane_width}',
+      '#{pane_height}',
+      '#{pane_bottom}',
+      '#{window_width}',
+      '#{window_height}',
+      '#{session_id}',
+      '#{window_id}',
+      '#{pane_dead}',
+      '#{pane_pid}',
+      '#{pane_start_command}',
+      '#{pane_current_path}',
+      ...(options?.includeSessionAttached ? [`${HUD_SESSION_ATTACHED_FIELD_PREFIX}#{session_attached}`] : []),
+    ];
     const paneSnapshotOutput = execTmuxSync([
       'list-panes',
       ...targetArgs,
       '-F',
-      [
-        '#{pane_id}',
-        '#{pane_current_command}',
-        '#{pane_left}',
-        '#{pane_top}',
-        '#{pane_width}',
-        '#{pane_height}',
-        '#{pane_bottom}',
-        '#{window_width}',
-        '#{window_height}',
-        '#{session_id}',
-        '#{window_id}',
-        '#{pane_dead}',
-        '#{pane_pid}',
-        '#{pane_start_command}',
-        '#{pane_current_path}',
-      ].join(TMUX_PANE_FIELD_SEPARATOR),
+      fields.join(TMUX_PANE_FIELD_SEPARATOR),
     ]);
     if (!parseExactTmuxAuthorityLines(paneSnapshotOutput)) return [];
     return parseTmuxPaneSnapshot(paneSnapshotOutput, paneIds);

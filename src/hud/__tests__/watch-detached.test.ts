@@ -547,6 +547,52 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     assert.equal(repairs, 2);
   });
 
+  it('reuses session attachment from the pane snapshot without a separate probe', async () => {
+    let sigintHandler: (() => void) | undefined;
+    let timerTick: (() => void) | undefined;
+    let stateReads = 0;
+    let projectionReads = 0;
+    const panes = ownedHudPanes();
+    for (const pane of panes) pane.sessionAttached = false;
+
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: ownedHudEnv(),
+      isOwnerAliveFn: async () => true,
+      readHudLeaderOwnerFn: () => 'current',
+      listCurrentWindowPanesFn: () => panes,
+      readHudHookHealthFn: () => 'healthy',
+      readAllStateFn: async () => { stateReads += 1; return emptyCtx(); },
+      readHudLayoutProjectionFn: async () => { projectionReads += 1; return { ultragoalActive: false, teamWorkerCount: 0 }; },
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      renderHudFn: () => 'frame',
+      registerHudResizeHookFn: () => true,
+      reconcileTmuxHudFn: async () => {},
+      runAuthorityTickFn: async () => {},
+      writeStdout: () => {},
+      writeStderr: () => {},
+      registerSigint: handler => { sigintHandler = handler; },
+      setIntervalFn: handler => { timerTick = handler; return {} as ReturnType<typeof setInterval>; },
+      clearIntervalFn: () => {},
+    });
+
+    await flush();
+    assert.equal(stateReads, 1, 'first render reads state while attached by default');
+
+    tick(timerTick);
+    await flush();
+    assert.equal(stateReads, 1, 'detached snapshot skips full state reads without falling back to an attached probe');
+    assert.equal(projectionReads, 1, 'detached snapshot uses the layout projection');
+
+    for (const pane of panes) pane.sessionAttached = true;
+    tick(timerTick);
+    await flush();
+    assert.equal(stateReads, 2, 'reattached snapshot resumes full state reads');
+
+    sigintHandler?.();
+    await promise;
+  });
+
   it('skips render-only work while detached but keeps the authority tick running', async () => {
     const writes: string[] = [];
     let stateReads = 0;
