@@ -150,6 +150,33 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('reports a complete policy alongside an orphaned policy marker', async () => {
+    const root = await fixture();
+    try {
+      const path = join(root, 'project', 'AGENTS.md');
+      const policy = [OMX_USER_POLICY_START_MARKER, 'PRIVATE_POLICY', OMX_USER_POLICY_END_MARKER];
+      for (const [lines, present] of [
+        [[...policy, OMX_USER_POLICY_START_MARKER], true],
+        [[OMX_USER_POLICY_END_MARKER, ...policy], true],
+        [[OMX_USER_POLICY_END_MARKER, OMX_USER_POLICY_START_MARKER], false],
+      ] as const) {
+        await writeFile(path, lines.join('\n'));
+        const before = await snapshot(root);
+        const result = inspect(root, ['--scope', 'project', '--json']);
+        assert.equal(result.status, 0, result.stderr);
+        assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_POLICY']);
+        const report = JSON.parse(result.stdout);
+        const codes = report.findings.map((finding: { code: string }) => finding.code);
+        assert.ok(codes.includes('ambiguous-policy'));
+        assert.equal(codes.includes('policy-present'), present);
+        assert.equal(report.sources.find((s: { id: string }) => s.id === 'project').managedCopies, null);
+        assert.deepEqual(await snapshot(root), before);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('warns when a policy crosses a project managed boundary', async () => {
     const root = await fixture();
     try {

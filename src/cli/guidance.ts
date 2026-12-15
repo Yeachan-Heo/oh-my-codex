@@ -5,6 +5,7 @@ import { codexHome } from '../utils/paths.js';
 import { getStateDirFromBase, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import {
+  extractUserOmxPolicyBlocks,
   OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
   OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER,
 } from '../utils/agents-md.js';
@@ -130,7 +131,10 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     const ambiguousPolicy = !policy || overlap || policy.some(containsManagedBoundary);
     if (ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
     if (ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
-    if (policy?.length) note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
+    // An orphan does not erase evidence of other policy blocks. Keep ownership ambiguous.
+    if (policy?.length ?? extractUserOmxPolicyBlocks(text).length) {
+      note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
+    }
     if (!managed || ambiguousPolicy || ambiguousModels) return source;
     source.managedCopies = managed.length;
     if (managed.length) source.reasonCode = 'managed-regions';
