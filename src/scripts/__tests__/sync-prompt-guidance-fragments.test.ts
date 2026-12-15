@@ -47,6 +47,19 @@ it('rejects a second operating block with compact comment spacing', (t) => {
   assert.equal(read(template), duplicate);
 });
 
+it('rejects malformed markers outside managed blocks before writing', (t) => {
+  const { read, write, run } = fixture(t);
+  const verifier = 'prompts/verifier.md';
+  const before = read(template);
+  write(verifier, `${read(verifier)}\n<!-- OMX:GUIDANCE:LOCAL:STRAT -->\n`);
+  const check = run('--check');
+  assert.equal(check.status, 1);
+  assert.ok(check.stderr.includes(verifier));
+  write(source, 'Changed operating principles');
+  assert.equal(run().status, 1);
+  assert.equal(read(template), before);
+});
+
 it('does not erase nested guidance when comment spacing differs', (t) => {
   const { read, write, run } = fixture(t);
   const start = '<!-- OMX:GUIDANCE:OPERATING:START -->';

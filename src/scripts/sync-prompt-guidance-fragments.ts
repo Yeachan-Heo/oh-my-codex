@@ -9,7 +9,9 @@ const guidanceMarker = /<!--\s*OMX:GUIDANCE:/;
 function validatePairs(file: string, text: string): void {
   let open: string | undefined;
   const seen = new Set<string>();
-  for (const [, id, edge] of text.matchAll(/<!--\s*OMX:GUIDANCE:([^\s<>]+):(START|END)\s*-->/g)) {
+  // Match the reserved prefix even when the rest of the marker is malformed.
+  for (const [, id, edge] of text.matchAll(/<!--\s*OMX:GUIDANCE:(?:([^\s<>]+):(START|END)\s*-->)?/g)) {
+    if (!id) throw new Error(`${file}: malformed guidance marker`);
     if (edge === 'START' && !open && !seen.has(id)) {
       open = id;
       seen.add(id);
