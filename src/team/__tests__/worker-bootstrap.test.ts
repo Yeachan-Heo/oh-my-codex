@@ -1173,6 +1173,13 @@ describe("worker bootstrap", () => {
       await writeFile(join(cwd, "AGENTS.md"), project + "\n");
       const path = await writeTeamWorkerInstructionsFile("indent", cwd, "WORKER");
       assert.equal(await readFile(path, "utf8"), `${user}\n\n${project}\n\nWORKER\n`);
+
+      await writeFile(
+        join(cwd, "AGENTS.md"),
+        `${generateWorkerOverlay("old")}\r\n\r\n${project}\n`,
+      );
+      await writeTeamWorkerInstructionsFile("indent", cwd, "WORKER");
+      assert.equal(await readFile(path, "utf8"), `${user}\n\n${project}\n\nWORKER\n`);
     } finally {
       restoreCodexHome();
       await rm(cwd, { recursive: true, force: true });
