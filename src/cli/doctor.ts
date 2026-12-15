@@ -105,6 +105,7 @@ import {
 } from "./plugin-marketplace.js";
 import {
 	hasOmxAgentsContract,
+	managedAgentsDelimiterError,
 	userPolicyBoundaryError,
 } from "../utils/agents-md.js";
 import {
@@ -4318,7 +4319,15 @@ async function checkSkills(
 	}
 }
 
-function checkPolicyBoundaries(content: string, path: string): Check | undefined {
+function checkGuidanceBoundaries(content: string, path: string): Check | undefined {
+	const managedError = managedAgentsDelimiterError(content);
+	if (managedError) {
+		return {
+			name: "AGENTS.md",
+			status: "warn",
+			message: `Malformed OMX:AGENTS managed block in ${path}. ${managedError}`,
+		};
+	}
 	const reason = userPolicyBoundaryError(content);
 	if (reason) return policyWarning(path, reason);
 }
@@ -4349,7 +4358,7 @@ function checkAgentsMd(
 		const userAgentsMd = join(codexHomeDir, "AGENTS.md");
 		if (existsSync(userAgentsMd)) {
 			const content = readFileSync(userAgentsMd, "utf-8");
-			const warning = checkPolicyBoundaries(content, userAgentsMd);
+			const warning = checkGuidanceBoundaries(content, userAgentsMd);
 			if (warning) return warning;
 			if (installMode === "plugin") {
 				if (!hasOmxAgentsContract(content)) {
@@ -4395,7 +4404,7 @@ function checkAgentsMd(
 	const projectAgentsMd = join(process.cwd(), "AGENTS.md");
 	if (existsSync(projectAgentsMd)) {
 		const content = readFileSync(projectAgentsMd, "utf-8");
-		const warning = checkPolicyBoundaries(content, projectAgentsMd);
+		const warning = checkGuidanceBoundaries(content, projectAgentsMd);
 		if (warning) return warning;
 		if (installMode === "plugin") {
 			if (!hasOmxAgentsContract(content)) {
