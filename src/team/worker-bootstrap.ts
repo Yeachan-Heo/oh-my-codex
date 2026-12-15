@@ -454,6 +454,25 @@ export async function stripWorkerOverlay(agentsMdPath: string): Promise<void> {
   });
 }
 
+function stripSharedWorkerOverlays(content: string): string {
+  // Ignore inline examples and pair each end with the nearest standalone
+  // start so an orphaned start cannot swallow intervening policy.
+  const markers = new RegExp(`^(${TEAM_OVERLAY_START}|${TEAM_OVERLAY_END})$`, "gm");
+  let start: number | undefined;
+  let cursor = 0;
+  let kept = "";
+  for (const marker of content.matchAll(markers)) {
+    if (marker[0] === TEAM_OVERLAY_START) {
+      start = marker.index;
+    } else if (start !== undefined) {
+      kept += content.slice(cursor, start);
+      cursor = marker.index + marker[0].length;
+      start = undefined;
+    }
+  }
+  return kept + content.slice(cursor);
+}
+
 function stripOverlayFromContent(content: string): string {
   const startIdx = content.indexOf(TEAM_OVERLAY_START);
   const endIdx = content.indexOf(TEAM_OVERLAY_END);
@@ -537,13 +556,7 @@ export async function writeTeamWorkerInstructionsFile(
       continue;
     }
 
-    // The AGENTS template documents both markers inline. Only standalone
-    // marker lines delimit a generated overlay in shared guidance.
-    const overlayBlock = new RegExp(
-      `^${TEAM_OVERLAY_START}\\r?\\n[\\s\\S]*?^${TEAM_OVERLAY_END}$`,
-      "gm",
-    );
-    content = content.replace(overlayBlock, "").trim();
+    content = stripSharedWorkerOverlays(content).trim();
     if (sourcePath === userAgentsPath) {
       content = dropShadowedSkillReferenceLines(
         content,

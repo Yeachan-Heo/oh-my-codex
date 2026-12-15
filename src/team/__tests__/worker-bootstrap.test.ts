@@ -1168,7 +1168,8 @@ describe("worker bootstrap", () => {
     try {
       await mkdir(home, { recursive: true });
       const example = "- `<!-- OMX:TEAM:WORKER:START --> ... <!-- OMX:TEAM:WORKER:END -->`";
-      const project = `${example}\nKeep this policy.`;
+      // A stray start must not consume policy up to the next overlay's end.
+      const project = `${example}\n<!-- OMX:TEAM:WORKER:START -->\nKeep this policy.`;
       const stale = generateWorkerOverlay("old").replaceAll("\n", "\r\n");
       await writeFile(join(home, "AGENTS.md"), example);
       await writeFile(
