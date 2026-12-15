@@ -37,15 +37,15 @@ export function findGitLayout(startCwd: string): GitLayout | null {
   for (;;) {
     const candidate = join(dir, '.git');
     try {
-      const stat = statSync(candidate);
-      if (stat.isDirectory()) {
+      const stat = statSync(candidate, { throwIfNoEntry: false });
+      if (stat?.isDirectory()) {
         return {
           gitDir: candidate,
           commonDir: resolveGitCommonDir(candidate),
           worktreeRoot: dir,
         };
       }
-      if (stat.isFile()) {
+      if (stat?.isFile()) {
         const gitDir = resolveGitDirPointer(candidate);
         if (gitDir) {
           return {

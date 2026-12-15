@@ -78,6 +78,45 @@ On Windows, single-file updates stage replacements with the existing file's disc
 
 This coordination applies to writers using the OMX lock protocol. Codex and external editors can still change the file between OMX's final baseline check and replacement.
 
+## Inspect guidance without starting a session
+
+Run from the project root (the leader checkout for Team):
+
+```bash
+omx guidance inspect
+omx guidance inspect --scope project --profile main --json
+omx guidance inspect --profile native-child
+omx guidance inspect --session SESSION_ID --json
+omx guidance inspect --profile worker --team example --worker worker-1
+```
+
+This is an **observed-files** inventory, not a launch simulation. User means
+`CODEX_HOME` (default `~/.codex`); project means the current directory. Without
+`--scope` both are shown separately. Setup fields reflect only the local
+`.omx/setup-scope.json`. Main and native-child show native discovery candidates,
+not inherited context. Session IDs (1–64 ASCII letters, digits, underscores or
+hyphens) select a local `.omx/state/sessions` overlay;
+no active session is guessed. Team selects the named worker's local worktree
+artifact when present, otherwise the shared file. Team and worker names start
+with a lowercase ASCII letter or digit and may also contain hyphens. The limits
+are 30 characters for teams and 64 for workers. For relocated state roots,
+inspect from the checkout containing the artifacts. Explicit instruction
+overrides are flagged, not opened.
+
+JSON schema version 1 uses logical source IDs. `inputBytes` measures each file
+in UTF-8. `generatedFileBytes` measures the selected artifact including separators;
+do not add it to its inputs. `repeatedComponentBytes` counts each extra exact
+copy of a policy-free OMX:AGENTS block in that worker artifact, including the
+markers. This is not verified savings. `null` means unmeasured, including
+post-filter contributions, tokens and native discovery totals. CLI selection
+and model consumption remain unknown. Compare reports for the same checkout
+and selectors, not token estimates.
+
+Warnings do not cause failure or repairs. An invalid selector or incomplete
+inspection exits nonzero; links, nonregular files, invalid UTF-8 and files over
+4 MiB are refused. Review the JSON before attaching it to a bug report. Share
+that report rather than guidance files, session contents or environment dumps.
+
 ## AGENTS.md exists, but doctor says the OMX contract is missing
 
 Other Codex ecosystem tools may rewrite `AGENTS.md` while leaving OMX prompts, skills, hooks, and config in place. In that case `omx doctor` warns when the file exists but no longer carries the generated OMX AGENTS contract marker.

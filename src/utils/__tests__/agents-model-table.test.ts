@@ -136,6 +136,32 @@ describe('agents model table', () => {
     assert.match(table, /\| `vision` \| spark \| `spark-env` \| low \|/);
   });
 
+  it('shows custom profile inheritance instead of tier models except for pinned roles', async () => {
+    const config = 'model = "root-model"\nprofile = "local"\n[profiles.local]\nmodel_provider = "proxy"\nmodel = "local-model"\n';
+    await writeFile(join(isolatedCodexHome, 'config.toml'), config);
+    await writeFile(join(isolatedCodexHome, '.omx-config.json'), JSON.stringify({
+      agentModels: { explore: 'pinned-model' },
+    }));
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext(config, {
+      ...options, env: { OMX_DEFAULT_FRONTIER_MODEL: 'unused-tier' },
+    });
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| `planner` | frontier | `local-model` |'));
+    assert.ok(table.includes('| `executor` | standard | `local-model` |'));
+    assert.ok(table.includes('| `explore` | spark | `pinned-model` |'));
+    assert.ok(!table.includes('unused-tier'));
+    assert.ok(!table.includes('tier env var'));
+  });
+
+  it('labels inheritance when a custom provider has no configured model', async () => {
+    const config = 'model_provider = "proxy"\n';
+    await writeFile(join(isolatedCodexHome, 'config.toml'), config);
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const table = buildAgentsModelTable(resolveAgentsModelTableContext(config, options), undefined, options);
+    assert.ok(table.includes('| `explore` | spark | provider default |'));
+  });
+
   it('orders rows leader first, then frontier, standard, and spark roles', () => {
     const context = resolveAgentsModelTableContext('', { codexHomeOverride: isolatedCodexHome });
     const table = buildAgentsModelTable(context, undefined, { codexHomeOverride: isolatedCodexHome });

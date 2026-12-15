@@ -321,6 +321,10 @@ export async function runWatchMode(
   let cachedHookHealth: HudHookHealth | undefined;
   const authorityIntervalMs = 5000;
   const retryDelaysMs = [1000, 2000, 4000, 8000, 16000, 30000];
+  const scheduleRetry = () => {
+    retryAt = Date.now() + retryDelaysMs[Math.min(retryIndex, retryDelaysMs.length - 1)]!;
+    retryIndex += 1;
+  };
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -483,8 +487,15 @@ export async function runWatchMode(
         cachedLeaderOwner = undefined;
         cachedHookHealth = undefined;
       }
-      const shouldResize = exactOwner === 'current' && assessment?.reason === 'height_mismatch' && hookHealth === 'healthy';
-      if (!ctx && shouldResize
+      // A failed direct resize escalates to repair. Don't retry that same
+      // mutation while its fallback is running or backing off.
+      const fingerprint = needsRepair || assessment?.reason === 'height_mismatch'
+        ? JSON.stringify([assessment?.reason, maxLines, currentPaneFingerprint, hookHealth])
+        : '';
+      const resizeDue = exactOwner === 'current' && assessment?.reason === 'height_mismatch'
+        && hookHealth === 'healthy' && !repairInFlight
+        && (fingerprint !== lastRepairFingerprint || now >= retryAt);
+      if (resizeDue && !ctx
         && !reconcileRunningHudPaneHeight(maxLines, leaderPane?.panePid, currentHudPane?.panePid,
           frameCwd, dependencies, useInjectedMutationFns)) {
         needsRepair = true;
@@ -496,7 +507,7 @@ export async function runWatchMode(
         });
         // A persistent mismatch alone is not a transition. Don't blank the
         // screen every tick while ownership or hook health is uncertain.
-        const changingHeight = maxLines !== lastDesiredHeight || shouldResize;
+        const changingHeight = maxLines !== lastDesiredHeight || resizeDue;
         const clearFrame = ownedHudPane && changingHeight
           ? '\x1b[3J\x1b[2J\x1b[H'
           : '\x1b[2J\x1b[H';
@@ -506,7 +517,7 @@ export async function runWatchMode(
           // Clear before a pane resize so tmux cannot reflow stale HUD rows
           // into visible output or scrollback while changing the pane height.
           dependencies.writeStdout(clearFrame);
-          if (shouldResize) {
+          if (resizeDue) {
             if (reconcileRunningHudPaneHeight(maxLines, leaderPane?.panePid, currentHudPane?.panePid,
               frameCwd, dependencies, useInjectedMutationFns)) {
               if (hudPaneId) {
@@ -532,10 +543,13 @@ export async function runWatchMode(
         firstRender = false;
         renderedThisTick = 'rendered';
       }
-      if (ownedHudPane && exactOwner === 'current' && needsRepair) {
-        const fingerprint = JSON.stringify({ reason: assessment?.reason, maxLines,
-          panes: panes.map(pane => [pane.paneId, pane.panePid, pane.paneLeft, pane.paneTop, pane.paneWidth, pane.paneHeight]),
-          hookHealth });
+      // A successful command doesn't guarantee the height stuck (e.g. a
+      // layout hook can undo it). Only a healthy observation resets backoff.
+      if (resizeDue && !needsRepair) {
+        if (fingerprint !== lastRepairFingerprint) retryIndex = 0;
+        lastRepairFingerprint = fingerprint;
+        scheduleRetry();
+      } else if (ownedHudPane && exactOwner === 'current' && needsRepair) {
         if (fingerprint !== lastRepairFingerprint) {
           retryAt = 0;
           retryIndex = 0;
@@ -545,16 +559,7 @@ export async function runWatchMode(
         } else if (Date.now() >= retryAt) {
           repairInFlight = true;
           lastRepairFingerprint = fingerprint;
-          void dependencies.reconcileTmuxHudFn(frameCwd, leaderPane?.panePid).then(
-            () => {
-              retryAt = Date.now() + retryDelaysMs[Math.min(retryIndex, retryDelaysMs.length - 1)]!;
-              retryIndex += 1;
-            },
-            () => {
-              retryAt = Date.now() + retryDelaysMs[Math.min(retryIndex, retryDelaysMs.length - 1)]!;
-              retryIndex += 1;
-            },
-          ).finally(() => {
+          void dependencies.reconcileTmuxHudFn(frameCwd, leaderPane?.panePid).then(scheduleRetry, scheduleRetry).finally(() => {
             repairInFlight = false;
             if (!stopped && repairDirty) {
               repairDirty = false;

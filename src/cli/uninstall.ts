@@ -58,6 +58,7 @@ import { readPersistedSetupScope } from "./index.js";
 import {
   extractUserOmxPolicyBlocks,
   isOmxGeneratedAgentsMd,
+  managedAgentsDelimiterError,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
@@ -833,6 +834,11 @@ async function removeAgentsMd(
     // A policy rewrite must not modify guidance shared through a link.
     const { content } = await readFileSnapshot(agentsMdPath);
     if (content === null) return "none";
+    const delimiterError = managedAgentsDelimiterError(content);
+    if (delimiterError) {
+      console.warn(`  Skipping ${agentsMdPath}: ${delimiterError}`);
+      return "none";
+    }
     const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
     const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER);
     if (startIndex >= 0 && endIndex > startIndex) {
