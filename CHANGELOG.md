@@ -9,6 +9,7 @@ All notable changes to this project are documented in this file.
 - Setup and agents-init preserve locally edited managed AGENTS.md regions, validate AGENTS.md references before rendering, and derive root guidance from persisted setup capabilities (#4582, #4587, #4592).
 - Forced guidance refresh backs up edited managed regions first, and managed-region conflicts now have a backup recovery path documented in troubleshooting (#4589, #4590).
 - Guidance refresh preserves AGENTS.md when user policy boundaries are malformed, resolves the session overlay under the configured state root, and refreshes the explicit model block when Team mode is disabled (#4584, #4586, #4588).
+- Doctor shares malformed managed AGENTS.md boundary diagnostics with setup and uninstall, and plugin-mode AGENTS.md defaults skip byte-for-byte instead of overwriting malformed managed boundaries (#4594).
 - HUD reuses the leader-owner probe while pane layout is stable and reuses pane snapshots for session attachment (#4585, #4591).
 
 ### Fixed
