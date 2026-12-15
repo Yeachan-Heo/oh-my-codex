@@ -208,6 +208,15 @@ describe('agents model table', () => {
     }
   });
 
+  it('inserts literal model names on legacy templates and stays byte-stable on refresh', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext('model = "custom-$&-$$"', options);
+    const legacy = 'Project policy\n</team_model_resolution>\n\n---\n\nLocal notes';
+    const inserted = upsertAgentsModelTable(legacy, context, {}, options);
+    assert.ok(inserted.includes('`custom-$&-$$`'));
+    assert.equal(upsertAgentsModelTable(inserted, context, {}, options), inserted);
+  });
+
   it('replaces existing marker-bounded content and inserts the block after team_model_resolution when missing', () => {
     const context = {
       frontierModel: 'gpt-frontier',
