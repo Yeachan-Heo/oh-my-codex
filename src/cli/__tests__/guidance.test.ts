@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -48,7 +48,8 @@ function inspect(root: string, args: string[], env: NodeJS.ProcessEnv = {}) {
 }
 
 async function fixture(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'omx-guidance-private-account-'));
+  // The inspector rejects symlinked ancestors, including a temp directory alias.
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'omx-guidance-private-account-'));
   await mkdir(join(root, 'home', '.codex'), { recursive: true });
   await mkdir(join(root, 'project'));
   return root;
