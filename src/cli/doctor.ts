@@ -105,8 +105,8 @@ import {
 } from "./plugin-marketplace.js";
 import {
 	hasOmxAgentsContract,
-	OMX_USER_POLICY_START_MARKER,
-	OMX_USER_POLICY_END_MARKER,
+	managedAgentsDelimiterError,
+	userPolicyBoundaryError,
 } from "../utils/agents-md.js";
 import {
 	OMX_DEFAULT_SPARK_MODEL_ENV,
@@ -4319,17 +4319,17 @@ async function checkSkills(
 	}
 }
 
-function checkPolicyBoundaries(content: string, path: string): Check | undefined {
-	const markers = new RegExp(`${OMX_USER_POLICY_START_MARKER}|${OMX_USER_POLICY_END_MARKER}`, "g");
-	let inside = false;
-	for (const [marker] of content.matchAll(markers)) {
-		const starts = marker === OMX_USER_POLICY_START_MARKER;
-		if (starts === inside) {
-			return policyWarning(path, starts ? "nested START" : "unexpected END");
-		}
-		inside = starts;
+function checkGuidanceBoundaries(content: string, path: string): Check | undefined {
+	const managedError = managedAgentsDelimiterError(content);
+	if (managedError) {
+		return {
+			name: "AGENTS.md",
+			status: "warn",
+			message: `Malformed OMX:AGENTS managed block in ${path}. ${managedError}`,
+		};
 	}
-	if (inside) return policyWarning(path, "missing END");
+	const reason = userPolicyBoundaryError(content);
+	if (reason) return policyWarning(path, reason);
 }
 
 function policyWarning(path: string, reason: string): Check {
@@ -4358,7 +4358,7 @@ function checkAgentsMd(
 		const userAgentsMd = join(codexHomeDir, "AGENTS.md");
 		if (existsSync(userAgentsMd)) {
 			const content = readFileSync(userAgentsMd, "utf-8");
-			const warning = checkPolicyBoundaries(content, userAgentsMd);
+			const warning = checkGuidanceBoundaries(content, userAgentsMd);
 			if (warning) return warning;
 			if (installMode === "plugin") {
 				if (!hasOmxAgentsContract(content)) {
@@ -4404,7 +4404,7 @@ function checkAgentsMd(
 	const projectAgentsMd = join(process.cwd(), "AGENTS.md");
 	if (existsSync(projectAgentsMd)) {
 		const content = readFileSync(projectAgentsMd, "utf-8");
-		const warning = checkPolicyBoundaries(content, projectAgentsMd);
+		const warning = checkGuidanceBoundaries(content, projectAgentsMd);
 		if (warning) return warning;
 		if (installMode === "plugin") {
 			if (!hasOmxAgentsContract(content)) {

@@ -28,6 +28,39 @@ describe('HUD owner liveness', () => {
     });
   }
 
+  it('reuses an observed live pane snapshot without running the whole-server probe', async () => {
+    let tmuxCalls = 0;
+    let pointerReads = 0;
+    const alive = createHudOwnerAliveProbe(env, {
+      execTmuxSync: () => { tmuxCalls += 1; throw new Error('whole-server probe should be skipped'); },
+      readPointer: async () => { pointerReads += 1; throw new Error('pointer should be skipped'); },
+    });
+    assert.equal(await alive('/tmp', [
+      { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', paneDead: false },
+      { paneId: '%2', currentCommand: 'node', startCommand: 'node omx hud --watch', paneDead: false },
+    ]), true);
+    assert.equal(tmuxCalls, 0);
+    assert.equal(pointerReads, 0);
+  });
+
+  it('falls back to the whole-server probe when the snapshot does not prove both panes live', async () => {
+    for (const panes of [
+      [
+        { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', paneDead: false },
+        { paneId: '%2', currentCommand: 'node', startCommand: 'node omx hud --watch', paneDead: true },
+      ],
+      [{ paneId: '%1', currentCommand: 'codex', startCommand: 'codex', paneDead: false }],
+    ]) {
+      let tmuxCalls = 0;
+      const alive = createHudOwnerAliveProbe(env, {
+        execTmuxSync: () => { tmuxCalls += 1; return '%1\t0\n%2\t0'; },
+        readPointer: async () => ({ status: 'absent' }),
+      });
+      assert.equal(await alive('/tmp', panes), true);
+      assert.equal(tmuxCalls, 1);
+    }
+  });
+
   it('preserves a HUD when tmux cannot be queried and owner state is absent', async () => {
     const alive = createHudOwnerAliveProbe(env, {
       execTmuxSync: () => { throw new Error('server unavailable'); },
@@ -118,6 +151,7 @@ describe('HUD owner shutdown', () => {
         isTTY: true,
         env: { TMUX: 'test', TMUX_PANE: '%2', OMX_TMUX_HUD_OWNER: '1', OMX_TMUX_HUD_LEADER_PANE: '%1', OMX_SESSION_ID: 'sess-a' },
         isOwnerAliveFn: async () => false,
+        listCurrentWindowPanesFn: () => [],
         closeOwnedPaneFn: () => { closed = true; },
         isSessionAttachedFn: () => attached,
         readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'branch' }, statusLine: { preset: 'focused' } }),

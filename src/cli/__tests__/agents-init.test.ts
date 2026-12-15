@@ -49,6 +49,73 @@ async function writeActiveSessionFixture(cwd: string): Promise<void> {
 }
 
 describe('omx agents-init', () => {
+  it('preserves inline USER:OMX:POLICY blocks across agents-init refreshes', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, 'src'), { recursive: true });
+      await writeFile(join(wd, 'package.json'), '{"name":"fixture"}\n');
+      const initial = runOmx(wd, ['agents-init']);
+      assert.equal(initial.status, 0, initial.stderr);
+      const policy = '<!-- USER:OMX:POLICY:START -->\nPRIVATE_POLICY_RULE\n<!-- USER:OMX:POLICY:END -->';
+      const manualStart = '<!-- OMX:AGENTS-INIT:MANUAL:START -->';
+      const files = [join(wd, 'AGENTS.md'), join(wd, 'src', 'AGENTS.md')];
+      for (const file of files) {
+        const current = await readFile(file, 'utf8');
+        const next = current
+          .replace('## Local Notes', '## Local Notes\n- Keep this manual note.')
+          .replace(manualStart, `${policy}\n\n${manualStart}`);
+        assert.notEqual(next, current);
+        await writeFile(file, next);
+      }
+      await writeFile(join(wd, 'src', 'new-file.ts'), 'export const value = 1;\n');
+
+      const refreshed = runOmx(wd, ['agents-init']);
+      assert.equal(refreshed.status, 0, refreshed.stderr);
+      assert.doesNotMatch(refreshed.stdout + refreshed.stderr, /PRIVATE_POLICY_RULE/);
+      for (const file of files) {
+        const text = await readFile(file, 'utf8');
+        assert.equal(text.split('PRIVATE_POLICY_RULE').length - 1, 1);
+        assert.ok(text.includes(policy));
+        assert.ok(text.includes('- Keep this manual note.'));
+      }
+      assert.match(await readFile(join(wd, 'src', 'AGENTS.md'), 'utf8'), /new-file\.ts/);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('skips malformed USER:OMX:POLICY boundaries even on forced refresh', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, 'src'), { recursive: true });
+      await writeFile(join(wd, 'package.json'), '{"name":"fixture"}\n');
+      const initial = runOmx(wd, ['agents-init']);
+      assert.equal(initial.status, 0, initial.stderr);
+      const manualStart = '<!-- OMX:AGENTS-INIT:MANUAL:START -->';
+      const fixtures = [
+        [join(wd, 'AGENTS.md'), '<!-- USER:OMX:POLICY:START -->\nPRIVATE_ROOT_POLICY\n'],
+        [join(wd, 'src', 'AGENTS.md'), '<!-- USER:OMX:POLICY:END -->\n'],
+      ];
+      for (const [file, malformed] of fixtures) {
+        const current = await readFile(file, 'utf8');
+        await writeFile(file, current.replace(manualStart, `${malformed}\n${manualStart}`));
+      }
+      for (const flags of [[], ['--force', '--dry-run'], ['--force']]) {
+        const result = runOmx(wd, ['agents-init', ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_ROOT_POLICY/);
+        assert.match(result.stdout, /skipped \.\/AGENTS\.md \(Malformed USER:OMX:POLICY/);
+        assert.match(result.stdout, /skipped src\/AGENTS\.md \(Malformed USER:OMX:POLICY/);
+        for (const [file, malformed] of fixtures) {
+          assert.ok((await readFile(file, 'utf8')).includes(malformed));
+        }
+        assert.equal(existsSync(join(wd, '.omx', 'backups', 'agents-init')), false);
+      }
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('preserves guidance before a managed header or between duplicate headers', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     try {
@@ -224,6 +291,52 @@ describe('omx agents-init', () => {
       assert.match(docsAgents, /`guide\.md`/);
       assert.equal(existsSync(join(wd, 'node_modules', 'AGENTS.md')), false);
       assert.equal(existsSync(join(wd, 'dist', 'AGENTS.md')), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('omits Team-only guidance from the project root when persisted setup disables Team', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, '.omx'), { recursive: true });
+      await writeFile(
+        join(wd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'project', installMode: 'legacy', teamMode: 'disabled' }) + '\n',
+      );
+
+      await withCwd(wd, async () => {
+        await agentsInit();
+      });
+
+      const rootAgents = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+      assert.doesNotMatch(rootAgents, /\$team|### Team protocol|Reserve `worker`/);
+      assert.ok(!rootAgents.includes('OMX:OPTION:'));
+      assert.ok(rootAgents.includes('USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS'));
+      assert.ok(rootAgents.includes('Outside active `swarm` mode, use `executor`'));
+      assert.ok(rootAgents.includes('<!-- OMX:AGENTS-INIT:MANUAL:START -->'));
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('renders plugin-mode discovery from persisted setup preferences', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, '.omx'), { recursive: true });
+      await writeFile(
+        join(wd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'project', installMode: 'plugin', teamMode: 'enabled' }) + '\n',
+      );
+
+      await withCwd(wd, async () => {
+        await agentsInit();
+      });
+
+      const rootAgents = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+      assert.ok(rootAgents.includes('Registered Codex plugin marketplace surfaces'));
+      assert.ok(rootAgents.includes('`./.codex/skills` for project scope, or `~/.codex/skills`'));
+      assert.ok(rootAgents.includes('### Team protocol'));
     } finally {
       await rm(wd, { recursive: true, force: true });
     }

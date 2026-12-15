@@ -892,6 +892,7 @@ await done;
     let sigintHandler: (() => void) | undefined;
     let timerTick: (() => void) | undefined;
     let callCount = 0;
+    let paneCallCount = 0;
     const secondReadStarted = deferred();
 
     const promise = runWatchMode('/tmp', WATCH_FLAGS, {
@@ -905,14 +906,17 @@ await done;
       },
       isSessionAttachedFn: () => true,
       isOwnerAliveFn: async () => true,
-      listCurrentWindowPanesFn: () => [
-        { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', panePid: '101', sessionId: '$1', windowId: '@1',
-          paneLeft: 0, paneTop: 0, paneWidth: 80, paneHeight: 20, paneBottom: 19, windowWidth: 80, windowHeight: 24 },
-        { paneId: '%2', currentCommand: 'node', panePid: '102', sessionId: '$1', windowId: '@1',
-          startCommand: "OMX_TMUX_HUD_OWNER='1' OMX_SESSION_ID='watch-test' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch",
-          paneLeft: 0, paneTop: 21, paneWidth: 80, paneHeight: callCount === 1 ? 3 : 2,
-          paneBottom: callCount === 1 ? 23 : 22, windowWidth: 80, windowHeight: 24 },
-      ],
+      listCurrentWindowPanesFn: () => {
+        paneCallCount += 1;
+        return [
+          { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', panePid: '101', sessionId: '$1', windowId: '@1',
+            paneLeft: 0, paneTop: 0, paneWidth: 80, paneHeight: 20, paneBottom: 19, windowWidth: 80, windowHeight: 24 },
+          { paneId: '%2', currentCommand: 'node', panePid: '102', sessionId: '$1', windowId: '@1',
+            startCommand: "OMX_TMUX_HUD_OWNER='1' OMX_SESSION_ID='watch-test' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch",
+            paneLeft: 0, paneTop: 21, paneWidth: 80, paneHeight: paneCallCount === 1 ? 3 : 2,
+            paneBottom: paneCallCount === 1 ? 23 : 22, windowWidth: 80, windowHeight: 24 },
+        ];
+      },
       readHudHookHealthFn: () => 'healthy',
       readHudLeaderOwnerFn: () => 'current',
       readAllStateFn: async () => {
@@ -1140,9 +1144,10 @@ await done;
     });
     await flush();
     // Initial render (tick 0) always calls these functions
+    // The first render probes before reads and again before authority work.
     const initialLeaderOwnerCalls = leaderOwnerCalls;
     const initialHookHealthCalls = hookHealthCalls;
-    assert.equal(initialLeaderOwnerCalls, 1, 'readHudLeaderOwnerFn called once on first render');
+    assert.equal(initialLeaderOwnerCalls, 2, 'first render checks ownership before reads and before authority work');
     assert.equal(initialHookHealthCalls, 1, 'readHudHookHealthFn called once on first render');
 
     // Run 10 more ticks in the steady state (layout and health stable, within 5-second window)
@@ -1150,12 +1155,101 @@ await done;
       tick?.();
       await flush();
     }
-    // After optimization, readHudHookHealthFn should not be called again on subsequent ticks in steady state
-    // readHudLeaderOwnerFn is still called on every tick (optimization deferred)
-    assert.equal(leaderOwnerCalls, 11, 'readHudLeaderOwnerFn is called on every tick (optimization deferred)');
+    // After optimization, both probes should be reused while the pane fingerprint is stable.
+    assert.equal(leaderOwnerCalls, initialLeaderOwnerCalls, 'readHudLeaderOwnerFn should not be called again on ticks 1-10 when layout is stable');
     assert.equal(hookHealthCalls, 1, 'readHudHookHealthFn should not be called again on ticks 1-10 when layout is stable');
 
     stop?.();
+    await promise;
+  });
+
+  it('passes the current pane snapshot to the owner-liveness probe', async () => {
+    let stop: (() => void) | undefined;
+    const observedCalls: Array<unknown> = [];
+    const panes = [
+      { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', panePid: '101', sessionId: '$1', windowId: '@1',
+        paneLeft: 0, paneTop: 0, paneWidth: 80, paneHeight: 20, paneBottom: 19, windowWidth: 80, windowHeight: 23 },
+      { paneId: '%2', currentCommand: 'node', panePid: '102', sessionId: '$1', windowId: '@1',
+        startCommand: "OMX_TMUX_HUD_OWNER='1' OMX_SESSION_ID='owner-snapshot-test' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch",
+        paneLeft: 0, paneTop: 21, paneWidth: 80, paneHeight: 2, paneBottom: 22, windowWidth: 80, windowHeight: 23 },
+    ];
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: { TMUX: 'tmux', TMUX_PANE: '%2', OMX_SESSION_ID: 'owner-snapshot-test',
+        [OMX_TMUX_HUD_OWNER_ENV]: '1', [OMX_TMUX_HUD_LEADER_PANE_ENV]: '%1' },
+      isOwnerAliveFn: async (_cwd, observed) => { observedCalls.push(observed); return true; },
+      isSessionAttachedFn: () => true,
+      listCurrentWindowPanesFn: () => panes,
+      readHudLeaderOwnerFn: () => 'current',
+      readHudHookHealthFn: () => 'healthy',
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      readAllStateFn: async () => emptyCtx(),
+      renderHudFn: () => 'frame',
+      reconcileTmuxHudFn: async () => {},
+      registerHudResizeHookFn: () => true,
+      runAuthorityTickFn: async () => {},
+      writeStdout: () => {}, writeStderr: () => {},
+      registerSigint: handler => { stop = handler; },
+      setIntervalFn: () => ({} as ReturnType<typeof setInterval>),
+      clearIntervalFn: () => {},
+    });
+    await flush();
+    assert.deepEqual(observedCalls[0], panes);
+    stop?.();
+    await promise;
+  });
+
+  it('re-probes leader ownership when the pane layout changes', async () => {
+    let tick: (() => void) | undefined;
+    let stop: (() => void) | undefined;
+    let leaderOwnerCalls = 0;
+    let layoutChanged = false;
+    let closes = 0;
+    const panes = [
+      { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', panePid: '101', sessionId: '$1', windowId: '@1',
+        paneLeft: 0, paneTop: 0, paneWidth: 80, paneHeight: 20, paneBottom: 19, windowWidth: 80, windowHeight: 23 },
+      { paneId: '%2', currentCommand: 'node', panePid: '102', sessionId: '$1', windowId: '@1',
+        startCommand: "OMX_TMUX_HUD_OWNER='1' OMX_SESSION_ID='layout-owner-test' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch",
+        paneLeft: 0, paneTop: 21, paneWidth: 80, paneHeight: 2, paneBottom: 22, windowWidth: 80, windowHeight: 23 },
+    ];
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: { TMUX: 'tmux', TMUX_PANE: '%2', OMX_SESSION_ID: 'layout-owner-test',
+        [OMX_TMUX_HUD_OWNER_ENV]: '1', [OMX_TMUX_HUD_LEADER_PANE_ENV]: '%1' },
+      isOwnerAliveFn: async () => true,
+      isSessionAttachedFn: () => true,
+      listCurrentWindowPanesFn: () => layoutChanged
+        ? panes.map(pane => ({ ...pane, paneWidth: pane.paneWidth + 1 }))
+        : panes,
+      readHudLeaderOwnerFn: () => {
+        leaderOwnerCalls += 1;
+        return layoutChanged ? 'mismatch' : 'current';
+      },
+      readHudHookHealthFn: () => 'healthy',
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      readAllStateFn: async () => emptyCtx(),
+      renderHudFn: () => 'frame',
+      reconcileTmuxHudFn: async () => {},
+      registerHudResizeHookFn: () => true,
+      closeOwnedPaneFn: () => { closes += 1; },
+      runAuthorityTickFn: async () => {},
+      writeStdout: () => {}, writeStderr: () => {},
+      registerSigint: handler => { stop = handler; },
+      setIntervalFn: handler => { tick = handler; return {} as ReturnType<typeof setInterval>; },
+      clearIntervalFn: () => {},
+    });
+    await flush();
+    assert.equal(leaderOwnerCalls, 2, 'first render probes before reads and before authority work');
+    tick?.();
+    await flush();
+    assert.equal(leaderOwnerCalls, 2, 'stable layout reuses the cached owner result');
+
+    layoutChanged = true;
+    tick?.();
+    await flush();
+    assert.equal(leaderOwnerCalls, 3, 'changed layout must re-probe leader ownership');
+    assert.equal(closes, 1, 'mismatch detected on layout change closes the owned pane');
+
     await promise;
   });
 
@@ -1202,6 +1296,7 @@ await done;
       tick?.();
       await flush();
     }
+    assert.equal(leaderOwnerCalls, 4, 'leader ownership must be re-probed every 5s, not cached forever');
     assert.equal(hookHealthCalls, 3, 'hook health must be re-probed every 5s, not cached forever');
     stop?.();
     await promise;

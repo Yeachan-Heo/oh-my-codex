@@ -95,13 +95,14 @@ This is an **observed-files** inventory, not a launch simulation. User means
 `--scope` both are shown separately. Setup fields reflect only the local
 `.omx/setup-scope.json`. Main and native-child show native discovery candidates,
 not inherited context. Session IDs (1–64 ASCII letters, digits, underscores or
-hyphens) select a local `.omx/state/sessions` overlay;
-no active session is guessed. Team selects the named worker's local worktree
-artifact when present, otherwise the shared file. Team and worker names start
-with a lowercase ASCII letter or digit and may also contain hyphens. The limits
-are 30 characters for teams and 64 for workers. For relocated state roots,
-inspect from the checkout containing the artifacts. Explicit instruction
-overrides are flagged, not opened.
+hyphens) select an overlay under the resolved state root; no active session is
+guessed. Team selects the named worker's local worktree artifact when present,
+otherwise the shared file. Session and Team paths honor `OMX_ROOT`,
+`OMX_STATE_ROOT` and `OMX_TEAM_STATE_ROOT` like the runtime. Team and worker
+names start with a lowercase ASCII letter or digit and may also contain hyphens.
+The limits are 30 characters for teams and 64 for workers. Run inspection with
+the same state-root environment and checkout as the session or Team. Explicit
+instruction overrides are flagged, not opened.
 
 JSON schema version 1 uses logical source IDs. `inputBytes` measures each file
 in UTF-8. `generatedFileBytes` measures the selected artifact including separators;
@@ -132,6 +133,16 @@ Use `--scope project` for project-scoped setup. The exact bare policy selectors 
 `--no-merge-agents` only suppresses the current merge branch; it does not guarantee preservation or replacement, so normal prompt, skip, managed-refresh, plugin-default, and force behavior remains. Review retains a matching policy while unrelated settings change. Reset or a scope change removes the inherited policy unless the same run explicitly sets it; clear always removes the policy and cannot combine with a set selector. Malformed, unknown, nonboolean, or wrong-scope records are ignored. `--force` is transient and never stored or replayed.
 
 If an active-session or plugin-symlink safeguard skips the current AGENTS write but all other setup work succeeds, an explicit set or clear is atomically committed as future intent. This does not make merging the default or adopt the rejected #2892 behavior. Older OMX versions safely ignore the field but may erase it when rewriting preferences. If you intentionally want to replace the existing file, use `omx setup --scope <user|project> --force`; setup backs up the old file before replacement.
+
+## Recover from an AGENTS.md managed-region conflict
+
+Setup refreshes generated AGENTS guidance only when the managed region still matches its recorded baseline and the `USER:OMX:POLICY` boundaries are well formed. Preview any decision without writing with `omx setup --scope <user|project> --dry-run`; inspect what Codex can discover with `omx guidance inspect --scope <user|project> --json`.
+
+Edit durable personal rules inside `<!-- USER:OMX:POLICY:START --> ... <!-- USER:OMX:POLICY:END -->` in standalone generated `AGENTS.md`, or outside `<!-- OMX:AGENTS:START --> ... <!-- OMX:AGENTS:END -->` in a merged file. Do not edit generated content inside the managed region. Existing projects can keep using inline policy blocks; no external policy file is required.
+
+If setup warns `Local edits detected inside the OMX-managed AGENTS.md region`, it leaves the file byte-for-byte unchanged, saves a sibling copy at `AGENTS.md.bak` (or the next `.bak.N`), and prints one recovery command. The command removes the scope baseline (`<scope>/.omx/agents-guidance.json`) and re-runs setup to refresh the generated region from that backup-protected state. To keep your local edit, copy it out of the `.bak` file into a policy block before running recovery, or restore the `.bak` file afterward.
+
+Setup's other pre-overwrite snapshots live under `.omx/backups/setup/<timestamp>/...` for project scope and `${OMX_ROOT:-~/.omx}/backups/setup/<timestamp>/...` for user scope. Restore a saved file by copying it back to its original path.
 
 ## Green doctor, but `omx exec` fails with auth errors
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { runWatchMode } from '../index.js';
@@ -101,6 +101,162 @@ afterEach(() => {
 });
 
 describe('runWatchMode detached attachment gating (closes #3577)', () => {
+  async function checkRepairShutdown(reason: 'SIGINT' | 'owner loss') {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-watch-interrupt-'));
+    const entry = join(cwd, 'omx.js');
+    let interrupt!: () => void;
+    let tick!: () => void;
+    let ownerAlive = true;
+    let pid = 0;
+    try {
+      await writeFile(entry, `
+        setTimeout(() => process.exit(), 30000);
+        import('node:fs').then(fs => fs.writeFileSync('repair.pid', String(process.pid)));
+      `);
+      const watch = runWatchMode(cwd, WATCH_FLAGS, {
+        isTTY: true,
+        env: { ...process.env, ...ownedHudEnv(), OMX_ENTRY_PATH: entry },
+        resolveWatchCwdFn: () => cwd,
+        isOwnerAliveFn: async () => ownerAlive,
+        closeOwnedPaneFn: () => {},
+        setIntervalFn: handler => { tick = handler; return {} as ReturnType<typeof setInterval>; },
+        clearIntervalFn: () => {},
+        readHudLeaderOwnerFn: () => 'current',
+        isSessionAttachedFn: () => true,
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => emptyCtx(),
+        listCurrentWindowPanesFn: () => ownedHudPanes(),
+        readHudHookHealthFn: () => 'repair_needed',
+        repairTimeoutMs: 30000,
+        runAuthorityTickFn: async () => {},
+        writeStdout: () => {},
+        registerSigint: handler => { interrupt = handler; },
+      });
+      const wait = () => new Promise(resolve => setTimeout(resolve, 20));
+      for (let i = 0; i < 250 && !pid; i++) {
+        await wait();
+        pid = Number(await readFile(join(cwd, 'repair.pid'), 'utf8').catch(() => ''));
+      }
+      assert.ok(pid > 0, 'repair did not start');
+      process.kill(pid, 0);
+      if (reason === 'SIGINT') {
+        interrupt();
+      } else {
+        ownerAlive = false;
+        tick();
+      }
+      await withTimeout(watch, 'watcher did not stop');
+      for (let i = 0; i < 100; i++) {
+        try { process.kill(pid, 0); } catch (error) {
+          assert.equal((error as NodeJS.ErrnoException).code, 'ESRCH');
+          pid = 0;
+          return;
+        }
+        await wait();
+      }
+      assert.fail(`repair still running after ${reason}`);
+    } finally {
+      interrupt?.();
+      if (pid) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }
+
+  for (const reason of ['SIGINT', 'owner loss'] as const) {
+    it(`terminates a detached repair on ${reason} before its timeout`, () => checkRepairShutdown(reason));
+  }
+
+  it('finishes SIGINT cleanup without waiting for the initial owner probe', async () => {
+    const probe = deferred();
+    const effects: string[] = [];
+    let interrupt!: () => void;
+    const watch = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: ownedHudEnv(),
+      isOwnerAliveFn: async () => {
+        effects.push('probe');
+        await probe.promise;
+        return false;
+      },
+      closeOwnedPaneFn: () => effects.push('close'),
+      registerSigint: handler => {
+        interrupt = handler;
+        return () => effects.push('unregister');
+      },
+      setIntervalFn: () => ({} as ReturnType<typeof setInterval>),
+      clearIntervalFn: () => effects.push('clear'),
+      writeStdout: chunk => effects.push(chunk),
+    });
+    interrupt();
+    try {
+      await withTimeout(watch, 'SIGINT blocked on the initial owner probe');
+    } finally {
+      probe.resolve();
+    }
+    await flush();
+    assert.deepEqual(effects, ['\x1b[?25l', 'probe', 'clear', 'unregister', '\x1b[?25h\x1b[2J\x1b[H']);
+  });
+
+  for (const stage of ['owner', 'config', 'state', 'projection', 'authority'] as const) {
+    it(`discards an owned watcher tick interrupted by SIGINT during ${stage} lookup`, async () => {
+      let interrupt!: () => void;
+      let interval!: () => void;
+      const effects: string[] = [];
+      const watch = runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: ownedHudEnv(),
+        isOwnerAliveFn: async () => {
+          if (stage !== 'owner') return true;
+          interrupt();
+          return false;
+        },
+        closeOwnedPaneFn: () => effects.push('close'),
+        readHudLeaderOwnerFn: () => 'current',
+        isSessionAttachedFn: () => false,
+        readHudConfigFn: async () => {
+          if (stage === 'config') {
+            interrupt();
+            throw new Error('late config failure');
+          }
+          return { preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } };
+        },
+        readAllStateFn: async () => {
+          if (stage === 'state') interrupt();
+          return emptyCtx();
+        },
+        readHudLayoutProjectionFn: async () => {
+          interrupt();
+          return { ultragoalActive: true, teamWorkerCount: 0 };
+        },
+        listCurrentWindowPanesFn: () => { effects.push('probe'); return ownedHudPanes(); },
+        readHudHookHealthFn: () => 'healthy',
+        resizeTmuxPaneFn: () => { effects.push('resize'); return false; },
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        renderHudFn: () => 'frame',
+        runAuthorityTickFn: async () => {
+          effects.push('authority');
+          if (stage === 'authority') {
+            interrupt();
+            throw new Error('late authority failure');
+          }
+        },
+        writeStdout: chunk => effects.push(chunk),
+        writeStderr: chunk => effects.push(chunk),
+        registerSigint: handler => { interrupt = handler; },
+        setIntervalFn: handler => { interval = handler; return {} as ReturnType<typeof setInterval>; },
+        clearIntervalFn: () => {},
+      });
+      if (stage === 'projection') {
+        await flush();
+        tick(interval);
+      }
+      await withTimeout(watch, 'SIGINT should stop the watcher');
+      await flush();
+      assert.equal(process.exitCode, undefined);
+      assert.equal(effects.at(-1), '\x1b[?25h\x1b[2J\x1b[H');
+    });
+  }
+
   it('overwrites an oversized attached HUD without clearing until resize is authorized', async () => {
     let stop: (() => void) | undefined;
     let timerTick: (() => void) | undefined;
@@ -322,6 +478,89 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     assert.equal(repairs, 1);
   });
 
+  for (const leader of ['', ' %1 ', '%2']) {
+    it(`renders an oversized attached HUD without ownership when the leader is ${JSON.stringify(leader)}`, async () => {
+      const effects: string[] = [];
+      let interrupt!: () => void;
+      const panes = ownedHudPanes(28);
+      for (const pane of panes) pane.windowHeight = 49;
+      const watch = runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: { ...ownedHudEnv(), [OMX_TMUX_HUD_LEADER_PANE_ENV]: leader },
+        isSessionAttachedFn: () => true,
+        readHudLeaderOwnerFn: () => { effects.push('probe'); return 'current'; },
+        listCurrentWindowPanesFn: () => { effects.push('layout'); return panes; },
+        readHudHookHealthFn: () => { effects.push('hook'); return 'repair_needed'; },
+        resizeTmuxPaneFn: () => { effects.push('resize'); return true; },
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => emptyCtx(),
+        renderHudFn: () => { effects.push('render'); return 'frame'; },
+        runAuthorityTickFn: async () => { interrupt(); },
+        registerSigint: handler => { interrupt = handler; },
+        writeStdout: () => {},
+      });
+      await withTimeout(watch, 'unowned watcher should still run the authority tick');
+      assert.deepEqual(effects, ['render']);
+    });
+  }
+
+  for (const pane of [' %2 ', '%02']) {
+    it(`does not repair from a noncanonical watcher pane ${JSON.stringify(pane)}`, async () => {
+      const effects: string[] = [];
+      let interrupt!: () => void;
+      await withTimeout(runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: { ...ownedHudEnv(), TMUX_PANE: pane },
+        isOwnerAliveFn: async () => true,
+        isSessionAttachedFn: () => true,
+        readHudLeaderOwnerFn: () => 'current',
+        listCurrentWindowPanesFn: () => { effects.push('layout'); return ownedHudPanes(); },
+        readHudHookHealthFn: () => 'repair_needed',
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => emptyCtx(),
+        renderHudFn: () => { effects.push('render'); return 'frame'; },
+        runAuthorityTickFn: async () => { interrupt(); },
+        registerSigint: handler => { interrupt = handler; },
+        writeStdout: () => {},
+      }), 'watcher should still render');
+      assert.deepEqual(effects, ['render']);
+    });
+  }
+
+  it('leaves an oversized attached owned HUD with an empty leader identity untouched (#4320)', async () => {
+    const effects: string[] = [];
+    let interrupt!: () => void;
+    const panes = ownedHudPanes(28);
+    for (const pane of panes) {
+      pane.windowWidth = pane.paneWidth = 209;
+      pane.windowHeight = 58;
+    }
+    Object.assign(panes[0]!, { paneHeight: 29, paneBottom: 28 });
+    Object.assign(panes[1]!, { paneTop: 30, paneBottom: 57 });
+    const watch = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: { ...ownedHudEnv(), [OMX_TMUX_HUD_LEADER_PANE_ENV]: '' },
+      isSessionAttachedFn: () => true,
+      readHudLeaderOwnerFn: () => { effects.push('probe'); return 'current'; },
+      listCurrentWindowPanesFn: () => { effects.push('layout'); return panes; },
+      readHudHookHealthFn: () => { effects.push('hook'); return 'repair_needed'; },
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      readAllStateFn: async () => emptyCtx(),
+      renderHudFn: () => { effects.push('render'); return 'frame'; },
+      resizeTmuxPaneFn: () => { effects.push('resize'); return true; },
+      registerHudResizeHookFn: () => { effects.push('hook-write'); return true; },
+      reconcileTmuxHudFn: async () => { effects.push('repair'); },
+      closeOwnedPaneFn: () => effects.push('close'),
+      runAuthorityTickFn: async () => { interrupt(); },
+      registerSigint: handler => { interrupt = handler; },
+      writeStdout: () => {},
+    });
+    await withTimeout(watch, 'unowned watcher should finish after rendering');
+    assert.deepEqual(effects, ['render']);
+  });
+
   it('closes its exact owned pane without mutation when leader ownership mismatches', async () => {
     let closes = 0;
     let repairs = 0;
@@ -359,6 +598,83 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     assert.equal(resizes, 0);
     assert.equal(hookWrites, 0);
   });
+
+  for (const [initialOwner, changedOwner, hookHealth] of [
+    ['current', 'mismatch', 'repair_needed'],
+    ['current', 'unknown', 'repair_needed'],
+    ['unknown', 'mismatch', 'repair_needed'],
+    ['current', 'mismatch', 'healthy'],
+    ['current', 'dead', 'repair_needed'],
+    ['current', 'dead', 'healthy'],
+  ] as const) {
+    it(`handles ${initialOwner} to ${changedOwner} during state read with ${hookHealth} hooks`, async () => {
+      let stateRead = false;
+      let interrupt!: () => void;
+      const effects: string[] = [];
+      const watch = runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: ownedHudEnv(),
+        isOwnerAliveFn: async () => !stateRead || changedOwner !== 'dead',
+        readHudLeaderOwnerFn: () => stateRead && changedOwner !== 'dead' ? changedOwner : initialOwner,
+        isSessionAttachedFn: () => true,
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => {
+          stateRead = true;
+          return emptyCtx();
+        },
+        listCurrentWindowPanesFn: () => ownedHudPanes(),
+        readHudHookHealthFn: () => hookHealth,
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        closeOwnedPaneFn: () => effects.push('close'),
+        runAuthorityTickFn: async () => { effects.push('authority'); },
+        renderHudFn: () => 'frame',
+        writeStdout: () => {},
+        registerSigint: handler => { interrupt = handler; },
+      });
+      await flush();
+      interrupt();
+      await watch;
+      assert.deepEqual(effects, changedOwner === 'unknown' ? ['authority'] : ['close']);
+    });
+  }
+
+  for (const scenario of ['missing HUD pane id', 'replacement hook probe'] as const) {
+    it(`stops before authority on a post-frame owner mismatch: ${scenario}`, async () => {
+      const displaced = scenario === 'replacement hook probe';
+      const effects: string[] = [];
+      let stateRead = false;
+      let interrupt!: () => void;
+      const watch = runWatchMode('/repo', WATCH_FLAGS, {
+        isTTY: true,
+        env: { ...ownedHudEnv(), TMUX_PANE: displaced ? '%3' : undefined },
+        isOwnerAliveFn: async () => true,
+        readHudLeaderOwnerFn: () => !displaced && stateRead ? 'mismatch' : 'current',
+        isSessionAttachedFn: () => true,
+        readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+        readAllStateFn: async () => {
+          stateRead = true;
+          return emptyCtx();
+        },
+        listCurrentWindowPanesFn: target => target === '%3'
+          ? [{ ...ownedHudPanes()[1]!, paneId: '%3', panePid: '103', windowId: '@2' }]
+          : ownedHudPanes(),
+        readHudHookHealthFn: ({ hudPaneId }) => {
+          effects.push(`probe ${hudPaneId}`);
+          return 'owner_mismatch';
+        },
+        reconcileTmuxHudFn: async () => { effects.push('repair'); },
+        closeOwnedPaneFn: () => effects.push('close'),
+        runAuthorityTickFn: async () => { effects.push('authority'); },
+        renderHudFn: () => 'frame',
+        writeStdout: () => {},
+        registerSigint: handler => { interrupt = handler; },
+      });
+      await flush();
+      interrupt();
+      await watch;
+      assert.deepEqual(effects, displaced ? ['probe %2', 'close'] : ['close']);
+    });
+  }
 
   it('suppresses repair, resize, and hook writes while leader ownership is unknown', async () => {
     let sigintHandler: (() => void) | undefined;
@@ -545,6 +861,52 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     await promise;
 
     assert.equal(repairs, 2);
+  });
+
+  it('reuses session attachment from the pane snapshot without a separate probe', async () => {
+    let sigintHandler: (() => void) | undefined;
+    let timerTick: (() => void) | undefined;
+    let stateReads = 0;
+    let projectionReads = 0;
+    const panes = ownedHudPanes();
+    for (const pane of panes) pane.sessionAttached = false;
+
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: ownedHudEnv(),
+      isOwnerAliveFn: async () => true,
+      readHudLeaderOwnerFn: () => 'current',
+      listCurrentWindowPanesFn: () => panes,
+      readHudHookHealthFn: () => 'healthy',
+      readAllStateFn: async () => { stateReads += 1; return emptyCtx(); },
+      readHudLayoutProjectionFn: async () => { projectionReads += 1; return { ultragoalActive: false, teamWorkerCount: 0 }; },
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      renderHudFn: () => 'frame',
+      registerHudResizeHookFn: () => true,
+      reconcileTmuxHudFn: async () => {},
+      runAuthorityTickFn: async () => {},
+      writeStdout: () => {},
+      writeStderr: () => {},
+      registerSigint: handler => { sigintHandler = handler; },
+      setIntervalFn: handler => { timerTick = handler; return {} as ReturnType<typeof setInterval>; },
+      clearIntervalFn: () => {},
+    });
+
+    await flush();
+    assert.equal(stateReads, 1, 'first render reads state while attached by default');
+
+    tick(timerTick);
+    await flush();
+    assert.equal(stateReads, 1, 'detached snapshot skips full state reads without falling back to an attached probe');
+    assert.equal(projectionReads, 1, 'detached snapshot uses the layout projection');
+
+    for (const pane of panes) pane.sessionAttached = true;
+    tick(timerTick);
+    await flush();
+    assert.equal(stateReads, 2, 'reattached snapshot resumes full state reads');
+
+    sigintHandler?.();
+    await promise;
   });
 
   it('skips render-only work while detached but keeps the authority tick running', async () => {

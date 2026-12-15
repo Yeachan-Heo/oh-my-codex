@@ -15,6 +15,7 @@ const HUD_HOOK_NODE_STARTUP_GRACE_MS = 5_000;
 // A sibling launch rewrites the session option but not this leader's pane option.
 // Fall back only for untagged panes (legacy and detached launches).
 const HUD_LEADER_OWNER_FORMAT = '#{?#{==:#{@omx_pane_instance_id},},#{@omx_instance_id},#{@omx_pane_instance_id}}';
+const HUD_SESSION_ATTACHED_FIELD_PREFIX = 'OMX_ATTACHED:';
 
 export interface TmuxPaneSnapshot {
   paneId: string;
@@ -32,6 +33,7 @@ export interface TmuxPaneSnapshot {
   paneBottom?: number;
   windowWidth?: number;
   windowHeight?: number;
+  sessionAttached?: boolean;
 }
 
 /** Leave at least half the leader/HUD space for the leader, excluding the border. */
@@ -202,18 +204,18 @@ export function parseTmuxPaneSnapshot(
       : line.includes(TMUX_PANE_FIELD_SEPARATOR_OCTAL_ESCAPE)
         ? TMUX_PANE_FIELD_SEPARATOR_OCTAL_ESCAPE
         : '\t';
-    const parts = line.split(fieldSeparator);
-    const [rawPaneId = '', currentCommand = ''] = parts;
+    const splitParts = line.split(fieldSeparator);
+    const [rawPaneId = '', currentCommand = ''] = splitParts;
     const paneId = parseCanonicalTmuxPaneId(rawPaneId);
     if (!paneId) return [];
-    const hasGeometryFields = parts.length >= 9;
-    const paneLeft = parseNonNegativeInteger(parts[2]);
-    const paneTop = parseNonNegativeInteger(parts[3]);
-    const paneWidth = parsePositiveInteger(parts[4]);
-    const paneHeight = parsePositiveInteger(parts[5]);
-    const paneBottom = parseNonNegativeInteger(parts[6]);
-    const windowWidth = parsePositiveInteger(parts[7]);
-    const windowHeight = parsePositiveInteger(parts[8]);
+    const hasGeometryFields = splitParts.length >= 9;
+    const paneLeft = parseNonNegativeInteger(splitParts[2]);
+    const paneTop = parseNonNegativeInteger(splitParts[3]);
+    const paneWidth = parsePositiveInteger(splitParts[4]);
+    const paneHeight = parsePositiveInteger(splitParts[5]);
+    const paneBottom = parseNonNegativeInteger(splitParts[6]);
+    const windowWidth = parsePositiveInteger(splitParts[7]);
+    const windowHeight = parsePositiveInteger(splitParts[8]);
     const hasGeometry = (
       paneLeft !== null
       && paneTop !== null
@@ -225,11 +227,22 @@ export function parseTmuxPaneSnapshot(
     );
     if (hasGeometryFields && !hasGeometry) return [];
     const hasAuthorityFields = hasGeometry
-      && isTmuxSessionId(parts[9] ?? '')
-      && isTmuxWindowId(parts[10] ?? '')
-      && /^(?:0|1)$/.test(parts[11] ?? '')
-      && parsePositiveInteger(parts[12]) !== null;
-    if (hasGeometry && fieldSeparator === TMUX_PANE_FIELD_SEPARATOR && parts.length >= 15 && !hasAuthorityFields) return [];
+      && isTmuxSessionId(splitParts[9] ?? '')
+      && isTmuxWindowId(splitParts[10] ?? '')
+      && /^(?:0|1)$/.test(splitParts[11] ?? '')
+      && parsePositiveInteger(splitParts[12]) !== null;
+    if (hasGeometry && fieldSeparator === TMUX_PANE_FIELD_SEPARATOR && splitParts.length >= 15 && !hasAuthorityFields) return [];
+    let parts = splitParts;
+    let sessionAttached: boolean | undefined;
+    if (hasAuthorityFields && splitParts.length > 13) {
+      const last = splitParts.at(-1) ?? '';
+      if (last.startsWith(HUD_SESSION_ATTACHED_FIELD_PREFIX)) {
+        const rawAttached = last.slice(HUD_SESSION_ATTACHED_FIELD_PREFIX.length);
+        if (!/^(?:0|[1-9]\d*)$/.test(rawAttached)) return [];
+        sessionAttached = rawAttached !== '0';
+        parts = splitParts.slice(0, -1);
+      }
+    }
     const payloadParts = hasGeometry ? parts.slice(hasAuthorityFields ? 13 : 9) : parts.slice(2);
     const hasTrailingIncarnationFields = hasGeometry
       && payloadParts.length >= 4
@@ -262,6 +275,7 @@ export function parseTmuxPaneSnapshot(
             windowHeight,
           }
         : {}),
+      ...(sessionAttached !== undefined ? { sessionAttached } : {}),
     });
   }
 
@@ -277,8 +291,31 @@ export function parseTmuxPaneSnapshot(
   return canonicalPanes;
 }
 
+// tmux quotes pane_start_command and escapes PowerShell's $env: references.
+// Decode one display layer only; a literal backslash before $ must survive.
+function unwrapTmuxPowerShellCommand(start: string): string {
+  return start.startsWith('"') && start.endsWith('"')
+    ? start.slice(1, -1).replace(/\\([\\$"])/g, '$1')
+    : start;
+}
+
+// Keep the original pane_start_command intact for split/teardown proofs. Only
+// unwrap the launcher's exact Windows HUD envelope for watcher classification.
+function hudPaneCommand(pane: TmuxPaneSnapshot): string {
+  const raw = `${pane.startCommand} ${pane.currentCommand}`;
+  if (!pane.startCommand.includes('powershell.exe -NoLogo ')) return raw;
+  const start = unwrapTmuxPowerShellCommand(pane.startCommand)
+    .replace(/^(?:env OMX_DETACHED_HUD_OPERATION=[a-f0-9-]{36} |\$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '[a-f0-9-]{36}'; )/, '');
+  const encoded = /^powershell\.exe -NoLogo -EncodedCommand ([A-Za-z0-9+/]+=*)$/.exec(start)?.[1];
+  if (!encoded) return `${start} ${pane.currentCommand}`;
+  const script = Buffer.from(encoded, 'base64').toString('utf16le');
+  if (Buffer.from(script, 'utf16le').toString('base64') !== encoded) return raw;
+  const invocation = /^\$ErrorActionPreference = 'Stop'; & \{ ((?:\$env:[A-Z_]+ = '(?:''|[^'\r\n])*'; )+& 'node' '(?:''|[^'\r\n])+' hud --watch) \}$/.exec(script)?.[1];
+  return invocation ? `${invocation} ${pane.currentCommand}` : raw;
+}
+
 export function isHudWatchPane(pane: TmuxPaneSnapshot): boolean {
-  const command = `${pane.startCommand} ${pane.currentCommand}`.toLowerCase();
+  const command = hudPaneCommand(pane).toLowerCase();
   return (
     /\bhud\b/.test(command)
     && /--watch\b/.test(command)
@@ -504,7 +541,7 @@ interface PowerShellHudEnvPrefix {
 }
 
 function unwrapKnownPowerShellCommand(command: string): { command: string; remainder: string } | null {
-  const match = /^\s*powershell(?:\.exe)?\s+-NoLogo\s+-NoExit\s+-Command\s+'((?:''|[^'])*)'(.*)$/i.exec(command);
+  const match = /^\s*powershell(?:\.exe)?\s+-NoLogo(?:\s+-NoExit)?\s+-Command\s+'((?:''|[^'])*)'(.*)$/i.exec(command);
   if (!match) return null;
   return { command: match[1]!.replace(/''/g, "'"), remainder: match[2]! };
 }
@@ -568,7 +605,7 @@ function hasAmbiguousHudOwnerMetadata(command: string): boolean {
 }
 
 export function readHudPaneOwner(pane: TmuxPaneSnapshot): HudPaneOwner {
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  const command = hudPaneCommand(pane);
   const rawLeaderPaneId = parseHudEnvAssignment(command, OMX_TMUX_HUD_LEADER_PANE_ENV);
   if (
     hasAmbiguousHudOwnerMetadata(command)
@@ -583,12 +620,12 @@ export function readHudPaneOwner(pane: TmuxPaneSnapshot): HudPaneOwner {
 }
 
 function hasHudPaneOwnerMetadata(pane: TmuxPaneSnapshot): boolean {
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  const command = hudPaneCommand(pane);
   return hasHudOwnerMetadataAttempt(command) && !hasAmbiguousHudOwnerMetadata(command);
 }
 
 export function hasValidHudOwnerMarker(pane: TmuxPaneSnapshot): boolean {
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  const command = hudPaneCommand(pane);
   if (hasAmbiguousHudOwnerMetadata(command)) return false;
   return parseHudEnvAssignment(command, OMX_TMUX_HUD_OWNER_ENV) === '1';
 }
@@ -643,7 +680,7 @@ export function hudPaneMatchesOwner(pane: TmuxPaneSnapshot, owner: HudPaneOwner 
   const wantsSession = wantedSessionIds.length > 0;
   const wantsLeaderPane = wantedLeaderPaneId !== null;
   if (!wantsSession && !wantsLeaderPane) return true;
-  if (hasAmbiguousHudOwnerMetadata(`${pane.startCommand} ${pane.currentCommand}`)) return false;
+  if (hasAmbiguousHudOwnerMetadata(hudPaneCommand(pane))) return false;
 
   const paneOwner = readHudPaneOwner(pane);
   const sessionMatches = wantsSession && wantedSessionIds.includes(paneOwner.sessionId ?? '');
@@ -691,7 +728,7 @@ function shouldReapDeletedCwdHudPane(pane: TmuxPaneSnapshot, isLivePane: (paneId
   // A deleted tmux launch cwd is not enough to prove a HUD is dead: watch mode can
   // keep serving from a resolved live cwd. Reap only explicit doctor smoke panes or
   // owner-tagged panes whose canonical leader is gone.
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
+  const command = hudPaneCommand(pane);
   const rawLeaderPaneId = parseHudEnvAssignment(command, OMX_TMUX_HUD_LEADER_PANE_ENV);
   if (
     !hasHudPaneOwnerMetadata(pane)
@@ -1398,7 +1435,7 @@ export function writeHudWatchCommand(options: HudCommandWriterOptions): string {
     const invocation = ['&', quotePowerShell(options.nodeCommand), quotePowerShell(options.omxEntry), 'hud', '--watch', ...(safePreset ? [safePreset] : [])].join(' ');
     const script = `${assignments}; ${invocation}`;
     return options.powerShellEnvelope
-      ? `powershell.exe -NoLogo -NoExit -Command ${quotePowerShell(script)}`
+      ? `powershell.exe -NoLogo -Command ${quotePowerShell(script)}`
       : script;
   }
   const assignments = Object.entries(options.runtimeEnv)
@@ -1407,13 +1444,15 @@ export function writeHudWatchCommand(options: HudCommandWriterOptions): string {
   const nodeCommand = options.nodeCommand === 'node' ? 'node' : shellEscapeSingle(options.nodeCommand);
   return `exec ${assignments ? `env ${assignments} ` : ''}${nodeCommand} ${shellEscapeSingle(options.omxEntry)} hud --watch${presetArgument}`;
 }
-export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}): HudRuntimeEnvOutput {
+export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}, role: 'watcher' | 'leader' = 'watcher'): HudRuntimeEnvOutput {
   const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
   const rawLeaderPaneId = typeof input.leaderPaneId === 'string' ? input.leaderPaneId : '';
   const leaderPaneId = rawLeaderPaneId ? parseCanonicalTmuxPaneId(rawLeaderPaneId) : null;
   const env: Record<string, string> = {};
   if (sessionId) env.OMX_SESSION_ID = sessionId;
-  env[OMX_TMUX_HUD_OWNER_ENV] = '1';
+  // Only the leader can use its own TMUX_PANE before new-session returns.
+  // Watchers must overwrite any stale ownership inherited from tmux.
+  env[OMX_TMUX_HUD_OWNER_ENV] = leaderPaneId || role === 'leader' ? '1' : '';
   if (leaderPaneId) env[OMX_TMUX_HUD_LEADER_PANE_ENV] = leaderPaneId;
   if (input.rootSource === 'team-env' && input.omxTeamStateRoot?.trim()) {
     env.OMX_TEAM_STATE_ROOT = input.omxTeamStateRoot.trim();
@@ -1422,6 +1461,7 @@ export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}): HudRuntimeEn
   } else if (input.omxRoot?.trim()) {
     env.OMX_ROOT = input.omxRoot.trim();
   }
+  if (!leaderPaneId && role === 'watcher') env[OMX_TMUX_HUD_LEADER_PANE_ENV] = '';
   return {
     env,
     owner: {
@@ -1440,12 +1480,12 @@ export function buildHudWatchCommand(
   rootEnv?: Pick<HudRuntimeEnvInput, 'omxStateRoot' | 'omxTeamStateRoot' | 'rootSource'>,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const runtimeEnv = buildHudRuntimeEnv({
+  const { env: runtimeEnv } = buildHudRuntimeEnv({
     sessionId,
     leaderPaneId,
     omxRoot,
     ...(rootEnv ?? { rootSource: 'omx-root-env' }),
-  }).env;
+  });
   return writeHudWatchCommand({
     omxEntry: omxBin,
     runtimeEnv,
@@ -1460,6 +1500,7 @@ export function buildHudWatchCommand(
 export function listCurrentWindowPanes(
   execTmuxSync: TmuxExecSync = defaultExecTmuxSync,
   currentPaneId?: string,
+  options?: { includeSessionAttached?: boolean },
 ): TmuxPaneSnapshot[] {
   const canonicalCurrentPaneId = currentPaneId ? parseCanonicalTmuxPaneId(currentPaneId) : null;
   if (currentPaneId && !canonicalCurrentPaneId) return [];
@@ -1473,27 +1514,29 @@ export function listCurrentWindowPanes(
       '#{pane_id}',
     ]));
     if (!paneIds) return [];
+    const fields = [
+      '#{pane_id}',
+      '#{pane_current_command}',
+      '#{pane_left}',
+      '#{pane_top}',
+      '#{pane_width}',
+      '#{pane_height}',
+      '#{pane_bottom}',
+      '#{window_width}',
+      '#{window_height}',
+      '#{session_id}',
+      '#{window_id}',
+      '#{pane_dead}',
+      '#{pane_pid}',
+      '#{pane_start_command}',
+      '#{pane_current_path}',
+      ...(options?.includeSessionAttached ? [`${HUD_SESSION_ATTACHED_FIELD_PREFIX}#{session_attached}`] : []),
+    ];
     const paneSnapshotOutput = execTmuxSync([
       'list-panes',
       ...targetArgs,
       '-F',
-      [
-        '#{pane_id}',
-        '#{pane_current_command}',
-        '#{pane_left}',
-        '#{pane_top}',
-        '#{pane_width}',
-        '#{pane_height}',
-        '#{pane_bottom}',
-        '#{window_width}',
-        '#{window_height}',
-        '#{session_id}',
-        '#{window_id}',
-        '#{pane_dead}',
-        '#{pane_pid}',
-        '#{pane_start_command}',
-        '#{pane_current_path}',
-      ].join(TMUX_PANE_FIELD_SEPARATOR),
+      fields.join(TMUX_PANE_FIELD_SEPARATOR),
     ]);
     if (!parseExactTmuxAuthorityLines(paneSnapshotOutput)) return [];
     return parseTmuxPaneSnapshot(paneSnapshotOutput, paneIds);
@@ -1641,17 +1684,15 @@ function hasHudSplitOperationMarker(startCommand: string, marker: string): boole
   // Mid-command mentions and marker-prefix collisions are never accepted.
   const posixMarker = `${OMX_TMUX_SPLIT_OPERATION_MARKER_ENV}='${marker}'`;
   const powerShellMarker = `$env:${OMX_TMUX_SPLIT_OPERATION_MARKER_ENV} = '${marker}'`;
+  const powerShellCommand = unwrapTmuxPowerShellCommand(startCommand);
   return [posixMarker, `"${posixMarker}`].some((prefix) => (
     startCommand === `${prefix}`
     || startCommand === `${prefix}"`
     || startCommand.startsWith(`${prefix};`)
     || startCommand.startsWith(`${prefix} `)
   ))
-    || [powerShellMarker, `"${powerShellMarker}`].some((prefix) => (
-      startCommand === `${prefix}`
-      || startCommand === `${prefix}"`
-      || startCommand.startsWith(`${prefix};`)
-    ));
+    || powerShellCommand === powerShellMarker
+    || powerShellCommand.startsWith(`${powerShellMarker};`);
 }
 
 export function findHudSplitOperationMarkerPaneId(marker: string, execTmuxSync: TmuxExecSync): string | null {

@@ -11,6 +11,7 @@ import {
   createHudWatchPane,
   findLegacyFocusedHudWatchPaneIds,
   findHudWatchPaneIds,
+  hasValidHudOwnerMarker,
   isHudWatchPane,
   killTmuxPane,
   killTmuxPaneIfCurrent,
@@ -140,11 +141,6 @@ function reapOrphanedSessionHudPanes(
   return reaped;
 }
 
-function hasExplicitHudOwnerMarker(pane: TmuxPaneSnapshot): boolean {
-  const command = `${pane.startCommand} ${pane.currentCommand}`;
-  return new RegExp(`(?:^|\\s)${OMX_TMUX_HUD_OWNER_ENV}=(?:'1'|1)(?=$|\\s)`).test(command);
-}
-
 function reapStaleCurrentLeaderHudPanes(
   panes: TmuxPaneSnapshot[],
   opts: {
@@ -163,7 +159,7 @@ function reapStaleCurrentLeaderHudPanes(
     if (!isHudWatchPane(pane)) continue;
     const owner = readHudPaneOwner(pane);
     if (owner.leaderPaneId !== currentPaneId) continue;
-    if (!hasExplicitHudOwnerMarker(pane)) continue;
+    if (!hasValidHudOwnerMarker(pane)) continue;
     if (!owner.sessionId || currentSessionIds.has(owner.sessionId)) continue;
     if (killPane(pane.paneId)) reaped.push(pane.paneId);
   }

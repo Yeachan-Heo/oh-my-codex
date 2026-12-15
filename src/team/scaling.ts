@@ -1242,7 +1242,7 @@ export async function scaleUp(
         const rolePromptContent = rawRolePromptContent
           ? composeRoleInstructionsForRole(runtimeRole, rawRolePromptContent, resolvedWorkerModel)
           : null;
-        const teamInstructionsPath = join(leaderCwd, '.omx', 'state', 'team', sanitized, 'worker-agents.md');
+        const teamInstructionsPath = join(teamStateRoot, 'team', sanitized, 'worker-agents.md');
         const instructionsFilePath = workerWorkspace
           ? await writeWorkerWorktreeRootAgentsFile({
               teamName: sanitized,

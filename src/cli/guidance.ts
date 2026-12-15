@@ -3,8 +3,9 @@ import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
 import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from '../planning/markdown-structure.js';
-import { getStateDirFromBase, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
+import { getStateDir, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
+import { resolveCanonicalTeamStateRoot } from '../team/state-root.js';
 import {
   extractUserOmxPolicyBlocks,
   OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
@@ -197,13 +198,19 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
   }
   let generated: Source | undefined;
   // Inspect only the explicitly addressed local artifact, never session pointers.
-  const state = join(cwd, '.omx', 'state');
   if (team) {
-    const root = join(state, 'team', team);
+    const root = join(resolveCanonicalTeamStateRoot(cwd), 'team', team);
     if (worker) generated = observe('worktree', 'team', 'worker-file', join(root, 'workers', worker, 'AGENTS.md'));
     if (!generated || generated.decision === 'missing') generated = observe('shared', 'team', 'worker-file', join(root, 'worker-agents.md'));
   } else if (session) {
-    generated = observe('session', 'session', 'session-overlay', join(getStateDirFromBase(state, session), 'AGENTS.md'));
+    let sessionDir: string | undefined;
+    try {
+      sessionDir = getStateDir(cwd, session);
+    } catch {
+      sources.push({ id: 'session', scope: 'session', channel: 'session-overlay', decision: 'unknown', reasonCode: 'unreadable', inputBytes: null, contributedBytes: null, managedCopies: null });
+      note('session', 'unreadable', 'Check state root selection and permissions.', 'error');
+    }
+    if (sessionDir) generated = observe('session', 'session', 'session-overlay', join(sessionDir, 'AGENTS.md'));
   }
   if (generated?.decision === 'missing') note(generated.id, 'artifact-absent', 'Check the selector and whether cleanup already ran.');
   if (process.env.OMX_MODEL_INSTRUCTIONS_FILE) note('environment', 'instruction-override', 'Check the explicit instruction override locally; its target was not inspected.');

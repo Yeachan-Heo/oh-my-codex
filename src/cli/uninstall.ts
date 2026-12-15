@@ -61,8 +61,7 @@ import {
   managedAgentsDelimiterError,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
-  OMX_USER_POLICY_END_MARKER,
-  OMX_USER_POLICY_START_MARKER,
+  userPolicyDelimiterError,
 } from "../utils/agents-md.js";
 import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
 import TOML from "@iarna/toml";
@@ -834,9 +833,10 @@ async function removeAgentsMd(
     // A policy rewrite must not modify guidance shared through a link.
     const { content } = await readFileSnapshot(agentsMdPath);
     if (content === null) return "none";
-    const delimiterError = managedAgentsDelimiterError(content);
+    const delimiterError =
+      managedAgentsDelimiterError(content) ?? userPolicyDelimiterError(content);
     if (delimiterError) {
-      console.warn(`  Skipping ${agentsMdPath}: ${delimiterError}`);
+      console.log(`  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md at ${agentsMdPath}: ${delimiterError}`);
       return "none";
     }
     const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
@@ -846,14 +846,6 @@ async function removeAgentsMd(
       const blockEnd = endIndex + OMX_MANAGED_AGENTS_END_MARKER.length;
       const managed = content.slice(bodyStart, endIndex);
       const policies = extractUserOmxPolicyBlocks(managed);
-      // Extraction ignores unmatched markers; never discard text it could not pair.
-      if (
-        managed.split(OMX_USER_POLICY_START_MARKER).length - 1 !== policies.length ||
-        managed.split(OMX_USER_POLICY_END_MARKER).length - 1 !== policies.length
-      ) {
-        console.log(`  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md: unmatched USER:OMX:POLICY markers.`);
-        return "none";
-      }
       const before = content.slice(0, startIndex).trimEnd();
       const after = content.slice(blockEnd).trimStart();
       const outside = `${before}\n${after}`;
@@ -870,14 +862,6 @@ async function removeAgentsMd(
       return "none";
     }
     const policies = extractUserOmxPolicyBlocks(content);
-    // Extraction ignores unmatched markers; never discard text it could not pair.
-    if (
-      content.split(OMX_USER_POLICY_START_MARKER).length - 1 !== policies.length ||
-      content.split(OMX_USER_POLICY_END_MARKER).length - 1 !== policies.length
-    ) {
-      console.log(`  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md: unmatched USER:OMX:POLICY markers.`);
-      return "none";
-    }
     if (policies.length > 0) {
       if (!options.dryRun) {
         await writeFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");

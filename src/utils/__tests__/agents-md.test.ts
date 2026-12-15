@@ -5,6 +5,7 @@ import {
   hasOmxAgentsContract,
   hasOmxManagedAgentsSections,
   isOmxGeneratedAgentsMd,
+  managedAgentsDigest,
   OMX_GENERATED_AGENTS_MARKER,
   extractUserOmxPolicyBlocks,
   OMX_MANAGED_AGENTS_END_MARKER,
@@ -12,6 +13,8 @@ import {
   OMX_USER_POLICY_END_MARKER,
   OMX_USER_POLICY_START_MARKER,
   preserveUserOmxPolicyBlocks,
+  upsertManagedAgentsBlock,
+  userPolicyDelimiterError,
 } from '../agents-md.js';
 
 describe('agents-md helpers', () => {
@@ -191,5 +194,73 @@ describe('agents-md helpers', () => {
     const regenerated = `${OMX_GENERATED_AGENTS_MARKER}\n${policyBlock}\n`;
 
     assert.equal(preserveUserOmxPolicyBlocks(existing, regenerated), regenerated);
+  });
+
+  it('reports malformed user policy boundaries without quoting policy text', () => {
+    for (const [boundaries, reason] of [
+      [[OMX_USER_POLICY_START_MARKER], 'missing END'],
+      [[OMX_USER_POLICY_END_MARKER], 'unexpected END'],
+      [[OMX_USER_POLICY_END_MARKER, OMX_USER_POLICY_START_MARKER], 'unexpected END'],
+      [[OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER, OMX_USER_POLICY_END_MARKER], 'nested START'],
+    ] as const) {
+      const error = userPolicyDelimiterError(
+        ['# Keep', ...boundaries, 'private-policy-text'].join('\n'),
+      );
+      assert.ok(error);
+      assert.ok(error.includes(`Malformed USER:OMX:POLICY (${reason})`), error);
+      assert.match(error, /Back up the file and pair each START with one END/);
+      assert.doesNotMatch(error, /private-policy-text/);
+    }
+    assert.equal(userPolicyDelimiterError(`Keep\n${OMX_USER_POLICY_START_MARKER}\nrule\n${OMX_USER_POLICY_END_MARKER}\n`), undefined);
+  });
+
+  it('leaves a managed block unchanged when user policy boundaries are malformed', () => {
+    const original = [
+      '# Local policy',
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      OMX_USER_POLICY_START_MARKER,
+      'private-policy-text',
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n');
+
+    assert.equal(
+      upsertManagedAgentsBlock(original, `${OMX_GENERATED_AGENTS_MARKER}\n# Updated\n`),
+      original,
+    );
+  });
+
+  it('excludes standalone user-owned OMX policy block separators from the managed digest', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      '',
+      'First generated paragraph.',
+      '',
+      'Second generated paragraph.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const withPolicyBetween = generated.replace(
+      'First generated paragraph.\n\nSecond generated paragraph.',
+      `First generated paragraph.\n\n${policyBlock}\n\nSecond generated paragraph.`,
+    );
+    const edited = generated.replace(
+      'First generated paragraph.',
+      'Locally edited generated paragraph.',
+    );
+
+    assert.notEqual(withPolicyBetween, generated);
+    assert.equal(
+      managedAgentsDigest(withPolicyBetween),
+      managedAgentsDigest(generated),
+    );
+    assert.notEqual(managedAgentsDigest(edited), managedAgentsDigest(generated));
   });
 });

@@ -14,6 +14,7 @@ import {
   buildHudResizeHookName,
   buildHudResizeHookSlot,
   buildHudSplitHookSlot,
+  buildHudRuntimeEnv,
   buildHudWatchCommand,
   createHudWatchPane,
   clearTmuxPaneHistoryIfCurrent,
@@ -43,6 +44,17 @@ import {
 import { HUD_RESIZE_RECONCILE_DELAY_SECONDS } from '../constants.js';
 
 describe('leader owner identity probe', () => {
+  it('only emits owned HUD runtime metadata for a canonical leader', () => {
+    for (const leaderPaneId of [undefined, '', '%1 ', '1', '%01']) {
+      const { env } = buildHudRuntimeEnv({ sessionId: 'sess-a', leaderPaneId });
+      assert.notEqual(env.OMX_TMUX_HUD_OWNER, '1');
+      assert.ok(!env.OMX_TMUX_HUD_LEADER_PANE);
+    }
+    const { env } = buildHudRuntimeEnv({ sessionId: 'sess-a', leaderPaneId: '%0' });
+    assert.equal(env.OMX_TMUX_HUD_OWNER, '1');
+    assert.equal(env.OMX_TMUX_HUD_LEADER_PANE, '%0');
+  });
+
   it('requires a live exact pane and nonempty matching owner', () => {
     assert.equal(readHudLeaderOwnerIdentity('%1', 'sess-a', () => '%1|0|sess-a\n'), 'current');
     assert.equal(readHudLeaderOwnerIdentity('%1', 'sess-a', () => '%1|0|sess-b\n'), 'mismatch');
@@ -834,6 +846,29 @@ describe('HUD pane ownership helpers', () => {
     assert.match(calls[1]?.at(-1) ?? '', /#\{window_id\}/);
   });
 
+  it('reads session attachment from the same validated pane snapshot when requested', () => {
+    const calls: string[][] = [];
+    const snapshot = [
+      `%1${TMUX_PANE_FIELD_SEPARATOR}codex${TMUX_PANE_FIELD_SEPARATOR}0${TMUX_PANE_FIELD_SEPARATOR}0${TMUX_PANE_FIELD_SEPARATOR}160${TMUX_PANE_FIELD_SEPARATOR}46${TMUX_PANE_FIELD_SEPARATOR}45${TMUX_PANE_FIELD_SEPARATOR}160${TMUX_PANE_FIELD_SEPARATOR}50${TMUX_PANE_FIELD_SEPARATOR}$7${TMUX_PANE_FIELD_SEPARATOR}@3${TMUX_PANE_FIELD_SEPARATOR}0${TMUX_PANE_FIELD_SEPARATOR}101${TMUX_PANE_FIELD_SEPARATOR}codex${TMUX_PANE_FIELD_SEPARATOR}/repo${TMUX_PANE_FIELD_SEPARATOR}OMX_ATTACHED:0`,
+    ].join('\n') + '\n';
+    const panes = listCurrentWindowPanes((args) => {
+      calls.push(args);
+      if (calls.length === 1) return '%1\n';
+      return snapshot;
+    }, '%1', { includeSessionAttached: true });
+
+    assert.equal(panes.length, 1);
+    assert.equal(panes[0]?.sessionAttached, false);
+    assert.match(calls[1]?.at(-1) ?? '', /OMX_ATTACHED:#\{session_attached\}/);
+
+    const malformed = listCurrentWindowPanes((args) => {
+      calls.push(args);
+      if (calls.at(-1)?.at(-1) === '#{pane_id}') return '%1\n';
+      return snapshot.replace('OMX_ATTACHED:0', 'OMX_ATTACHED:x');
+    }, '%1', { includeSessionAttached: true });
+    assert.deepEqual(malformed, []);
+  });
+
   it('parses pane geometry from tmux pane snapshots without corrupting the start command or cwd', () => {
     const [pane] = parseTmuxPaneSnapshot(
       `%2\tnode\t0\t47\t160\t3\t49\t160\t50\texec env OMX_SESSION_ID='sess-a' ${OMX_TMUX_HUD_LEADER_PANE_ENV}='%1' node omx hud --watch\t/tmp/repo`,
@@ -1155,6 +1190,22 @@ describe('HUD pane ownership helpers', () => {
 
     assert.equal(paneId, '%7');
     assert.deepEqual(calls, [['display-message', '-p', '#{pane_id}']]);
+  });
+
+  it('clears inherited ownership when a HUD watch command lacks a canonical leader', () => {
+    for (const leader of [undefined, '', '%01', 'invalid']) {
+      const cmd = buildHudWatchCommand('/usr/bin/omx.js', undefined, 'sess-a', undefined, leader, undefined, 'linux');
+      assert.ok(cmd.includes("OMX_TMUX_HUD_OWNER=''"), cmd);
+      assert.ok(cmd.includes("OMX_TMUX_HUD_LEADER_PANE=''"), cmd);
+    }
+  });
+
+  it('keeps recognizing legacy Windows watchers that still carry -NoExit', () => {
+    const startCommand = "powershell.exe -NoLogo -NoExit -Command '$env:OMX_SESSION_ID = ''sess-a''; $env:OMX_TMUX_HUD_OWNER = ''1''; $env:OMX_TMUX_HUD_LEADER_PANE = ''%1''; & ''node'' ''C:\\omx.js'' hud --watch'";
+    const pane = { paneId: '%2', currentCommand: 'node', startCommand };
+    assert.deepEqual(readHudPaneOwner(pane), { sessionId: 'sess-a', leaderPaneId: '%1' });
+    assert.equal(hasValidHudOwnerMarker(pane), true);
+    assert.equal(hudPaneMatchesOwner(pane, { sessionId: 'sess-a', leaderPaneId: '%1' }), true);
   });
 
   it('tags reconciled HUD watch commands with the leader pane owner', () => {
@@ -1484,6 +1535,21 @@ describe('HUD split operation marker round-trip', () => {
     assert.deepEqual(args, ['list-panes', '-a', '-F', '#{pane_id}|#{pane_start_command}']);
     return output;
   };
+
+  const windowsMarker = '11445566-2233-4455-8899-112233445566';
+  // tmux 3.2a quotes the whole command and escapes each dollar sign.
+  const windowsRepair = String.raw`"\$env:OMX_TMUX_SPLIT_OPERATION_MARKER = '${windowsMarker}'; powershell.exe -NoLogo -Command '\$env:OMX_SESSION_ID = ''sess-a''; \$env:OMX_TMUX_HUD_OWNER = ''1''; \$env:OMX_TMUX_HUD_LEADER_PANE = ''%42''; & ''node'' ''C:\\omx.js'' hud --watch --preset=focused'"`;
+
+  it('finds the tmux-escaped Windows split marker only at command start', () => {
+    const output = markerListPanes([`"echo ${windowsRepair.slice(1)}`, windowsRepair]);
+    assert.equal(findHudSplitOperationMarkerPaneId(windowsMarker, execReturning(output)), '%2');
+  });
+
+  it('matches the tmux-escaped Windows repair watcher to its leader', () => {
+    const pane = { paneId: '%2', currentCommand: 'node', startCommand: windowsRepair };
+    assert.equal(hudPaneMatchesOwner(pane, { sessionId: 'sess-a', leaderPaneId: '%42' }), true);
+    assert.equal(hudPaneMatchesOwner(pane, { sessionId: 'sess-a', leaderPaneId: '%43' }), false);
+  });
 
   it('round-trips the tmux 3.2a double-quoted command-scoped assignment form', () => {
     const marker = 'omx-split-marker';

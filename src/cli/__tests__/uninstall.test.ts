@@ -2829,6 +2829,56 @@ describe('omx uninstall', () => {
     }
   });
 
+  for (const scope of ['user', 'project'] as const) {
+    it(`skips ${scope}-scope AGENTS.md with malformed user policy boundaries`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-policy-damaged-`));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        await mkdir(codexHome, { recursive: true });
+        const path = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+        const fixtures = [
+          {
+            boundaries: `${OMX_USER_POLICY_START_MARKER}\r\nprivate-rule-4523`,
+            reason: 'missing END',
+          },
+          {
+            boundaries: `${OMX_USER_POLICY_END_MARKER}\n${OMX_USER_POLICY_START_MARKER}`,
+            reason: 'unexpected END',
+          },
+          {
+            boundaries: [
+              OMX_USER_POLICY_START_MARKER,
+              OMX_USER_POLICY_START_MARKER,
+              'private-rule-4523',
+              OMX_USER_POLICY_END_MARKER,
+            ].join('\n'),
+            reason: 'nested START',
+          },
+        ];
+        for (const fixture of fixtures) {
+          const original = `<!-- omx:generated:agents-md -->\n# OMX\n${fixture.boundaries}\n`;
+          await writeFile(path, original);
+          const args = ['uninstall', '--scope', scope, '--keep-config'];
+          for (const dryRun of [true, false]) {
+            const result = runOmx(wd, [...args, ...(dryRun ? ['--dry-run'] : [])], { HOME: home });
+            if (shouldSkipForSpawnPermissions(result.error)) return;
+            assert.equal(result.status, 0, result.stderr || result.stdout);
+            assert.deepEqual(await readFile(path), Buffer.from(original));
+            const output = `${result.stdout}\n${result.stderr}`;
+            assert.ok(output.includes(path), output);
+            assert.match(output, new RegExp(`Malformed USER:OMX:POLICY \\(${fixture.reason}\\)`));
+            assert.match(output, /Back up the file and pair each START with one END/);
+            assert.doesNotMatch(output, /private-rule-4523/);
+            assert.match(output, dryRun ? /Would skip AGENTS\.md/ : /Skipped AGENTS\.md/);
+          }
+        }
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   for (const scope of ['user', 'project']) {
     it(`preserves explicit policy in standalone ${scope}-scope AGENTS.md`, async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));

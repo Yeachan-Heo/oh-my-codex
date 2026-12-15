@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.70] - 2026-12-15
+
+### Changed
+
+- Setup and agents-init preserve locally edited managed AGENTS.md regions and inline user policy blocks across refreshes, validate AGENTS.md references before rendering, and derive root guidance from persisted setup capabilities (#4582, #4587, #4592, #4597).
+- Forced guidance refresh backs up edited managed regions first, and managed-region conflicts now have a backup recovery path documented in troubleshooting (#4589, #4590).
+- Guidance refresh preserves AGENTS.md when user policy boundaries are malformed, resolves the session overlay under the configured state root, and refreshes the explicit model block when Team mode is disabled (#4584, #4586, #4588).
+- Guidance rejects Team workflow references when Team is disabled and resolves team worker artifacts under the configured state root (#4596, #4598).
+- Doctor shares malformed managed AGENTS.md boundary diagnostics with setup and uninstall, and plugin-mode AGENTS.md defaults skip byte-for-byte instead of overwriting malformed managed boundaries (#4594).
+- HUD reuses the leader-owner probe while pane layout is stable and reuses pane snapshots for session attachment and owner liveness (#4585, #4591, #4593).
+
+### Fixed
+
+- Owned HUD watchers now require a canonical leader pane id and never run without one; detached launches capture the leader pane id before creating the HUD pane (#4323; fixes #4320).
+
+### Documentation
+
+- Documented AGENTS.md managed-region conflict backup recovery and updated README guidance for user policy boundaries (#4589).
+- Added a reproduction and tmux caller map for hook SDK composer submission failures (#4479).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.69...v0.22.70
+
 ## [0.22.69] - 2026-12-15
 
 ### Added
