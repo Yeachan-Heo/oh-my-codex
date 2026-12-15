@@ -14,6 +14,7 @@ import {
   buildHudResizeHookName,
   buildHudResizeHookSlot,
   buildHudSplitHookSlot,
+  buildHudRuntimeEnv,
   buildHudWatchCommand,
   createHudWatchPane,
   clearTmuxPaneHistoryIfCurrent,
@@ -43,6 +44,17 @@ import {
 import { HUD_RESIZE_RECONCILE_DELAY_SECONDS } from '../constants.js';
 
 describe('leader owner identity probe', () => {
+  it('only emits owned HUD runtime metadata for a canonical leader', () => {
+    for (const leaderPaneId of [undefined, '', '%1 ', '1', '%01']) {
+      const { env } = buildHudRuntimeEnv({ sessionId: 'sess-a', leaderPaneId });
+      assert.notEqual(env.OMX_TMUX_HUD_OWNER, '1');
+      assert.ok(!env.OMX_TMUX_HUD_LEADER_PANE);
+    }
+    const { env } = buildHudRuntimeEnv({ sessionId: 'sess-a', leaderPaneId: '%0' });
+    assert.equal(env.OMX_TMUX_HUD_OWNER, '1');
+    assert.equal(env.OMX_TMUX_HUD_LEADER_PANE, '%0');
+  });
+
   it('requires a live exact pane and nonempty matching owner', () => {
     assert.equal(readHudLeaderOwnerIdentity('%1', 'sess-a', () => '%1|0|sess-a\n'), 'current');
     assert.equal(readHudLeaderOwnerIdentity('%1', 'sess-a', () => '%1|0|sess-b\n'), 'mismatch');

@@ -6061,7 +6061,7 @@ export async function execWithOverlay(args: string[]): Promise<void> {
     const codexEnv = {
       ...codexEnvBase,
       OMX_CODEX_LAUNCH_ID: pluginHookRoutingLaunchId,
-      ...buildHudRuntimeEnv({ sessionId, ...hudRuntimeRoot }).env,
+      ...buildHudRuntimeEnv({ sessionId, ...hudRuntimeRoot }, "leader").env,
       ...buildStartupModelInstructionsEnv(cwd, ["exec", ...normalizedArgs], sessionId),
       ...(notifyTempContractRaw ? { [OMX_NOTIFY_TEMP_CONTRACT_ENV]: notifyTempContractRaw } : {}),
     };
@@ -8337,7 +8337,7 @@ async function runCodex(
   const codexEnvWithSession = {
     ...codexBaseEnv,
     OMX_CODEX_LAUNCH_ID: pluginHookRoutingLaunchId,
-    ...buildHudRuntimeEnv({ sessionId }).env,
+    ...buildHudRuntimeEnv({ sessionId }, "leader").env,
     ...launchOwnedControlPlaneEnv,
     ...buildStartupModelInstructionsEnv(cwd, args, sessionId),
   };

@@ -1430,13 +1430,15 @@ export function writeHudWatchCommand(options: HudCommandWriterOptions): string {
   const nodeCommand = options.nodeCommand === 'node' ? 'node' : shellEscapeSingle(options.nodeCommand);
   return `exec ${assignments ? `env ${assignments} ` : ''}${nodeCommand} ${shellEscapeSingle(options.omxEntry)} hud --watch${presetArgument}`;
 }
-export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}): HudRuntimeEnvOutput {
+export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}, role: 'watcher' | 'leader' = 'watcher'): HudRuntimeEnvOutput {
   const sessionId = typeof input.sessionId === 'string' ? input.sessionId.trim() : '';
   const rawLeaderPaneId = typeof input.leaderPaneId === 'string' ? input.leaderPaneId : '';
   const leaderPaneId = rawLeaderPaneId ? parseCanonicalTmuxPaneId(rawLeaderPaneId) : null;
   const env: Record<string, string> = {};
   if (sessionId) env.OMX_SESSION_ID = sessionId;
-  env[OMX_TMUX_HUD_OWNER_ENV] = '1';
+  // Only the leader can use its own TMUX_PANE before new-session returns.
+  // Watchers must overwrite any stale ownership inherited from tmux.
+  env[OMX_TMUX_HUD_OWNER_ENV] = leaderPaneId || role === 'leader' ? '1' : '';
   if (leaderPaneId) env[OMX_TMUX_HUD_LEADER_PANE_ENV] = leaderPaneId;
   if (input.rootSource === 'team-env' && input.omxTeamStateRoot?.trim()) {
     env.OMX_TEAM_STATE_ROOT = input.omxTeamStateRoot.trim();
@@ -1445,6 +1447,7 @@ export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}): HudRuntimeEn
   } else if (input.omxRoot?.trim()) {
     env.OMX_ROOT = input.omxRoot.trim();
   }
+  if (!leaderPaneId && role === 'watcher') env[OMX_TMUX_HUD_LEADER_PANE_ENV] = '';
   return {
     env,
     owner: {
@@ -1452,17 +1455,6 @@ export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}): HudRuntimeEn
       ...(leaderPaneId ? { leaderPaneId } : {}),
     },
   };
-}
-
-export function buildHudWatchRuntimeEnv(input: HudRuntimeEnvInput): Record<string, string> {
-  const { env } = buildHudRuntimeEnv(input);
-  // Unlike the leader process, a watcher cannot use its own TMUX_PANE as
-  // the leader. Override stale session values when no valid leader was supplied.
-  if (!env[OMX_TMUX_HUD_LEADER_PANE_ENV]) {
-    env[OMX_TMUX_HUD_OWNER_ENV] = '';
-    env[OMX_TMUX_HUD_LEADER_PANE_ENV] = '';
-  }
-  return env;
 }
 
 export function buildHudWatchCommand(
@@ -1474,7 +1466,7 @@ export function buildHudWatchCommand(
   rootEnv?: Pick<HudRuntimeEnvInput, 'omxStateRoot' | 'omxTeamStateRoot' | 'rootSource'>,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const runtimeEnv = buildHudWatchRuntimeEnv({
+  const { env: runtimeEnv } = buildHudRuntimeEnv({
     sessionId,
     leaderPaneId,
     omxRoot,
