@@ -112,6 +112,7 @@ describe('agents model table', () => {
       'model = "root-config"',
       '"model_reasoning_effort" = "low"',
       '[profiles."review [local]"]',
+      'model = "profile-model"',
       'model_reasoning_effort = "xhigh"',
     ].join('\n'), options);
     const table = buildAgentsModelTable(context, undefined, options);

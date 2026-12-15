@@ -386,7 +386,8 @@ export function getRootModelReasoningEffort(config: string): string | undefined 
   }
 }
 
-const ROOT_TABLE_HEADER_PATTERN = /^\s*\[\[?[^\]]+\]?\]\s*(?:#.*)?$/;
+// Quoted table names can contain closing brackets, so match through the outer delimiter.
+const ROOT_TABLE_HEADER_PATTERN = /^\s*\[.*\]\s*(?:#.*)?$/;
 const ROOT_KEY_ASSIGNMENT_PATTERN = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$/;
 
 type RootLevelEntry = {
