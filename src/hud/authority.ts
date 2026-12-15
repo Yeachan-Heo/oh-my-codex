@@ -390,8 +390,6 @@ export async function runHudAuthorityTick(
   const watcherScript = resolveHudWatcherScript(packageRoot, 'notify-fallback-watcher.js', cwd, mergedEnv);
   const notifyScript = resolveHudWatcherScript(packageRoot, 'notify-hook.js', cwd, mergedEnv);
   const authorityStateDir = join(cwd, '.omx', 'state');
-  const watcherRuntimeRoot = resolve(cwd, mergedEnv.OMX_ROOT || mergedEnv.OMX_STATE_ROOT || '.');
-  const watcherRuntimeStateDir = join(watcherRuntimeRoot, '.omx', 'state');
   const watcherStateDir = getBaseStateDir(cwd, mergedEnv);
   const authorityOwnerPath = join(authorityStateDir, 'notify-fallback-authority-owner.json');
   const authorityStatePath = join(authorityStateDir, 'notify-fallback-authority-state.json');
@@ -409,11 +407,12 @@ export async function runHudAuthorityTick(
     }
     return;
   }
-  // Mode state and team dispatch live under the watcher root when OMX_ROOT/OMX_STATE_ROOT is set,
-  // so changes there must lift idle backoff too.
-  const fingerprint = watcherRuntimeStateDir === authorityStateDir
+  // Mode state and team dispatch live under the selected watcher state dir
+  // (OMX_TEAM_STATE_ROOT / OMX_ROOT / OMX_STATE_ROOT), so changes there must
+  // lift idle backoff too.
+  const fingerprint = watcherStateDir === authorityStateDir
     ? await readHudStateFingerprint(authorityStateDir)
-    : `${await readHudStateFingerprint(authorityStateDir)}#${await readHudStateFingerprint(watcherRuntimeStateDir)}`;
+    : `${await readHudStateFingerprint(authorityStateDir)}#${await readHudStateFingerprint(watcherStateDir)}`;
   const previousNextAllowedMs = resolveNextAllowedMs(previousState, fingerprint);
   if (previousState && previousNextAllowedMs !== null && nowMs < previousNextAllowedMs) {
     return;

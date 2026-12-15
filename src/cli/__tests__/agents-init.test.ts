@@ -1,7 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -48,6 +49,150 @@ async function writeActiveSessionFixture(cwd: string): Promise<void> {
 }
 
 describe('omx agents-init', () => {
+  it('preserves guidance before a managed header or between duplicate headers', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      const marker = '<!-- OMX:AGENTS-INIT:MANAGED -->';
+      const scaffold = `${marker}\r\n# Layout\r\n<!-- OMX:AGENTS-INIT:MANUAL:START -->\r\nNotes\r\n<!-- OMX:AGENTS-INIT:MANUAL:END -->\r\n`;
+      const fixtures = [
+        ['.', `private rule\r\n${scaffold}`],
+        ['child', `${marker}\r\nprivate rule\r\n${scaffold}`],
+      ];
+      for (const [dir, text] of fixtures) {
+        await mkdir(join(wd, dir), { recursive: true });
+        await writeFile(join(wd, dir, 'AGENTS.md'), text);
+      }
+      for (const flags of [[], ['--force', '--dry-run'], ['--force']]) {
+        const result = runOmx(wd, ['agents-init', ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.doesNotMatch(result.stdout + result.stderr, /private rule/);
+        for (const [dir, text] of fixtures) {
+          assert.equal(await readFile(join(wd, dir, 'AGENTS.md'), 'utf8'), text);
+          assert.ok(result.stdout.includes(`skipped ${dir}/AGENTS.md (restore one MANAGED`), result.stdout);
+        }
+        assert.equal(existsSync(join(wd, '.omx', 'backups', 'agents-init')), false);
+      }
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves malformed manual blocks even on forced adoption', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      const marker = '<!-- OMX:AGENTS-INIT:MANAGED -->';
+      const start = '<!-- OMX:AGENTS-INIT:MANUAL:START -->';
+      const end = '<!-- OMX:AGENTS-INIT:MANUAL:END -->';
+      const fixtures = [
+        ['.', start],
+        ['orphan', end],
+        ['reversed', end + start],
+        ['nested', start + start + end],
+        ['duplicate', start + end + start + end],
+        ['missing', ''],
+      ];
+      for (const [dir, markers] of fixtures) {
+        await mkdir(join(wd, dir), { recursive: true });
+        await writeFile(join(wd, dir, 'AGENTS.md'), `${marker}\r\nprivate rule\r\n${markers}`);
+      }
+      for (const flags of [[], ['--force', '--dry-run'], ['--force']]) {
+        const result = runOmx(wd, ['agents-init', ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.doesNotMatch(result.stdout + result.stderr, /private rule/);
+        for (const [dir, markers] of fixtures) {
+          assert.equal(await readFile(join(wd, dir, 'AGENTS.md'), 'utf8'), `${marker}\r\nprivate rule\r\n${markers}`);
+          assert.ok(result.stdout.includes(`skipped ${dir}/AGENTS.md (restore one`), result.stdout);
+        }
+        assert.equal(existsSync(join(wd, '.omx', 'backups', 'agents-init')), false);
+      }
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('skips a concurrently created root file and continues to children', async (t) => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await withCwd(wd, async () => {
+        const path = join(process.cwd(), 'AGENTS.md');
+        await mkdir('child');
+        const original = fs.writeFile;
+        t.mock.method(fs, 'writeFile', async (...args: unknown[]) => {
+          if (args[0] === path) await original(path, 'Concurrent note');
+          return Reflect.apply(original, fs, args);
+        });
+        syncBuiltinESMExports();
+        await agentsInit({ force: true });
+        assert.equal(await readFile(path, 'utf8'), 'Concurrent note');
+        assert.ok(existsSync(join('child', 'AGENTS.md')));
+      });
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  for (const timing of ['before', 'after']) {
+    it(`skips root deletion ${timing} backup copy and continues to children`, async (t) => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+      try {
+        await withCwd(wd, async () => {
+          const path = join(process.cwd(), 'AGENTS.md');
+          await mkdir('child');
+          await writeFile(path, 'Existing notes');
+          const original = fs.copyFile;
+          t.mock.method(fs, 'copyFile', async (...args: unknown[]) => {
+            if (args[0] === path && timing === 'before') await rm(path);
+            await Reflect.apply(original, fs, args);
+            if (args[0] === path && timing === 'after') await rm(path);
+          });
+          syncBuiltinESMExports();
+          await agentsInit({ force: true });
+          assert.equal(existsSync(path), false);
+          assert.ok(existsSync(join('child', 'AGENTS.md')));
+        });
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const phase of ['render', 'backup']) {
+    it(`preserves a manual edit made during ${phase} even with --force`, async (t) => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+      try {
+        await withCwd(wd, async () => {
+          const path = join(process.cwd(), 'AGENTS.md');
+          const initial = '<!-- OMX:AGENTS-INIT:MANAGED -->\n# Old scaffold\n<!-- OMX:AGENTS-INIT:MANUAL:START -->\nOld note\n<!-- OMX:AGENTS-INIT:MANUAL:END -->\n';
+          const edited = initial.replace('Old note', 'New note');
+          await writeFile(path, initial);
+          let injected = false;
+          const method = phase === 'render' ? 'readFile' : 'copyFile';
+          const original = fs[method];
+          t.mock.method(fs, method, async (...args: unknown[]) => {
+            const result = await Reflect.apply(original, fs, args);
+            if (!injected && args[0] === path) {
+              injected = true;
+              await writeFile(path, edited);
+            }
+            return result;
+          });
+          syncBuiltinESMExports();
+          await agentsInit({ force: true });
+          assert.ok(injected);
+          assert.equal(await readFile(path, 'utf8'), edited);
+        });
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('creates a managed root AGENTS.md plus direct-child AGENTS.md files while skipping ignored directories', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     try {
@@ -68,6 +213,8 @@ describe('omx agents-init', () => {
       const docsAgents = await readFile(join(wd, 'docs', 'AGENTS.md'), 'utf-8');
 
       assert.match(rootAgents, /OMX:AGENTS-INIT:MANAGED/);
+      assert.ok(!rootAgents.includes('OMX:OPTION:'));
+      assert.ok(rootAgents.includes('### Team protocol'));
       assert.match(rootAgents, /<!-- AUTONOMY DIRECTIVE — DO NOT REMOVE -->/);
       assert.match(rootAgents, /<!-- END AUTONOMY DIRECTIVE -->\n\n# oh-my-codex - Intelligent Multi-Agent Orchestration/);
       assert.match(rootAgents, /# oh-my-codex - Intelligent Multi-Agent Orchestration/);
@@ -77,6 +224,52 @@ describe('omx agents-init', () => {
       assert.match(docsAgents, /`guide\.md`/);
       assert.equal(existsSync(join(wd, 'node_modules', 'AGENTS.md')), false);
       assert.equal(existsSync(join(wd, 'dist', 'AGENTS.md')), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('omits Team-only guidance from the project root when persisted setup disables Team', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, '.omx'), { recursive: true });
+      await writeFile(
+        join(wd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'project', installMode: 'legacy', teamMode: 'disabled' }) + '\n',
+      );
+
+      await withCwd(wd, async () => {
+        await agentsInit();
+      });
+
+      const rootAgents = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+      assert.doesNotMatch(rootAgents, /\$team|### Team protocol|Reserve `worker`/);
+      assert.ok(!rootAgents.includes('OMX:OPTION:'));
+      assert.ok(rootAgents.includes('USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS'));
+      assert.ok(rootAgents.includes('Outside active `swarm` mode, use `executor`'));
+      assert.ok(rootAgents.includes('<!-- OMX:AGENTS-INIT:MANUAL:START -->'));
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('renders plugin-mode discovery from persisted setup preferences', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, '.omx'), { recursive: true });
+      await writeFile(
+        join(wd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'project', installMode: 'plugin', teamMode: 'enabled' }) + '\n',
+      );
+
+      await withCwd(wd, async () => {
+        await agentsInit();
+      });
+
+      const rootAgents = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+      assert.ok(rootAgents.includes('Registered Codex plugin marketplace surfaces'));
+      assert.ok(rootAgents.includes('`./.codex/skills` for project scope, or `~/.codex/skills`'));
+      assert.ok(rootAgents.includes('### Team protocol'));
     } finally {
       await rm(wd, { recursive: true, force: true });
     }
@@ -111,6 +304,57 @@ describe('omx agents-init', () => {
       }
     });
   }
+
+  it('skips appended guidance after MANUAL:END even on forced refresh', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, 'src'));
+      await withCwd(wd, () => agentsInit());
+      const paths = [join(wd, 'AGENTS.md'), join(wd, 'src', 'AGENTS.md')];
+      const edited = await Promise.all(paths.map(async path => {
+        const text = await readFile(path, 'utf8') + '\r\nPrivate appended rule\r\n';
+        await writeFile(path, text);
+        return text;
+      }));
+      for (const flags of [[], ['--dry-run', '--force'], ['--force']]) {
+        const result = runOmx(wd, ['agents-init', ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        for (const [index, path] of paths.entries()) {
+          assert.equal(await readFile(path, 'utf8'), edited[index]);
+        }
+        assert.match(result.stdout, /skipped \.\/AGENTS\.md .*move local notes/);
+        assert.match(result.stdout, /skipped src\/AGENTS\.md .*move local notes/);
+        assert.doesNotMatch(result.stdout + result.stderr, /Private appended rule/);
+        assert.equal(existsSync(join(wd, '.omx', 'backups')), false);
+      }
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('still refreshes a whitespace-only sibling when another file has appended guidance', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await withCwd(wd, async () => {
+        await mkdir('alpha');
+        await mkdir('beta');
+        await agentsInit();
+        const protectedPath = join('alpha', 'AGENTS.md');
+        const refreshPath = join('beta', 'AGENTS.md');
+        const edited = await readFile(protectedPath, 'utf8') + 'Keep this rule';
+        await writeFile(protectedPath, edited);
+        await writeFile(refreshPath, '\r\n \t\r\n', { flag: 'a' });
+        await writeFile(join('beta', 'added.ts'), '');
+
+        await agentsInit({ force: true });
+
+        assert.equal(await readFile(protectedPath, 'utf8'), edited);
+        assert.ok((await readFile(refreshPath, 'utf8')).includes('`added.ts`'));
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
 
   it('refreshes managed subtree files while preserving the manual notes block', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));

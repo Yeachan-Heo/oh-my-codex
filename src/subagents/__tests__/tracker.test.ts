@@ -1119,7 +1119,8 @@ describe('subagents/tracker', () => {
       assert.match(contextUnavailable, /Do not spawn a same-role\/same-lane replacement/);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
       assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
-      assert.match(contextUnavailable, /Ordinary missing-result continuation with no verified handle reports "independent review unavailable" and never spawns a replacement; only an authorized Repair Re-review of a committed repair may launch a clean-start reviewer/);
+      assert.match(contextUnavailable, /Ordinary missing-result continuation with unchanged inputs and no verified handle reports "independent review unavailable" and never spawns a replacement/);
+      assert.match(contextUnavailable, /If such a repair lane cannot continue, a clean-start replacement may receive prior findings\/dispositions and the repair diff/);
       
       // With unsupported evidence but without availableTools, still unavailable (not unknown)
       const contextUnavailableNoTools = consumeDirectChildReopenContext(cwd, {
@@ -1134,7 +1135,8 @@ describe('subagents/tracker', () => {
       // Without unsupported evidence, back to unknown state (no tools in inventory)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
-      assert.match(contextUnknown, /never spawns a replacement; only an authorized Repair Re-review of a committed repair may launch a clean-start reviewer/);
+      assert.match(contextUnknown, /never spawns a replacement/);
+      assert.match(contextUnknown, /If such a repair lane cannot continue, a clean-start replacement may receive prior findings\/dispositions and the repair diff/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

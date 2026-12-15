@@ -138,8 +138,13 @@ import {
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
+	managedAgentsDigest,
+	managedAgentsDelimiterError,
+	OMX_MANAGED_AGENTS_END_MARKER,
+	OMX_MANAGED_AGENTS_START_MARKER,
 	preserveUserOmxPolicyBlocks,
 	upsertManagedAgentsBlock,
+	userPolicyDelimiterError,
 } from "../utils/agents-md.js";
 import { DEFAULT_HUD_CONFIG, type HudPreset } from "../hud/types.js";
 import {
@@ -327,108 +332,66 @@ function getSetupInstallableSkillNames(
 	]);
 }
 
-function applyScopePathRewritesToAgentsTemplate(
-	content: string,
-	scope: SetupScope,
-): string {
-	if (scope !== "project") return content;
-	return content.replaceAll("~/.codex", "./.codex");
-}
-
-function applyPluginModeWordingToAgentsTemplate(
-	content: string,
-	scope: SetupScope,
-): string {
-	const scopedContent = applyScopePathRewritesToAgentsTemplate(content, scope);
+function pluginDiscovery(scope: SetupScope): string {
 	const userSkillPath =
 		scope === "project"
 			? "`./.codex/skills` for project scope, or `~/.codex/skills` for user-installed skills"
 			: "`~/.codex/skills`";
-	return scopedContent.replace(
-		/Role prompts under `prompts\/\*\.md` are narrower execution surfaces\. They must follow this file, not override it\.\nWhen OMX is installed, load the installed prompt\/skill\/agent surfaces from [^\n]+active\)\./,
-		`Registered Codex plugin marketplace surfaces supply OMX workflows and plugin-scoped companion resources when the plugin is installed. Native agent roles are installed as setup-owned Codex agent TOML files in plugin mode so agent_type routing works. They must follow this file, not override it.\nUser-installed skills may still live under ${userSkillPath}.`,
-		);
+	return `Registered Codex plugin marketplace surfaces supply OMX workflows and plugin-scoped companion resources when the plugin is installed. Native agent roles are installed as setup-owned Codex agent TOML files in plugin mode so agent_type routing works. They must follow this file, not override it.\nUser-installed skills may still live under ${userSkillPath}.`;
 }
 
-function stripNamedXmlSection(content: string, sectionName: string): string {
-	return content.replace(
-		new RegExp(`\\n?<${sectionName}>[\\s\\S]*?<\\/${sectionName}>\\n?`, "g"),
-		"\n",
+// Only packaged prose enters this renderer, before any merge with user content.
+// Each option appears once, in order. Null selects the template's default text.
+export function renderAgentsTemplate(
+	content: string,
+	scope: SetupScope,
+	installMode: SetupInstallMode,
+	teamMode: SetupTeamMode,
+) {
+	const team = teamModeEnabled(teamMode);
+	const newline = content.includes("\r\n") ? "\r\n" : "\n";
+	const options = new Map<string, string | null>([
+		["complement", team ? null : ""],
+		["discovery", installMode === "plugin" ? pluginDiscovery(scope).replaceAll("\n", newline) : null],
+		["worker-marker", team ? null : ""],
+		["pane", team ? null : ""],
+		["routing", team ? null : ""],
+		["executor", team ? null : "Outside active `swarm` mode, use `executor`"],
+		["worker", team ? null : ""],
+		["coordination", team ? null : "When"],
+		["launch", team ? null : ""],
+		["runtime", team ? null : ""],
+		["summary", team ? null : "and cancellation"],
+		["scope", team ? null : "session scope"],
+		["state", team ? null : ""],
+		["artifacts", team ? null : ""],
+		["cancellation", team ? null : ""],
+		["protocol", team ? null : ""],
+	]);
+	const ids = options.keys();
+	const included: string[] = [];
+	// Scope packaged paths before inserting plugin discovery's explicit user fallback.
+	const scoped = scope === "project" ? content.replaceAll("~/.codex", "./.codex") : content;
+	const markdown = scoped.replace(
+		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
+		(_, id: string, startLine: string | undefined, body: string, endLine = "", offset: number) => {
+			if (id !== ids.next().value || !body.trim() || body.includes("OMX:OPTION:")) {
+				throw new Error(`Invalid AGENTS.md option: ${id}`);
+			}
+			const replacement = options.get(id);
+			if (replacement === null) included.push(id);
+			// Only standalone markers own their line breaks. Inline prose may wrap after START.
+			if (startLine && (offset === 0 || scoped[offset - 1] === "\n")) {
+				if (replacement !== null) return replacement ? replacement + endLine : "";
+				return body.endsWith("\n") ? body : body + endLine;
+			}
+			return (replacement ?? (startLine ?? "") + body) + endLine;
+		},
 	);
-}
-
-/**
- * #3699: clause-level rewrites for lines that mix Team wording with guidance that
- * must survive Team opt-out (native subagent delegation, child-agent limits,
- * cancellation and state-ownership invariants). Dropping such lines wholesale
- * deleted non-Team rules and left malformed sentences behind.
- */
-const TEAM_DISABLED_CLAUSE_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
-	[/ THIS IS COMPLEMENTARY TO OMX TEAM MODE\./g, ""],
-	[/Within one Codex session or team pane,/g, "Within one Codex session,"],
-	[/;\s*`worker` is a team-runtime surface, not a general-purpose child role/g, ""],
-	[/Use Team only for durable multi-lane coordination that is worth the overhead; when/g, "When"],
-	[/Outside active `team`\/`swarm` mode,/g, "Outside active `swarm` mode,"],
-	[/current, proven session or Team scope/g, "current, proven session scope"],
-	[/, legacy roots, Team artifacts, and tmux sessions untouched/g, ", legacy roots, and tmux sessions untouched"],
-	[/hook boundaries, cancellation, and Team coordination\./g, "hook boundaries, and cancellation."],
-];
-
-/**
- * #3699: lines whose entire subject is the Team runtime. Each pattern must be
- * anchored on the Team-only subject so that future mixed guidance is rewritten
- * by {@link TEAM_DISABLED_CLAUSE_REWRITES} instead of silently disappearing.
- */
-const TEAM_DISABLED_LINE_DROP_PATTERNS: readonly RegExp[] = [
-	/^- Use `\$team` when\b/i,
-	/^- Reserve `worker` strictly for active\b/i,
-	/^- `worker` is a team-runtime surface\b/i,
-	/^- `<!-- OMX:TEAM:WORKER:START -->/,
-	/^- Teams may \b/i,
-	/^- The Team state files\b/i,
-	/^- Team cancellation requires\b/i,
-	/^- Team runtime is explicit\b/i,
-	/^- Team shutdown waits\b/i,
-	/^- Workers ACK startup\b/i,
-	/^- Prefer durable state writes and `omx team api\b/i,
-	/team mode/i,
-	/team orchestration/i,
-	/team pipeline/i,
-	/omx team/i,
-];
-
-function stripMarkdownSection(content: string, heading: string): string {
-	return content.replace(
-		new RegExp(`\\n${heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n[\\s\\S]*?(?=\\n#{2,3} )`, "g"),
-		"\n",
-	);
-}
-
-export function applyTeamModeToAgentsTemplate(content: string, teamMode: SetupTeamMode): string {
-	if (teamModeEnabled(teamMode)) return content;
-
-	let next = content;
-	for (const section of ["team_compositions", "team_pipeline", "team_model_resolution"]) {
-		next = stripNamedXmlSection(next, section);
+	if (!ids.next().done || markdown.includes("OMX:OPTION:")) {
+		throw new Error("Missing or malformed AGENTS.md option");
 	}
-	next = stripMarkdownSection(next, "### Team protocol");
-
-	for (const [pattern, replacement] of TEAM_DISABLED_CLAUSE_REWRITES) {
-		next = next.replace(pattern, replacement);
-	}
-	next = next
-		.replace(/\(\+ \$team if needed\)/g, "")
-		.replace(/,?\s*`team`,?/g, "")
-		.replace(/\s*\|\s*`\$team ".*?"`\s*\|.*\|\n/g, "\n")
-		.replace(/\/?\s*`team`\/`swarm`/g, "`swarm`");
-
-	return next
-		.split("\n")
-		.filter((line) => !TEAM_DISABLED_LINE_DROP_PATTERNS.some((pattern) => pattern.test(line)))
-		.join("\n")
-		.replace(/,?\s*`\$team`/g, "")
-		.replace(/`\$team`,?\s*/g, "")
-		.replace(/\n{3,}/g, "\n\n");
+	return { markdown: team ? markdown : markdown.replace(/(?:\r?\n){3,}/g, newline.repeat(2)), included };
 }
 
 function getAgentsModelTableDefinitionsForTeamMode(teamMode: SetupTeamMode) {
@@ -5312,13 +5275,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				getAgentsModelTableDefinitionsForTeamMode(resolvedTeamMode);
 			const rewritten = upsertAgentsModelTable(
 				addGeneratedAgentsMarker(
-					applyTeamModeToAgentsTemplate(
-						applyPluginModeWordingToAgentsTemplate(
-							content,
-							resolvedScope.scope,
-						),
-						resolvedTeamMode,
-					),
+					renderAgentsTemplate(content, resolvedScope.scope, "plugin", resolvedTeamMode).markdown,
 				),
 				modelTableContext,
 				modelTableDefinitions,
@@ -5332,9 +5289,21 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					);
 				} else {
 					const existing = await readFile(pluginAgentsMdDst, "utf-8");
+					const delimiterError =
+						managedAgentsDelimiterError(existing) ??
+						userPolicyDelimiterError(existing);
 					const mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
-					if (
+					const localEditsConflict =
+						!delimiterError &&
+						canApplyManagedAgentsMerge &&
+						(await hasLocalAgentsEdits(pluginAgentsMdDst, existing));
+					if (delimiterError) {
+						summary.agentsMd.skipped += 1;
+						console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
+					} else if (localEditsConflict) {
+						reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd);
+					} else if (
 						resolvedScope.scope === "project" &&
 						sessionIsActive &&
 						canApplyManagedAgentsMerge
@@ -5365,6 +5334,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							{ dryRun, verbose },
 							`plugin AGENTS merge ${pluginAgentsMdDst}`,
 						);
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
+							dryRun,
+						});
 						console.log(
 							resolvedScope.scope === "project"
 								? "  Merged plugin-mode OMX-managed AGENTS.md sections into project root."
@@ -5376,13 +5348,26 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				const existingPluginAgentsMd = pluginAgentsMdExists
 					? await readFile(pluginAgentsMdDst, "utf-8")
 					: "";
+				const delimiterError = pluginAgentsMdExists
+					? userPolicyDelimiterError(existingPluginAgentsMd)
+					: undefined;
 				const pluginAgentsMdContent = pluginAgentsMdExists
 					? preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
 					: rewritten;
 				const defaultWouldChange = pluginAgentsMdExists
 					? existingPluginAgentsMd !== pluginAgentsMdContent
 					: true;
-				if (
+				const localEditsConflict =
+					!delimiterError &&
+					pluginAgentsMdExists &&
+					defaultWouldChange &&
+					(await hasLocalAgentsEdits(pluginAgentsMdDst, existingPluginAgentsMd));
+				if (delimiterError) {
+					summary.agentsMd.skipped += 1;
+					console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
+				} else if (localEditsConflict) {
+					reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd);
+				} else if (
 					resolvedScope.scope === "project" &&
 					sessionIsActive &&
 					defaultWouldChange
@@ -5412,6 +5397,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						},
 					);
 					if (result === "updated") {
+					await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+						dryRun,
+					});
 					console.log(
 						resolvedScope.scope === "project"
 							? "  Generated plugin-mode AGENTS.md defaults in project root."
@@ -5459,10 +5447,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				getAgentsModelTableDefinitionsForTeamMode(resolvedTeamMode);
 			const rewritten = upsertAgentsModelTable(
 				addGeneratedAgentsMarker(
-					applyTeamModeToAgentsTemplate(
-						applyScopePathRewritesToAgentsTemplate(content, resolvedScope.scope),
-						resolvedTeamMode,
-					),
+					renderAgentsTemplate(content, resolvedScope.scope, "legacy", resolvedTeamMode).markdown,
 				),
 				modelTableContext,
 				modelTableDefinitions,
@@ -5475,10 +5460,15 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let managedRefreshContent = "";
 			let canApplyManagedAgentsMerge = false;
 			let mergedAgentsContent = "";
+			let delimiterError: string | undefined;
+			let localEditsConflict = false;
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
 				changed = existing !== rewritten;
-				if (!hasOmxAgentsContract(existing)) {
+				delimiterError =
+					managedAgentsDelimiterError(existing) ??
+					userPolicyDelimiterError(existing);
+				if (!delimiterError && !hasOmxAgentsContract(existing)) {
 					const scopeFlag =
 						resolvedScope.scope === "project" ? "--scope project" : "--scope user";
 					console.log(
@@ -5494,7 +5484,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				} else {
 					if (hasOmxManagedAgentsSections(existing)) {
 						const existingIsGeneratedAgentsMd = isOmxGeneratedAgentsMd(existing);
-						managedRefreshContent = teamModeEnabled(resolvedTeamMode)
+						const hasManagedAgentsBoundary =
+							existing.includes(OMX_MANAGED_AGENTS_START_MARKER) ||
+							existing.includes(OMX_MANAGED_AGENTS_END_MARKER);
+						const refreshModelTableOnly =
+							teamModeEnabled(resolvedTeamMode) ||
+							(!existingIsGeneratedAgentsMd && !hasManagedAgentsBoundary);
+						managedRefreshContent = refreshModelTableOnly
 							? upsertAgentsModelTable(
 								existing,
 								modelTableContext,
@@ -5513,9 +5509,25 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							existingIsGeneratedAgentsMd;
 					}
 				}
+				const willAttemptAgentsWrite =
+					canApplyManagedAgentsMerge ||
+					canApplyManagedModelRefresh ||
+					(!effectiveMergeAgents && !managedTeamRefreshUnchanged);
+				if (
+					!delimiterError &&
+					willAttemptAgentsWrite &&
+					(await hasLocalAgentsEdits(agentsMdDst, existing))
+				) {
+					localEditsConflict = true;
+				}
 			}
 
-			if (
+			if (delimiterError) {
+				summary.agentsMd.skipped += 1;
+				console.warn(`  Skipping ${agentsMdDst}: ${delimiterError}`);
+			} else if (localEditsConflict) {
+				reportAgentsGuidanceConflict(agentsMdDst, summary.agentsMd);
+			} else if (
 				resolvedScope.scope === "project" &&
 				sessionIsActive &&
 				agentsMdExists &&
@@ -5552,6 +5564,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					{ dryRun, verbose },
 					`merged AGENTS ${agentsMdDst}`,
 				);
+				await writeAgentsGuidanceRecord(agentsMdDst, mergedAgentsContent, {
+					dryRun,
+				});
 				console.log(
 					resolvedScope.scope === "project"
 						? "  Merged OMX-managed AGENTS.md sections into project root."
@@ -5566,6 +5581,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					{ dryRun, verbose },
 					`AGENTS model table ${agentsMdDst}`,
 				);
+				await writeAgentsGuidanceRecord(agentsMdDst, managedRefreshContent, {
+					dryRun,
+				});
 				console.log(
 					resolvedScope.scope === "project"
 						? "  Refreshed AGENTS.md model capability table in project root."
@@ -5586,6 +5604,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				);
 
 				if (result === "updated") {
+					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
+						dryRun,
+					});
 					console.log(
 						resolvedScope.scope === "project"
 							? "  Generated AGENTS.md in project root."
@@ -6179,6 +6200,77 @@ async function syncNativeAgentToml(
 	}
 }
 
+
+interface AgentsGuidanceRecord {
+	version: 1;
+	sha256: string;
+}
+
+function agentsGuidanceRecordPath(agentsMdDst: string): string {
+	return join(dirname(agentsMdDst), ".omx", "agents-guidance.json");
+}
+
+async function readAgentsGuidanceRecord(
+	agentsMdDst: string,
+): Promise<AgentsGuidanceRecord | "missing" | "invalid"> {
+	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
+	if (!existsSync(recordPath)) return "missing";
+	try {
+		const parsed = JSON.parse(await readFile(recordPath, "utf-8")) as {
+			version?: unknown;
+			sha256?: unknown;
+		};
+		if (
+			parsed.version !== 1 ||
+			typeof parsed.sha256 !== "string" ||
+			!/^[0-9a-f]{64}$/i.test(parsed.sha256)
+		) return "invalid";
+		return { version: 1, sha256: parsed.sha256.toLowerCase() };
+	} catch {
+		return "invalid";
+	}
+}
+
+async function hasLocalAgentsEdits(
+	agentsMdDst: string,
+	existing: string,
+): Promise<boolean> {
+	const record = await readAgentsGuidanceRecord(agentsMdDst);
+	if (record === "missing") return false;
+	if (record === "invalid") return true;
+	return managedAgentsDigest(existing) !== record.sha256;
+}
+
+function reportAgentsGuidanceConflict(
+	agentsMdDst: string,
+	summary: SetupCategorySummary,
+): void {
+	summary.skipped += 1;
+	console.log(
+		`  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
+	);
+	console.log(
+		`  Skipping AGENTS.md refresh to preserve them. Restore the managed region or remove ${agentsGuidanceRecordPath(agentsMdDst)} to establish a new baseline.`,
+	);
+}
+
+async function writeAgentsGuidanceRecord(
+	agentsMdDst: string,
+	content: string,
+	options: Pick<SetupOptions, "dryRun">,
+): Promise<void> {
+	if (options.dryRun) return;
+	const sha256 = managedAgentsDigest(content);
+	if (!sha256) return;
+	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
+	const scopeRoot = await getValidationScopeRoot(agentsMdDst);
+	await assertManagedDestination(recordPath, scopeRoot);
+	await mkdir(dirname(recordPath), { recursive: true });
+	await writeFile(
+		recordPath,
+		`${JSON.stringify({ version: 1, sha256 }, null, 2)}\n`,
+	);
+}
 
 async function syncManagedAgentsContent(
 	content: string,

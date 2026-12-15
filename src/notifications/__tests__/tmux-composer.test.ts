@@ -58,6 +58,18 @@ it('preserves a guarded draft ending in ; before a direct Markdown bullet and tw
   assert.equal(bytes, '<draft;>- review this\r\rEND');
 });
 
+it('keeps LF and CRLF out of guarded and direct notification drafts without submitting', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const expectedIdentity = readReplyPaneIdentity(pane, 'probe');
+    assert.ok(expectedIdentity);
+    // #4330 probe: shortening each CRLF below to CR leaves a raw CR in both
+    // drafts on tmux 3.2a. Don't encode that as the intended draft contract.
+    assert.equal(sendToPane(pane, 'guarded\r\none\ntwo', false, { expectedIdentity }), true);
+    assert.equal(sendToPane(pane, '|direct\none\r\ntwo', false), true);
+  });
+  assert.equal(bytes, 'guarded one two|direct one twoEND');
+});
+
 it('idle worker sends a literal bullet with one Claude submit vs two Codex submits', requiresTmux, async (t) => {
   const previous = process.env.OMX_TEAM_SEND_STRATEGY;
   t.after(() => {
@@ -99,6 +111,26 @@ it('hook SDK marks each insertion but submits only the second payload', requires
     assert.ok(submit.ok, submit.error ?? submit.reason);
   });
   assert.equal(bytes, 'draft; [OMX_TMUX_INJECT]review this [OMX_TMUX_INJECT]\r\rEND');
+});
+
+it('hook SDK never submits a pending draft alone when inserting a Markdown bullet', requiresTmux, async () => {
+  let inserted = false;
+  const bytes = await recordInput(async (paneId, cwd) => {
+    const sdk = createHookPluginTmuxApi({
+      cwd, pluginName: 'composer-probe', sideEffectsEnabled: true,
+      event: { schema_version: '1', event: 'session-start', timestamp: new Date().toISOString(), source: 'native', context: {} },
+    });
+    const draft = await sdk.sendKeys({ paneId, text: 'pending', submit: false, cooldownMs: 0 });
+    assert.ok(draft.ok, draft.error ?? draft.reason);
+    // tmux 3.2a rejects the leading dash as an option (#4330). Check the
+    // failure boundary without requiring future transports to reject it.
+    const bullet = await sdk.sendKeys({ paneId, text: '- review this', cooldownMs: 0 });
+    if (!bullet.ok) assert.equal(bullet.reason, 'tmux_failed', bullet.error);
+    inserted = bullet.ok;
+  });
+  assert.equal(bytes, inserted
+    ? 'pending [OMX_TMUX_INJECT]- review this [OMX_TMUX_INJECT]\r\rEND'
+    : 'pending [OMX_TMUX_INJECT]END');
 });
 
 it('Team keeps a multiline draft inside paste brackets without submitting', requiresTmux, async () => {

@@ -2,9 +2,11 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from '
 import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
-import { getStateDirFromBase, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
+import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from '../planning/markdown-structure.js';
+import { getStateDir, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import {
+  extractUserOmxPolicyBlocks,
   OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
   OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER,
 } from '../utils/agents-md.js';
@@ -64,14 +66,26 @@ function readCandidate(path: string): string | null {
   }
 }
 
+// Hide literal marker examples without moving offsets into the original file.
+function boundaryText(text: string): string {
+  if (!text.includes('```') && !text.includes('~~~')) return text;
+  let state = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  return text.replace(/[^\r\n]+/g, (line, offset: number) => {
+    const inspection = inspectMarkdownLine(state, offset === 0 ? line.replace(/^\uFEFF/, '') : line);
+    state = inspection.nextState;
+    return inspection.scanState === 'fenced' ? ' '.repeat(line.length) : line;
+  });
+}
+
 // Diagnostic only: no recovery of damaged regions or inference from similar prose.
-function regions(text: string, start: string, end: string): string[] | null {
+function regions(text: string, start: string, end: string): string[] | 'start' | 'end' {
   const parts = text.split(start);
-  if (parts[0].includes(end)) return null;
+  if (parts[0].includes(end)) return 'end';
   const blocks: string[] = [];
   for (const part of parts.slice(1)) {
     const at = part.indexOf(end);
-    if (at < 0 || at !== part.lastIndexOf(end)) return null;
+    if (at < 0) return 'start';
+    if (at !== part.lastIndexOf(end)) return 'end';
     blocks.push(start + part.slice(0, at + end.length));
   }
   return blocks;
@@ -117,27 +131,48 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     source.inputBytes = Buffer.byteLength(text);
     source.decision = 'observed';
     source.reasonCode = text.trim() ? 'opaque' : 'empty';
-    const managed = regions(text, OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER);
-    const policy = regions(text, OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
-    const models = regions(text, OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
-    if (!managed) note(id, 'ambiguous-agents', 'Review OMX:AGENTS boundaries before refreshing.');
+    const boundaries = boundaryText(text);
+    const check = (code: string, label: string, start: string, end: string) => {
+      const result = regions(boundaries, start, end);
+      if (Array.isArray(result)) return result;
+      note(id, code, `Review the unmatched ${label} ${result} delimiter before refreshing.`);
+      return null;
+    };
+    const managed = check('ambiguous-agents', 'OMX:AGENTS', OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER);
+    const models = check('ambiguous-models', 'OMX:MODELS', OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
+    const policy = check('ambiguous-policy', 'USER:OMX:POLICY', OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
     // Individually paired markers can still straddle managed regions.
-    const ambiguousModels = !models || models.some(containsManagedBoundary);
-    const ambiguousPolicy = !policy || policy.some(containsManagedBoundary);
-    if (ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
-    if (ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
-    if (policy?.length) note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
+    // Generated model tables and user-owned policy must not overlap.
+    const overlap = models?.some(block =>
+      block.includes(OMX_USER_POLICY_START_MARKER) || block.includes(OMX_USER_POLICY_END_MARKER)) ||
+      policy?.some(block => block.includes(OMX_MODELS_START_MARKER) || block.includes(OMX_MODELS_END_MARKER));
+    // Worker files can legitimately contain one model table per managed region.
+    const multipleModels = channel !== 'worker-file' && models !== null && models.length > 1;
+    const ambiguousModels = !models || overlap || multipleModels || models.some(containsManagedBoundary);
+    const ambiguousPolicy = !policy || overlap || policy.some(containsManagedBoundary);
+    if (models && ambiguousModels) note(id, 'ambiguous-models', multipleModels
+      ? 'Check for multiple model tables before refreshing.'
+      : 'Review OMX:MODELS boundaries before refreshing.');
+    if (policy && ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
+    // An orphan does not erase evidence of other policy blocks. Keep ownership ambiguous.
+    if (policy?.length ?? extractUserOmxPolicyBlocks(boundaries).length) {
+      note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
+    }
+    if (managed && channel !== 'worker-file' && managed.length > 1) {
+      note(id, 'ambiguous-agents', 'Check for multiple managed regions before refreshing.');
+    }
     if (!managed || ambiguousPolicy || ambiguousModels) return source;
     source.managedCopies = managed.length;
     if (managed.length) source.reasonCode = 'managed-regions';
-    if (channel !== 'worker-file' && managed.length > 1) {
-      note(id, 'ambiguous-agents', 'Check for multiple managed regions before refreshing.');
-    }
     if (channel === 'worker-file') {
       const seen = new Set<string>();
       repeatedComponentBytes = 0;
-      for (const block of managed) {
-        if (block.includes(OMX_USER_POLICY_START_MARKER) || block.includes(OMX_USER_POLICY_END_MARKER)) continue;
+      let cursor = 0;
+      for (const region of managed) {
+        const start = boundaries.indexOf(OMX_MANAGED_AGENTS_START_MARKER, cursor);
+        cursor = start + region.length;
+        if (region.includes(OMX_USER_POLICY_START_MARKER) || region.includes(OMX_USER_POLICY_END_MARKER)) continue;
+        const block = text.slice(start, cursor);
         if (seen.has(block)) repeatedComponentBytes += Buffer.byteLength(block);
         seen.add(block);
       }
@@ -168,7 +203,14 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (worker) generated = observe('worktree', 'team', 'worker-file', join(root, 'workers', worker, 'AGENTS.md'));
     if (!generated || generated.decision === 'missing') generated = observe('shared', 'team', 'worker-file', join(root, 'worker-agents.md'));
   } else if (session) {
-    generated = observe('session', 'session', 'session-overlay', join(getStateDirFromBase(state, session), 'AGENTS.md'));
+    let sessionDir: string | undefined;
+    try {
+      sessionDir = getStateDir(cwd, session);
+    } catch {
+      sources.push({ id: 'session', scope: 'session', channel: 'session-overlay', decision: 'unknown', reasonCode: 'unreadable', inputBytes: null, contributedBytes: null, managedCopies: null });
+      note('session', 'unreadable', 'Check state root selection and permissions.', 'error');
+    }
+    if (sessionDir) generated = observe('session', 'session', 'session-overlay', join(sessionDir, 'AGENTS.md'));
   }
   if (generated?.decision === 'missing') note(generated.id, 'artifact-absent', 'Check the selector and whether cleanup already ran.');
   if (process.env.OMX_MODEL_INSTRUCTIONS_FILE) note('environment', 'instruction-override', 'Check the explicit instruction override locally; its target was not inspected.');
@@ -188,6 +230,11 @@ function render(report: ReturnType<typeof inspect>) {
     ...sources.map(s => [s.id, s.channel, s.inputBytes ?? 'unknown', s.managedCopies ?? 'unknown', s.decision, s.reasonCode].join('\t')),
     `Generated file bytes: ${totals.generatedFileBytes ?? 'unknown'}`,
     `Repeated component bytes: ${totals.repeatedComponentBytes ?? 'unknown'}`,
+    `Included component bytes: ${totals.includedComponentBytes ?? 'unknown'}`,
+    `Assembly separator bytes: ${totals.assemblySeparatorBytes ?? 'unknown'}`,
+    `Native discovery bytes: ${totals.nativeDiscoveryBytes ?? 'unknown'}`,
+    `Overlay bytes: ${totals.overlayBytes ?? 'unknown'}`,
+    `Observed input tokens: ${totals.observedInputTokens ?? 'unknown'}`,
     'CLI selection: unknown | Model consumption: unknown',
     ...findings.map(f => `${f.severity}: ${f.code} (${f.sourceIds.join(', ')}) ${f.nextStep}`),
   ].join('\n');
