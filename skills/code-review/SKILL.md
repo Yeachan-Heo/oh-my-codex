@@ -144,7 +144,7 @@ A changed source needs a new review result, but it does not always need new revi
 | **Repair Re-review** (all source changes are authorized fixes requested by the prior review, in the same scope; requirements, gates, owner, and all other receipt inputs are unchanged; prior and current source inputs are verifiable, including dirty inputs; and the receipt's **Repair Re-review Evidence** fields are complete) | If the exact delta cannot be reconstructed, use a Fresh Review for the full current scope. Continue the exact first-round code-reviewer and architect lanes when available. Pass their prior findings/dispositions and the changes since the reviewed input. This creates a new result bound to the current source; never reuse the old verdict. Verify each requested fix. Keep any requested finding that remains unresolved open; do not reopen findings marked resolved after verifying their fixes. Check for regressions introduced by the repair and report only newly introduced CRITICAL/HIGH issues in the repair delta. Do not add unrelated style/low-severity nits. A commit is not required when source binding is verifiable. If an original lane cannot continue, launch a clean-start replacement with the prior findings/dispositions and repair diff, scoped the same way. Never fork the Leader/author context. Any unrelated new changes mixed into the diff require a Fresh Review for the full scope. If any repair-owner, authorization, finding/disposition, or delta evidence is absent or unverifiable, use a Fresh Review for the full current scope; do not resume or replace a repair lane. |
 | **Complete Evidence** (all lanes returned, all validation complete, source/requirements/gates unchanged) | Return the existing scoped result and stop. No re-review needed. |
 
-**Binding Rules**: The receipt tracks scope identity (base commit and dirty-file hashes), requirements, configured gates, and lane results. A source change makes the prior result stale, but does not by itself require new reviewer lanes: an authorized reviewer-requested repair with unchanged scope/requirements/gates and verifiable prior/current inputs takes the Repair Re-review path and creates a new result for the changed source. It never reuses prior approval. A Repair Re-review is eligible only when the receipt explicitly records the confirmed repair owner, authorization evidence, prior requested findings and dispositions, verified repair delta, and evidence that other binding inputs are unchanged. If any of these are absent or unverifiable, use a Fresh Review for the full current scope. Other changed, stale, or unbound inputs require a Fresh Review. Incomplete results (missing lane or validation) do not invalidate an otherwise-valid binding. A missing result with unchanged inputs resumes only through the exact verified reviewer handle; otherwise report `independent review unavailable`. Missing or unverifiable bindings never establish approval or merge readiness.
+**Binding Rules**: The receipt tracks scope identity (base commit and dirty-file hashes), requirements, configured gates, and lane results. A source change makes the prior result stale, but does not by itself require new reviewer lanes: an authorized reviewer-requested repair with unchanged scope/requirements/gates and verifiable prior/current inputs takes the Repair Re-review path and creates a new result for the changed source. It never reuses prior approval. A Repair Re-review is eligible only when the receipt explicitly records the confirmed repair owner, authorization evidence, prior requested findings and dispositions, verified repair delta, and evidence that other binding inputs are unchanged. If any of these are absent or unverifiable, use a Fresh Review for the full current scope. Other changed, stale, or unbound inputs require a Fresh Review. Incomplete results (missing lane or validation) do not invalidate an otherwise-valid binding. A missing result with unchanged inputs resumes only through the exact verified reviewer handle recorded on that lane's Artifact entry and matching the receipt's full input binding (scope, Base Commit and PR Reviewed Head SHA, dirty-file hashes, requirements, configured gates); any mismatch reports `independent review unavailable`. Missing or unverifiable bindings never establish approval or merge readiness.
 
 ## Execution
 
@@ -254,7 +254,8 @@ REVIEW SCOPE
   Boundaries: <scope description>
 
 SOURCE IDENTITY
-  Base Commit: <commit hash>
+  Base Commit: <commit hash> (non-PR scope; for a PR, the PR base commit)
+  Reviewed Head SHA: <PR head commit hash reviewed; PR scope only>
   Uncommitted Changes: <yes|no> [file hashes if present]
   Source Binding: <valid|stale|unbound>
 
@@ -282,15 +283,15 @@ LANE RESULTS
   code-reviewer:
     Recommendation: APPROVE | REQUEST CHANGES | COMMENT
     Finding Severity: CRITICAL (N) | HIGH (N) | MEDIUM (N) | LOW (N)
-    Artifact: [reference or hash; reviewer handle, bound to Base Commit]
+    Artifact: [reference or hash; reviewer handle, bound to Reviewed Head SHA for a PR, else Base Commit]
     Status: complete | unavailable
-  
+
   architect:
     Status: CLEAR | WATCH | BLOCK
     Finding Severity: CRITICAL (N) | HIGH (N) | MEDIUM (N) | LOW (N)
-    Artifact: [reference or hash; reviewer handle, bound to Base Commit]
+    Artifact: [reference or hash; reviewer handle, bound to Reviewed Head SHA for a PR, else Base Commit]
     Status: complete | unavailable
-  
+
   [custom gates]:
     Gate Name: <skill name>
     Mode: blocking | advisory
@@ -315,7 +316,7 @@ FINAL RECOMMENDATION
 ```
 
 **Invalidation Triggers**: A prior review result is stale if:
-- Base commit or uncommitted changes differ from the reviewed input
+- Base commit, PR reviewed head SHA, or uncommitted changes differ from the reviewed input
 - Requirements or acceptance criteria are updated
 - Configured quality gates change (gates added, removed, or mode changed)
 
@@ -323,10 +324,15 @@ FINAL RECOMMENDATION
 
 ## Exit condition
 
-Stop when the scoped diff has two independent lane results and a deterministic final
+Conclude analysis when the scoped diff has two independent lane results and a deterministic final
 recommendation. Report `APPROVE` only under the approval criteria; otherwise leave a
 bounded `REQUEST CHANGES`, `COMMENT`, or unavailable-review result. Never claim
 merge-ready without the required evidence.
+
+For a standalone GitHub PR, review execution ends when the review is published,
+not when the lanes return. Monitoring is a separate, session-scoped continuation
+under Post-publication follow-through above. For local, read-only, or batch-child
+reviews, stop after returning the report or receipt without publishing or monitoring.
 
 ## GitHub PR publication
 
@@ -346,8 +352,8 @@ under the batch publication rule above. This rule applies only
 when the task prompt explicitly supplies `Mode: batch-child`; a PR URL by itself never
 selects this mode.
 
-- Bind to the reviewed source: resolve the PR head SHA, confirm it matches the
-  reviewed commit, and pass it as `commit_id`. Do not publish against a changed
+- Bind to the reviewed source: resolve the PR head SHA, confirm it equals the receipt's
+  Reviewed Head SHA (never the PR base commit), and pass it as `commit_id`. Do not publish against a changed
   head; re-review and bind a new review to the new SHA instead.
 - Use the REST reviews endpoint (`POST /repos/{owner}/{repo}/pulls/{number}/reviews`)
   with `commit_id`, `event` (`APPROVE` | `COMMENT` | `REQUEST_CHANGES`), a readable

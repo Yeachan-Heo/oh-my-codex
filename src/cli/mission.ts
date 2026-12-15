@@ -18,7 +18,8 @@ Resume and rerun verify the saved input path and execute the saved task prompts.
 Input format:
   - One task per non-empty line
   - Markdown bullets, numbered lists, and checkboxes are accepted
-  - Markdown headings and HTML comments are ignored
+  - Markdown headings and leading HTML comments are ignored
+  - Put <!-- before any task marker. Inline <!-- does not disable later tasks.
 
 Artifacts:
   .omx/missions/<slug>/summary.json
@@ -122,9 +123,9 @@ export function parseMissionTasks(input: string): MissionTask[] {
       }
       remaining = remaining.slice(end + 3).trimStart();
     }
-    if (inComment || !remaining || trimmed.startsWith("#")) continue;
+    if (inComment || !remaining || remaining.startsWith("#")) continue;
 
-    const prompt = stripTaskMarker(raw);
+    const prompt = stripTaskMarker(remaining);
     if (!prompt) continue;
     tasks.push({
       id: `task-${String(tasks.length + 1).padStart(3, "0")}`,

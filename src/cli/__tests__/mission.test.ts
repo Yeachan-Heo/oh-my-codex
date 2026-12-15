@@ -78,7 +78,31 @@ describe("omx mission", () => {
     ].join("\n"));
 
     assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
-      [2, "<!-- note --> Audit <!-- inline -->"],
+      [2, "Audit <!-- inline -->"],
+    ]);
+  });
+
+  it("treats a heading after leading comments as a heading, not a task", () => {
+    const tasks = parseMissionTasks([
+      "<!-- hidden --> # Heading",
+      "<!-- a --><!-- b --> ## Sub heading",
+      "<!-- hidden --> - Run this",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [3, "Run this"],
+    ]);
+  });
+
+  it("excludes leading comments from the prompt before a list marker", () => {
+    const tasks = parseMissionTasks([
+      "<!-- - Publish the old release --> - Audit the new release",
+      "<!-- a --><!-- b --> - [ ] Verify <!-- keep --> it",
+    ].join("\n"));
+
+    assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
+      [1, "Audit the new release"],
+      [2, "Verify <!-- keep --> it"],
     ]);
   });
 
@@ -96,7 +120,7 @@ describe("omx mission", () => {
     assert.deepEqual(tasks.map((task) => [task.source_line, task.prompt]), [
       [1, "Keep <!-- inline --> text"],
       [2, "Explain the literal <!-- marker"],
-      [4, "<!-- single-line comment --> trailing text"],
+      [4, "trailing text"],
     ]);
   });
 
@@ -489,6 +513,14 @@ describe("omx mission", () => {
       assert.equal(process.exitCode, 1);
       process.exitCode = undefined;
     });
+  });
+
+  it("warns in mission help that inline openers leave later tasks runnable", async () => {
+    const out: string[] = [];
+    await missionCommand(["--help"], { stdout: (line) => out.push(line) });
+    assert.ok(out.join("\n").includes("Inline <!-- does not disable later tasks"));
+    const tasks = parseMissionTasks("- Do first <!-- hidden\n- Do second\n-->");
+    assert.equal(tasks[1]?.prompt, "Do second");
   });
 
   it("documents mission in top-level help", () => {
