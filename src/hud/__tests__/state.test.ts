@@ -101,6 +101,34 @@ describe('readGuardexFinishState', () => {
     });
   });
 
+  it('shares Git layout misses with Guardex but discovers a new repo on the next frame', async (t) => {
+    await withTempRepo('omx-hud-guardex-layout-', async (cwd) => {
+      const nested = join(cwd, 'src');
+      await mkdir(nested);
+      const config = normalizeHudConfig({ guardex: { enabled: true } });
+      const runId = `finish-test-${process.pid}-12345678`;
+      await writeGuardexFinishEvents(cwd, runId, [
+        { schemaVersion: 1, runId, timestamp: new Date().toISOString(), stage: 'review', state: 'running', index: 4, total: 8, label: 'AI review' },
+      ]);
+      const probe = t.mock.method(fs, 'statSync');
+      syncBuiltinESMExports();
+      try {
+        const before = await readAllState(nested, config);
+        assert.equal(before.guardexFinish, null);
+        assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(nested, '.git')).length, 1);
+
+        await mkdir(join(cwd, '.git'));
+        probe.mock.resetCalls();
+        const frame = await readAllState(nested, config);
+        assert.equal(frame.guardexFinish?.stage, 'review');
+        assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(nested, '.git')).length, 1);
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  });
+
   it('hides a finish run after its terminal cleanup event', async () => {
     await withTempRepo('omx-hud-guardex-finished-', async (cwd) => {
       const runId = `finish-test-${process.pid}-12345678`;

@@ -180,10 +180,11 @@ async function readGuardexFinishFile(path: string): Promise<GuardexFinishStateFo
 export async function readGuardexFinishState(
   cwd: string,
   dependencies: GuardexFinishStateDependencies = {},
+  layout = findGitLayout(cwd),
 ): Promise<GuardexFinishStateForHud | null> {
   // Guardex writes to the repository-local state directory, independent of
   // OMX session/team state-root overrides inherited by the HUD process.
-  const repoRoot = findGitLayout(cwd)?.worktreeRoot ?? cwd;
+  const repoRoot = layout?.worktreeRoot ?? cwd;
   const directory = join(repoRoot, '.omx', 'state', 'finish-runs');
   try {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -710,8 +711,8 @@ export function buildGitBranchLabel(
   cwd: string,
   config: ResolvedHudConfig = DEFAULT_HUD_CONFIG,
   gitRunner: GitRunner = runGit,
+  layout = findGitLayout(cwd),
 ): string | null {
-  const layout = findGitLayout(cwd);
   if (!layout) {
     // Windows would repeat the same failed ancestor walk before each Git fallback.
     return computeGitBranchLabel(cwd, config, gitRunner === runGit ? runGitExec : gitRunner);
@@ -1012,11 +1013,12 @@ function codeReviewFromSubagentEvidence(
 /** Read all state files and build the full render context */
 export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFAULT_HUD_CONFIG): Promise<HudRenderContext> {
   const version = readVersion();
-  const gitBranch = buildGitBranchLabel(cwd, config);
+  const layout = findGitLayout(cwd);
+  const gitBranch = buildGitBranchLabel(cwd, config, runGit, layout);
   const [metrics, scope, guardexFinish] = await Promise.all([
     readMetrics(cwd),
     resolveRuntimeStateScope(cwd),
-    config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
+    config.guardex?.enabled === true ? readGuardexFinishState(cwd, {}, layout) : Promise.resolve(null),
   ]);
   // Legacy local session pointers can supply an ID without runtime metadata.
   const currentSessionId = scope.sessionId ?? await readCurrentSessionId(cwd);

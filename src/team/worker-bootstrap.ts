@@ -24,11 +24,17 @@ import {
 import { normalizeTeamTaskCoordinationPlanForRender } from "./coordination-protocol.js";
 import { renderCodeGraphInstructions, type WorktreeToolContext } from "../utils/worktree-tool-context.js";
 import { getTeamChildModel } from "../config/models.js";
+import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from "../planning/markdown-structure.js";
+import {
+  OMX_USER_POLICY_START_MARKER,
+  OMX_USER_POLICY_END_MARKER,
+} from "../utils/agents-md.js";
 
 
 const TEAM_OVERLAY_START = "<!-- OMX:TEAM:WORKER:START -->";
 const TEAM_OVERLAY_END = "<!-- OMX:TEAM:WORKER:END -->";
-const SKILL_REFERENCE_PATTERN = /\/skills\/([^/\s`]+)\/SKILL\.md\b/g;
+// Allow parentheses in paths, but never span separate annotations on a rule.
+const SKILL_LISTING_PATTERN = /^\s*[-*+]\s+([^\s:]+)(?=[:\s]).*\(file:(?:[^()]|\([^()]*\))*\/skills\/\1\/SKILL\.md\)\s*$/;
 const AGENTS_LOCK_PATH = [".omx", "state", "agents-md.lock"];
 const LOCK_OWNER_FILE = "owner.json";
 const LOCK_TIMEOUT_MS = 5000;
@@ -454,12 +460,17 @@ export async function stripWorkerOverlay(agentsMdPath: string): Promise<void> {
   });
 }
 
-function stripOverlayFromContent(content: string): string {
+function stripOverlayFromContent(content: string, preserveIndentation = false): string {
   const startIdx = content.indexOf(TEAM_OVERLAY_START);
   const endIdx = content.indexOf(TEAM_OVERLAY_END);
   if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) return content;
   const before = content.slice(0, startIdx).trimEnd();
-  const after = content.slice(endIdx + TEAM_OVERLAY_END.length).trimStart();
+  const suffix = content.slice(endIdx + TEAM_OVERLAY_END.length);
+  if (preserveIndentation) {
+    const after = suffix.replace(/^(?:[ \t]*\r?\n)+/, "");
+    return [before, after].filter(Boolean).join("\n\n");
+  }
+  const after = suffix.trimStart();
   return before + (after ? "\n\n" + after : "") + "\n";
 }
 
@@ -470,15 +481,20 @@ function dropShadowedSkillReferenceLines(
   if (shadowedSkillNames.size === 0) return content;
 
   const lines = content.split("\n");
+  let inPolicy = false;
+  let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
   const keptLines = lines.filter((line) => {
-    SKILL_REFERENCE_PATTERN.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = SKILL_REFERENCE_PATTERN.exec(line)) !== null) {
-      if (shadowedSkillNames.has(match[1] || "")) {
-        return false;
-      }
+    const inspection = inspectMarkdownLine(markdown, line.replace(/\r$/, ""));
+    markdown = inspection.nextState;
+    if (inspection.scanState === "fenced" || inspection.scanState === "indented-code") return true;
+    // Shadow catalog entries, not instructions that mention a skill path.
+    if (inPolicy || line.includes(OMX_USER_POLICY_START_MARKER)) {
+      inPolicy = line.lastIndexOf(OMX_USER_POLICY_END_MARKER) <=
+        line.lastIndexOf(OMX_USER_POLICY_START_MARKER);
+      return true;
     }
-    return true;
+    const listing = SKILL_LISTING_PATTERN.exec(inspection.visibleText);
+    return !listing || !shadowedSkillNames.has(listing[1]);
   });
 
   return keptLines.join("\n");
@@ -537,13 +553,12 @@ export async function writeTeamWorkerInstructionsFile(
       continue;
     }
 
-    content = stripOverlayFromContent(content).trim();
+    content = stripOverlayFromContent(content, true);
     if (sourcePath === userAgentsPath) {
-      content = dropShadowedSkillReferenceLines(
-        content,
-        projectSkillNames,
-      ).trim();
+      content = dropShadowedSkillReferenceLines(content, projectSkillNames);
     }
+    // Leading indentation can distinguish a Markdown code example from a rule.
+    content = content.trimEnd();
     if (!content) continue;
     baseParts.push(content);
   }
