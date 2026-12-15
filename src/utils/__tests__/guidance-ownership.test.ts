@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -211,6 +212,20 @@ it('protects unrecorded changes after interrupted first publication and reports 
   assert.equal(planGuidanceChange(path, 'project', 'inspect').problem, change.problem);
   assert.equal(uninstallGuidance(change), before);
   await assert.rejects(change.apply(generated), /legacy/);
+});
+
+it('preserves named access ACLs when replacing guidance', { skip: process.platform !== 'linux' }, async t => {
+  if (['getfacl', 'setfacl'].some(tool => spawnSync(tool, ['--version']).status !== 0)) {
+    return t.skip('requires Linux acl tools');
+  }
+  const { path, plan } = await fixture(t);
+  await writeFile(path, 'Project\n', { mode: 0o600 });
+  execFileSync('setfacl', ['-m', 'u:65534:r--,g::---', path]);
+  const acl = () => execFileSync('getfacl', ['-cn', path], { encoding: 'utf8' });
+  const before = acl();
+  assert.match(before, /user:65534:r--/);
+  await plan().apply(upsertManagedAgentsBlock('Project\n', generated));
+  assert.equal(acl(), before);
 });
 
 it('preserves shared guidance permissions under a restrictive umask', { skip: process.platform === 'win32' }, async t => {

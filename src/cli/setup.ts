@@ -4780,7 +4780,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			return { skip: "Preserved agents-init scaffold. Use --merge-agents to adopt its generated guidance and keep manual notes." };
 		}
 		const existing = guidance.existing;
-		const optionsForModels = { codexHomeOverride: scopeDirs.codexHomeDir };
+		const optionsForModels = {
+			codexHomeOverride: scopeDirs.codexHomeDir,
+			plannedConfig: nativeHookSetupTransaction.finalConfig,
+		};
 		const modelContext = resolveAgentsModelTableContext(nativeHookSetupTransaction.finalConfig, optionsForModels);
 		const definitions = guidanceAgentDefinitions(teamModeEnabled(resolvedTeamMode));
 		const withTable = (text: string) => upsertAgentsModelTable(text, modelContext, definitions, optionsForModels);

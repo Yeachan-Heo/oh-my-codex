@@ -493,6 +493,22 @@ describe("omx setup refresh summary and dry-run behavior", () => {
     }
   });
 
+  it("renders inherited custom provider rows from the accepted upgrade on first setup", async () => {
+    const wd = await mkdtemp(join(tmpdir(), "omx-setup-provider-"));
+    try {
+      await mkdir(join(wd, ".codex"));
+      await writeFile(join(wd, ".codex", "config.toml"), 'model_provider = "custom"\nmodel = "gpt-5.5"\n');
+      await runSetupInTempDir(wd, { scope: "project", modelUpgradePrompt: async () => true });
+      const guidance = await readFile(join(wd, "AGENTS.md"), "utf8");
+      assert.match(guidance, /Native roles inherit the custom provider/);
+      assert.match(guidance, /executor[^\n]*gpt-6\.2-sol/);
+      await runSetupInTempDir(wd, { scope: "project" });
+      assert.equal(await readFile(join(wd, "AGENTS.md"), "utf8"), guidance);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it("offers an upgrade from gpt-5.5 to gpt-6.2-sol when accepted", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-setup-refresh-"));
     try {

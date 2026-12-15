@@ -33,6 +33,7 @@ export interface AgentsModelTableContext {
 
 interface AgentsModelTableOptions {
 	codexHomeOverride?: string;
+	plannedConfig?: string;
 }
 
 function escapeTableCell(value: string): string {
@@ -159,9 +160,10 @@ export function buildAgentsModelTable(
 	definitions: Record<string, AgentDefinition> = AGENT_DEFINITIONS,
 	options: AgentsModelTableOptions = {},
 ): string {
-	const customProvider = isBuiltinProvider(getCodexConfigEffectiveModelProvider(options.codexHomeOverride))
+	const { codexHomeOverride, plannedConfig } = options;
+	const customProvider = isBuiltinProvider(getCodexConfigEffectiveModelProvider(codexHomeOverride, plannedConfig))
 		? undefined
-		: { model: getCodexConfigEffectiveModel(options.codexHomeOverride) };
+		: { model: getCodexConfigEffectiveModel(codexHomeOverride, plannedConfig) };
 	return renderAgentsModelTable(context, definitions, options, customProvider);
 }
 

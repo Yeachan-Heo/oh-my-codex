@@ -115,13 +115,14 @@ function readOmxConfigFile(codexHomeOverride?: string): OmxConfigFile | null {
 
 function readCodexConfigFile(
 	codexHomeOverride?: string,
+	plannedConfig?: string,
 ): CodexConfigFile | null {
 	const configPath = codexHomeOverride
 		? join(codexHomeOverride, "config.toml")
 		: codexConfigPath();
-	if (!existsSync(configPath)) return null;
+	if (plannedConfig === undefined && !existsSync(configPath)) return null;
 	try {
-		const raw = parseToml(readFileSync(configPath, "utf-8"));
+		const raw = parseToml(plannedConfig ?? readFileSync(configPath, "utf-8"));
 		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
 		return raw as CodexConfigFile;
 	} catch {
@@ -410,8 +411,9 @@ export function isModelConfiguredAtRoot(codexHomeOverride?: string): boolean {
  */
 export function getCodexConfigEffectiveModel(
 	codexHomeOverride?: string,
+	plannedConfig?: string,
 ): string | undefined {
-	const config = readCodexConfigFile(codexHomeOverride);
+	const config = readCodexConfigFile(codexHomeOverride, plannedConfig);
 	if (!config) return undefined;
 
 	const activeProfile = normalizeConfiguredValue(config.profile);
@@ -450,8 +452,9 @@ export function getCodexConfigRootModelProvider(
  */
 export function getCodexConfigEffectiveModelProvider(
 	codexHomeOverride?: string,
+	plannedConfig?: string,
 ): string | undefined {
-	const config = readCodexConfigFile(codexHomeOverride);
+	const config = readCodexConfigFile(codexHomeOverride, plannedConfig);
 	if (!config) return undefined;
 
 	const activeProfile = normalizeConfiguredValue(config.profile);

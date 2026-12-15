@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
-import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
+import { stageFileWithPermissions } from '../config/config-file.js';
 import { dirname, join } from 'node:path';
 import { readPackageVersion } from './version.js';
 import { guidanceAgentDefinitions, renderGuidance } from './guidance-renderer.js';
@@ -40,32 +41,27 @@ function snapshot(path: string) {
   const bytes = readFileSync(path);
   const content = bytes.toString('utf8');
   if (!Buffer.from(content).equals(bytes)) throw new Error('Invalid guidance encoding');
-  return { content, mode: stat.mode & 0o777, ino: stat.ino, dev: stat.dev };
+  return { content, stat };
 }
 
 type Snapshot = ReturnType<typeof snapshot>;
 function checkSnapshot(path: string, expected: Snapshot) {
   const actual = snapshot(path);
-  if (actual?.ino !== expected?.ino || actual?.dev !== expected?.dev || actual?.content !== expected?.content) {
+  if (actual?.stat.ino !== expected?.stat.ino || actual?.stat.dev !== expected?.stat.dev ||
+      actual?.stat.ctimeMs !== expected?.stat.ctimeMs || actual?.content !== expected?.content) {
     throw new Error('Guidance changed during planning. Review AGENTS.md and retry.');
   }
 }
 
 async function replace(path: string, data: string, original: Snapshot, beforeRename: () => void) {
-  const tmp = `${path}.${randomUUID()}.tmp`;
-  const file = await open(tmp, 'wx', original?.mode ?? 0o600);
+  const directory = await mkdtemp(join(dirname(path), '.omx-guidance-'));
+  const tmp = join(directory, 'replacement');
   try {
-    try {
-      await file.writeFile(data);
-      if (original) await file.chmod(original.mode);
-      await file.sync();
-    } finally {
-      await file.close();
-    }
+    await stageFileWithPermissions(path, tmp, data, original?.stat);
     beforeRename();
     await rename(tmp, path);
   } finally {
-    await rm(tmp, { force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }
 

@@ -259,6 +259,36 @@ async function resolveCodexConfigTarget(path: string): Promise<string> {
   }
 }
 
+// Callers must supply a fresh path inside a private staging directory.
+export async function stageFileWithPermissions(
+  target: string, staging: string, next: string, original?: Stats,
+): Promise<void> {
+  if (original && process.platform === "win32") {
+    await preserveWindowsConfigAcl(target, staging, next);
+    await preserveWindowsConfigAcl(target, staging);
+    return;
+  }
+  if (original) {
+    // The mode alone would turn a POSIX ACL mask into owning-group bits.
+    await execFileAsync("cp", ["-p", target, staging]);
+  }
+  const handle = await open(staging, original ? "r+" : "wx", 0o600);
+  try {
+    if (original) {
+      const temporary = await handle.stat();
+      if (temporary.uid !== original.uid || temporary.gid !== original.gid) {
+        throw new Error(`Could not preserve file ownership at ${target}`);
+      }
+      await handle.truncate(0);
+    }
+    await handle.writeFile(next, "utf8");
+    if (original) await handle.chmod(original.mode & 0o7777);
+    await syncRegularFile(handle);
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function updateCodexConfig(
   path: string,
   update: (content: string | null) => string | null,
@@ -290,32 +320,7 @@ export async function updateCodexConfig(
     }
 
     const staging = join(ownerDirectory, "config.tmp");
-    const windowsReplacement = before !== null && process.platform === "win32";
-    if (windowsReplacement) {
-      // Create the stage with the original DACL and write through that same handle.
-      await preserveWindowsConfigAcl(target, staging, next);
-      await preserveWindowsConfigAcl(target, staging);
-    } else {
-      if (before) {
-        // The mode alone would turn a POSIX ACL mask into owning-group bits.
-        await execFileAsync("cp", ["-p", target, staging]);
-      }
-      const handle = await open(staging, before ? "r+" : "wx", 0o600);
-      try {
-        if (before) {
-          const temporary = await handle.stat();
-          if (temporary.uid !== before.stat.uid || temporary.gid !== before.stat.gid) {
-            throw new Error(`Could not preserve Codex config ownership at ${path}`);
-          }
-          await handle.truncate(0);
-        }
-        await handle.writeFile(next, "utf8");
-        if (before) await handle.chmod(before.stat.mode & 0o7777);
-        await syncRegularFile(handle);
-      } finally {
-        await handle.close();
-        }
-    }
+    await stageFileWithPermissions(target, staging, next, before?.stat);
 
     // Best effort for editors outside the lock protocol. They can still
     // write between this check and rename.
