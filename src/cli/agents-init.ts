@@ -10,6 +10,7 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { getPackageRoot } from "../utils/package.js";
 import { readSessionState, isSessionStale } from "../hooks/session.js";
+import { renderAgentsTemplate } from "./setup.js";
 
 export const AGENTS_INIT_USAGE = [
   "Usage: omx agents-init [path] [--dry-run] [--force] [--verbose]",
@@ -85,6 +86,17 @@ function isManagedAgentsInitFile(content: string): boolean {
   return content.includes(MANAGED_MARKER);
 }
 
+function hasValidManualBlock(content: string): boolean {
+  const start = content.indexOf(MANUAL_START);
+  const end = content.indexOf(MANUAL_END);
+  return (
+    start > content.indexOf(MANAGED_MARKER) &&
+    end > start &&
+    start === content.lastIndexOf(MANUAL_START) &&
+    end === content.lastIndexOf(MANUAL_END)
+  );
+}
+
 function extractManualSection(
   existingContent: string | undefined,
   fallbackBody: string,
@@ -104,12 +116,6 @@ function wrapManagedContent(body: string, manualBody: string): string {
   return `${MANAGED_MARKER}\n${body.trimEnd()}\n\n${MANUAL_START}${manualBody}${MANUAL_END}\n`;
 }
 
-export function applyProjectScopePathRewritesToAgentsTemplate(
-  content: string,
-): string {
-  return content.replaceAll("~/.codex", "./.codex");
-}
-
 async function readProjectRootTemplate(): Promise<string> {
   const pkgRoot = getPackageRoot();
   const templatePath = join(pkgRoot, "templates", "AGENTS.md");
@@ -119,8 +125,11 @@ async function readProjectRootTemplate(): Promise<string> {
 export async function renderManagedProjectRootAgents(
   existingContent?: string,
 ): Promise<string> {
-  const template = applyProjectScopePathRewritesToAgentsTemplate(
+  const { markdown: template } = renderAgentsTemplate(
     await readProjectRootTemplate(),
+    "project",
+    "legacy",
+    "enabled",
   );
   const manual = extractManualSection(
     existingContent,
@@ -284,6 +293,15 @@ async function syncManagedAgentsFile(
   }
 
   const managed = isManagedAgentsInitFile(existingContent);
+  if (managed && !hasValidManualBlock(existingContent)) {
+    summary.skipped += 1;
+    return {
+      action: "skipped",
+      reason: "restore one ordered MANUAL:START / MANUAL:END pair around local notes",
+      backedUp: false,
+    };
+  }
+
   // The renderer carries forward only the body before the first closing marker.
   if (managed) {
     const end = existingContent.indexOf(MANUAL_END);

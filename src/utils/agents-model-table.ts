@@ -1,10 +1,10 @@
+import TOML from "@iarna/toml";
 import {
 	AGENT_DEFINITIONS,
 	type AgentDefinition,
 } from "../agents/definitions.js";
 import { isNativeAgentInstallableStatus } from "../agents/policy.js";
 import { tryReadCatalogManifest } from "../catalog/reader.js";
-import { getRootModelName } from "../config/generator.js";
 import {
 	DEFAULT_LEADER_MODEL,
 	getAgentModelOverride,
@@ -25,6 +25,7 @@ const TEAM_MODEL_RESOLUTION_END = "</team_model_resolution>";
 export interface AgentsModelTableContext {
 	/** Main/leader session model: the config.toml root model. Not an agent tier. */
 	frontierModel: string;
+	leaderReasoningEffort?: string;
 	/** Frontier agent tier model (planner, architect, researcher). */
 	frontierAgentModel: string;
 	sparkModel: string;
@@ -130,6 +131,19 @@ function sortAgentsByTier(agents: AgentDefinition[]): AgentDefinition[] {
 	);
 }
 
+function parseLeaderConfig(config: string) {
+	// @iarna/toml rejects TOML 1.0 mixed arrays in unrelated tables.
+	// Only cut at a possible table header if the prefix parses independently.
+	for (const boundary of config.matchAll(/^[ \t]*\[/gm)) {
+		try {
+			return TOML.parse(config.slice(0, boundary.index));
+		} catch {
+			// The bracket may be inside a multiline string or array.
+		}
+	}
+	return TOML.parse(config);
+}
+
 export function resolveAgentsModelTableContext(
 	configTomlContent: string,
 	options: {
@@ -141,13 +155,24 @@ export function resolveAgentsModelTableContext(
 
 	// The leader row is the config.toml root model (setup seeds DEFAULT_LEADER_MODEL). Agent tiers
 	// come only from the tier env vars or the built-in tier defaults, never from the root model.
-	const frontierModel = getRootModelName(configTomlContent) ?? DEFAULT_LEADER_MODEL;
+	let frontierModel: string = DEFAULT_LEADER_MODEL;
+	let leaderReasoningEffort: string | undefined;
+	try {
+		const { model, model_reasoning_effort } = parseLeaderConfig(configTomlContent);
+		if (typeof model === "string") frontierModel = model;
+		if (typeof model_reasoning_effort === "string") {
+			leaderReasoningEffort = model_reasoning_effort;
+		}
+	} catch {
+		// Keep the leader defaults when the config cannot be parsed.
+	}
 	const frontierAgentModel = getFrontierDefaultModel(codexHomeOverride, env);
 	const sparkModel = getSparkDefaultModel(codexHomeOverride, env);
 	const subagentDefaultModel = getStandardDefaultModel(codexHomeOverride, env);
 
 	return {
 		frontierModel,
+		...(leaderReasoningEffort ? { leaderReasoningEffort } : {}),
 		frontierAgentModel,
 		sparkModel,
 		subagentDefaultModel,
@@ -167,7 +192,7 @@ export function buildAgentsModelTable(
 			"Leader/main session",
 			"config.toml root",
 			context.frontierModel,
-			"high",
+			context.leaderReasoningEffort ?? "high",
 			"Primary leader/orchestrator for planning, coordination, and delegation.",
 		),
 		...sortAgentsByTier(getModelTableAgents(definitions)).map((agent) =>
@@ -225,7 +250,7 @@ export function upsertAgentsModelTable(
 	if (content.includes(insertionAnchor)) {
 		return content.replace(
 			insertionAnchor,
-			`${TEAM_MODEL_RESOLUTION_END}\n\n${block}\n\n---`,
+			() => `${TEAM_MODEL_RESOLUTION_END}\n\n${block}\n\n---`,
 		);
 	}
 

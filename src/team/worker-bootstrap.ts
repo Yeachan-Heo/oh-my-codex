@@ -461,16 +461,33 @@ export async function stripWorkerOverlay(agentsMdPath: string): Promise<void> {
   });
 }
 
-function stripOverlayFromContent(content: string, preserveIndentation = false): string {
+function stripSharedWorkerOverlays(content: string): string {
+  // Pair each standalone end with the nearest start so an orphaned start
+  // cannot swallow intervening policy. Inline examples are not delimiters.
+  const markers = new RegExp(`^(${TEAM_OVERLAY_START}|${TEAM_OVERLAY_END})[ \\t]*$`, "gm");
+  let start: number | undefined;
+  let cursor = 0;
+  let kept = "";
+  for (const marker of content.matchAll(markers)) {
+    if (marker[1] === TEAM_OVERLAY_START) {
+      start = marker.index;
+    } else if (start !== undefined) {
+      kept += content.slice(cursor, start);
+      cursor = marker.index + marker[0].length;
+      start = undefined;
+    }
+  }
+  const result = kept + content.slice(cursor);
+  // Remove blank lines left by a leading overlay, not code indentation.
+  return cursor ? result.replace(/^(?:[ \t]*\r?\n)+/, "") : result;
+}
+
+function stripOverlayFromContent(content: string): string {
   const startIdx = content.indexOf(TEAM_OVERLAY_START);
   const endIdx = content.indexOf(TEAM_OVERLAY_END);
   if (startIdx === -1 || endIdx === -1 || endIdx < startIdx) return content;
   const before = content.slice(0, startIdx).trimEnd();
   const suffix = content.slice(endIdx + TEAM_OVERLAY_END.length);
-  if (preserveIndentation) {
-    const after = suffix.replace(/^(?:[ \t]*\r?\n)+/, "");
-    return [before, after].filter(Boolean).join("\n\n");
-  }
   const after = suffix.trimStart();
   return before + (after ? "\n\n" + after : "") + "\n";
 }
@@ -527,6 +544,12 @@ function singleManagedBlock(content: string): string | undefined {
     content[end - 1] !== "\n" ||
     (after < content.length && !/^\r?\n/.test(content.slice(after)))
   ) return undefined;
+  // Standalone markers can also be literal lines in a Markdown example.
+  let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  for (const line of content.slice(0, after).split(/\r?\n/)) {
+    if ((line === managedStart || line === managedEnd) && markdown.fence) return undefined;
+    markdown = inspectMarkdownLine(markdown, line).nextState;
+  }
   return content.slice(start, after);
 }
 
@@ -564,7 +587,7 @@ export async function writeTeamWorkerInstructionsFile(
       continue;
     }
 
-    content = stripOverlayFromContent(content, true);
+    content = stripSharedWorkerOverlays(content);
     if (sourcePath === userAgentsPath) {
       content = dropShadowedSkillReferenceLines(content, projectSkillNames, "shared");
     }

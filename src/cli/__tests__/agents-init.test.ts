@@ -49,6 +49,39 @@ async function writeActiveSessionFixture(cwd: string): Promise<void> {
 }
 
 describe('omx agents-init', () => {
+  it('preserves malformed manual blocks even on forced adoption', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      const marker = '<!-- OMX:AGENTS-INIT:MANAGED -->';
+      const start = '<!-- OMX:AGENTS-INIT:MANUAL:START -->';
+      const end = '<!-- OMX:AGENTS-INIT:MANUAL:END -->';
+      const fixtures = [
+        ['.', start],
+        ['orphan', end],
+        ['reversed', end + start],
+        ['nested', start + start + end],
+        ['duplicate', start + end + start + end],
+        ['missing', ''],
+      ];
+      for (const [dir, markers] of fixtures) {
+        await mkdir(join(wd, dir), { recursive: true });
+        await writeFile(join(wd, dir, 'AGENTS.md'), `${marker}\r\nprivate rule\r\n${markers}`);
+      }
+      for (const flags of [[], ['--force', '--dry-run'], ['--force']]) {
+        const result = runOmx(wd, ['agents-init', ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.doesNotMatch(result.stdout + result.stderr, /private rule/);
+        for (const [dir, markers] of fixtures) {
+          assert.equal(await readFile(join(wd, dir, 'AGENTS.md'), 'utf8'), `${marker}\r\nprivate rule\r\n${markers}`);
+          assert.ok(result.stdout.includes(`skipped ${dir}/AGENTS.md (restore one`), result.stdout);
+        }
+        assert.equal(existsSync(join(wd, '.omx', 'backups', 'agents-init')), false);
+      }
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('skips a concurrently created root file and continues to children', async (t) => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     try {
@@ -152,6 +185,8 @@ describe('omx agents-init', () => {
       const docsAgents = await readFile(join(wd, 'docs', 'AGENTS.md'), 'utf-8');
 
       assert.match(rootAgents, /OMX:AGENTS-INIT:MANAGED/);
+      assert.ok(!rootAgents.includes('OMX:OPTION:'));
+      assert.ok(rootAgents.includes('### Team protocol'));
       assert.match(rootAgents, /<!-- AUTONOMY DIRECTIVE — DO NOT REMOVE -->/);
       assert.match(rootAgents, /<!-- END AUTONOMY DIRECTIVE -->\n\n# oh-my-codex - Intelligent Multi-Agent Orchestration/);
       assert.match(rootAgents, /# oh-my-codex - Intelligent Multi-Agent Orchestration/);

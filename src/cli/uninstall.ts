@@ -56,10 +56,13 @@ import {
 import { resolveCodexHookFeatureFlagForCli } from "./codex-feature-probe.js";
 import { readPersistedSetupScope } from "./index.js";
 import {
+  extractUserOmxPolicyBlocks,
   isOmxGeneratedAgentsMd,
   managedAgentsDelimiterError,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
+  OMX_USER_POLICY_END_MARKER,
+  OMX_USER_POLICY_START_MARKER,
 } from "../utils/agents-md.js";
 import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
 import TOML from "@iarna/toml";
@@ -152,7 +155,7 @@ interface UninstallSummary {
   promptsRemoved: number;
   skillsRemoved: number;
   agentConfigsRemoved: number;
-  agentsMdRemoved: boolean;
+  agentsMdAction: "none" | "remove" | "preserve-policy" | "preserve-guidance";
   cacheDirectoryRemoved: boolean;
   legacySkillRootWarning: string | null;
 }
@@ -824,15 +827,17 @@ async function removeAgentConfigs(
 async function removeAgentsMd(
   agentsMdPath: string,
   options: Pick<UninstallOptions, "dryRun" | "verbose">,
-): Promise<boolean> {
-  if (!existsSync(agentsMdPath)) return false;
+): Promise<UninstallSummary["agentsMdAction"]> {
+  if (!existsSync(agentsMdPath)) return "none";
 
   try {
-    const content = await readFile(agentsMdPath, "utf-8");
+    // A policy rewrite must not modify guidance shared through a link.
+    const { content } = await readFileSnapshot(agentsMdPath);
+    if (content === null) return "none";
     const delimiterError = managedAgentsDelimiterError(content);
     if (delimiterError) {
       console.warn(`  Skipping ${agentsMdPath}: ${delimiterError}`);
-      return false;
+      return "none";
     }
     const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
     const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER);
@@ -841,25 +846,37 @@ async function removeAgentsMd(
       const preserved = `${content.slice(0, startIndex).trimEnd()}\n${content.slice(blockEnd).trimStart()}`.trim();
       if (preserved) {
         if (!options.dryRun) await writeFile(agentsMdPath, `${preserved}\n`, "utf-8");
-        if (options.verbose) console.log("  Removed OMX-managed AGENTS.md sections and preserved user guidance.");
-        return false;
+        return "preserve-guidance";
       }
     }
     if (!isOmxGeneratedAgentsMd(content)) {
       if (options.verbose)
         console.log("  AGENTS.md is not OMX-generated, skipping.");
-      return false;
+      return "none";
+    }
+    const policies = extractUserOmxPolicyBlocks(content);
+    // Extraction ignores unmatched markers; never discard text it could not pair.
+    if (
+      content.split(OMX_USER_POLICY_START_MARKER).length - 1 !== policies.length ||
+      content.split(OMX_USER_POLICY_END_MARKER).length - 1 !== policies.length
+    ) {
+      console.log(`  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md: unmatched USER:OMX:POLICY markers.`);
+      return "none";
+    }
+    if (policies.length > 0) {
+      if (!options.dryRun) {
+        await writeFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
+      }
+      return "preserve-policy";
     }
   } catch {
-    return false;
+    return "none";
   }
 
   if (!options.dryRun) {
     await rm(agentsMdPath, { force: true });
   }
-  if (options.verbose)
-    console.log(`  ${options.dryRun ? "Would remove" : "Removed"} AGENTS.md`);
-  return true;
+  return "remove";
 }
 
 type UninstallArtifactKind = "hooks" | "shim" | "config";
@@ -1815,8 +1832,12 @@ function printSummary(summary: UninstallSummary, dryRun: boolean): void {
       `  ${prefix} ${summary.agentConfigsRemoved} native agent config(s)`,
     );
   }
-  if (summary.agentsMdRemoved) {
+  if (summary.agentsMdAction === "remove") {
     console.log(`  ${prefix} AGENTS.md`);
+  } else if (summary.agentsMdAction === "preserve-policy") {
+    console.log(`  ${prefix} generated guidance from AGENTS.md and ${dryRun ? "preserve" : "preserved"} user policy blocks.`);
+  } else if (summary.agentsMdAction === "preserve-guidance") {
+    console.log(`  ${prefix} OMX-managed AGENTS.md sections and ${dryRun ? "preserve" : "preserved"} user guidance.`);
   }
   if (summary.cacheDirectoryRemoved) {
     console.log(`  ${prefix} .omx/ cache directory`);
@@ -1831,7 +1852,7 @@ function printSummary(summary: UninstallSummary, dryRun: boolean): void {
     summary.promptsRemoved +
     summary.skillsRemoved +
     summary.agentConfigsRemoved +
-    (summary.agentsMdRemoved ? 1 : 0) +
+    (summary.agentsMdAction !== "none" ? 1 : 0) +
     (summary.cacheDirectoryRemoved ? 1 : 0);
 
   if (totalActions === 0) {
@@ -2001,7 +2022,7 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     promptsRemoved: 0,
     skillsRemoved: 0,
     agentConfigsRemoved: 0,
-    agentsMdRemoved: false,
+    agentsMdAction: "none",
     cacheDirectoryRemoved: false,
     legacySkillRootWarning: null,
   };
@@ -2103,7 +2124,7 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     scope === "project"
       ? join(projectRoot, "AGENTS.md")
       : join(scopeDirs.codexHomeDir, "AGENTS.md");
-  summary.agentsMdRemoved = await removeAgentsMd(agentsMdPath, {
+  summary.agentsMdAction = await removeAgentsMd(agentsMdPath, {
     dryRun,
     verbose,
   });
