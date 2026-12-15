@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, type TestContext } from 'node:test';
@@ -211,6 +211,37 @@ it('protects unrecorded changes after interrupted first publication and reports 
   assert.equal(planGuidanceChange(path, 'project', 'inspect').problem, change.problem);
   assert.equal(uninstallGuidance(change), before);
   await assert.rejects(change.apply(generated), /legacy/);
+});
+
+it('preserves shared guidance permissions under a restrictive umask', { skip: process.platform === 'win32' }, async t => {
+  const { path, plan } = await fixture(t);
+  await writeFile(path, 'Project\n');
+  await chmod(path, 0o664);
+  const next = upsertManagedAgentsBlock('Project\n', generated);
+  const previous = process.umask(0o077);
+  try {
+    await plan().apply(next);
+  } finally {
+    process.umask(previous);
+  }
+  assert.equal(await readFile(path, 'utf8'), next);
+  assert.equal((await stat(path)).mode & 0o777, 0o664);
+});
+
+it('adopts intact custom-provider tables but rejects local rules inside them', async t => {
+  const { dir, path, plan } = await fixture(t);
+  for (const model of ['', 'model = "custom-model"']) {
+    const home = await mkdtemp(join(dir, 'provider-'));
+    await writeFile(join(home, 'config.toml'), `model_provider = "custom"\n${model}\n`);
+    const table = upsertAgentsModelTable('Header', {
+      frontierModel: 'leader', frontierAgentModel: 'frontier', sparkModel: 'fast', subagentDefaultModel: 'standard',
+    }, undefined, { codexHomeOverride: home });
+    assert.ok(table.includes(model ? '`custom-model`' : 'provider default'));
+    await writeFile(path, table);
+    assert.equal(plan().problem, undefined);
+    await writeFile(path, table.replace(OMX_MODELS_END_MARKER, `Local rule\n${OMX_MODELS_END_MARKER}`));
+    assert.match(plan().problem ?? '', /Unrecognized legacy/);
+  }
 });
 
 it('rejects unrecorded table edits and keeps owner checks consistent for inspect and uninstall', async t => {

@@ -1226,6 +1226,13 @@ describe("worker bootstrap", () => {
     assert.equal(analyzeWorkerGuidance(broken, broken, "worker").repeatedComponentBytes, 0);
   });
 
+  it("keeps projected policy rules while filtering shadowed listings outside them", () => {
+    const rule = "- help: require review (file: /x/skills/help/SKILL.md)";
+    const projection = `<!-- OMX:POLICY-SOURCE:START -->\n${rule}\n<!-- OMX:POLICY-SOURCE:END -->`;
+    const result = analyzeWorkerGuidance(`${rule}\n${projection}\n${rule}`, "", "worker", new Set(["help"]));
+    assert.equal(result.content, `${projection}\n\nworker\n`);
+  });
+
   it("compares after stripping old overlays and filtering only user skill references", () => {
     const block = upsertManagedAgentsBlock("", "shared").trim();
     const skill = "- help: show usage (file: /skills/help/SKILL.md)";

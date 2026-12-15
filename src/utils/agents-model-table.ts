@@ -162,6 +162,15 @@ export function buildAgentsModelTable(
 	const customProvider = isBuiltinProvider(getCodexConfigEffectiveModelProvider(options.codexHomeOverride))
 		? undefined
 		: { model: getCodexConfigEffectiveModel(options.codexHomeOverride) };
+	return renderAgentsModelTable(context, definitions, options, customProvider);
+}
+
+export function renderAgentsModelTable(
+	context: AgentsModelTableContext,
+	definitions: Record<string, AgentDefinition>,
+	options: AgentsModelTableOptions,
+	customProvider: { model?: string } | undefined,
+): string {
 	const rows = [
 		buildTableRow(
 			"Leader/main session",

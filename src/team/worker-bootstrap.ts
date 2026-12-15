@@ -30,6 +30,8 @@ import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from "../plann
 import {
   OMX_USER_POLICY_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
+  OMX_POLICY_SOURCE_START_MARKER,
+  OMX_POLICY_SOURCE_END_MARKER,
 } from "../utils/agents-md.js";
 
 
@@ -483,16 +485,19 @@ function dropShadowedSkillReferenceLines(
   if (shadowedSkillNames.size === 0) return content;
 
   const lines = content.split("\n");
-  let inPolicy = false;
+  let policyEnd: string | undefined;
   let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
   const keptLines = lines.filter((line) => {
     const inspection = inspectMarkdownLine(markdown, line.replace(/\r$/, ""));
     markdown = inspection.nextState;
     if (inspection.scanState === "fenced" || inspection.scanState === "indented-code") return true;
     // Shadow catalog entries, not instructions that mention a skill path.
-    if (inPolicy || line.includes(OMX_USER_POLICY_START_MARKER)) {
-      inPolicy = line.lastIndexOf(OMX_USER_POLICY_END_MARKER) <=
-        line.lastIndexOf(OMX_USER_POLICY_START_MARKER);
+    if (!policyEnd) {
+      if (line.includes(OMX_USER_POLICY_START_MARKER)) policyEnd = OMX_USER_POLICY_END_MARKER;
+      else if (line.includes(OMX_POLICY_SOURCE_START_MARKER)) policyEnd = OMX_POLICY_SOURCE_END_MARKER;
+    }
+    if (policyEnd) {
+      if (line.includes(policyEnd)) policyEnd = undefined;
       return true;
     }
     const listing = SKILL_LISTING_PATTERN.exec(inspection.visibleText);
@@ -527,10 +532,12 @@ function composeWorkerGuidance(
   overlay: string,
   shadowedSkillNames: ReadonlySet<string>,
 ) {
-  const userContent = dropShadowedSkillReferenceLines(
+  // Remove blank separators without unindenting the first Markdown example.
+  const trimSource = (source: string) => source.replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
+  const userContent = trimSource(dropShadowedSkillReferenceLines(
     stripOverlayFromContent(user, true), shadowedSkillNames,
-  ).trimEnd();
-  const projectContent = stripOverlayFromContent(project, true).trimEnd();
+  ));
+  const projectContent = trimSource(stripOverlayFromContent(project, true));
   const baseParts = [userContent, projectContent].filter(Boolean);
   const base = baseParts.join("\n\n");
   const content = base ? `${base}\n\n${overlay}\n` : `${overlay}\n`;
