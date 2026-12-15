@@ -6,11 +6,12 @@ Compare range: `v0.22.68..release/0.22.69` (full changelog: https://github.com/Y
 
 ## Highlights
 
-- **Read-only guidance inspection and AGENTS.md lifecycle hardening:** `omx guidance inspect` reports guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics without writing (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573). Setup, uninstall, doctor, agents-init, and shared worker guidance now preserve user-authored and manual content when managed headers are duplicated, misplaced, malformed, fenced, or quoted (#4526, #4527, #4528, #4531, #4534, #4535, #4540, #4544, #4546, #4549, #4554, #4555, #4561, #4562, #4572).
+- **Read-only guidance inspection and AGENTS.md lifecycle hardening:** `omx guidance inspect` reports guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics without writing (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573). Setup, uninstall, doctor, agents-init, and shared worker guidance now preserve user-authored and manual content when managed headers are duplicated, misplaced, malformed, fenced, or quoted (#4526, #4527, #4528, #4531, #4534, #4535, #4540, #4544, #4546, #4549, #4554, #4555, #4561, #4562, #4572, #4576).
 - **HUD performance and terminal rendering:** frame/session/mode/Git discovery reuses observations, skips noncanonical detail reads, and avoids exceptions for missing paths (#4477, #4478, #4480-#4483, #4490, #4492-#4493, #4495-#4499, #4502, #4504, #4508, #4512, #4516, #4518, #4532, #4539, #4542). Attached panes avoid redundant clears and writes while resize repair respects backoff and adaptive authority (#4505, #4509, #4511, #4513, #4515, #4545, #4552).
 - **Code-review and ralplan continuation:** authorized code-review repairs reuse existing reviewer lanes and follow-through is bounded to four active-session PR review slots (#4503, #4550); ralplan revisions reuse the Planner lane (#4494).
 - **Runtime and CLI fixes:** resume follows symlinked session directories (#4470), scoped Chinese and Japanese goal routing follows the CJK counting fix (#4471), Darwin helper startup is separated from request deadlines (#4474), supervision targets one exact active session with clarified flags (#4488, #4489), and retained dead detached leaders are cleaned when tmux clears `pane_pid` (#4566).
 - **Guidance and template fixes:** the doctor explains preserved agent files without model fields (#4500), model tables show configured reasoning effort and custom provider inheritance (#4541, #4547), template escalation rules are stated once (#4476), and shared worker guidance preserves shadowed-skill rules and example indentation (#4535, #4546, #4549).
+- **CI metadata workflows:** PR checks and size labeling move off `pull_request_target` to permissionless metadata workflows (#4570).
 - **Dependencies and test infrastructure:** serde_json, serde, and `@types/node` were refreshed (#4557, #4558, #4563); real-tmux composer, question, notification, and hook coverage expanded alongside fixture isolation and Darwin lease stress (#4472, #4473, #4475, #4484, #4491, #4501, #4507, #4514, #4517, #4533, #4538, #4543, #4564, #4575). HUD watcher polling state is documented separately from authority files (#4485).
 
 ## Fixes / compatibility notes
@@ -109,8 +110,10 @@ Compare range: `v0.22.68..release/0.22.69` (full changelog: https://github.com/Y
 - [#4569](https://github.com/Yeachan-Heo/oh-my-codex/pull/4569) fix(guidance): show separate channel totals in text inspection (@Yeachan-Heo)
 - [#4571](https://github.com/Yeachan-Heo/oh-my-codex/pull/4571) fix(guidance): report multiple managed regions despite other marker errors (@Yeachan-Heo)
 - [#4572](https://github.com/Yeachan-Heo/oh-my-codex/pull/4572) fix(agents-init): preserve guidance before misplaced or duplicate managed headers (@Yeachan-Heo)
+- [#4570](https://github.com/Yeachan-Heo/oh-my-codex/pull/4570) fix(actions): replace pull_request_target with isolated metadata workflows (@Yeachan-Heo)
 - [#4573](https://github.com/Yeachan-Heo/oh-my-codex/pull/4573) fix(guidance): exclude fenced policy examples alongside orphan markers (@Yeachan-Heo)
 - [#4575](https://github.com/Yeachan-Heo/oh-my-codex/pull/4575) test(guidance): resolve the temporary fixture directory (@ev78394)
+- [#4576](https://github.com/Yeachan-Heo/oh-my-codex/pull/4576) fix(team): preserve fenced worker marker examples in shared guidance (@Yeachan-Heo)
 
 Note: #4491 references issue #4449 in its commit subject; #4449 is not a merged PR. Draft #4323 is excluded.
 

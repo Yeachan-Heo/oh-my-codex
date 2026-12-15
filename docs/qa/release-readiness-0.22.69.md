@@ -3,13 +3,13 @@
 ## Compare range
 
 - Previous tag: `v0.22.68` (`f9fb1055f5c96bf7f89af75690aa04d97bf9a110`), main release merged in #4469.
-- Candidate: `release/0.22.69` from `dev` `501f5d7c9705dda761ad3066712ecb24bd304aec`, with a two-parent back-merge of `v0.22.68` (`847940ab2757fef19b013e045e9b1e29d4157f5c`) to restore tag ancestry before release prep.
-- Range: `v0.22.68..release/0.22.69` (89 merged PRs plus the back-merge commit).
+- Candidate: `release/0.22.69` from `dev` `dd146b6b41d83f7c41e5c4f715ce8769188edc13` (includes #4570 and #4576 merged after the initial `501f5d7c9705dda761ad3066712ecb24bd304aec` base), with a two-parent back-merge of `v0.22.68` (`847940ab2757fef19b013e045e9b1e29d4157f5c`) to restore tag ancestry before release prep.
+- Range: `v0.22.68..release/0.22.69` (91 merged PRs plus the back-merge and dev merge commits).
 - Ancestry: `git merge-base --is-ancestor v0.22.68 HEAD` passed after the back-merge.
 
 ## PR inventory
 
-- Full merged PR inventory with links and authors: [docs/release-notes-0.22.69.md](../release-notes-0.22.69.md) (89 PRs, #4470-#4575).
+- Full merged PR inventory with links and authors: [docs/release-notes-0.22.69.md](../release-notes-0.22.69.md) (91 PRs, #4470-#4576).
 - Highlights: guidance inspection and AGENTS.md lifecycle protection (#4529, #4530, #4536, #4540, #4541, #4544, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4572, #4573); HUD performance and rendering (#4477, #4478, #4480-#4483, #4490, #4492-#4493, #4495-#4499, #4502, #4504-#4505, #4508-#4513, #4515-#4516, #4518, #4532, #4539, #4542, #4545, #4552); code-review and ralplan lane reuse (#4494, #4503, #4550); runtime/CLI fixes (#4470, #4471, #4474, #4488, #4489, #4566); dependency updates (#4557, #4558, #4563).
 - #4491 references issue #4449 in its commit subject; #4449 is not a merged PR. Draft #4323 is excluded.
 
@@ -27,7 +27,7 @@
 
 ## CI run IDs
 
-- Dev CI for candidate `501f5d7c9705dda761ad3066712ecb24bd304aec`: [run 49562217283](https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/49562217283), success.
+- CI run IDs for candidate `501f5d7c9705dda761ad3066712ecb24bd304aec`: [run 49562217283](https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/49562217283), success. Merged PRs #4570 and #4576 passed their exact-head checks before merge to `dd146b6b`.
 - Release candidate CI: pending PR/first push CI for the pushed `release/0.22.69` head.
 
 ## Known gaps

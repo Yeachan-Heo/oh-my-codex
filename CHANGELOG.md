@@ -20,11 +20,12 @@ All notable changes to this project are documented in this file.
 
 - Session resume recognizes symlinked session directories (#4470); scoped Chinese and Japanese goal routing follows the CJK counting fix (#4471); CLI cleans retained dead detached leaders when tmux clears `pane_pid` (#4566).
 - Doctor explains when setup preserves agent files without model fields (#4500); uninstall retains explicit user policy (#4526); Team opt-out refresh preserves local AGENTS guidance and native delegation wording stays independent of Team wording (#4531, #4534).
-- Shared worker guidance preserves user rules referencing shadowed skills, Markdown example indentation, inline overlay examples, and fenced examples, reports duplicate managed guidance, and preserves policy quoting its closing marker (#4527, #4535, #4546, #4549, #4554, #4562).
+- Shared worker guidance preserves user rules referencing shadowed skills, Markdown example indentation, inline overlay examples, and fenced examples, reports duplicate managed guidance, and preserves policy quoting its closing marker (#4527, #4535, #4546, #4549, #4554, #4562, #4576).
 - Template leader and worker escalation rules are stated once (#4476); HUD watcher polling state is documented separately from authority files (#4485).
 
 ### Documentation / CI
 
+- Replaced `pull_request_target` metadata workflows with isolated permissionless PR checks and size labeling (#4570).
 - Expanded real-tmux composer, question, notification, and hook tests; isolated CLI and HUD fixtures; exercised Darwin mode-lease stress; synchronized HUD watchdog reconciliation (#4472, #4473, #4475, #4484, #4491, #4501, #4507, #4514, #4517, #4533, #4538, #4543, #4564, #4575).
 
 ### Contributors
