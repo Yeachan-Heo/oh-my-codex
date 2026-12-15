@@ -168,6 +168,33 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('warns when worker model and policy boundaries cross inside a managed block', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const text = [
+        OMX_MANAGED_AGENTS_START_MARKER, OMX_MODELS_START_MARKER,
+        OMX_USER_POLICY_START_MARKER, 'PRIVATE_POLICY', OMX_MODELS_END_MARKER,
+        OMX_USER_POLICY_END_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\n');
+      await writeFile(join(team, 'worker-agents.md'), text);
+      const before = await snapshot(root);
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      assert.equal(report.totals.repeatedComponentBytes, null);
+      assert.equal(report.sources.at(-1).managedCopies, null);
+      assert.deepEqual(report.findings.map((f: { code: string }) => f.code),
+        ['ambiguous-models', 'ambiguous-policy', 'policy-present']);
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_POLICY']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('withholds repeated bytes when distinct worker model tables span managed boundaries', async () => {
     const root = await fixture();
     try {

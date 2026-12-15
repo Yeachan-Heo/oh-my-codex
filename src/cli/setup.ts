@@ -138,6 +138,7 @@ import {
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
+	managedAgentsDelimiterError,
 	preserveUserOmxPolicyBlocks,
 	upsertManagedAgentsBlock,
 } from "../utils/agents-md.js";
@@ -5332,9 +5333,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					);
 				} else {
 					const existing = await readFile(pluginAgentsMdDst, "utf-8");
+					const delimiterError = managedAgentsDelimiterError(existing);
 					const mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
-					if (
+					if (delimiterError) {
+						summary.agentsMd.skipped += 1;
+						console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
+					} else if (
 						resolvedScope.scope === "project" &&
 						sessionIsActive &&
 						canApplyManagedAgentsMerge
@@ -5475,10 +5480,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let managedRefreshContent = "";
 			let canApplyManagedAgentsMerge = false;
 			let mergedAgentsContent = "";
+			let delimiterError: string | undefined;
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
 				changed = existing !== rewritten;
-				if (!hasOmxAgentsContract(existing)) {
+				delimiterError = managedAgentsDelimiterError(existing);
+				if (!delimiterError && !hasOmxAgentsContract(existing)) {
 					const scopeFlag =
 						resolvedScope.scope === "project" ? "--scope project" : "--scope user";
 					console.log(
@@ -5515,7 +5522,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				}
 			}
 
-			if (
+			if (delimiterError) {
+				summary.agentsMd.skipped += 1;
+				console.warn(`  Skipping ${agentsMdDst}: ${delimiterError}`);
+			} else if (
 				resolvedScope.scope === "project" &&
 				sessionIsActive &&
 				agentsMdExists &&

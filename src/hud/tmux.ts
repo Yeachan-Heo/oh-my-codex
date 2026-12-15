@@ -830,6 +830,16 @@ function hudHookExpectedCommandOption(hookSlot: string): string {
   return hudHookIdentityOption(hookSlot).replace('@omx_hook_identity_', '@omx_hook_expected_');
 }
 
+export function detachedHudNeedsBootstrapResize(
+  sessionId: string, windowId: string, leaderPaneId: string, hudPaneId: string,
+): string {
+  const slot = buildHudResizeHookSlot(buildHudResizeHookName(sessionId, windowId, leaderPaneId));
+  const command = `#{${slot}}`;
+  const expected = `#{${hudHookExpectedCommandOption(slot)}}`;
+  // An absent, replaced, or other-pane hook must not disable launch recovery.
+  return `#{||:#{!=:${command},${expected}},#{==:#{m:*resize-pane -t ${hudPaneId} -y *,${command}},0}}`;
+}
+
 function hudHookConfigurationOption(hookSlot: string): string {
   return hudHookIdentityOption(hookSlot).replace('@omx_hook_identity_', '@omx_hook_configuration_');
 }

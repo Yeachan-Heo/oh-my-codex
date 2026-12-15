@@ -15,6 +15,12 @@ import {
   buildManagedCodexNativeHookWindowsShimPathForFilesystem,
 } from '../../config/codex-hooks.js';
 import { setUninstallClaimJournalDurabilityForTest, uninstall } from '../uninstall.js';
+import {
+  OMX_GENERATED_AGENTS_MARKER,
+  OMX_MANAGED_AGENTS_START_MARKER as start,
+  OMX_MANAGED_AGENTS_END_MARKER as end,
+  upsertManagedAgentsBlock,
+} from '../../utils/agents-md.js';
 import TOML from '@iarna/toml';
 
 const tmpdir = (): string => realpathSync(osTmpdir());
@@ -2702,6 +2708,45 @@ describe('omx uninstall', () => {
       await rm(wd, { recursive: true, force: true });
     }
   });
+
+  for (const [damage, opening, closing] of [
+    ['missing START', '', end],
+    ['missing END', start, ''],
+    ['reversed', end, start],
+    ['duplicate START', `${start}\n${start}`, end],
+    ['duplicate END', start, `${end}\nKeep project notes\n${end}`],
+  ]) {
+    const original = ['Keep project guidance', opening, OMX_GENERATED_AGENTS_MARKER, closing, 'Keep footer'].join('\r\n');
+    it(`preserves malformed AGENTS.md in the merge helper (${damage})`, () => {
+      assert.equal(upsertManagedAgentsBlock(original, `${OMX_GENERATED_AGENTS_MARKER}\nUpdated`), original);
+    });
+
+    for (const args of [['setup', '--scope', 'project', '--merge-agents'], ['uninstall', '--keep-config']]) {
+      it(`${args[0]} skips malformed AGENTS.md (${damage})`, async () => {
+        const wd = await mkdtemp(join(tmpdir(), 'omx-agents-'));
+        try {
+          const home = join(wd, 'home');
+          await mkdir(home);
+          await mkdir(join(wd, '.omx'));
+          await writeFile(join(wd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'project' }));
+          const path = join(wd, 'AGENTS.md');
+          await writeFile(path, original);
+          const before = await lstat(path);
+          for (const flags of [['--dry-run'], []]) {
+            const res = runOmx(wd, [...args, ...flags], { HOME: home });
+            assert.equal(res.status, 0, res.stderr || res.stdout);
+            assert.equal(await readFile(path, 'utf8'), original);
+            assert.equal((await lstat(path)).mtimeMs, before.mtimeMs);
+            const output = res.stdout + res.stderr;
+            assert.ok(output.includes(path), output);
+            assert.match(output, /repair.*OMX:AGENTS:START.*OMX:AGENTS:END/i);
+          }
+        } finally {
+          await rm(wd, { recursive: true, force: true });
+        }
+      });
+    }
+  }
 
   it('removes OMX-managed AGENTS sections while preserving project guidance', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-merged-agents-'));
