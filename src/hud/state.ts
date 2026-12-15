@@ -180,10 +180,11 @@ async function readGuardexFinishFile(path: string): Promise<GuardexFinishStateFo
 export async function readGuardexFinishState(
   cwd: string,
   dependencies: GuardexFinishStateDependencies = {},
+  layout = findGitLayout(cwd),
 ): Promise<GuardexFinishStateForHud | null> {
   // Guardex writes to the repository-local state directory, independent of
   // OMX session/team state-root overrides inherited by the HUD process.
-  const repoRoot = findGitLayout(cwd)?.worktreeRoot ?? cwd;
+  const repoRoot = layout?.worktreeRoot ?? cwd;
   const directory = join(repoRoot, '.omx', 'state', 'finish-runs');
   try {
     const entries = await readdir(directory, { withFileTypes: true });
@@ -710,8 +711,8 @@ export function buildGitBranchLabel(
   cwd: string,
   config: ResolvedHudConfig = DEFAULT_HUD_CONFIG,
   gitRunner: GitRunner = runGit,
+  layout = findGitLayout(cwd),
 ): string | null {
-  const layout = findGitLayout(cwd);
   if (!layout) {
     // Windows would repeat the same failed ancestor walk before each Git fallback.
     return computeGitBranchLabel(cwd, config, gitRunner === runGit ? runGitExec : gitRunner);
@@ -909,16 +910,18 @@ export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutPro
   const currentSessionId = await readCurrentSessionId(cwd);
   const stateDir = getBaseStateDir(cwd);
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);
-  const [canonicalSkillState, ultragoalArtifact, ultragoalDetail, teamDetail, subagentTracking] = await Promise.all([
+  const [canonicalSkillState, ultragoalArtifact, subagentTracking] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readUltragoalState(cwd),
-    readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
-    readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
     readSubagentTrackingStateFromBase(stateDir),
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
   );
+  const [ultragoalDetail, teamDetail] = await Promise.all([
+    canonicalSkills.has('ultragoal') ? readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal') : null,
+    canonicalSkills.has('team') ? readModeStateInDir<TeamStateForHud>(modeDir, 'team') : null,
+  ]);
   const ultragoal = resolveUltragoalForHud(canonicalSkills, ultragoalArtifact, ultragoalDetail);
   const team = resolveTeamForHud(canonicalSkills, teamDetail);
   const teamName = sanitizeOptionalString(team?.team_name);
@@ -1010,23 +1013,25 @@ function codeReviewFromSubagentEvidence(
 /** Read all state files and build the full render context */
 export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFAULT_HUD_CONFIG): Promise<HudRenderContext> {
   const version = readVersion();
-  const gitBranch = buildGitBranchLabel(cwd, config);
+  const layout = findGitLayout(cwd);
+  const gitBranch = buildGitBranchLabel(cwd, config, runGit, layout);
   const [metrics, scope, guardexFinish] = await Promise.all([
     readMetrics(cwd),
     resolveRuntimeStateScope(cwd),
-    config.guardex?.enabled === true ? readGuardexFinishState(cwd) : Promise.resolve(null),
+    config.guardex?.enabled === true ? readGuardexFinishState(cwd, {}, layout) : Promise.resolve(null),
   ]);
   // Legacy local session pointers can supply an ID without runtime metadata.
   const currentSessionId = scope.sessionId ?? await readCurrentSessionId(cwd);
   const session = projectSessionState(scope);
   const stateDir = scope.baseStateDir;
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);
-  const [canonicalSkillState, hudNotify, subagentTracking, runtimeSnapshot] = await Promise.all([
+  const [canonicalSkillState, hudNotify, subagentTracking, runtimeSnapshot, ultragoalArtifact] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
     readModeStateInDir<HudNotifyState>(modeDir, 'hud'),
     readSubagentTrackingStateFromBase(stateDir),
     // Reading the Rust-authored file does not require locating the executable.
     isBridgeEnabled() ? readJsonFile<RuntimeSnapshot>(join(stateDir, 'snapshot.json')) : null,
+    readUltragoalState(cwd),
   ]);
   const canonicalSkills = new Map(
     listActiveSkills(canonicalSkillState).map((entry) => [entry.skill, entry] as const),
@@ -1041,7 +1046,6 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
 
   const [
     ralphDetail,
-    ultragoalArtifact,
     ultragoalDetail,
     ultraworkDetail,
     autopilotDetail,
@@ -1052,8 +1056,7 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     teamDetail,
   ] = await Promise.all([
     readCanonicalDetail<RalphStateForHud>('ralph'),
-    readUltragoalState(cwd),
-    readCanonicalDetail<UltragoalStateForHud>('ultragoal'),
+    ultragoalArtifact ? null : readCanonicalDetail<UltragoalStateForHud>('ultragoal'),
     readCanonicalDetail<UltraworkStateForHud>('ultrawork'),
     readCanonicalDetail<AutopilotStateForHud>('autopilot'),
     readCanonicalDetail<RalplanStateForHud>('ralplan'),

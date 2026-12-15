@@ -82,6 +82,36 @@ describe('omx agents-init', () => {
     }
   });
 
+  for (const [label, body] of [
+    ['indented CRLF notes', '\r\n\r\n    npm test  \r\n\r\n'],
+    ['intentionally blank notes', '\n\n'],
+  ]) {
+    it(`preserves ${label} byte-for-byte across agents-init refreshes`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+      try {
+        await withCwd(wd, async () => {
+          await mkdir('src');
+          const options = { targetPath: 'src' };
+          await agentsInit(options);
+          const path = join('src', 'AGENTS.md');
+          const initial = await readFile(path, 'utf8');
+          const start = '<!-- OMX:AGENTS-INIT:MANUAL:START -->';
+          const manual = `${start}${body}<!-- OMX:AGENTS-INIT:MANUAL:END -->\n`;
+          await writeFile(path, initial.slice(0, initial.indexOf(start)) + manual);
+          await writeFile(join('src', 'added.ts'), '');
+          await agentsInit(options);
+          const refreshed = await readFile(path, 'utf8');
+          assert.ok(refreshed.includes('`added.ts`'));
+          assert.equal(refreshed.slice(refreshed.indexOf(start)), manual);
+          await agentsInit(options);
+          assert.equal(await readFile(path, 'utf8'), refreshed);
+        });
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('refreshes managed subtree files while preserving the manual notes block', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
     try {

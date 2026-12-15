@@ -321,6 +321,10 @@ export async function runWatchMode(
   let cachedHookHealth: HudHookHealth | undefined;
   const authorityIntervalMs = 5000;
   const retryDelaysMs = [1000, 2000, 4000, 8000, 16000, 30000];
+  const scheduleRetry = () => {
+    retryAt = Date.now() + retryDelaysMs[Math.min(retryIndex, retryDelaysMs.length - 1)]!;
+    retryIndex += 1;
+  };
   const stop = () => {
     if (stopped) return;
     stopped = true;
@@ -539,7 +543,13 @@ export async function runWatchMode(
         firstRender = false;
         renderedThisTick = 'rendered';
       }
-      if (ownedHudPane && exactOwner === 'current' && needsRepair) {
+      // A successful command doesn't guarantee the height stuck (e.g. a
+      // layout hook can undo it). Only a healthy observation resets backoff.
+      if (resizeDue && !needsRepair) {
+        if (fingerprint !== lastRepairFingerprint) retryIndex = 0;
+        lastRepairFingerprint = fingerprint;
+        scheduleRetry();
+      } else if (ownedHudPane && exactOwner === 'current' && needsRepair) {
         if (fingerprint !== lastRepairFingerprint) {
           retryAt = 0;
           retryIndex = 0;
@@ -549,16 +559,7 @@ export async function runWatchMode(
         } else if (Date.now() >= retryAt) {
           repairInFlight = true;
           lastRepairFingerprint = fingerprint;
-          void dependencies.reconcileTmuxHudFn(frameCwd, leaderPane?.panePid).then(
-            () => {
-              retryAt = Date.now() + retryDelaysMs[Math.min(retryIndex, retryDelaysMs.length - 1)]!;
-              retryIndex += 1;
-            },
-            () => {
-              retryAt = Date.now() + retryDelaysMs[Math.min(retryIndex, retryDelaysMs.length - 1)]!;
-              retryIndex += 1;
-            },
-          ).finally(() => {
+          void dependencies.reconcileTmuxHudFn(frameCwd, leaderPane?.panePid).then(scheduleRetry, scheduleRetry).finally(() => {
             repairInFlight = false;
             if (!stopped && repairDirty) {
               repairDirty = false;
