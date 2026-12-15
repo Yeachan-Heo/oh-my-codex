@@ -527,7 +527,7 @@ interface PowerShellHudEnvPrefix {
 }
 
 function unwrapKnownPowerShellCommand(command: string): { command: string; remainder: string } | null {
-  const match = /^\s*powershell(?:\.exe)?\s+-NoLogo\s+-Command\s+'((?:''|[^'])*)'(.*)$/i.exec(command);
+  const match = /^\s*powershell(?:\.exe)?\s+-NoLogo(?:\s+-NoExit)?\s+-Command\s+'((?:''|[^'])*)'(.*)$/i.exec(command);
   if (!match) return null;
   return { command: match[1]!.replace(/''/g, "'"), remainder: match[2]! };
 }

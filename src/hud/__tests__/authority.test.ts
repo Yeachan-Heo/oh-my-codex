@@ -413,6 +413,34 @@ describe('runHudAuthorityTick', () => {
         await rm(omxRoot, { recursive: true, force: true });
       }
     });
+
+    it('resets backoff when mode state appears under the OMX_TEAM_STATE_ROOT state dir', async () => {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-authority-team-fp-cwd-'));
+      const teamRoot = await mkdtemp(join(tmpdir(), 'omx-hud-authority-team-fp-'));
+      let spawns = 0;
+      const tick = (nowMs: number) => runHudAuthorityTick(
+        { cwd, nodePath: '/node', packageRoot: '/pkg', minIntervalMs: 5_000, jitterMs: 0, env: { OMX_TEAM_STATE_ROOT: teamRoot } },
+        {
+          nowMs: () => nowMs,
+          random: () => 0,
+          runProcess: async () => {
+            spawns += 1;
+            await writeFile(join(teamRoot, 'notify-fallback-state.json'), JSON.stringify({ adaptive_poll: { idle_streak: 1 } }));
+          },
+        },
+      );
+      try {
+        await tick(1_000);
+        await tick(11_000);
+        assert.equal(spawns, 2);
+        await writeFile(join(teamRoot, 'ralph-state.json'), JSON.stringify({ active: true }));
+        await tick(16_000);
+        assert.equal(spawns, 3, 'new mode state under OMX_TEAM_STATE_ROOT lifts the idle backoff after the minimum interval');
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+        await rm(teamRoot, { recursive: true, force: true });
+      }
+    });
   });
 
   it('writes no files when called inside the cooldown', async () => {

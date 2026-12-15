@@ -1177,6 +1177,14 @@ describe('HUD pane ownership helpers', () => {
     }
   });
 
+  it('keeps recognizing legacy Windows watchers that still carry -NoExit', () => {
+    const startCommand = "powershell.exe -NoLogo -NoExit -Command '$env:OMX_SESSION_ID = ''sess-a''; $env:OMX_TMUX_HUD_OWNER = ''1''; $env:OMX_TMUX_HUD_LEADER_PANE = ''%1''; & ''node'' ''C:\\omx.js'' hud --watch'";
+    const pane = { paneId: '%2', currentCommand: 'node', startCommand };
+    assert.deepEqual(readHudPaneOwner(pane), { sessionId: 'sess-a', leaderPaneId: '%1' });
+    assert.equal(hasValidHudOwnerMarker(pane), true);
+    assert.equal(hudPaneMatchesOwner(pane, { sessionId: 'sess-a', leaderPaneId: '%1' }), true);
+  });
+
   it('tags reconciled HUD watch commands with the leader pane owner', () => {
     const cmd = buildHudWatchCommand('/usr/bin/omx.js', undefined, 'sess-a', undefined, '%1');
 

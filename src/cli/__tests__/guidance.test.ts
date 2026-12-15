@@ -1,11 +1,12 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeTeamWorkerInstructionsFile } from '../../team/worker-bootstrap.js';
+import { writeSessionModelInstructionsFile } from '../../hooks/agents-overlay.js';
 import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER } from '../../utils/agents-model-table.js';
 import {
   addGeneratedAgentsMarker,
@@ -48,7 +49,8 @@ function inspect(root: string, args: string[], env: NodeJS.ProcessEnv = {}) {
 }
 
 async function fixture(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), 'omx-guidance-private-account-'));
+  // The inspector rejects symlinked ancestors, including a temp directory alias.
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'omx-guidance-private-account-'));
   await mkdir(join(root, 'home', '.codex'), { recursive: true });
   await mkdir(join(root, 'project'));
   return root;
@@ -120,6 +122,69 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('ignores fenced marker examples but compares original bytes inside live regions', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const block = (value: string) => [
+        OMX_MANAGED_AGENTS_START_MARKER, '~~~', OMX_USER_POLICY_START_MARKER, value, '~~~',
+        OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\r\n');
+      const live = block('PRIVATE_α');
+      const example = [OMX_MANAGED_AGENTS_START_MARKER, 'example', OMX_MANAGED_AGENTS_END_MARKER].join('\n');
+      const text = ['```md', example, '```', live, block('PRIVATE_β'), live].join('\n');
+      await writeFile(join(team, 'worker-agents.md'), text);
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.sources.at(-1).managedCopies, 3);
+      assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(live));
+      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('counts live managed blocks following a triple-backtick inline code span', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const live = [OMX_MANAGED_AGENTS_START_MARKER, 'α', OMX_MANAGED_AGENTS_END_MARKER].join('\n');
+      await writeFile(join(team, 'worker-agents.md'), ['```inline code```', '', live, live].join('\n'));
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.sources.at(-1).managedCopies, 2);
+      assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(live));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('recognizes opening fences after a UTF-8 BOM and across CR-only lines', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const live = [OMX_MANAGED_AGENTS_START_MARKER, 'α', OMX_MANAGED_AGENTS_END_MARKER].join('\r');
+      for (const [prefix, newline] of [['\uFEFF', '\n'], ['', '\r']]) {
+        const text = [prefix + '```md', OMX_USER_POLICY_START_MARKER, '```', live, live].join(newline);
+        await writeFile(join(team, 'worker-agents.md'), text);
+        const result = inspect(root, workerArgs);
+        assert.equal(result.status, 0, result.stderr);
+        const report = JSON.parse(result.stdout);
+        assert.equal(report.sources.at(-1).managedCopies, 2);
+        assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(live));
+        assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not equate distinct model tables or arbitrary repeated user prose', async () => {
     const root = await fixture();
     try {
@@ -150,6 +215,55 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('reports a complete policy alongside an orphaned policy marker', async () => {
+    const root = await fixture();
+    try {
+      const path = join(root, 'project', 'AGENTS.md');
+      const policy = [OMX_USER_POLICY_START_MARKER, 'PRIVATE_POLICY', OMX_USER_POLICY_END_MARKER];
+      for (const [lines, present] of [
+        [[...policy, OMX_USER_POLICY_START_MARKER], true],
+        [[OMX_USER_POLICY_END_MARKER, ...policy], true],
+        [[OMX_USER_POLICY_END_MARKER, OMX_USER_POLICY_START_MARKER], false],
+        [[OMX_USER_POLICY_END_MARKER, '```md', ...policy, '```'], false],
+      ] as const) {
+        await writeFile(path, lines.join('\n'));
+        const before = await snapshot(root);
+        const result = inspect(root, ['--scope', 'project', '--json']);
+        assert.equal(result.status, 0, result.stderr);
+        assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_POLICY']);
+        const report = JSON.parse(result.stdout);
+        const codes = report.findings.map((finding: { code: string }) => finding.code);
+        assert.ok(codes.includes('ambiguous-policy'));
+        assert.equal(codes.includes('policy-present'), present);
+        assert.equal(report.sources.find((s: { id: string }) => s.id === 'project').managedCopies, null);
+        assert.deepEqual(await snapshot(root), before);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports multiple project managed regions even with an incomplete policy', async () => {
+    const root = await fixture();
+    try {
+      const block = [OMX_MANAGED_AGENTS_START_MARKER, 'PRIVATE_RULE', OMX_MANAGED_AGENTS_END_MARKER].join('\n');
+      await writeFile(join(root, 'project', 'AGENTS.md'), [
+        block, block, OMX_USER_POLICY_START_MARKER, 'PRIVATE_POLICY',
+      ].join('\n'));
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      const warnings = report.findings.filter((f: { severity: string }) => f.severity === 'warning');
+      assert.deepEqual(warnings.map((f: { code: string }) => f.code).sort(), ['ambiguous-agents', 'ambiguous-policy']);
+      assert.equal(report.sources.at(-1).managedCopies, null);
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_RULE', 'PRIVATE_POLICY']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('warns when a policy crosses a project managed boundary', async () => {
     const root = await fixture();
     try {
@@ -161,6 +275,33 @@ describe('omx guidance inspect CLI', () => {
       const result = inspect(root, ['--scope', 'project']);
       assert.equal(result.status, 0, result.stderr);
       assert.ok(result.stdout.includes('warning: ambiguous-policy (project)'));
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_POLICY']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('warns when worker model and policy boundaries cross inside a managed block', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const text = [
+        OMX_MANAGED_AGENTS_START_MARKER, OMX_MODELS_START_MARKER,
+        OMX_USER_POLICY_START_MARKER, 'PRIVATE_POLICY', OMX_MODELS_END_MARKER,
+        OMX_USER_POLICY_END_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\n');
+      await writeFile(join(team, 'worker-agents.md'), text);
+      const before = await snapshot(root);
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      assert.equal(report.totals.repeatedComponentBytes, null);
+      assert.equal(report.sources.at(-1).managedCopies, null);
+      assert.deepEqual(report.findings.map((f: { code: string }) => f.code),
+        ['ambiguous-models', 'ambiguous-policy', 'policy-present']);
       assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_POLICY']);
       assert.deepEqual(await snapshot(root), before);
     } finally {
@@ -187,6 +328,62 @@ describe('omx guidance inspect CLI', () => {
       assert.deepEqual(report.findings.map((f: { code: string }) => f.code), ['ambiguous-models']);
       assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_MODEL']);
       assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('flags multiple complete model table regions in non-worker guidance', async () => {
+    const root = await fixture();
+    try {
+      const project = join(root, 'project', 'AGENTS.md');
+      const table = (model: string) => [
+        OMX_MODELS_START_MARKER, `| Model | ${model} |`, OMX_MODELS_END_MARKER,
+      ].join('\n');
+      const cases = [
+        [
+          OMX_MANAGED_AGENTS_START_MARKER,
+          table('PRIVATE_MODEL_A'),
+          table('PRIVATE_MODEL_B'),
+          OMX_MANAGED_AGENTS_END_MARKER,
+        ].join('\n'),
+        [table('PRIVATE_MODEL_A'), table('PRIVATE_MODEL_B')].join('\n'),
+      ];
+      for (const text of cases) {
+        await writeFile(project, text);
+        const before = await snapshot(root);
+        const json = inspect(root, ['--scope', 'project', '--json']);
+        const rendered = inspect(root, ['--scope', 'project']);
+        assert.equal(json.status, 0, json.stderr);
+        assert.equal(rendered.status, 0, rendered.stderr);
+        const report = JSON.parse(json.stdout);
+        assert.deepEqual(report.findings, [{
+          code: 'ambiguous-models',
+          severity: 'warning',
+          sourceIds: ['project'],
+          nextStep: 'Check for multiple model tables before refreshing.',
+        }]);
+        assert.equal(report.sources.find((s: { id: string }) => s.id === 'project').managedCopies, null);
+        assert.ok(rendered.stdout.includes(
+          'warning: ambiguous-models (project) Check for multiple model tables before refreshing.'));
+        assertPrivate(json.stdout + json.stderr + rendered.stdout + rendered.stderr, [root, 'PRIVATE_MODEL']);
+        assert.deepEqual(await snapshot(root), before);
+      }
+      await writeFile(project, [
+        OMX_MANAGED_AGENTS_START_MARKER, table('PRIVATE_MODEL_A'), OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\n'));
+      const single = JSON.parse(inspect(root, ['--scope', 'project', '--json']).stdout);
+      assert.deepEqual(single.findings, []);
+      assert.equal(single.sources.find((s: { id: string }) => s.id === 'project').managedCopies, 1);
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      await writeFile(join(team, 'worker-agents.md'), [
+        OMX_MANAGED_AGENTS_START_MARKER, table('PRIVATE_MODEL_A'), OMX_MANAGED_AGENTS_END_MARKER,
+        OMX_MANAGED_AGENTS_START_MARKER, table('PRIVATE_MODEL_B'), OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\n'));
+      const worker = JSON.parse(inspect(root, workerArgs).stdout);
+      assert.equal(worker.totals.repeatedComponentBytes, 0);
+      assert.ok(!worker.findings.some((finding: { code: string }) => finding.code === 'ambiguous-models'));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -221,6 +418,32 @@ describe('omx guidance inspect CLI', () => {
         }
         assert.deepEqual(await snapshot(root), before);
       }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('identifies the unmatched AGENTS delimiter without exposing or repairing guidance', async () => {
+    const root = await fixture();
+    try {
+      const secret = 'PRIVATE_DAMAGED_BLOCK';
+      await writeFile(join(root, 'project', 'AGENTS.md'), `${OMX_MANAGED_AGENTS_START_MARKER}\n${secret}`);
+      await writeFile(join(root, 'home', '.codex', 'AGENTS.md'), `${secret}\n${OMX_MANAGED_AGENTS_END_MARKER}`);
+      const before = await snapshot(root);
+      const json = inspect(root, ['--json']);
+      const text = inspect(root, []);
+      assert.equal(json.status, 0);
+      assert.equal(text.status, 0);
+      assertPrivate(json.stdout + json.stderr + text.stdout + text.stderr, [root, secret]);
+      const warnings = JSON.parse(json.stdout).findings.filter(
+        (finding: { code: string }) => finding.code === 'ambiguous-agents');
+      assert.equal(warnings.length, 2);
+      for (const [index, origin, delimiter] of [[0, 'user', 'end'], [1, 'project', 'start']] as const) {
+        assert.deepEqual(warnings[index].sourceIds, [origin]);
+        assert.ok(warnings[index].nextStep.includes(`unmatched OMX:AGENTS ${delimiter}`));
+        assert.ok(text.stdout.includes(warnings[index].nextStep));
+      }
+      assert.deepEqual(await snapshot(root), before);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -284,11 +507,63 @@ describe('omx guidance inspect CLI', () => {
       assert.deepEqual(report.sources.map((s: { decision: string }) => s.decision), ['observed', 'shadowed', 'observed']);
       assert.equal(report.totals.overlayBytes, 6);
       assert.equal(report.findings[0].code, 'instruction-override');
+      const text = inspect(root, args.slice(0, -1), { OMX_MODEL_INSTRUCTIONS_FILE: 'private-path' });
+      assert.equal(text.status, 0, text.stderr);
+      assertPrivate(text.stdout, ['private-', '秘密', root]);
+      assert.deepEqual(text.stdout.split('\n').slice(5, 12), [
+        'Generated file bytes: 6',
+        'Repeated component bytes: unknown',
+        'Included component bytes: unknown',
+        'Assembly separator bytes: unknown',
+        'Native discovery bytes: unknown',
+        'Overlay bytes: 6',
+        'Observed input tokens: unknown',
+      ]);
       assert.deepEqual(await snapshot(root), before);
       await rm(dir, { recursive: true });
       const cleaned = JSON.parse(inspect(root, args).stdout);
       assert.equal(cleaned.totals.generatedFileBytes, null);
       assert.equal(cleaned.findings[0].code, 'artifact-absent');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('finds a session overlay under the configured OMX state root', async () => {
+    const root = await fixture();
+    try {
+      const project = join(root, 'project');
+      const stateRoot = join(root, 'state-root');
+      await mkdir(stateRoot);
+      const savedOmxRoot = process.env.OMX_ROOT;
+      const savedStateRoot = process.env.OMX_STATE_ROOT;
+      const savedTeamRoot = process.env.OMX_TEAM_STATE_ROOT;
+      delete process.env.OMX_STATE_ROOT;
+      delete process.env.OMX_TEAM_STATE_ROOT;
+      process.env.OMX_ROOT = stateRoot;
+      try {
+        await writeSessionModelInstructionsFile(project, 'private-session', 'PRIVATE_OVERLAY');
+      } finally {
+        if (savedOmxRoot === undefined) delete process.env.OMX_ROOT;
+        else process.env.OMX_ROOT = savedOmxRoot;
+        if (savedStateRoot === undefined) delete process.env.OMX_STATE_ROOT;
+        else process.env.OMX_STATE_ROOT = savedStateRoot;
+        if (savedTeamRoot === undefined) delete process.env.OMX_TEAM_STATE_ROOT;
+        else process.env.OMX_TEAM_STATE_ROOT = savedTeamRoot;
+      }
+      const before = await snapshot(root);
+      const result = inspect(root, [
+        '--profile', 'native-child', '--session', 'private-session', '--scope', 'project', '--json',
+      ], { OMX_ROOT: stateRoot });
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      const session = report.sources.find((source: { id: string }) => source.id === 'session');
+      assert.equal(session.decision, 'observed');
+      assert.equal(report.totals.overlayBytes, Buffer.byteLength('PRIVATE_OVERLAY\n'));
+      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength('PRIVATE_OVERLAY\n'));
+      assert.ok(!report.findings.some((finding: { code: string }) => finding.code === 'artifact-absent'));
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_OVERLAY', 'private-session']);
+      assert.deepEqual(await snapshot(root), before);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

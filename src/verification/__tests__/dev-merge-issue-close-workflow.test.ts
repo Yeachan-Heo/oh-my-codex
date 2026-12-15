@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -34,31 +34,54 @@ const {
 };
 
 describe('dev merge issue close workflow', () => {
-  it('scopes automation to merged pull_request_target closures into dev with issue write permissions', () => {
-    const workflowPath = join(process.cwd(), '.github', 'workflows', 'dev-merge-issue-close.yml');
-    assert.equal(existsSync(workflowPath), true, `missing workflow: ${workflowPath}`);
+  const workflow = readFileSync('.github/workflows/dev-merge-issue-close.yml', 'utf8');
+  const script = workflow.split('script: |\n')[1].split('\n').map(line => line.slice(12)).join('\n');
+  const execute = new Function('require', 'github', 'context', 'core', `return (async () => {${script}})()`);
+  const before = '2026-01-01T00:00:00Z';
+  const mergedAt = '2026-01-01T00:00:01Z';
+  const after = '2026-01-01T00:00:02Z';
 
-    const workflow = readFileSync(workflowPath, 'utf-8');
-    assert.match(workflow, /name:\s*Dev Merge Issue Close/);
-    assert.match(workflow, /pull_request_target:\s*\n\s*types:\s*\[closed\]/);
-    assert.match(workflow, /issues:\s*write/);
-    assert.match(workflow, /pull-requests:\s*read/);
-    assert.match(workflow, /github\.event\.pull_request\.merged == true && github\.event\.pull_request\.base\.ref == 'dev'/);
-    assert.match(workflow, /require\('\.\/\.github\/scripts\/dev-merge-issue-close\.cjs'\)/);
-    assert.match(workflow, /title:\s*pullRequest\.title/);
-    assert.match(workflow, /body:\s*pullRequest\.body/);
-    assert.match(workflow, /postMergedPrFollowUpComment\(\{/);
-    assert.match(workflow, /prNumber:\s*pullRequest\.number/);
-    assert.match(workflow, /issueNumbers:\s*closedIssueNumbers/);
-    // Linked issue closure stays enforced: the workflow still closes issues directly.
-    assert.match(workflow, /github\.rest\.issues\.update\(\{[\s\S]*state:\s*'closed'/);
-    // The best-effort PR comment must run only after issues are closed.
-    assert.match(
-      workflow,
-      /closedIssueNumbers\.length === 0[\s\S]*postMergedPrFollowUpComment\(\{/,
-    );
-    assert.doesNotMatch(workflow, /commit/i);
-    assert.doesNotMatch(workflow, /discussion/i);
+  async function runMerge(edits: Record<string, unknown>, overrides: Record<string, unknown> = {}) {
+    const pr = {
+      number: 12, node_id: 'PR_12', merged: true, merged_at: mergedAt, merge_commit_sha: 'tip',
+      base: { ref: 'dev', repo: { id: 1 } }, title: 'Fixes #7', body: 'Closes #8', ...overrides,
+    };
+    const calls: string[] = [];
+    const github = {
+      paginate: async () => [pr],
+      graphql: async () => ({ node: { title: pr.title, body: pr.body, lastEditedAt: null, timelineItems: { nodes: [] }, ...edits } }),
+      rest: {
+        repos: { listPullRequestsAssociatedWithCommit: () => [pr] },
+        pulls: { get: async () => ({ data: pr }) },
+        issues: {
+          get: async () => ({ data: { state: 'open' } }),
+          createComment: async ({ issue_number }: { issue_number: number }) => calls.push(`comment ${issue_number}`),
+          update: async ({ state, issue_number }: { state: string; issue_number: number }) => calls.push(`${state} ${issue_number}`),
+        },
+      },
+    };
+    const context = { repo: { owner: 'org', repo: 'project' }, payload: { after: 'tip', repository: { id: 1 } } };
+    await execute(createRequire(join(process.cwd(), 'workflow.cjs')), github, context, { notice() {}, warning: assert.fail });
+    return calls;
+  }
+
+  it('closes pre-merge title and body links before commenting on the PR', async () => {
+    assert.deepEqual(await runMerge({ lastEditedAt: before, timelineItems: { nodes: [{ createdAt: before }] } }),
+      ['comment 7', 'closed 7', 'comment 8', 'closed 8', 'comment 12']);
+  });
+
+  it('skips post-merge edits, same-second edits and missing rename evidence', async () => {
+    assert.deepEqual(await runMerge({ lastEditedAt: after }), []);
+    assert.deepEqual(await runMerge({ timelineItems: { nodes: [{ createdAt: after }] } }), []);
+    assert.deepEqual(await runMerge({ lastEditedAt: mergedAt }), []);
+    assert.deepEqual(await runMerge({ timelineItems: null }), []);
+  });
+
+  it('requires a confirmed local dev merge at the push tip', async () => {
+    assert.deepEqual(await runMerge({}, { merge_commit_sha: 'other' }), []);
+    assert.deepEqual(await runMerge({}, { merged: false }), []);
+    assert.deepEqual(await runMerge({}, { base: { ref: 'main', repo: { id: 1 } } }), []);
+    assert.deepEqual(await runMerge({}, { base: { ref: 'dev', repo: { id: 2 } } }), []);
   });
 
   it('extracts only explicitly linked local issues from PR title/body close keywords', () => {

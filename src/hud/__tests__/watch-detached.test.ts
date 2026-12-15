@@ -526,6 +526,38 @@ describe('runWatchMode detached attachment gating (closes #3577)', () => {
     });
   }
 
+  it('leaves an oversized attached owned HUD with an empty leader identity untouched (#4320)', async () => {
+    const effects: string[] = [];
+    let interrupt!: () => void;
+    const panes = ownedHudPanes(28);
+    for (const pane of panes) {
+      pane.windowWidth = pane.paneWidth = 209;
+      pane.windowHeight = 58;
+    }
+    Object.assign(panes[0]!, { paneHeight: 29, paneBottom: 28 });
+    Object.assign(panes[1]!, { paneTop: 30, paneBottom: 57 });
+    const watch = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: { ...ownedHudEnv(), [OMX_TMUX_HUD_LEADER_PANE_ENV]: '' },
+      isSessionAttachedFn: () => true,
+      readHudLeaderOwnerFn: () => { effects.push('probe'); return 'current'; },
+      listCurrentWindowPanesFn: () => { effects.push('layout'); return panes; },
+      readHudHookHealthFn: () => { effects.push('hook'); return 'repair_needed'; },
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      readAllStateFn: async () => emptyCtx(),
+      renderHudFn: () => { effects.push('render'); return 'frame'; },
+      resizeTmuxPaneFn: () => { effects.push('resize'); return true; },
+      registerHudResizeHookFn: () => { effects.push('hook-write'); return true; },
+      reconcileTmuxHudFn: async () => { effects.push('repair'); },
+      closeOwnedPaneFn: () => effects.push('close'),
+      runAuthorityTickFn: async () => { interrupt(); },
+      registerSigint: handler => { interrupt = handler; },
+      writeStdout: () => {},
+    });
+    await withTimeout(watch, 'unowned watcher should finish after rendering');
+    assert.deepEqual(effects, ['render']);
+  });
+
   it('closes its exact owned pane without mutation when leader ownership mismatches', async () => {
     let closes = 0;
     let repairs = 0;

@@ -320,6 +320,11 @@ export async function runWatchMode(
   let lastHealthyPaneFingerprint = '';
   let lastHealthyProbeTime = 0;
   let cachedLeaderOwner: 'current' | 'mismatch' | 'unknown' | undefined;
+  let cachedLeaderOwnerProbe: {
+    fingerprint: string;
+    owner: 'current' | 'mismatch' | 'unknown';
+    checkedAt: number;
+  } | undefined;
   let cachedHookHealth: HudHookHealth | undefined;
   const authorityIntervalMs = 5000;
   const retryDelaysMs = [1000, 2000, 4000, 8000, 16000, 30000];
@@ -367,9 +372,25 @@ export async function runWatchMode(
       const hudPaneId = parseCanonicalTmuxPaneId(dependencies.env.TMUX_PANE) ?? undefined;
       const markedOwned = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1');
       const ownedWatcher = markedOwned && Boolean(leaderPaneId && leaderPaneId !== hudPaneId);
-      let exactOwner = ownedWatcher
-        ? dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '')
-        : 'current';
+      const authorityDueAtStart = Date.now() >= nextAuthorityAt;
+      let ownerProbedThisTick = false;
+      let exactOwner: 'current' | 'mismatch' | 'unknown' = 'current';
+      if (ownedWatcher) {
+        if (
+          cachedLeaderOwnerProbe
+          && cachedLeaderOwnerProbe.owner === 'current'
+          && (Date.now() - cachedLeaderOwnerProbe.checkedAt < authorityIntervalMs || authorityDueAtStart)
+        ) {
+          // On an authority tick the post-frame liveness recheck refreshes
+          // ownership after the state/layout reads; do not probe twice here.
+          // Do not cache unknown ownership: a recovered owner must be able to
+          // restore the HUD on the next tick.
+          exactOwner = cachedLeaderOwnerProbe.owner;
+        } else {
+          exactOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
+          ownerProbedThisTick = true;
+        }
+      }
       if (exactOwner === 'mismatch') {
         renderedThisTick = 'stopped';
         stop();
@@ -425,6 +446,28 @@ export async function runWatchMode(
         ? JSON.stringify(panes.map(pane => [pane.paneId, pane.panePid, pane.paneLeft, pane.paneTop, pane.paneWidth, pane.paneHeight]))
         : '';
       const now = Date.now();
+      if (
+        ownedWatcher
+        && !ownerProbedThisTick
+        && currentPaneFingerprint
+        && cachedLeaderOwnerProbe?.fingerprint !== currentPaneFingerprint
+      ) {
+        exactOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
+        ownerProbedThisTick = true;
+        if (exactOwner === 'mismatch') {
+          renderedThisTick = 'stopped';
+          stop();
+          dependencies.closeOwnedPaneFn();
+          return;
+        }
+      }
+      if (ownedWatcher && ownerProbedThisTick && currentPaneFingerprint) {
+        cachedLeaderOwnerProbe = {
+          fingerprint: currentPaneFingerprint,
+          owner: exactOwner,
+          checkedAt: now,
+        };
+      }
       const canSkipHealthProbes = ownedHudPane
         && currentPaneFingerprint === lastHealthyPaneFingerprint
         && now - lastHealthyProbeTime < authorityIntervalMs
@@ -460,6 +503,13 @@ export async function runWatchMode(
           ? dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '')
           : 'mismatch';
         if (frameOwner !== 'current') exactOwner = frameOwner;
+        if (currentPaneFingerprint) {
+          cachedLeaderOwnerProbe = {
+            fingerprint: currentPaneFingerprint,
+            owner: frameOwner,
+            checkedAt: Date.now(),
+          };
+        }
       }
       if (hookHealth === 'owner_mismatch' || exactOwner === 'mismatch') {
         renderedThisTick = 'stopped';
