@@ -106,6 +106,18 @@ describe('agents model table', () => {
     assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | high |'));
   });
 
+  it('respects quoted root keys and brackets inside quoted profile names', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext([
+      'model = "root-config"',
+      '"model_reasoning_effort" = "low"',
+      '[profiles."review [local]"]',
+      'model_reasoning_effort = "xhigh"',
+    ].join('\n'), options);
+    const table = buildAgentsModelTable(context, undefined, options);
+    assert.ok(table.includes('| Leader/main session | config.toml root | `root-config` | low |'));
+  });
+
   it('builds table rows for summary roles and tier-driven role rows', () => {
     const table = buildAgentsModelTable({
       frontierModel: 'gpt-leader',

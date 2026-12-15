@@ -378,8 +378,12 @@ export function getRootModelName(config: string): string | undefined {
 }
 
 export function getRootModelReasoningEffort(config: string): string | undefined {
-  const value = parseRootKeyValues(config).get("model_reasoning_effort");
-  return value && parseTomlStringValue(value);
+  try {
+    const value = TOML.parse(config).model_reasoning_effort;
+    return typeof value === "string" ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const ROOT_TABLE_HEADER_PATTERN = /^\s*\[\[?[^\]]+\]?\]\s*(?:#.*)?$/;
