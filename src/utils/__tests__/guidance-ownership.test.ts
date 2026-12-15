@@ -49,6 +49,21 @@ it('leaves the project prefix, suffix, CRLF and inline policies intact', async t
   assert.equal(plan().problem, undefined);
 });
 
+it('ignores standalone policy lines without masking changes to adjacent generated text', async t => {
+  const { path, plan } = await fixture(t);
+  await plan().apply(generated);
+  for (const eol of ['\n', '\r\n']) {
+    const edited = generated.replace('Generated text', `${policy}${eol}Generated text`);
+    await writeFile(path, edited);
+    assert.equal(plan().problem, undefined);
+    assert.equal(uninstallGuidance(plan())?.trimEnd(), policy);
+    await writeFile(path, edited.replace('Generated text', 'Changed text'));
+    assert.match(plan().problem ?? '', /Local edits/);
+  }
+  await writeFile(path, generated.replace('Generated text', `Generated${policy} text`));
+  assert.equal(plan().problem, undefined);
+});
+
 it('protects edits made before or during a refresh and stale manifests after interruption', async t => {
   const { path, plan, record } = await fixture(t);
   await plan().apply(generated);

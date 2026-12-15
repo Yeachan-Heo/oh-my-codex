@@ -26,10 +26,21 @@ function generatedRegion(content: string): string | undefined {
 }
 
 function digest(content: string): string | undefined {
-  let region = generatedRegion(content);
+  const region = generatedRegion(content);
   if (region === undefined) return undefined;
-  for (const block of extractUserOmxPolicyBlocks(region)) region = region.replace(block, '');
-  return hash(region.trimEnd());
+  let generated = '';
+  let cursor = 0;
+  for (const block of extractUserOmxPolicyBlocks(region)) {
+    const start = region.indexOf(block, cursor);
+    generated += region.slice(cursor, start);
+    cursor = start + block.length;
+    // A standalone policy owns its line ending; an inline policy does not.
+    if (start === 0 || region[start - 1] === '\n') {
+      if (region.startsWith('\r\n', cursor)) cursor += 2;
+      else if (region[cursor] === '\n') cursor++;
+    }
+  }
+  return hash((generated + region.slice(cursor)).trimEnd());
 }
 
 function snapshot(path: string) {
