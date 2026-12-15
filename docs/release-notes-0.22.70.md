@@ -4,9 +4,9 @@ Original target date: 2026-12-15
 
 ## Highlights
 
-- **AGENTS.md lifecycle hardening:** setup preserves locally edited managed AGENTS.md regions (#4582); managed-region conflicts get backup recovery and forced refresh backs up edited regions before rewriting (#4589, #4590); refresh preserves AGENTS.md when user policy boundaries are malformed (#4586); doctor shares malformed managed boundary diagnostics with setup and uninstall, and plugin-mode defaults skip byte-for-byte when managed boundaries are malformed (#4594).
-- **Capability-aware guidance:** agents-init renders root guidance from persisted setup capabilities (#4587); refresh updates the explicit model block when Team mode is disabled (#4588); guidance references are validated before rendering (#4592); the session overlay resolves under the configured state root (#4584).
-- **HUD performance and ownership:** leader-owner probes are reused while pane layout is stable (#4585), and pane snapshots are reused for session attachment (#4591). Owned HUD watchers now require a canonical leader pane id and never run without one; detached launches capture the leader pane id before creating the HUD pane (#4323; fixes #4320).
+- **AGENTS.md lifecycle hardening:** setup preserves locally edited managed AGENTS.md regions (#4582); managed-region conflicts get backup recovery and forced refresh backs up edited regions before rewriting (#4589, #4590); refresh preserves AGENTS.md when user policy boundaries are malformed (#4586); agents-init preserves inline user policy blocks across refreshes (#4597); doctor shares malformed managed boundary diagnostics with setup and uninstall, and plugin-mode defaults skip byte-for-byte when managed boundaries are malformed (#4594).
+- **Capability-aware guidance:** agents-init renders root guidance from persisted setup capabilities (#4587); refresh updates the explicit model block when Team mode is disabled (#4588); guidance references are validated before rendering (#4592); guidance rejects Team workflow references when Team is disabled (#4598); the session overlay and team worker artifacts resolve under the configured state root (#4584, #4596).
+- **HUD performance and ownership:** leader-owner probes are reused while pane layout is stable (#4585), and pane snapshots are reused for session attachment and owner liveness (#4591, #4593). Owned HUD watchers now require a canonical leader pane id and never run without one; detached launches capture the leader pane id before creating the HUD pane (#4323; fixes #4320).
 - **Documentation:** troubleshooting now covers AGENTS.md managed-region conflict backup recovery, with README guidance for user policy boundaries (#4589). Added a reproduction and tmux caller map for hook SDK composer submission failures (#4479).
 
 ## Fixes / compatibility notes
@@ -29,7 +29,11 @@ Original target date: 2026-12-15
 - [#4590](https://github.com/Yeachan-Heo/oh-my-codex/pull/4590) fix(guidance): back up edited managed AGENTS.md before forced refresh (@Yeachan-Heo)
 - [#4591](https://github.com/Yeachan-Heo/oh-my-codex/pull/4591) perf(hud): reuse pane snapshot for session attachment (@Yeachan-Heo)
 - [#4592](https://github.com/Yeachan-Heo/oh-my-codex/pull/4592) fix(guidance): validate AGENTS.md references before rendering (@Yeachan-Heo)
+- [#4593](https://github.com/Yeachan-Heo/oh-my-codex/pull/4593) perf(hud): reuse pane snapshot for owner liveness (@Yeachan-Heo)
 - [#4594](https://github.com/Yeachan-Heo/oh-my-codex/pull/4594) fix(guidance): share malformed managed boundary diagnostics (@Yeachan-Heo)
+- [#4596](https://github.com/Yeachan-Heo/oh-my-codex/pull/4596) fix(guidance): resolve team worker artifacts under configured state root (@Yeachan-Heo)
+- [#4597](https://github.com/Yeachan-Heo/oh-my-codex/pull/4597) fix(agents-init): preserve inline user policy blocks across refreshes (@Yeachan-Heo)
+- [#4598](https://github.com/Yeachan-Heo/oh-my-codex/pull/4598) fix(guidance): reject Team workflow references when Team is disabled (@Yeachan-Heo)
 
 Note: #4583 is the previous release PR for v0.22.69 and is excluded from this range.
 
