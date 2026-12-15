@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readlink, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readFile, readlink, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -1447,7 +1447,7 @@ describe('omx setup AGENTS refresh behavior', () => {
   }
 
   for (const scope of ['project', 'user'] as const) {
-    it(`preserves ${scope}-scope edits inside a managed AGENTS.md region and skips refresh even with --force`, async () => {
+    it(`backs up ${scope}-scope edits inside a managed AGENTS.md region on forced refresh and re-checks them after recovery`, async () => {
       const wd = await mkdtemp(join(tmpdir(), `omx-setup-${scope}-managed-edit-`));
       const restoreTty = setMockTty(false);
       const home = join(wd, 'home');
@@ -1481,10 +1481,22 @@ describe('omx setup AGENTS refresh behavior', () => {
         assert.equal(existsSync(recordPath), true);
         assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
 
+        const backupPath = `${agentsPath}.bak`;
         const forced = await runSetupWithCapturedLogs(wd, { ...options, force: true });
-        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
         assert.match(forced, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+        assert.match(forced, /Backed up local AGENTS\.md edits to /);
+        assert.ok(forced.includes(`Recover local edits with: cp ${backupPath} ${agentsPath}`));
+        assert.equal(await readFile(backupPath, 'utf-8'), edited);
+        const refreshed = await readFile(agentsPath, 'utf-8');
+        assert.notEqual(refreshed, edited);
+        assert.match(refreshed, /# oh-my-codex - Intelligent Multi-Agent Orchestration/);
         assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
+
+        await copyFile(backupPath, agentsPath);
+        const afterRecovery = await runSetupWithCapturedLogs(wd, options);
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+        assert.match(afterRecovery, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+        assert.match(afterRecovery, /Skipping AGENTS\.md refresh to preserve them\./);
       } finally {
         restoreHome();
         restoreTty();
@@ -1528,7 +1540,7 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
-  it('preserves local edits outside the managed model table in team mode even with --force', async () => {
+  it('backs up local edits outside the managed model table in team mode on forced refresh', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-team-outside-model-edit-'));
     const restoreTty = setMockTty(false);
     const home = join(wd, 'home');
@@ -1554,10 +1566,12 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
       assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
 
+      const backupPath = `${agentsPath}.bak`;
       const forced = await runSetupWithCapturedLogs(wd, { ...options, force: true });
-      assert.equal(await readFile(agentsPath, 'utf-8'), edited);
       assert.match(forced, /Local edits detected inside the OMX-managed AGENTS\.md region/);
-      assert.match(forced, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+      assert.ok(forced.includes(`Recover local edits with: cp ${backupPath} ${agentsPath}`));
+      assert.equal(await readFile(backupPath, 'utf-8'), edited);
+      assert.notEqual(await readFile(agentsPath, 'utf-8'), edited);
       assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
     } finally {
       restoreHome();
@@ -1604,7 +1618,7 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
-  it('preserves local edits in plugin-mode AGENTS.md defaults on forced refresh', async () => {
+  it('backs up local edits in plugin-mode AGENTS.md defaults on forced refresh', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-managed-edit-'));
     const restoreTty = setMockTty(false);
     const home = join(wd, 'home');
@@ -1629,10 +1643,16 @@ describe('omx setup AGENTS refresh behavior', () => {
       const originalRecord = await readFile(recordPath, 'utf-8');
       await writeFile(agentsPath, edited);
 
+      const backupPath = `${agentsPath}.bak`;
       const output = await runSetupWithCapturedLogs(wd, options);
-      assert.equal(await readFile(agentsPath, 'utf-8'), edited);
       assert.match(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
-      assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+      assert.match(output, /Backed up local AGENTS\.md edits to /);
+      assert.ok(output.includes(`Recover local edits with: cp ${backupPath} ${agentsPath}`));
+      assert.equal(await readFile(backupPath, 'utf-8'), edited);
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      assert.notEqual(refreshed, edited);
+      assert.match(refreshed, /# oh-my-codex - Intelligent Multi-Agent Orchestration/);
+      assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
       assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
     } finally {
       restoreHome();
