@@ -5302,7 +5302,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						summary.agentsMd.skipped += 1;
 						console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
 					} else if (localEditsConflict && (!force || dryRun)) {
-						reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd);
+						await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
+							dryRun,
+							scope: resolvedScope.scope,
+						});
 					} else if (
 						resolvedScope.scope === "project" &&
 						sessionIsActive &&
@@ -5371,7 +5374,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					summary.agentsMd.skipped += 1;
 					console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
 				} else if (localEditsConflict && (!force || dryRun)) {
-					reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd);
+					await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
+						dryRun,
+						scope: resolvedScope.scope,
+					});
 				} else if (
 					resolvedScope.scope === "project" &&
 					sessionIsActive &&
@@ -5536,7 +5542,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				summary.agentsMd.skipped += 1;
 				console.warn(`  Skipping ${agentsMdDst}: ${delimiterError}`);
 			} else if (localEditsConflict && (!force || dryRun)) {
-				reportAgentsGuidanceConflict(agentsMdDst, summary.agentsMd);
+				await reportAgentsGuidanceConflict(agentsMdDst, summary.agentsMd, {
+					dryRun,
+					scope: resolvedScope.scope,
+				});
 			} else if (
 				resolvedScope.scope === "project" &&
 				sessionIsActive &&
@@ -6260,25 +6269,61 @@ async function hasLocalAgentsEdits(
 	return managedAgentsDigest(existing) !== record.sha256;
 }
 
-function reportAgentsGuidanceConflict(
-	agentsMdDst: string,
-	summary: SetupCategorySummary,
-): void {
-	summary.skipped += 1;
-	console.log(
-		`  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
-	);
-	console.log(
-		`  Skipping AGENTS.md refresh to preserve them. Re-run with --force to back up local edits and refresh.`,
-	);
+function shellQuote(value: string): string {
+	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 function agentsConflictBackupPath(agentsMdDst: string): string {
 	const base = `${agentsMdDst}.bak`;
 	if (!existsSync(base)) return base;
 	let suffix = 1;
-	while (existsSync(`${base}${suffix}`)) suffix += 1;
-	return `${base}${suffix}`;
+	while (existsSync(`${base}.${suffix}`)) suffix += 1;
+	return `${base}.${suffix}`;
+}
+
+async function writeAgentsGuidanceConflictBackup(
+	agentsMdDst: string,
+	options: Pick<SetupOptions, "dryRun">,
+): Promise<string | undefined> {
+	const backupPath = agentsConflictBackupPath(agentsMdDst);
+	try {
+		const scopeRoot = await getValidationScopeRoot(agentsMdDst);
+		await assertManagedDestination(agentsMdDst, scopeRoot);
+		await assertManagedDestination(backupPath, scopeRoot);
+		if (!options.dryRun) await copyFile(agentsMdDst, backupPath);
+		return backupPath;
+	} catch {
+		return undefined;
+	}
+}
+
+async function reportAgentsGuidanceConflict(
+	agentsMdDst: string,
+	summary: SetupCategorySummary,
+	options: Pick<SetupOptions, "dryRun"> & { scope: SetupScope },
+): Promise<void> {
+	summary.skipped += 1;
+	console.log(
+		`  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
+	);
+	const backupPath = await writeAgentsGuidanceConflictBackup(agentsMdDst, options);
+	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
+	if (!backupPath) {
+		console.log(
+			`  Skipping AGENTS.md refresh to preserve them. Restore the managed region or remove ${recordPath} to establish a new baseline.`,
+		);
+		return;
+	}
+	console.log(
+		`  ${options.dryRun ? "Would save" : "Saved"} conflicted AGENTS.md backup at ${backupPath}.`,
+	);
+	const scopeFlag = options.scope === "project" ? "--scope project" : "--scope user";
+	console.log(
+		`  Skipping AGENTS.md refresh to preserve them. Recovery: rm ${shellQuote(recordPath)} && omx setup ${scopeFlag}`,
+	);
+	console.log(
+		`  Re-run with --force to refresh after backing up local edits.`,
+	);
 }
 
 async function backupAgentsEditsBeforeForcedRefresh(

@@ -1482,11 +1482,14 @@ describe('omx setup AGENTS refresh behavior', () => {
         assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
 
         const backupPath = `${agentsPath}.bak`;
+        assert.equal(existsSync(backupPath), true);
+        assert.equal(await readFile(backupPath, 'utf-8'), edited);
+        const forcedBackupPath = `${backupPath}.1`;
         const forced = await runSetupWithCapturedLogs(wd, { ...options, force: true });
         assert.match(forced, /Local edits detected inside the OMX-managed AGENTS\.md region/);
         assert.match(forced, /Backed up local AGENTS\.md edits to /);
-        assert.ok(forced.includes(`Recover local edits with: cp ${backupPath} ${agentsPath}`));
-        assert.equal(await readFile(backupPath, 'utf-8'), edited);
+        assert.ok(forced.includes(`Recover local edits with: cp ${forcedBackupPath} ${agentsPath}`));
+        assert.equal(await readFile(forcedBackupPath, 'utf-8'), edited);
         const refreshed = await readFile(agentsPath, 'utf-8');
         assert.notEqual(refreshed, edited);
         assert.match(refreshed, /# oh-my-codex - Intelligent Multi-Agent Orchestration/);
@@ -1497,6 +1500,69 @@ describe('omx setup AGENTS refresh behavior', () => {
         assert.equal(await readFile(agentsPath, 'utf-8'), edited);
         assert.match(afterRecovery, /Local edits detected inside the OMX-managed AGENTS\.md region/);
         assert.match(afterRecovery, /Skipping AGENTS\.md refresh to preserve them\./);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const scope of ['project', 'user'] as const) {
+    it(`saves an AGENTS.md conflict backup and recovers cleanly for ${scope} scope`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), `omx-setup-${scope}-conflict-recovery-`));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const options = { scope, installMode: 'legacy', teamMode: 'disabled' } as const;
+        await runSetupWithCapturedLogs(wd, options);
+        const agentsPath = scope === 'project'
+          ? join(wd, 'AGENTS.md')
+          : join(home, '.codex', 'AGENTS.md');
+        const recordPath = scope === 'project'
+          ? join(wd, '.omx', 'agents-guidance.json')
+          : join(home, '.codex', '.omx', 'agents-guidance.json');
+        const generated = await readFile(agentsPath, 'utf-8');
+        const edited = generated.replace(
+          '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+          '# locally edited managed guidance',
+        );
+        assert.notEqual(edited, generated);
+        await writeFile(agentsPath, edited);
+
+        const dryRunOutput = await runSetupWithCapturedLogs(wd, { ...options, dryRun: true });
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+        const backupPath = `${agentsPath}.bak`;
+        assert.equal(existsSync(backupPath), false);
+        assert.match(dryRunOutput, /Would save conflicted AGENTS\.md backup/);
+
+        const conflictOutput = await runSetupWithCapturedLogs(wd, options);
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+        assert.equal(existsSync(backupPath), true);
+        assert.equal(await readFile(backupPath, 'utf-8'), edited);
+        assert.match(conflictOutput, /Saved conflicted AGENTS\.md backup/);
+        assert.match(conflictOutput, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+        const recoveryLine = conflictOutput.split('\n').find((line) => line.includes('Recovery:'));
+        assert.ok(recoveryLine, conflictOutput);
+        assert.ok(recoveryLine.includes(recordPath), recoveryLine);
+        assert.ok(recoveryLine.includes(`omx setup --scope ${scope}`), recoveryLine);
+        assert.doesNotMatch(conflictOutput, /locally edited managed guidance/);
+
+        const repeatOutput = await runSetupWithCapturedLogs(wd, options);
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+        assert.equal(await readFile(backupPath, 'utf-8'), edited);
+        assert.match(repeatOutput, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+        assert.equal(existsSync(`${backupPath}.1`), true);
+
+        await rm(recordPath, { force: true });
+        const recovered = await runSetupWithCapturedLogs(wd, options);
+        assert.match(recovered, /agents_md: updated=1/);
+        const regenerated = await readFile(agentsPath, 'utf-8');
+        assert.notEqual(regenerated, edited);
+        assert.match(regenerated, /# oh-my-codex - Intelligent Multi-Agent Orchestration/);
+        assert.equal(await readFile(backupPath, 'utf-8'), edited);
       } finally {
         restoreHome();
         restoreTty();
@@ -1567,10 +1633,12 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
 
       const backupPath = `${agentsPath}.bak`;
+      assert.equal(existsSync(backupPath), true);
+      const forcedBackupPath = `${backupPath}.1`;
       const forced = await runSetupWithCapturedLogs(wd, { ...options, force: true });
       assert.match(forced, /Local edits detected inside the OMX-managed AGENTS\.md region/);
-      assert.ok(forced.includes(`Recover local edits with: cp ${backupPath} ${agentsPath}`));
-      assert.equal(await readFile(backupPath, 'utf-8'), edited);
+      assert.ok(forced.includes(`Recover local edits with: cp ${forcedBackupPath} ${agentsPath}`));
+      assert.equal(await readFile(forcedBackupPath, 'utf-8'), edited);
       assert.notEqual(await readFile(agentsPath, 'utf-8'), edited);
       assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
     } finally {
