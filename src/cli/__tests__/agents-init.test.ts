@@ -229,6 +229,52 @@ describe('omx agents-init', () => {
     }
   });
 
+  it('omits Team-only guidance from the project root when persisted setup disables Team', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, '.omx'), { recursive: true });
+      await writeFile(
+        join(wd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'project', installMode: 'legacy', teamMode: 'disabled' }) + '\n',
+      );
+
+      await withCwd(wd, async () => {
+        await agentsInit();
+      });
+
+      const rootAgents = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+      assert.doesNotMatch(rootAgents, /\$team|### Team protocol|Reserve `worker`/);
+      assert.ok(!rootAgents.includes('OMX:OPTION:'));
+      assert.ok(rootAgents.includes('USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS'));
+      assert.ok(rootAgents.includes('Outside active `swarm` mode, use `executor`'));
+      assert.ok(rootAgents.includes('<!-- OMX:AGENTS-INIT:MANUAL:START -->'));
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('renders plugin-mode discovery from persisted setup preferences', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-agents-init-'));
+    try {
+      await mkdir(join(wd, '.omx'), { recursive: true });
+      await writeFile(
+        join(wd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'project', installMode: 'plugin', teamMode: 'enabled' }) + '\n',
+      );
+
+      await withCwd(wd, async () => {
+        await agentsInit();
+      });
+
+      const rootAgents = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+      assert.ok(rootAgents.includes('Registered Codex plugin marketplace surfaces'));
+      assert.ok(rootAgents.includes('`./.codex/skills` for project scope, or `~/.codex/skills`'));
+      assert.ok(rootAgents.includes('### Team protocol'));
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   for (const [label, body] of [
     ['indented CRLF notes', '\r\n\r\n    npm test  \r\n\r\n'],
     ['intentionally blank notes', '\n\n'],
