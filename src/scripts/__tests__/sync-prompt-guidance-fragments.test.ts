@@ -37,6 +37,16 @@ it('rejects duplicate guidance IDs even when the first block is current', (t) =>
   }
 });
 
+it('rejects a second operating block with compact comment spacing', (t) => {
+  const { read, write, run } = fixture(t);
+  const duplicate = `${read(template)}\n<!--OMX:GUIDANCE:OPERATING:START-->\nstale\n<!--OMX:GUIDANCE:OPERATING:END-->\n`;
+  write(template, duplicate);
+  const result = run('--check');
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes(template));
+  assert.equal(read(template), duplicate);
+});
+
 it('does not erase nested guidance when comment spacing differs', (t) => {
   const { read, write, run } = fixture(t);
   const start = '<!-- OMX:GUIDANCE:OPERATING:START -->';

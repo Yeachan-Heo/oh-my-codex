@@ -9,7 +9,10 @@ const guidanceMarker = /<!--\s*OMX:GUIDANCE:/;
 function replaceBetween(file: string, text: string, startMarker: string, endMarker: string, replacement: string): string {
   const start = text.indexOf(startMarker);
   const end = text.indexOf(endMarker);
-  if (start === -1 || end < start || start !== text.lastIndexOf(startMarker) || end !== text.lastIndexOf(endMarker)
+  // Require canonical delimiters, but count compact or padded duplicates too.
+  const markers = Array.from(text.matchAll(/<!--\s*(OMX:GUIDANCE:[^\s<>]+?)\s*-->/g), m => `<!-- ${m[1]} -->`);
+  if (start === -1 || end < start || markers.filter(m => m === startMarker).length !== 1
+    || markers.filter(m => m === endMarker).length !== 1
     || guidanceMarker.test(text.slice(start + startMarker.length, end))) {
     throw new Error(`${file}: expected one non-nested pair: ${startMarker} .. ${endMarker}`);
   }
