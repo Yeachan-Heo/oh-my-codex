@@ -2,6 +2,7 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from '
 import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
+import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from '../planning/markdown-structure.js';
 import { getStateDirFromBase, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import {
@@ -65,6 +66,17 @@ function readCandidate(path: string): string | null {
   }
 }
 
+// Hide literal marker examples without moving offsets into the original file.
+function boundaryText(text: string): string {
+  if (!text.includes('```') && !text.includes('~~~')) return text;
+  let state = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  return text.replace(/[^\r\n]+/g, (line, offset: number) => {
+    const inspection = inspectMarkdownLine(state, offset === 0 ? line.replace(/^\uFEFF/, '') : line);
+    state = inspection.nextState;
+    return inspection.scanState === 'fenced' ? ' '.repeat(line.length) : line;
+  });
+}
+
 // Diagnostic only: no recovery of damaged regions or inference from similar prose.
 function regions(text: string, start: string, end: string): string[] | 'start' | 'end' {
   const parts = text.split(start);
@@ -119,8 +131,9 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     source.inputBytes = Buffer.byteLength(text);
     source.decision = 'observed';
     source.reasonCode = text.trim() ? 'opaque' : 'empty';
+    const boundaries = boundaryText(text);
     const check = (code: string, label: string, start: string, end: string) => {
-      const result = regions(text, start, end);
+      const result = regions(boundaries, start, end);
       if (Array.isArray(result)) return result;
       note(id, code, `Review the unmatched ${label} ${result} delimiter before refreshing.`);
       return null;
@@ -150,8 +163,12 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (channel === 'worker-file') {
       const seen = new Set<string>();
       repeatedComponentBytes = 0;
-      for (const block of managed) {
-        if (block.includes(OMX_USER_POLICY_START_MARKER) || block.includes(OMX_USER_POLICY_END_MARKER)) continue;
+      let cursor = 0;
+      for (const region of managed) {
+        const start = boundaries.indexOf(OMX_MANAGED_AGENTS_START_MARKER, cursor);
+        cursor = start + region.length;
+        if (region.includes(OMX_USER_POLICY_START_MARKER) || region.includes(OMX_USER_POLICY_END_MARKER)) continue;
+        const block = text.slice(start, cursor);
         if (seen.has(block)) repeatedComponentBytes += Buffer.byteLength(block);
         seen.add(block);
       }
@@ -202,6 +219,11 @@ function render(report: ReturnType<typeof inspect>) {
     ...sources.map(s => [s.id, s.channel, s.inputBytes ?? 'unknown', s.managedCopies ?? 'unknown', s.decision, s.reasonCode].join('\t')),
     `Generated file bytes: ${totals.generatedFileBytes ?? 'unknown'}`,
     `Repeated component bytes: ${totals.repeatedComponentBytes ?? 'unknown'}`,
+    `Included component bytes: ${totals.includedComponentBytes ?? 'unknown'}`,
+    `Assembly separator bytes: ${totals.assemblySeparatorBytes ?? 'unknown'}`,
+    `Native discovery bytes: ${totals.nativeDiscoveryBytes ?? 'unknown'}`,
+    `Overlay bytes: ${totals.overlayBytes ?? 'unknown'}`,
+    `Observed input tokens: ${totals.observedInputTokens ?? 'unknown'}`,
     'CLI selection: unknown | Model consumption: unknown',
     ...findings.map(f => `${f.severity}: ${f.code} (${f.sourceIds.join(', ')}) ${f.nextStep}`),
   ].join('\n');

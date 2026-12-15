@@ -120,6 +120,69 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('ignores fenced marker examples but compares original bytes inside live regions', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const block = (value: string) => [
+        OMX_MANAGED_AGENTS_START_MARKER, '~~~', OMX_USER_POLICY_START_MARKER, value, '~~~',
+        OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\r\n');
+      const live = block('PRIVATE_α');
+      const example = [OMX_MANAGED_AGENTS_START_MARKER, 'example', OMX_MANAGED_AGENTS_END_MARKER].join('\n');
+      const text = ['```md', example, '```', live, block('PRIVATE_β'), live].join('\n');
+      await writeFile(join(team, 'worker-agents.md'), text);
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.sources.at(-1).managedCopies, 3);
+      assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(live));
+      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('counts live managed blocks following a triple-backtick inline code span', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const live = [OMX_MANAGED_AGENTS_START_MARKER, 'α', OMX_MANAGED_AGENTS_END_MARKER].join('\n');
+      await writeFile(join(team, 'worker-agents.md'), ['```inline code```', '', live, live].join('\n'));
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.sources.at(-1).managedCopies, 2);
+      assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(live));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('recognizes opening fences after a UTF-8 BOM and across CR-only lines', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const live = [OMX_MANAGED_AGENTS_START_MARKER, 'α', OMX_MANAGED_AGENTS_END_MARKER].join('\r');
+      for (const [prefix, newline] of [['\uFEFF', '\n'], ['', '\r']]) {
+        const text = [prefix + '```md', OMX_USER_POLICY_START_MARKER, '```', live, live].join(newline);
+        await writeFile(join(team, 'worker-agents.md'), text);
+        const result = inspect(root, workerArgs);
+        assert.equal(result.status, 0, result.stderr);
+        const report = JSON.parse(result.stdout);
+        assert.equal(report.sources.at(-1).managedCopies, 2);
+        assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(live));
+        assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(text));
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('does not equate distinct model tables or arbitrary repeated user prose', async () => {
     const root = await fixture();
     try {
@@ -364,6 +427,18 @@ describe('omx guidance inspect CLI', () => {
       assert.deepEqual(report.sources.map((s: { decision: string }) => s.decision), ['observed', 'shadowed', 'observed']);
       assert.equal(report.totals.overlayBytes, 6);
       assert.equal(report.findings[0].code, 'instruction-override');
+      const text = inspect(root, args.slice(0, -1), { OMX_MODEL_INSTRUCTIONS_FILE: 'private-path' });
+      assert.equal(text.status, 0, text.stderr);
+      assertPrivate(text.stdout, ['private-', '秘密', root]);
+      assert.deepEqual(text.stdout.split('\n').slice(5, 12), [
+        'Generated file bytes: 6',
+        'Repeated component bytes: unknown',
+        'Included component bytes: unknown',
+        'Assembly separator bytes: unknown',
+        'Native discovery bytes: unknown',
+        'Overlay bytes: 6',
+        'Observed input tokens: unknown',
+      ]);
       assert.deepEqual(await snapshot(root), before);
       await rm(dir, { recursive: true });
       const cleaned = JSON.parse(inspect(root, args).stdout);
