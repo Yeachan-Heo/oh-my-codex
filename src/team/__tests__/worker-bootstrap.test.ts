@@ -1161,6 +1161,34 @@ describe("worker bootstrap", () => {
     assert.ok(message.length < 200);
   });
 
+  it("preserves inline worker marker examples and paragraphs around stale overlays", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home", ".codex");
+    const restoreCodexHome = setMockCodexHome(home);
+    try {
+      await mkdir(home, { recursive: true });
+      const example = "- `<!-- OMX:TEAM:WORKER:START --> ... <!-- OMX:TEAM:WORKER:END -->`";
+      // A stray start must not consume policy up to the next overlay's end.
+      const project = `${example}\n<!-- OMX:TEAM:WORKER:START -->\nKeep this policy.`;
+      // Trailing Markdown whitespace still leaves each marker on its own line.
+      const stale = generateWorkerOverlay("old").trimEnd().replaceAll("\n", "  \r\n") + "\t";
+      await writeFile(join(home, "AGENTS.md"), example);
+      await writeFile(
+        join(cwd, "AGENTS.md"),
+        `${project}\r\n${stale}\r\nAnother policy.\n${generateWorkerOverlay("older")}`,
+      );
+      const overlay = generateWorkerOverlay("current");
+      const path = await writeTeamWorkerInstructionsFile("current", cwd, overlay);
+      assert.equal(
+        await readFile(path, "utf8"),
+        `${example}\n\n${project}\r\n\r\nAnother policy.\n\n${overlay}\n`,
+      );
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("preserves first-line Markdown code indentation in both shared worker sources", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
     const home = join(cwd, "home", ".codex");
@@ -1242,7 +1270,7 @@ describe("worker bootstrap", () => {
     const userPath = join(home, "AGENTS.md");
     const projectPath = join(cwd, "AGENTS.md");
     const block = upsertManagedAgentsBlock("", addGeneratedAgentsMarker("Shared café rule")).trim();
-    const user = `User before\n${block}\nUser after`;
+    const user = `User before\n~~~markdown\nExample\n~~~\n${block}\nUser after`;
     const project = `Project before\n${block}\nProject after`;
     await writeFile(userPath, user);
     await writeFile(projectPath, project);
@@ -1269,12 +1297,16 @@ describe("worker bootstrap", () => {
     const models = block("<!-- OMX:MODELS:START -->\n| leader | alpha |\n<!-- OMX:MODELS:END -->");
     const policy = block("<!-- USER:OMX:POLICY:START -->\nAllow\n<!-- USER:OMX:POLICY:END -->");
     const repeated = `${models}\n${models}`;
+    const fencedEnd = block("Shared rule\n~~~markdown\nExample");
     await writeFile(join(cwd, "AGENTS.md"), models);
     const compose = async () => readFile(await writeTeamWorkerInstructionsFile("distinct", cwd, "Worker"), "utf8");
     assert.equal(await compose(), `${models}\n\nWorker\n`);
     for (const [user, project] of [
       ["Shared prose", "Shared prose"],
       [repeated, repeated],
+      [`\`\`\`markdown\n${models}\n\`\`\``, models],
+      [models, `~~~markdown\n${models}\n~~~`],
+      [fencedEnd, fencedEnd],
       [models, models.replace("alpha", "beta")],
       [policy, policy.replace("Allow", "Deny")],
     ]) {
@@ -1354,6 +1386,7 @@ describe("worker bootstrap", () => {
       `    - help: indented example (file: ${path})`,
       `- help: read the policy (file: /docs/policy.md) before proceeding (see ${path})`,
       "<!-- USER:OMX:POLICY:START -->",
+      "Keep all rules until the standalone `<!-- USER:OMX:POLICY:END -->` delimiter.",
       `- help: require review (file: ${path})`,
       "<!-- USER:OMX:POLICY:END -->",
     ].join("\n");
