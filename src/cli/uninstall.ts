@@ -2,7 +2,7 @@
  * omx uninstall - Remove oh-my-codex configuration and installed artifacts
  */
 
-import { chmod, copyFile, lstat, open, readFile, readdir, rename, rm, writeFile, type FileHandle } from "fs/promises";
+import { chmod, copyFile, lstat, open, readFile, readdir, rename, rm, type FileHandle } from "fs/promises";
 
 import { constants, existsSync } from "fs";
 import { join, basename, dirname, isAbsolute, relative } from "path";
