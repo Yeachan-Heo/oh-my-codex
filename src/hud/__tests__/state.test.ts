@@ -467,7 +467,7 @@ describe('buildGitBranchLabel caching', () => {
     });
   });
 
-  it('walks ancestors once per Windows label lookup when Git has no local layout', async (t) => {
+  it('walks ancestors once per Windows label lookup without throwing for missing .git entries', async (t) => {
     await withTempRepo('omx-hud-no-layout-', async (cwd) => {
       const probe = t.mock.method(fs, 'statSync');
       const git = t.mock.method(childProcess, 'execFileSync', () => 'main\n');
@@ -478,7 +478,9 @@ describe('buildGitBranchLabel caching', () => {
           for (const count of [1, 2]) {
             assert.equal(buildGitBranchLabel(cwd, config), 'main');
             assert.equal(git.mock.callCount(), count);
-            assert.equal(probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git')).length, count);
+            const calls = probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git'));
+            assert.equal(calls.length, count);
+            assert.ifError(calls[count - 1].error);
           }
         });
       } finally {
