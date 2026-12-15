@@ -5489,11 +5489,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							existingIsGeneratedAgentsMd;
 					}
 				}
+				const willAttemptAgentsWrite =
+					canApplyManagedAgentsMerge ||
+					canApplyManagedModelRefresh ||
+					(!effectiveMergeAgents && !managedTeamRefreshUnchanged);
 				if (
 					!delimiterError &&
-					(canApplyManagedAgentsMerge ||
-						canApplyManagedModelRefresh ||
-						(!effectiveMergeAgents && !hasOmxManagedAgentsSections(existing))) &&
+					willAttemptAgentsWrite &&
 					(await hasLocalAgentsEdits(agentsMdDst, existing))
 				) {
 					localEditsConflict = true;
