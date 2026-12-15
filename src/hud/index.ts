@@ -122,7 +122,7 @@ interface RunWatchModeDependencies {
   setIntervalFn: (handler: () => void, intervalMs: number) => ReturnType<typeof setInterval>;
   clearIntervalFn: (timer: ReturnType<typeof setInterval>) => void;
   isSessionAttachedFn: () => boolean;
-  isOwnerAliveFn: (cwd: string) => Promise<boolean>;
+  isOwnerAliveFn: (cwd: string, observedPanes?: ReturnType<typeof listCurrentWindowPanes>) => Promise<boolean>;
   closeOwnedPaneFn: () => void;
 }
 
@@ -357,15 +357,6 @@ export async function runWatchMode(
     let renderedThisTick: 'rendered' | 'suppressed' | 'stopped' = 'suppressed';
     try {
       const frameCwd = dependencies.resolveWatchCwdFn(cwd);
-      // SIGINT can stop the watcher while a frame read is pending.
-      const ownerAlive = await dependencies.isOwnerAliveFn(frameCwd);
-      if (stopped) return;
-      if (!ownerAlive) {
-        renderedThisTick = 'stopped';
-        stop();
-        dependencies.closeOwnedPaneFn();
-        return;
-      }
       // Use the same exact identity as the liveness probe; trimming a malformed
       // target would allow repairs even though that probe cannot track it.
       const leaderPaneId = parseCanonicalTmuxPaneId(dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]) ?? undefined;
@@ -373,6 +364,24 @@ export async function runWatchMode(
       const hudPaneId = parseCanonicalTmuxPaneId(dependencies.env.TMUX_PANE) ?? undefined;
       const markedOwned = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1');
       const ownedWatcher = markedOwned && Boolean(leaderPaneId && leaderPaneId !== hudPaneId);
+      const ownedHudPane = ownedWatcher && Boolean(hudPaneId);
+      // The default pane snapshot already includes session attachment, so the
+      // owned watch path avoids a separate `tmux display-message` probe per
+      // tick. An injected attachment probe or a snapshot without the field
+      // still uses the explicit probe.
+      const panes = ownedHudPane && leaderPaneId
+        ? dependencies.listCurrentWindowPanesFn(leaderPaneId) : [];
+      // Pass the owned pane snapshot to the default owner-liveness probe so it
+      // can reuse observed live panes instead of running `list-panes -a`.
+      // SIGINT can stop the watcher while a frame read is pending.
+      const ownerAlive = await dependencies.isOwnerAliveFn(frameCwd, panes);
+      if (stopped) return;
+      if (!ownerAlive) {
+        renderedThisTick = 'stopped';
+        stop();
+        dependencies.closeOwnedPaneFn();
+        return;
+      }
       const authorityDueAtStart = Date.now() >= nextAuthorityAt;
       let ownerProbedThisTick = false;
       let exactOwner: 'current' | 'mismatch' | 'unknown' = 'current';
@@ -398,13 +407,6 @@ export async function runWatchMode(
         dependencies.closeOwnedPaneFn();
         return;
       }
-      const ownedHudPane = ownedWatcher && Boolean(hudPaneId);
-      // The default pane snapshot already includes session attachment, so the
-      // owned watch path avoids a separate `tmux display-message` probe per
-      // tick. An injected attachment probe or a snapshot without the field
-      // still uses the explicit probe.
-      const panes = ownedHudPane && leaderPaneId
-        ? dependencies.listCurrentWindowPanesFn(leaderPaneId) : [];
       const observedAttached = ownedHudPane
         ? panes.find(pane => pane.paneId === hudPaneId)?.sessionAttached
         : undefined;

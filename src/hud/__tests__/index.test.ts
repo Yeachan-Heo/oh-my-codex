@@ -1163,6 +1163,42 @@ await done;
     await promise;
   });
 
+  it('passes the current pane snapshot to the owner-liveness probe', async () => {
+    let stop: (() => void) | undefined;
+    const observedCalls: Array<unknown> = [];
+    const panes = [
+      { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', panePid: '101', sessionId: '$1', windowId: '@1',
+        paneLeft: 0, paneTop: 0, paneWidth: 80, paneHeight: 20, paneBottom: 19, windowWidth: 80, windowHeight: 23 },
+      { paneId: '%2', currentCommand: 'node', panePid: '102', sessionId: '$1', windowId: '@1',
+        startCommand: "OMX_TMUX_HUD_OWNER='1' OMX_SESSION_ID='owner-snapshot-test' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch",
+        paneLeft: 0, paneTop: 21, paneWidth: 80, paneHeight: 2, paneBottom: 22, windowWidth: 80, windowHeight: 23 },
+    ];
+    const promise = runWatchMode('/repo', WATCH_FLAGS, {
+      isTTY: true,
+      env: { TMUX: 'tmux', TMUX_PANE: '%2', OMX_SESSION_ID: 'owner-snapshot-test',
+        [OMX_TMUX_HUD_OWNER_ENV]: '1', [OMX_TMUX_HUD_LEADER_PANE_ENV]: '%1' },
+      isOwnerAliveFn: async (_cwd, observed) => { observedCalls.push(observed); return true; },
+      isSessionAttachedFn: () => true,
+      listCurrentWindowPanesFn: () => panes,
+      readHudLeaderOwnerFn: () => 'current',
+      readHudHookHealthFn: () => 'healthy',
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      readAllStateFn: async () => emptyCtx(),
+      renderHudFn: () => 'frame',
+      reconcileTmuxHudFn: async () => {},
+      registerHudResizeHookFn: () => true,
+      runAuthorityTickFn: async () => {},
+      writeStdout: () => {}, writeStderr: () => {},
+      registerSigint: handler => { stop = handler; },
+      setIntervalFn: () => ({} as ReturnType<typeof setInterval>),
+      clearIntervalFn: () => {},
+    });
+    await flush();
+    assert.deepEqual(observedCalls[0], panes);
+    stop?.();
+    await promise;
+  });
+
   it('re-probes leader ownership when the pane layout changes', async () => {
     let tick: (() => void) | undefined;
     let stop: (() => void) | undefined;
