@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 export interface PromptSurfaceInventory {
@@ -130,9 +130,21 @@ export const INVARIANT_PHRASE_RULES: readonly PromptInvariantPhraseRule[] = [
 
 const EXCLUDED_INVENTORY_DIRS = new Set(['node_modules', 'dist', 'target', 'generated']);
 
+// Fixed inventory paths can bypass the directory walk's Dirent checks.
+// Check each component below the selected root, not just the final entry.
+function inventoryEntry(root: string, path: string) {
+  let current = root;
+  const parts = path.split('/');
+  for (const part of parts.slice(0, -1)) {
+    current = join(current, part);
+    if (!lstatSync(current, { throwIfNoEntry: false })?.isDirectory()) return undefined;
+  }
+  return lstatSync(join(root, path), { throwIfNoEntry: false });
+}
+
 function walkFiles(root: string, dir: string, out: string[], extensions = /\.(md|ts)$/): void {
   const absoluteDir = join(root, dir);
-  if (!existsSync(absoluteDir) || !lstatSync(absoluteDir).isDirectory()) return;
+  if (!inventoryEntry(root, dir)?.isDirectory()) return;
   for (const entry of readdirSync(absoluteDir, { withFileTypes: true })) {
     const rel = join(dir, entry.name);
     if (entry.isDirectory()) {
@@ -158,7 +170,7 @@ export function buildRepositorySizeInventory(root = process.cwd()): RepositorySi
   walkFiles(root, 'crates', paths, /\.rs$/);
   walkFiles(root, 'skills', paths, /^SKILL\.md$/);
   walkFiles(root, 'prompts', paths, /\.md$/);
-  if (existsSync(join(root, 'templates/AGENTS.md')) && lstatSync(join(root, 'templates/AGENTS.md')).isFile()) paths.push('templates/AGENTS.md');
+  if (inventoryEntry(root, 'templates/AGENTS.md')?.isFile()) paths.push('templates/AGENTS.md');
   const largestNonTestFiles: RepositorySizeInventory['largestNonTestFiles'] = [];
   for (const path of paths.map((entry) => entry.replaceAll('\\', '/')).sort()) {
     let group: keyof typeof groups;
@@ -185,7 +197,7 @@ export function buildRepositorySizeInventory(root = process.cwd()): RepositorySi
 export function listPromptSurfacePaths(root = process.cwd()): string[] {
   const paths = new Set<string>();
   for (const file of PROMPT_SURFACE_FILES) {
-    if (existsSync(join(root, file))) paths.add(file);
+    if (inventoryEntry(root, file)?.isFile()) paths.add(file);
   }
 
   const walked: string[] = [];

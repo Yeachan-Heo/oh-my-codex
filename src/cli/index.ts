@@ -297,6 +297,7 @@ Usage:
                 Retry native runtime cache hydration in the foreground and report errors
   omx uninstall Remove OMX configuration and clean up installed artifacts
   omx doctor    Check installation health
+  omx guidance inspect [--json]  Inspect guidance files without launching Codex
   omx list      List packaged OMX skills and native agent prompts (--json)
   omx quality-gates list --stage <deep-interview|ralplan|code-review> --json
                 List configured custom quality gates for a workflow stage
@@ -5052,6 +5053,11 @@ function renderDetachedLaunchSafetyReport(error: DetachedLaunchSafetyError): str
 }
 
 export async function main(args: string[]): Promise<void> {
+  // Inspection must bypass launch argument processing and isolation setup.
+  if (args[0] === "guidance") {
+    const { guidanceCommand } = await import("./guidance.js");
+    return guidanceCommand(args.slice(1));
+  }
   const knownCommands = new Set([
     "launch",
     "exec",

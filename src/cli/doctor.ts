@@ -103,7 +103,11 @@ import {
 	readOmxPluginCacheState,
 	resolvePackagedOmxMarketplace,
 } from "./plugin-marketplace.js";
-import { hasOmxAgentsContract } from "../utils/agents-md.js";
+import {
+	hasOmxAgentsContract,
+	OMX_USER_POLICY_START_MARKER,
+	OMX_USER_POLICY_END_MARKER,
+} from "../utils/agents-md.js";
 import {
 	OMX_DEFAULT_SPARK_MODEL_ENV,
 	OMX_SPARK_MODEL_ENV,
@@ -977,7 +981,7 @@ export async function doctor(options: DoctorOptions = {}): Promise<void> {
 
 	} else if (warnCount > 0) {
 		console.log(
-			'\nReview warnings above. Follow the check-specific recovery guidance; for AGENTS.md preservation prefer "omx setup --merge-agents".',
+			"\nReview warnings above. Follow the check-specific recovery guidance.",
 		);
 	} else {
 		console.log("\nAll checks passed! oh-my-codex is ready.");
@@ -4315,6 +4319,27 @@ async function checkSkills(
 	}
 }
 
+function checkPolicyBoundaries(content: string, path: string): Check | undefined {
+	const markers = new RegExp(`${OMX_USER_POLICY_START_MARKER}|${OMX_USER_POLICY_END_MARKER}`, "g");
+	let inside = false;
+	for (const [marker] of content.matchAll(markers)) {
+		const starts = marker === OMX_USER_POLICY_START_MARKER;
+		if (starts === inside) {
+			return policyWarning(path, starts ? "nested START" : "unexpected END");
+		}
+		inside = starts;
+	}
+	if (inside) return policyWarning(path, "missing END");
+}
+
+function policyWarning(path: string, reason: string): Check {
+	return {
+		name: "AGENTS.md",
+		status: "warn",
+		message: `Malformed USER:OMX:POLICY (${reason}) in ${path}. Back up the file and pair each START with one END without nesting before setup, update or uninstall.`,
+	};
+}
+
 function checkAgentsMd(
 	scope: DoctorSetupScope,
 	codexHomeDir: string,
@@ -4333,6 +4358,8 @@ function checkAgentsMd(
 		const userAgentsMd = join(codexHomeDir, "AGENTS.md");
 		if (existsSync(userAgentsMd)) {
 			const content = readFileSync(userAgentsMd, "utf-8");
+			const warning = checkPolicyBoundaries(content, userAgentsMd);
+			if (warning) return warning;
 			if (installMode === "plugin") {
 				if (!hasOmxAgentsContract(content)) {
 					return {
@@ -4377,6 +4404,8 @@ function checkAgentsMd(
 	const projectAgentsMd = join(process.cwd(), "AGENTS.md");
 	if (existsSync(projectAgentsMd)) {
 		const content = readFileSync(projectAgentsMd, "utf-8");
+		const warning = checkPolicyBoundaries(content, projectAgentsMd);
+		if (warning) return warning;
 		if (installMode === "plugin") {
 			if (!hasOmxAgentsContract(content)) {
 				return {
