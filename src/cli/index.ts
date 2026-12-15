@@ -8962,11 +8962,14 @@ export function buildDetachedHudWatchCommand(
     [OMX_TMUX_HUD_OWNER_ENV]: leader ? hudEnv[OMX_TMUX_HUD_OWNER_ENV] ?? "" : "",
   };
   if (nativeWindows) {
+    const runtimeEnv = Object.fromEntries(
+      Object.entries({ ...hudEnv, ...ownership }).map(([key, value]) => [key, value ?? ""]),
+    );
     const script = writeHudWatchCommand({
       platform: "win32",
       nodeCommand: "node",
       omxEntry: omxBin,
-      runtimeEnv: { OMX_SESSION_ID: hudEnv.OMX_SESSION_ID ?? "", ...ownership },
+      runtimeEnv,
     });
     // A stopped watcher must not leave a prompt that still looks like a live HUD.
     return wrapWindowsInvocation(script, false);

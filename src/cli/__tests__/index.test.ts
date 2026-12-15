@@ -6803,12 +6803,29 @@ describe("buildDetachedHudWatchCommand", () => {
       const script = Buffer.from(encoded, "base64").toString("utf16le");
       assert.ok(script.includes("$env:OMX_SESSION_ID = 'sess-a'"));
       assert.ok(script.includes(leader === "%42"
-        ? "$env:OMX_TMUX_HUD_LEADER_PANE = '%42'; $env:OMX_TMUX_HUD_OWNER = '1'"
-        : "$env:OMX_TMUX_HUD_LEADER_PANE = ''; $env:OMX_TMUX_HUD_OWNER = ''"));
+        ? "$env:OMX_TMUX_HUD_LEADER_PANE = '%42'"
+        : "$env:OMX_TMUX_HUD_LEADER_PANE = ''"));
+      assert.ok(script.includes(leader === "%42"
+        ? "$env:OMX_TMUX_HUD_OWNER = '1'"
+        : "$env:OMX_TMUX_HUD_OWNER = ''"));
       assert.ok(script.includes("& 'node' 'C:\\omx.js' hud --watch"));
       assert.equal(env.OMX_TMUX_HUD_LEADER_PANE, "");
       assert.equal(env.OMX_TMUX_HUD_OWNER, "1");
     }
+  });
+
+  it("preserves other HUD runtime env when binding the Windows watcher", () => {
+    const command = buildDetachedHudWatchCommand({
+      OMX_SESSION_ID: "sess-a",
+      OMX_ROOT: "C:\\state root",
+      OMX_STATE_ROOT: undefined,
+      OMX_TMUX_HUD_OWNER: "1",
+    }, "C:\\omx.js", "%42", true);
+    const encoded = command.split(" -EncodedCommand ")[1];
+    const script = Buffer.from(encoded!, "base64").toString("utf16le");
+    assert.ok(script.includes("$env:OMX_ROOT = 'C:\\state root'"), script);
+    assert.ok(script.includes("$env:OMX_SESSION_ID = 'sess-a'"), script);
+    assert.ok(script.includes("$env:OMX_STATE_ROOT = ''"), script);
   });
 
   it("clears watcher ownership without a canonical inside-tmux leader", () => {
