@@ -144,6 +144,7 @@ import {
 	OMX_MANAGED_AGENTS_START_MARKER,
 	preserveUserOmxPolicyBlocks,
 	upsertManagedAgentsBlock,
+	userPolicyDelimiterError,
 } from "../utils/agents-md.js";
 import { DEFAULT_HUD_CONFIG, type HudPreset } from "../hud/types.js";
 import {
@@ -5288,7 +5289,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					);
 				} else {
 					const existing = await readFile(pluginAgentsMdDst, "utf-8");
-					const delimiterError = managedAgentsDelimiterError(existing);
+					const delimiterError =
+						managedAgentsDelimiterError(existing) ??
+						userPolicyDelimiterError(existing);
 					const mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 					const localEditsConflict =
@@ -5348,6 +5351,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				const existingPluginAgentsMd = pluginAgentsMdExists
 					? await readFile(pluginAgentsMdDst, "utf-8")
 					: "";
+				const delimiterError = pluginAgentsMdExists
+					? userPolicyDelimiterError(existingPluginAgentsMd)
+					: undefined;
 				const pluginAgentsMdContent = pluginAgentsMdExists
 					? preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
 					: rewritten;
@@ -5355,10 +5361,14 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					? existingPluginAgentsMd !== pluginAgentsMdContent
 					: true;
 				const localEditsConflict =
+					!delimiterError &&
 					pluginAgentsMdExists &&
 					defaultWouldChange &&
 					(await hasLocalAgentsEdits(pluginAgentsMdDst, existingPluginAgentsMd));
-				if (localEditsConflict) {
+				if (delimiterError) {
+					summary.agentsMd.skipped += 1;
+					console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
+				} else if (localEditsConflict) {
 					await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 						dryRun,
 						scope: resolvedScope.scope,
@@ -5461,7 +5471,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
 				changed = existing !== rewritten;
-				delimiterError = managedAgentsDelimiterError(existing);
+				delimiterError =
+					managedAgentsDelimiterError(existing) ??
+					userPolicyDelimiterError(existing);
 				if (!delimiterError && !hasOmxAgentsContract(existing)) {
 					const scopeFlag =
 						resolvedScope.scope === "project" ? "--scope project" : "--scope user";
