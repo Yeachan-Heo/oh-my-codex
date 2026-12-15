@@ -6,20 +6,20 @@ All notable changes to this project are documented in this file.
 
 ### Added
 
-- Read-only `omx guidance inspect` for AGENTS.md guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573).
+- Read-only `omx guidance inspect` for AGENTS.md guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573, #4580).
 
 ### Changed
 
-- AGENTS.md guidance lifecycle preserves user and manual content across setup, uninstall, doctor, and agents-init, validates shared fragments and targets, and reports duplicate, misplaced, malformed, fenced, or quoted markers without changing ownership precedence (#4526, #4527, #4528, #4531, #4534, #4535, #4540, #4544, #4546, #4549, #4554, #4555, #4561, #4562, #4572).
+- AGENTS.md guidance lifecycle preserves user and manual content across setup, uninstall, doctor, and agents-init, validates shared fragments and targets, and reports duplicate, misplaced, malformed, fenced, or quoted markers without changing ownership precedence (#4526, #4527, #4528, #4531, #4534, #4535, #4540, #4544, #4546, #4549, #4554, #4555, #4561, #4562, #4572, #4577).
 - Code-review follow-through is bounded to four active-session PR review slots and reviewer lanes are reused for authorized repairs (#4503, #4550); ralplan revisions reuse the Planner lane (#4494).
-- HUD frame rendering and session/mode/Git discovery share cached observations, skip noncanonical detail reads, and back off failed resize repairs (#4477, #4478, #4480-#4483, #4490, #4492-#4493, #4495-#4499, #4502, #4504-#4505, #4508-#4513, #4515-#4516, #4518, #4532, #4539, #4542, #4545, #4552).
+- HUD frame rendering and session/mode/Git discovery share cached observations, skip noncanonical detail reads, and back off failed resize repairs (#4477, #4478, #4480-#4483, #4490, #4492-#4493, #4495-#4499, #4502, #4504-#4505, #4508-#4513, #4515-#4516, #4518, #4532, #4539, #4542, #4545, #4552); HUD authority ticks fingerprint the resolved Team state root (#4579).
 - Supervision targets one exact active OMX session and clarifies sampling, publishing, and polling flags (#4488, #4489); Darwin helper startup is separated from request deadlines (#4474).
 - Updated serde_json to 1.0.157, serde to 1.0.230, and @types/node to 26.6.12 (#4557, #4558, #4563).
 
 ### Fixed
 
 - Session resume recognizes symlinked session directories (#4470); scoped Chinese and Japanese goal routing follows the CJK counting fix (#4471); CLI cleans retained dead detached leaders when tmux clears `pane_pid` (#4566).
-- Doctor explains when setup preserves agent files without model fields (#4500); uninstall retains explicit user policy (#4526); Team opt-out refresh preserves local AGENTS guidance and native delegation wording stays independent of Team wording (#4531, #4534).
+- Doctor explains when setup preserves agent files without model fields (#4500); uninstall retains explicit user policy (#4526, #4577); Team opt-out refresh preserves local AGENTS guidance and native delegation wording stays independent of Team wording (#4531, #4534).
 - Shared worker guidance preserves user rules referencing shadowed skills, Markdown example indentation, inline overlay examples, and fenced examples, reports duplicate managed guidance, and preserves policy quoting its closing marker (#4527, #4535, #4546, #4549, #4554, #4562, #4576).
 - Template leader and worker escalation rules are stated once (#4476); HUD watcher polling state is documented separately from authority files (#4485).
 
