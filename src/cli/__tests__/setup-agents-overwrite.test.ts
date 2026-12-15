@@ -1301,6 +1301,61 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('refreshes only the explicit OMX-owned model block in a user-authored AGENTS.md when Team mode is disabled', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-agents-team-disabled-model-'));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const existing = [
+        '# Team Instructions',
+        '',
+        'Keep this custom guidance.',
+        '',
+        '<!-- OMX:MODELS:START -->',
+        '## Model Capability Table',
+        '',
+        '| Role | Model | Reasoning Effort | Use Case |',
+        '| --- | --- | --- | --- |',
+        '| Leader/main session | config.toml root | `legacy-frontier` | high | stale |',
+        '<!-- OMX:MODELS:END -->',
+        '',
+        'Footer guidance stays user-owned.',
+      ].join('\n');
+      await writeFile(join(wd, 'AGENTS.md'), existing);
+
+      const output = await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'disabled',
+      });
+
+      const agentsContent = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+      const expectedContext = resolveAgentsModelTableContext(
+        await readFile(join(wd, '.codex', 'config.toml'), 'utf-8'),
+        { codexHomeOverride: join(wd, '.codex') },
+      );
+
+      assert.match(output, /Refreshed AGENTS\.md model capability table in project root\./);
+      assert.match(agentsContent, /^# Team Instructions/);
+      assert.match(agentsContent, /Keep this custom guidance\./);
+      assert.match(agentsContent, /Footer guidance stays user-owned\./);
+      assert.match(
+        agentsContent,
+        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\| medium \\|`),
+      );
+      assert.doesNotMatch(agentsContent, /legacy-frontier/);
+      assert.equal(countOccurrences(agentsContent, '<!-- OMX:MODELS:START -->'), 1);
+      assert.equal(countOccurrences(agentsContent, OMX_MANAGED_AGENTS_START_MARKER), 0);
+      assert.doesNotMatch(agentsContent, /<!-- omx:generated:agents-md -->/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('skips overwrite during active session under refresh-first defaults', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-agents-'));
     const restoreTty = setMockTty(true);
