@@ -842,8 +842,23 @@ async function removeAgentsMd(
     const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
     const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER);
     if (startIndex >= 0 && endIndex > startIndex) {
+      const bodyStart = startIndex + OMX_MANAGED_AGENTS_START_MARKER.length;
       const blockEnd = endIndex + OMX_MANAGED_AGENTS_END_MARKER.length;
-      const preserved = `${content.slice(0, startIndex).trimEnd()}\n${content.slice(blockEnd).trimStart()}`.trim();
+      const managed = content.slice(bodyStart, endIndex);
+      const policies = extractUserOmxPolicyBlocks(managed);
+      // Extraction ignores unmatched markers; never discard text it could not pair.
+      if (
+        managed.split(OMX_USER_POLICY_START_MARKER).length - 1 !== policies.length ||
+        managed.split(OMX_USER_POLICY_END_MARKER).length - 1 !== policies.length
+      ) {
+        console.log(`  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md: unmatched USER:OMX:POLICY markers.`);
+        return "none";
+      }
+      const before = content.slice(0, startIndex).trimEnd();
+      const after = content.slice(blockEnd).trimStart();
+      const outside = `${before}\n${after}`;
+      const retainedPolicies = policies.filter((policy) => !outside.includes(policy));
+      const preserved = [before, ...retainedPolicies, after].filter(Boolean).join("\n").trim();
       if (preserved) {
         if (!options.dryRun) await writeFile(agentsMdPath, `${preserved}\n`, "utf-8");
         return "preserve-guidance";
