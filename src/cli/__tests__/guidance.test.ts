@@ -365,6 +365,32 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('identifies the unmatched AGENTS delimiter without exposing or repairing guidance', async () => {
+    const root = await fixture();
+    try {
+      const secret = 'PRIVATE_DAMAGED_BLOCK';
+      await writeFile(join(root, 'project', 'AGENTS.md'), `${OMX_MANAGED_AGENTS_START_MARKER}\n${secret}`);
+      await writeFile(join(root, 'home', '.codex', 'AGENTS.md'), `${secret}\n${OMX_MANAGED_AGENTS_END_MARKER}`);
+      const before = await snapshot(root);
+      const json = inspect(root, ['--json']);
+      const text = inspect(root, []);
+      assert.equal(json.status, 0);
+      assert.equal(text.status, 0);
+      assertPrivate(json.stdout + json.stderr + text.stdout + text.stderr, [root, secret]);
+      const warnings = JSON.parse(json.stdout).findings.filter(
+        (finding: { code: string }) => finding.code === 'ambiguous-agents');
+      assert.equal(warnings.length, 2);
+      for (const [index, origin, delimiter] of [[0, 'user', 'end'], [1, 'project', 'start']] as const) {
+        assert.deepEqual(warnings[index].sourceIds, [origin]);
+        assert.ok(warnings[index].nextStep.includes(`unmatched OMX:AGENTS ${delimiter}`));
+        assert.ok(text.stdout.includes(warnings[index].nextStep));
+      }
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('refuses a symlinked guidance source with a nonzero exit and leaves the target untouched', async () => {
     const root = await fixture();
     try {

@@ -78,13 +78,14 @@ function boundaryText(text: string): string {
 }
 
 // Diagnostic only: no recovery of damaged regions or inference from similar prose.
-function regions(text: string, start: string, end: string): string[] | null {
+function regions(text: string, start: string, end: string): string[] | 'start' | 'end' {
   const parts = text.split(start);
-  if (parts[0].includes(end)) return null;
+  if (parts[0].includes(end)) return 'end';
   const blocks: string[] = [];
   for (const part of parts.slice(1)) {
     const at = part.indexOf(end);
-    if (at < 0 || at !== part.lastIndexOf(end)) return null;
+    if (at < 0) return 'start';
+    if (at !== part.lastIndexOf(end)) return 'end';
     blocks.push(start + part.slice(0, at + end.length));
   }
   return blocks;
@@ -131,10 +132,15 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     source.decision = 'observed';
     source.reasonCode = text.trim() ? 'opaque' : 'empty';
     const boundaries = boundaryText(text);
-    const managed = regions(boundaries, OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER);
-    const policy = regions(boundaries, OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
-    const models = regions(boundaries, OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
-    if (!managed) note(id, 'ambiguous-agents', 'Review OMX:AGENTS boundaries before refreshing.');
+    const check = (code: string, label: string, start: string, end: string) => {
+      const result = regions(boundaries, start, end);
+      if (Array.isArray(result)) return result;
+      note(id, code, `Review the unmatched ${label} ${result} delimiter before refreshing.`);
+      return null;
+    };
+    const managed = check('ambiguous-agents', 'OMX:AGENTS', OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER);
+    const models = check('ambiguous-models', 'OMX:MODELS', OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
+    const policy = check('ambiguous-policy', 'USER:OMX:POLICY', OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
     // Individually paired markers can still straddle managed regions.
     // Generated model tables and user-owned policy must not overlap.
     const overlap = models?.some(block =>
@@ -142,8 +148,8 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
       policy?.some(block => block.includes(OMX_MODELS_START_MARKER) || block.includes(OMX_MODELS_END_MARKER));
     const ambiguousModels = !models || overlap || models.some(containsManagedBoundary);
     const ambiguousPolicy = !policy || overlap || policy.some(containsManagedBoundary);
-    if (ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
-    if (ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
+    if (models && ambiguousModels) note(id, 'ambiguous-models', 'Review OMX:MODELS boundaries before refreshing.');
+    if (policy && ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
     // An orphan does not erase evidence of other policy blocks. Keep ownership ambiguous.
     if (policy?.length ?? extractUserOmxPolicyBlocks(boundaries).length) {
       note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
