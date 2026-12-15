@@ -100,6 +100,15 @@ describe("#3699 disabling Team keeps non-Team AGENTS.md guidance intact", () => 
 });
 
 describe("#4522 setup guidance matrix", () => {
+  it("scopes packaged paths outside discovery without rewriting the plugin's user fallback", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8") + "\nSee `~/.codex/config.toml`.\n";
+    for (const install of ["legacy", "plugin"] as const) {
+      const { markdown } = renderAgentsTemplate(template, "project", install, "enabled");
+      assert.ok(markdown.includes("See `./.codex/config.toml`."));
+      assert.equal(markdown.includes("`~/.codex/skills` for user-installed skills"), install === "plugin");
+    }
+  });
+
   for (const scope of ["user", "project"] as const) {
     for (const install of ["legacy", "plugin"] as const) {
       for (const mode of ["enabled", "disabled"] as const) {

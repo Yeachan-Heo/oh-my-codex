@@ -364,7 +364,9 @@ export function renderAgentsTemplate(
 	]);
 	const ids = options.keys();
 	const included: string[] = [];
-	const markdown = content.replace(
+	// Scope packaged paths before inserting plugin discovery's explicit user fallback.
+	const scoped = scope === "project" ? content.replaceAll("~/.codex", "./.codex") : content;
+	const markdown = scoped.replace(
 		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
 		(_, id: string, startLine: string | undefined, body: string, endLine = "") => {
 			if (id !== ids.next().value || !body.trim() || body.includes("OMX:OPTION:")) {
@@ -372,9 +374,7 @@ export function renderAgentsTemplate(
 			}
 			const replacement = options.get(id);
 			if (replacement === null) included.push(id);
-			const text = replacement ?? (id === "discovery" && scope === "project"
-				? body.replaceAll("~/.codex", "./.codex")
-				: body);
+			const text = replacement ?? body;
 			return startLine ? (replacement ? text + endLine : text) : text + endLine;
 		},
 	);
