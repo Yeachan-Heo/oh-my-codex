@@ -1,10 +1,10 @@
+import TOML from "@iarna/toml";
 import {
 	AGENT_DEFINITIONS,
 	type AgentDefinition,
 } from "../agents/definitions.js";
 import { isNativeAgentInstallableStatus } from "../agents/policy.js";
 import { tryReadCatalogManifest } from "../catalog/reader.js";
-import { getRootModelName, getRootModelReasoningEffort } from "../config/generator.js";
 import {
 	DEFAULT_LEADER_MODEL,
 	getAgentModelOverride,
@@ -136,8 +136,17 @@ export function resolveAgentsModelTableContext(
 
 	// The leader row is the config.toml root model (setup seeds DEFAULT_LEADER_MODEL). Agent tiers
 	// come only from the tier env vars or the built-in tier defaults, never from the root model.
-	const frontierModel = getRootModelName(configTomlContent) ?? DEFAULT_LEADER_MODEL;
-	const leaderReasoningEffort = getRootModelReasoningEffort(configTomlContent);
+	let frontierModel: string = DEFAULT_LEADER_MODEL;
+	let leaderReasoningEffort: string | undefined;
+	try {
+		const { model, model_reasoning_effort } = TOML.parse(configTomlContent);
+		if (typeof model === "string") frontierModel = model;
+		if (typeof model_reasoning_effort === "string") {
+			leaderReasoningEffort = model_reasoning_effort;
+		}
+	} catch {
+		// Keep the leader defaults when the config cannot be parsed.
+	}
 	const frontierAgentModel = getFrontierDefaultModel(codexHomeOverride, env);
 	const sparkModel = getSparkDefaultModel(codexHomeOverride, env);
 	const subagentDefaultModel = getStandardDefaultModel(codexHomeOverride, env);

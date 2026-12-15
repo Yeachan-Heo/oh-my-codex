@@ -109,7 +109,7 @@ describe('agents model table', () => {
   it('respects quoted root keys and brackets inside quoted profile names', () => {
     const options = { codexHomeOverride: isolatedCodexHome };
     const context = resolveAgentsModelTableContext([
-      'model = "root-config"',
+      '"model" = "root-config" # leader',
       '"model_reasoning_effort" = "low"',
       '[profiles."review [local]"]',
       'model = "profile-model"',

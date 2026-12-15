@@ -377,17 +377,7 @@ export function getRootModelName(config: string): string | undefined {
   return unwrapTomlString(parseRootKeyValues(config).get("model"));
 }
 
-export function getRootModelReasoningEffort(config: string): string | undefined {
-  try {
-    const value = TOML.parse(config).model_reasoning_effort;
-    return typeof value === "string" ? value : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-// Quoted table names can contain closing brackets, so match through the outer delimiter.
-const ROOT_TABLE_HEADER_PATTERN = /^\s*\[.*\]\s*(?:#.*)?$/;
+const ROOT_TABLE_HEADER_PATTERN = /^\s*\[\[?[^\]]+\]?\]\s*$/;
 const ROOT_KEY_ASSIGNMENT_PATTERN = /^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$/;
 
 type RootLevelEntry = {
