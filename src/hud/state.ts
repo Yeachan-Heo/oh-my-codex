@@ -21,6 +21,7 @@ import { listActiveSkills, readVisibleSkillActiveStateForStateDir } from '../sta
 import {
   readSubagentTrackingStateFromBase,
   summarizeSubagentSession,
+  type SubagentSessionSummary,
   type SubagentTrackingState,
 } from '../subagents/tracker.js';
 import type {
@@ -711,7 +712,10 @@ export function buildGitBranchLabel(
   gitRunner: GitRunner = runGit,
 ): string | null {
   const layout = findGitLayout(cwd);
-  if (!layout) return computeGitBranchLabel(cwd, config, gitRunner);
+  if (!layout) {
+    // Windows would repeat the same failed ancestor walk before each Git fallback.
+    return computeGitBranchLabel(cwd, config, gitRunner === runGit ? runGitExec : gitRunner);
+  }
 
   const cacheKey = `${cwd}\0${JSON.stringify(config.git)}`;
   // Taken before the git calls: a write that lands mid-compute then fails the
@@ -873,12 +877,10 @@ export function projectHudModes(
 
 const NATIVE_AGENT_HUD_IDLE_MS = 30 * 60_000;
 
-function readNativeAgents(tracking: SubagentTrackingState, sessionId?: string): NativeAgentForHud[] {
-  if (!sessionId) return [];
-  const summary = summarizeSubagentSession(tracking, sessionId);
+function readNativeAgents(tracking: SubagentTrackingState, summary: SubagentSessionSummary | null): NativeAgentForHud[] {
   if (!summary) return [];
   const activeIds = new Set(summary.activeSubagentThreadIds);
-  const threads = tracking.sessions[sessionId].threads;
+  const threads = tracking.sessions[summary.sessionId].threads;
   const cutoff = Date.now() - NATIVE_AGENT_HUD_IDLE_MS;
   return summary.allSubagentThreadIds.filter((threadId) => {
     const thread = threads[threadId];
@@ -923,7 +925,8 @@ export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutPro
   const members = team?.active === true && teamName && TEAM_NAME_SAFE_PATTERN.test(teamName)
     ? await readTeamMembers(stateDir, teamName)
     : null;
-  const nativeAgentCount = readNativeAgents(subagentTracking, currentSessionId).length;
+  const summary = currentSessionId ? summarizeSubagentSession(subagentTracking, currentSessionId) : null;
+  const nativeAgentCount = readNativeAgents(subagentTracking, summary).length;
 
   return {
     ultragoalActive: ultragoal?.active === true,
@@ -975,12 +978,10 @@ function supervisedAutopilotStage<T extends { active?: boolean; current_phase?: 
 
 function hasLiveCodeReviewSubagentEvidence(
   tracking: SubagentTrackingState,
-  sessionId: string | undefined,
+  summary: SubagentSessionSummary | null,
 ): boolean {
-  if (!sessionId) return false;
-  const summary = summarizeSubagentSession(tracking, sessionId);
   if (!summary || summary.activeSubagentThreadIds.length === 0) return false;
-  const session = tracking.sessions[sessionId];
+  const session = tracking.sessions[summary.sessionId];
   if (!session) return false;
   return summary.activeSubagentThreadIds.some((threadId) => {
     const mode = sanitizeOptionalString(session.threads[threadId]?.mode)?.toLowerCase();
@@ -991,11 +992,11 @@ function hasLiveCodeReviewSubagentEvidence(
 function codeReviewFromSubagentEvidence(
   canonicalSkills: Map<string, { phase?: string }>,
   tracking: SubagentTrackingState,
-  sessionId: string | undefined,
+  summary: SubagentSessionSummary | null,
   autopilot: AutopilotStateForHud | null,
 ): CodeReviewStateForHud | null {
   if (autopilot?.active === true) return null;
-  if (!hasLiveCodeReviewSubagentEvidence(tracking, sessionId)) return null;
+  if (!hasLiveCodeReviewSubagentEvidence(tracking, summary)) return null;
   const phase = normalizeCanonicalHudPhase(canonicalPhaseForSkill(canonicalSkills, 'autopilot'));
   return {
     active: true,
@@ -1052,14 +1053,14 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
   ] = await Promise.all([
     readCanonicalDetail<RalphStateForHud>('ralph'),
     readUltragoalState(cwd),
-    readModeStateInDir<UltragoalStateForHud>(modeDir, 'ultragoal'),
+    readCanonicalDetail<UltragoalStateForHud>('ultragoal'),
     readCanonicalDetail<UltraworkStateForHud>('ultrawork'),
     readCanonicalDetail<AutopilotStateForHud>('autopilot'),
     readCanonicalDetail<RalplanStateForHud>('ralplan'),
     readCanonicalDetail<DeepInterviewRawState>('deep-interview'),
     readCanonicalDetail<AutoresearchStateForHud>('autoresearch'),
     readCanonicalDetail<UltraqaStateForHud>('ultraqa'),
-    readModeStateInDir<TeamStateForHud>(modeDir, 'team'),
+    readCanonicalDetail<TeamStateForHud>('team'),
   ]);
 
   const ralph = shouldSurfaceCanonicalSkill(canonicalSkills, 'ralph', ralphDetail)
@@ -1088,13 +1089,14 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
       return merged;
     })()
     : null;
+  const summary = currentSessionId ? summarizeSubagentSession(subagentTracking, currentSessionId) : null;
   const codeReview = shouldSurfaceCanonicalSkill(canonicalSkills, 'code-review', null)
     ? withLateGateSource(
       mergePhase<CodeReviewStateForHud>(null, canonicalPhaseForSkill(canonicalSkills, 'code-review')),
       'canonical-skill',
     )
     : supervisedAutopilotStage<CodeReviewStateForHud>(autopilot, 'code-review')
-      ?? codeReviewFromSubagentEvidence(canonicalSkills, subagentTracking, currentSessionId, autopilot);
+      ?? codeReviewFromSubagentEvidence(canonicalSkills, subagentTracking, summary, autopilot);
   const ultraqa = shouldSurfaceCanonicalSkill(canonicalSkills, 'ultraqa', ultraqaDetail)
     ? (() => {
       const detail = ultraqaDetail?.active === true ? ultraqaDetail : null;
@@ -1126,7 +1128,7 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     codeReview,
     ultraqa,
     team: await readTeamWorkers(cwd, team, stateDir),
-    nativeAgents: readNativeAgents(subagentTracking, currentSessionId),
+    nativeAgents: readNativeAgents(subagentTracking, summary),
     guardexFinish,
     metrics,
     hudNotify,

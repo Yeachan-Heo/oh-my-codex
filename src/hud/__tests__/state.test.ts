@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
 import fs, { existsSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { mkdtemp, mkdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
@@ -464,6 +464,30 @@ describe('buildGitBranchLabel caching', () => {
       now += 1;
       assert.equal(buildGitBranchLabel(cwd, undefined, runner), 'rewritten-repo/main');
       assert.equal(calls.length, 4);
+    });
+  });
+
+  it('walks ancestors once per Windows label lookup without throwing for missing .git entries', async (t) => {
+    await withTempRepo('omx-hud-no-layout-', async (cwd) => {
+      const probe = t.mock.method(fs, 'statSync');
+      const git = t.mock.method(childProcess, 'execFileSync', () => 'main\n');
+      syncBuiltinESMExports();
+      try {
+        await withWindowsPlatform(() => {
+          const config = normalizeHudConfig({ git: { display: 'branch' } });
+          for (const count of [1, 2]) {
+            assert.equal(buildGitBranchLabel(cwd, config), 'main');
+            assert.equal(git.mock.callCount(), count);
+            const calls = probe.mock.calls.filter(call => call.arguments[0] === join(cwd, '.git'));
+            assert.equal(calls.length, count);
+            assert.ifError(calls[count - 1].error);
+          }
+        });
+      } finally {
+        git.mock.restore();
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     });
   });
 
@@ -1662,7 +1686,7 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
-  it('surfaces live code-reviewer subagent evidence when canonical autopilot state is inactive', async () => {
+  it('checks reviewer activity once for both review evidence and native agents when autopilot is inactive', async (t) => {
     await withTempRepo('omx-hud-inactive-autopilot-live-review-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
       const sessionId = 'sess-inactive-autopilot-review';
@@ -1689,17 +1713,21 @@ describe('readAllState canonical skill precedence', () => {
         kind: 'leader',
         timestamp: '2026-06-25T00:00:00.000Z',
       });
+      const reviewerSeenAt = new Date(Date.now() - 10_000).toISOString();
       tracking = recordSubagentTurn(tracking, {
         sessionId,
         threadId: 'thread-code-reviewer',
         kind: 'subagent',
         leaderThreadId: 'thread-leader',
         mode: 'code-reviewer',
-        timestamp: new Date().toISOString(),
+        timestamp: reviewerSeenAt,
       });
       await writeSubagentTrackingState(cwd, tracking);
 
+      const parse = t.mock.method(Date, 'parse');
       const state = await readAllState(cwd);
+      assert.equal(parse.mock.calls.filter(({ arguments: args }) => args[0] === reviewerSeenAt).length, 1);
+      assert.equal(state.nativeAgents?.[0]?.role, 'code-reviewer');
       assert.equal(state.autopilot, null);
       assert.deepEqual(state.codeReview, { active: true, current_phase: 'reviewing', source: 'subagent-tracking' });
       assert.equal(stripSgr(renderHud(state, 'focused')).includes('code-review:reviewing'), true);
@@ -1968,7 +1996,7 @@ describe('readAllState canonical skill precedence', () => {
       await mkdir(dir, { recursive: true });
       await writeFile(join(root, 'session.json'), JSON.stringify({ session_id: sessionId, cwd, state_root: root }));
       await writeFile(join(dir, 'ralph-state.json'), JSON.stringify({ active: true, iteration: 4 }));
-      const modes = ['ralph', 'ultrawork', 'autopilot', 'ralplan', 'deep-interview', 'autoresearch', 'ultraqa'];
+      const modes = ['ralph', 'ultrawork', 'autopilot', 'ralplan', 'deep-interview', 'autoresearch', 'ultraqa', 'team', 'ultragoal'];
       const files = modes.map(mode => join(dir, `${mode}-state.json`));
       const probe = t.mock.method(fs.promises, 'readFile');
       syncBuiltinESMExports();
@@ -1980,6 +2008,11 @@ describe('readAllState canonical skill precedence', () => {
           active: true, skill: 'ralph', phase: 'planning', session_id: sessionId,
         }));
         assert.equal((await readAllState(cwd)).ralph?.iteration, 4);
+        for (const skill of ['team', 'ultragoal'] as const) {
+          await writeFile(join(dir, `${skill}-state.json`), JSON.stringify({ active: true, current_phase: 'executing' }));
+          await writeFile(join(dir, 'skill-active-state.json'), JSON.stringify({ active: true, skill, session_id: sessionId }));
+          assert.equal((await readAllState(cwd))[skill]?.current_phase, 'executing');
+        }
       } finally {
         probe.mock.restore();
         syncBuiltinESMExports();

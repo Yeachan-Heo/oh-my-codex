@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { it } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createHookPluginTmuxApi } from '../../hooks/extensibility/sdk/tmux.js';
+import { injectQuestionAnswersToPane } from '../../question/renderer.js';
 import { isTmuxAvailable, readReplyPaneIdentity, sendToPane } from '../tmux-detector.js';
+import { queuePaneInput, sendPaneInput } from '../../scripts/notify-hook/team-tmux-guard.js';
 
 const requiresTmux = {
   skip: process.platform !== 'linux' || !isTmuxAvailable() ? 'requires Linux and tmux' : false,
@@ -51,6 +53,19 @@ it('preserves a guarded draft ending in ; before a direct Markdown bullet and tw
   assert.equal(bytes, '<draft;>- review this\r\rEND');
 });
 
+it('question returns send one carriage return per single answer or batch', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const option = (value: string) => ({
+      kind: 'option' as const, value, selected_labels: [value], selected_values: [value],
+    });
+    const first = { question_id: 'first', answer: option('proceed') };
+    const second = { question_id: 'second', answer: option('Enter') };
+    assert.equal(injectQuestionAnswersToPane(pane, [first]), true);
+    assert.equal(injectQuestionAnswersToPane(pane, [first, second]), true);
+  });
+  assert.equal(bytes, '[omx question answered] proceed\r[omx question answered] first: proceed; second: Enter\rEND');
+});
+
 it('hook SDK marks each insertion but submits only the second payload', requiresTmux, async () => {
   const bytes = await recordInput(async (paneId, cwd) => {
     const sdk = createHookPluginTmuxApi({
@@ -63,4 +78,15 @@ it('hook SDK marks each insertion but submits only the second payload', requires
     assert.ok(submit.ok, submit.error ?? submit.reason);
   });
   assert.equal(bytes, 'draft; [OMX_TMUX_INJECT]review this [OMX_TMUX_INJECT]\r\rEND');
+});
+
+it('Team clears and pastes each prompt but sends Tab only for queued input', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const target = { paneTarget: pane, exactPaneId: pane };
+    const direct = await sendPaneInput({ ...target, prompt: '- review this', submitKeyPresses: 1 });
+    assert.ok(direct.ok, direct.error ?? direct.reason);
+    const queued = await queuePaneInput({ ...target, prompt: 'review; later' });
+    assert.ok(queued.ok, queued.error ?? queued.reason);
+  });
+  assert.equal(bytes, '\x15- review this\r\x15review; later\t\rEND');
 });

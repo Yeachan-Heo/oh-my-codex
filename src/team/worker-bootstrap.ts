@@ -8,7 +8,12 @@ import {
   getFixLoopInstructions,
   getVerificationInstructions,
 } from "../verification/verifier.js";
-import { classifyAgentsFile, withoutGuidancePolicies } from "../utils/agents-md.js";
+import {
+  classifyAgentsFile,
+  withoutGuidancePolicies,
+  OMX_MANAGED_AGENTS_START_MARKER as managedStart,
+  OMX_MANAGED_AGENTS_END_MARKER as managedEnd,
+} from "../utils/agents-md.js";
 import { codexHome, listInstalledSkillDirectories } from "../utils/paths.js";
 import { sleep } from "../utils/sleep.js";
 import type { ApprovedRepositoryContextSummary } from "../planning/artifacts.js";
@@ -481,6 +486,41 @@ function dropShadowedSkillReferenceLines(
   return keptLines.join("\n");
 }
 
+function singleManagedBlock(content: string): string | undefined {
+  const start = content.indexOf(managedStart);
+  const end = content.indexOf(managedEnd);
+  if (
+    start < 0 || end <= start ||
+    start !== content.lastIndexOf(managedStart) ||
+    end !== content.lastIndexOf(managedEnd)
+  ) return undefined;
+
+  const after = end + managedEnd.length;
+  if (
+    (start > 0 && content[start - 1] !== "\n") ||
+    !/^\r?\n/.test(content.slice(start + managedStart.length)) ||
+    content[end - 1] !== "\n" ||
+    (after < content.length && !/^\r?\n/.test(content.slice(after)))
+  ) return undefined;
+  return content.slice(start, after);
+}
+
+function composeWorkerGuidance(
+  user: string,
+  project: string,
+  overlay: string,
+  shadowedSkillNames: ReadonlySet<string>,
+) {
+  const userContent = dropShadowedSkillReferenceLines(
+    stripOverlayFromContent(user).trim(), shadowedSkillNames,
+  ).trim();
+  const projectContent = stripOverlayFromContent(project).trim();
+  const baseParts = [userContent, projectContent].filter(Boolean);
+  const base = baseParts.join("\n\n");
+  const content = base ? `${base}\n\n${overlay}\n` : `${overlay}\n`;
+  return { userContent, projectContent, baseParts, content };
+}
+
 function managedWorkerComponent(content: string): string {
   const owner = classifyAgentsFile(content);
   if (owner.kind === "omx-managed-block") return content.slice(owner.start, owner.end);
@@ -498,16 +538,12 @@ export function analyzeWorkerGuidance(
   overlay: string,
   shadowedSkillNames: ReadonlySet<string> = new Set(),
 ) {
-  const userContent = dropShadowedSkillReferenceLines(
-    stripOverlayFromContent(user).trim(), shadowedSkillNames,
-  ).trim();
-  const projectContent = stripOverlayFromContent(project).trim();
-  const base = [userContent, projectContent].filter(Boolean).join("\n\n");
+  const { userContent, projectContent, content } = composeWorkerGuidance(user, project, overlay, shadowedSkillNames);
   const userComponent = managedWorkerComponent(userContent);
   const projectComponent = managedWorkerComponent(projectContent);
   const shared = withoutGuidancePolicies(userComponent);
   return {
-    content: base ? `${base}\n\n${overlay}\n` : `${overlay}\n`,
+    content,
     userBytes: Buffer.byteLength(userContent),
     projectBytes: Buffer.byteLength(projectContent),
     overlayBytes: Buffer.byteLength(overlay),
@@ -541,7 +577,7 @@ export async function writeTeamWorkerInstructionsFile(
   const project = projectAgentsPath === userAgentsPath
     ? ""
     : await readFile(projectAgentsPath, "utf-8").catch(() => "");
-  const { content: composed } = analyzeWorkerGuidance(user, project, overlay, projectSkillNames);
+  const { content: composed, baseParts } = composeWorkerGuidance(user, project, overlay, projectSkillNames);
 
   const outPath = join(
     cwd,
@@ -553,6 +589,16 @@ export async function writeTeamWorkerInstructionsFile(
   );
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, composed);
+  // Even identical blocks can bracket local overrides. Keep both in place
+  // until user/project precedence is defined, and never log instruction text.
+  if (baseParts.length === 2) {
+    const block = singleManagedBlock(baseParts[0]);
+    if (block && block === singleManagedBlock(baseParts[1])) {
+      console.warn(
+        `[team] worker-agents.md: duplicate OMX-managed block in user and project AGENTS.md (${Buffer.byteLength(block)} bytes); kept both to preserve instruction order.`,
+      );
+    }
+  }
   return outPath;
 }
 

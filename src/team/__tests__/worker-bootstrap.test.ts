@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, mkdir } from "fs/promises";
 import { dirname, join } from "path";
 import { existsSync } from "fs";
 import { tmpdir } from "os";
-import { upsertManagedAgentsBlock } from "../../utils/agents-md.js";
+import { addGeneratedAgentsMarker, upsertManagedAgentsBlock } from "../../utils/agents-md.js";
 import {
   analyzeWorkerGuidance,
   generateWorkerOverlay,
@@ -1293,6 +1293,66 @@ describe("worker bootstrap", () => {
       restoreCodexHome();
       await rm(cwd, { recursive: true, force: true });
     }
+  });
+
+  it("reports duplicate managed bytes without changing scope or overlay order", async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home");
+    const restore = setMockCodexHome(home);
+    t.after(async () => {
+      restore();
+      await rm(cwd, { recursive: true, force: true });
+    });
+    const warn = t.mock.method(console, "warn", () => {});
+    await mkdir(home);
+    const userPath = join(home, "AGENTS.md");
+    const projectPath = join(cwd, "AGENTS.md");
+    const block = upsertManagedAgentsBlock("", addGeneratedAgentsMarker(
+      "Shared café rule\n<!-- USER:OMX:POLICY:START -->\nPrivate\n<!-- USER:OMX:POLICY:END -->",
+    )).trim();
+    assert.ok(analyzeWorkerGuidance(block, block, "Worker").repeatedComponentBytes < Buffer.byteLength(block));
+    const user = `User before\n${block}\nUser after`;
+    const project = `Project before\n${block}\nProject after`;
+    await writeFile(userPath, user);
+    await writeFile(projectPath, project);
+    const path = await writeTeamWorkerInstructionsFile("duplicate", cwd, "Worker");
+    assert.equal(await readFile(path, "utf8"), `${user}\n\n${project}\n\nWorker\n`);
+    assert.equal(await readFile(userPath, "utf8"), user);
+    assert.equal(await readFile(projectPath, "utf8"), project);
+    assert.deepEqual(warn.mock.calls.map(call => call.arguments), [[
+      `[team] worker-agents.md: duplicate OMX-managed block in user and project AGENTS.md (${Buffer.byteLength(block)} bytes); kept both to preserve instruction order.`,
+    ]]);
+  });
+
+  it("does not flag unmarked text, ambiguous blocks, missing sources or differing models and policies", async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home");
+    const restore = setMockCodexHome(home);
+    t.after(async () => {
+      restore();
+      await rm(cwd, { recursive: true, force: true });
+    });
+    const warn = t.mock.method(console, "warn", () => {});
+    await mkdir(home);
+    const block = (text: string) => upsertManagedAgentsBlock("", text).trim();
+    const models = block("<!-- OMX:MODELS:START -->\n| leader | alpha |\n<!-- OMX:MODELS:END -->");
+    const policy = block("<!-- USER:OMX:POLICY:START -->\nAllow\n<!-- USER:OMX:POLICY:END -->");
+    const repeated = `${models}\n${models}`;
+    await writeFile(join(cwd, "AGENTS.md"), models);
+    const compose = async () => readFile(await writeTeamWorkerInstructionsFile("distinct", cwd, "Worker"), "utf8");
+    assert.equal(await compose(), `${models}\n\nWorker\n`);
+    for (const [user, project] of [
+      ["Shared prose", "Shared prose"],
+      [repeated, repeated],
+      [`Inline ${models}`, `Inline ${models}`],
+      [models, models.replace("alpha", "beta")],
+      [policy, policy.replace("Allow", "Deny")],
+    ]) {
+      await writeFile(join(home, "AGENTS.md"), user);
+      await writeFile(join(cwd, "AGENTS.md"), project);
+      assert.equal(await compose(), `${user}\n\n${project}\n\nWorker\n`);
+    }
+    assert.equal(warn.mock.callCount(), 0);
   });
 
   it("writeTeamWorkerInstructionsFile deduplicates duplicate skill references in favor of project scope", async () => {
