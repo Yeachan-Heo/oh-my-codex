@@ -377,7 +377,8 @@ export function renderAgentsTemplate(
 			if (replacement === null) included.push(id);
 			// Only standalone markers own their line breaks. Inline prose may wrap after START.
 			if (startLine && (offset === 0 || scoped[offset - 1] === "\n")) {
-				return replacement === null ? body : replacement ? replacement + endLine : "";
+				if (replacement !== null) return replacement ? replacement + endLine : "";
+				return body.endsWith("\n") ? body : body + endLine;
 			}
 			return (replacement ?? (startLine ?? "") + body) + endLine;
 		},
