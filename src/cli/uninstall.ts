@@ -830,7 +830,9 @@ async function removeAgentsMd(
   if (!existsSync(agentsMdPath)) return "none";
 
   try {
-    const content = await readFile(agentsMdPath, "utf-8");
+    // A policy rewrite must not modify guidance shared through a link.
+    const { content } = await readFileSnapshot(agentsMdPath);
+    if (content === null) return "none";
     const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
     const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER);
     if (startIndex >= 0 && endIndex > startIndex) {

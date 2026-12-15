@@ -2761,6 +2761,32 @@ describe('omx uninstall', () => {
     });
   }
 
+  it('leaves a linked AGENTS.md and its policy-bearing target untouched', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));
+    try {
+      const home = join(wd, 'home');
+      await mkdir(home);
+      const target = join(home, 'shared.md');
+      const path = join(wd, 'AGENTS.md');
+      const original = '<!-- omx:generated:agents-md -->\n# OMX\n'
+        + '<!-- USER:OMX:POLICY:START -->\nKeep this.\n<!-- USER:OMX:POLICY:END -->\n';
+      await writeFile(target, original);
+      await symlink(target, path);
+
+      const args = ['uninstall', '--scope', 'project', '--keep-config'];
+      const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+      if (shouldSkipForSpawnPermissions(preview.error)) return;
+      assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+      const result = runOmx(wd, args, { HOME: home });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(await readFile(target, 'utf-8'), original);
+      assert.equal((await lstat(path)).isSymbolicLink(), true);
+      assert.doesNotMatch(preview.stdout, /Would .*AGENTS\.md.*preserve user policy/);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   for (const withCompleteBlock of [false, true]) {
     it(`skips unclosed user policy ${withCompleteBlock ? 'after a complete block' : 'alone'}`, async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));
