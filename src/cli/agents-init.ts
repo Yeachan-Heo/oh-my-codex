@@ -302,6 +302,19 @@ async function syncManagedAgentsFile(
     };
   }
 
+  // The renderer carries forward only the body before the first closing marker.
+  if (managed) {
+    const end = existingContent.indexOf(MANUAL_END);
+    if (end !== -1 && existingContent.slice(end + MANUAL_END.length).trim()) {
+      summary.skipped += 1;
+      return {
+        action: "skipped",
+        reason: "review text after MANUAL:END and move local notes inside the manual block",
+        backedUp: false,
+      };
+    }
+  }
+
   if (!managed && !options.force) {
     summary.skipped += 1;
     return {
