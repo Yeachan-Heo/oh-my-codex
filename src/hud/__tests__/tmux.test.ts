@@ -834,6 +834,29 @@ describe('HUD pane ownership helpers', () => {
     assert.match(calls[1]?.at(-1) ?? '', /#\{window_id\}/);
   });
 
+  it('reads session attachment from the same validated pane snapshot when requested', () => {
+    const calls: string[][] = [];
+    const snapshot = [
+      `%1${TMUX_PANE_FIELD_SEPARATOR}codex${TMUX_PANE_FIELD_SEPARATOR}0${TMUX_PANE_FIELD_SEPARATOR}0${TMUX_PANE_FIELD_SEPARATOR}160${TMUX_PANE_FIELD_SEPARATOR}46${TMUX_PANE_FIELD_SEPARATOR}45${TMUX_PANE_FIELD_SEPARATOR}160${TMUX_PANE_FIELD_SEPARATOR}50${TMUX_PANE_FIELD_SEPARATOR}$7${TMUX_PANE_FIELD_SEPARATOR}@3${TMUX_PANE_FIELD_SEPARATOR}0${TMUX_PANE_FIELD_SEPARATOR}101${TMUX_PANE_FIELD_SEPARATOR}codex${TMUX_PANE_FIELD_SEPARATOR}/repo${TMUX_PANE_FIELD_SEPARATOR}OMX_ATTACHED:0`,
+    ].join('\n') + '\n';
+    const panes = listCurrentWindowPanes((args) => {
+      calls.push(args);
+      if (calls.length === 1) return '%1\n';
+      return snapshot;
+    }, '%1', { includeSessionAttached: true });
+
+    assert.equal(panes.length, 1);
+    assert.equal(panes[0]?.sessionAttached, false);
+    assert.match(calls[1]?.at(-1) ?? '', /OMX_ATTACHED:#\{session_attached\}/);
+
+    const malformed = listCurrentWindowPanes((args) => {
+      calls.push(args);
+      if (calls.at(-1)?.at(-1) === '#{pane_id}') return '%1\n';
+      return snapshot.replace('OMX_ATTACHED:0', 'OMX_ATTACHED:x');
+    }, '%1', { includeSessionAttached: true });
+    assert.deepEqual(malformed, []);
+  });
+
   it('parses pane geometry from tmux pane snapshots without corrupting the start command or cwd', () => {
     const [pane] = parseTmuxPaneSnapshot(
       `%2\tnode\t0\t47\t160\t3\t49\t160\t50\texec env OMX_SESSION_ID='sess-a' ${OMX_TMUX_HUD_LEADER_PANE_ENV}='%1' node omx hud --watch\t/tmp/repo`,

@@ -241,7 +241,8 @@ export async function runWatchMode(
       await runHudAuthorityTick({ cwd: authorityCwd });
     }),
     resizeTmuxPaneFn: deps.resizeTmuxPaneFn ?? resizeTmuxPane,
-    listCurrentWindowPanesFn: deps.listCurrentWindowPanesFn ?? (paneId => listCurrentWindowPanes(undefined, paneId)),
+    listCurrentWindowPanesFn: deps.listCurrentWindowPanesFn
+      ?? (paneId => listCurrentWindowPanes(undefined, paneId, { includeSessionAttached: true })),
     clearTmuxPaneHistoryFn: deps.clearTmuxPaneHistoryFn ?? clearTmuxPaneHistory,
     registerHudResizeHookFn: deps.registerHudResizeHookFn ?? registerHudResizeHook,
     isHudOwnerCurrentFn: deps.isHudOwnerCurrentFn
@@ -378,26 +379,39 @@ export async function runWatchMode(
         dependencies.closeOwnedPaneFn();
         return;
       }
-      // A detached session has no client to receive stdout, so skip the
-      // render-only work (state reads with git subprocess spawns, tmux height
-      // reconciliation, stdout writes) while still running the authority
-      // tick below. Fail-open: an unknown attachment answer renders.
-      // (closes #3577)
-      let attached = true;
-      try {
-        attached = dependencies.isSessionAttachedFn();
-      } catch {
-        // Fail-open: an unknown attachment answer renders.
-        attached = true;
-      }
       const hudPaneId = dependencies.env.TMUX_PANE?.trim();
-      if (!attached) invalidateLine();
       const leaderPaneId = dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]?.trim();
       const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
       const ownedHudPane = Boolean(
         dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1'
         && hudPaneId?.startsWith('%'),
       );
+      // The default pane snapshot already includes session attachment, so the
+      // owned watch path avoids a separate `tmux display-message` probe per
+      // tick. An injected attachment probe or a snapshot without the field
+      // still uses the explicit probe.
+      const panes = ownedHudPane && leaderPaneId
+        ? dependencies.listCurrentWindowPanesFn(leaderPaneId) : [];
+      const observedAttached = ownedHudPane
+        ? panes.find(pane => pane.paneId === hudPaneId)?.sessionAttached
+        : undefined;
+      // A detached session has no client to receive stdout, so skip the
+      // render-only work (state reads with git subprocess spawns, tmux height
+      // reconciliation, stdout writes) while still running the authority
+      // tick below. Fail-open: an unknown attachment answer renders.
+      // (closes #3577)
+      let attached = true;
+      if (!deps.isSessionAttachedFn && typeof observedAttached === 'boolean') {
+        attached = observedAttached;
+      } else {
+        try {
+          attached = dependencies.isSessionAttachedFn();
+        } catch {
+          // Fail-open: an unknown attachment answer renders.
+          attached = true;
+        }
+      }
+      if (!attached) invalidateLine();
       let desiredHeight: number;
       let ctx: HudRenderContext | undefined;
       let preset: HudPreset | undefined;
@@ -413,8 +427,6 @@ export async function runWatchMode(
       } else {
         desiredHeight = HUD_TMUX_HEIGHT_LINES;
       }
-      const panes = ownedHudPane && leaderPaneId
-        ? dependencies.listCurrentWindowPanesFn(leaderPaneId) : [];
       const maxLines = ownedHudPane
         ? boundHudHeight(desiredHeight, panes, leaderPaneId, hudPaneId)
         : Math.min(desiredHeight, process.stdout.rows || desiredHeight);
