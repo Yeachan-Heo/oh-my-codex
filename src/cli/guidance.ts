@@ -2,6 +2,7 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from '
 import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
+import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from '../planning/markdown-structure.js';
 import { getStateDirFromBase, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import {
@@ -65,6 +66,17 @@ function readCandidate(path: string): string | null {
   }
 }
 
+// Hide literal marker examples without moving offsets into the original file.
+function boundaryText(text: string): string {
+  if (!text.includes('```') && !text.includes('~~~')) return text;
+  let state = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  return text.replace(/[^\r\n]+/g, (line, offset: number) => {
+    const inspection = inspectMarkdownLine(state, offset === 0 ? line.replace(/^\uFEFF/, '') : line);
+    state = inspection.nextState;
+    return inspection.scanState === 'fenced' ? ' '.repeat(line.length) : line;
+  });
+}
+
 // Diagnostic only: no recovery of damaged regions or inference from similar prose.
 function regions(text: string, start: string, end: string): string[] | null {
   const parts = text.split(start);
@@ -118,9 +130,10 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     source.inputBytes = Buffer.byteLength(text);
     source.decision = 'observed';
     source.reasonCode = text.trim() ? 'opaque' : 'empty';
-    const managed = regions(text, OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER);
-    const policy = regions(text, OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
-    const models = regions(text, OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
+    const boundaries = boundaryText(text);
+    const managed = regions(boundaries, OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER);
+    const policy = regions(boundaries, OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
+    const models = regions(boundaries, OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
     if (!managed) note(id, 'ambiguous-agents', 'Review OMX:AGENTS boundaries before refreshing.');
     // Individually paired markers can still straddle managed regions.
     // Generated model tables and user-owned policy must not overlap.
@@ -144,8 +157,12 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (channel === 'worker-file') {
       const seen = new Set<string>();
       repeatedComponentBytes = 0;
-      for (const block of managed) {
-        if (block.includes(OMX_USER_POLICY_START_MARKER) || block.includes(OMX_USER_POLICY_END_MARKER)) continue;
+      let cursor = 0;
+      for (const region of managed) {
+        const start = boundaries.indexOf(OMX_MANAGED_AGENTS_START_MARKER, cursor);
+        cursor = start + region.length;
+        if (region.includes(OMX_USER_POLICY_START_MARKER) || region.includes(OMX_USER_POLICY_END_MARKER)) continue;
+        const block = text.slice(start, cursor);
         if (seen.has(block)) repeatedComponentBytes += Buffer.byteLength(block);
         seen.add(block);
       }
