@@ -1189,6 +1189,44 @@ describe("worker bootstrap", () => {
     }
   });
 
+  it("preserves fenced worker marker examples while stripping stale overlays", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
+    const home = join(cwd, "home", ".codex");
+    const restoreCodexHome = setMockCodexHome(home);
+    try {
+      await mkdir(home, { recursive: true });
+      const backtickExample = [
+        "```markdown",
+        "<!-- OMX:TEAM:WORKER:START -->",
+        "Example protocol body.",
+        "<!-- OMX:TEAM:WORKER:END -->",
+        "```",
+      ].join("\n");
+      const tildeExample = [
+        "~~~md",
+        "<!-- OMX:TEAM:WORKER:START -->",
+        "Another example.",
+        "<!-- OMX:TEAM:WORKER:END -->",
+        "~~~",
+      ].join("\n");
+      const user = `${backtickExample}\n\nUser rule.`;
+      const project = `${tildeExample}\n\nProject rule.`;
+      await writeFile(
+        join(home, "AGENTS.md"),
+        `${user}\n\n${generateWorkerOverlay("stale-team")}\n`,
+      );
+      await writeFile(join(cwd, "AGENTS.md"), project);
+      const path = await writeTeamWorkerInstructionsFile("fenced", cwd, "Worker");
+      const output = await readFile(path, "utf8");
+      assert.equal(output, `${user}\n\n${project}\n\nWorker\n`);
+      assert.doesNotMatch(output, /stale-team/);
+      assert.equal(await readFile(join(home, "AGENTS.md"), "utf8"), `${user}\n\n${generateWorkerOverlay("stale-team")}\n`);
+    } finally {
+      restoreCodexHome();
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("preserves first-line Markdown code indentation in both shared worker sources", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
     const home = join(cwd, "home", ".codex");
