@@ -63,7 +63,7 @@ jobs:
             `, { id: pullRequest.node_id });
             const mergedAt = Date.parse(pullRequest.merged_at);
             const renames = node?.timelineItems?.nodes;
-            // GitHub timestamps have second precision. Reject ties and missing evidence.
+            // Require edits strictly before merged_at; equal timestamps and missing evidence fail closed.
             if (!Number.isFinite(mergedAt) || !Array.isArray(renames) ||
                 !(node.lastEditedAt === null || Date.parse(node.lastEditedAt) < mergedAt) ||
                 !renames.every(event => Date.parse(event?.createdAt) < mergedAt)) {
