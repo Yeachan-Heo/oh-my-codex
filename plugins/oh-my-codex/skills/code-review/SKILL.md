@@ -134,17 +134,17 @@ git diff -- <scope>
 
 ## Continuation Decision Table
 
-When a user requests `continue` or provides existing artifacts, check the source binding and decide the next step:
+A changed source needs a new review result, but it does not always need new reviewer agents. When a user requests `continue` or provides existing artifacts, check the source binding and choose the matching path:
 
 | Condition | Action |
 |-----------|--------|
-| **Fresh Review** (no prior receipt, OR source/requirements/gates changed) | Launch both code-reviewer and architect lanes in parallel on clean contexts. Treat prior artifacts as context only; do not reuse evidence. |
+| **Fresh Review / new work** (no prior receipt; scope, requirements, or gates changed; unrelated changes were added; source changed outside a verified repair; a new head came from an unconfirmed external author; or input binding is missing/unverifiable) | Launch both new code-reviewer and architect lanes in parallel on clean contexts for the full current scope. Prior reports are context only; they do not approve changed inputs. |
 | **Resuming Missing Lane** (one lane has evidence, other missing, source/requirements/gates unchanged) | Resume the missing lane only through its exact verified reviewer handle; if the handle is absent or unverified, report `independent review unavailable` and do not launch a replacement. Carry prior evidence from the complete lane. |
 | **Resuming Missing Validation** (both lanes returned, validation incomplete, source/requirements/gates unchanged) | Collect missing validation inputs/results. Reuse lane evidence. |
-| **Repair Re-review** (committed source-only repair after prior review, authorized repair owner confirmed, every other receipt input unchanged: scope, requirements, configured gates, and other bound inputs) | Resume each first-round reviewer (same verified handle) when available; otherwise launch a clean-start reviewer with the prior findings and their dispositions plus `git diff <source-identity-commit>..<repair-head>`, scoped to verifying those findings and raising only new P0/P1 issues in the delta. Never fork the Leader/author context. Carry repair authorization through the review. An uncommitted repair is not eligible. A new head pushed by an external PR author (not the confirmed repair owner) is a Fresh Review. If scope, requirements, gates, or any other bound input changed, run fresh independent lanes over the full current scope. |
+| **Repair Re-review** (all source changes are authorized fixes requested by the prior review, in the same scope; requirements, gates, owner, and all other receipt inputs are unchanged; prior and current source inputs are verifiable, including dirty inputs) | Continue the exact first-round code-reviewer and architect lanes when available. Pass their prior findings/dispositions and the changes since the reviewed input. This creates a new result bound to the current source; never reuse the old verdict. Verify each requested fix and regressions introduced by the repair. Do not reopen resolved findings or add unrelated style/low-severity nits; report only newly introduced CRITICAL/HIGH issues in the repair delta. A commit is not required when source binding is verifiable. If an original lane cannot continue, launch a clean-start replacement with the prior findings/dispositions and repair diff, scoped the same way. If the exact delta cannot be reconstructed, provide the full current diff and keep the task repair-focused. Never fork the Leader/author context. Any unrelated new changes mixed into the diff require a Fresh Review for the full scope. |
 | **Complete Evidence** (all lanes returned, all validation complete, source/requirements/gates unchanged) | Return the existing scoped result and stop. No re-review needed. |
 
-**Binding Rules**: A source-bound receipt tracks scope identity (commit, uncommitted changes, file hashes), requirements, configured gates, and lane results. Precedence, checked in order: (1) changed, stale, or unbound input is a Fresh Review, except a committed source-only authorized repair with every other input unchanged, which binds a NEW review to the revised source (Repair Re-review); (2) incomplete results (a missing lane or missing validation) do not invalidate an otherwise-valid binding; (3) a missing result resumes only through the exact verified reviewer handle, recorded on that lane's Artifact entry and matching the receipt's full input binding (scope, Base Commit, dirty-file hashes, requirements, configured gates) and lane; on any mismatch, report `independent review unavailable` (a Repair Re-review follows its own row); (4) missing or unverifiable bindings prevent evidence reuse, and missing or unverifiable identity never approves or establishes merge readiness.
+**Binding Rules**: The receipt tracks scope identity (base commit and dirty-file hashes), requirements, configured gates, and lane results. A source change makes the prior result stale, but does not by itself require new reviewer lanes: an authorized reviewer-requested repair with unchanged scope/requirements/gates and verifiable prior/current inputs takes the Repair Re-review path and creates a new result for the changed source. It never reuses prior approval. Other changed, stale, or unbound inputs require a Fresh Review. Incomplete results (missing lane or validation) do not invalidate an otherwise-valid binding. A missing result with unchanged inputs resumes only through the exact verified reviewer handle; otherwise report `independent review unavailable`. Missing or unverifiable bindings never establish approval or merge readiness.
 
 ## Execution
 
@@ -305,12 +305,12 @@ FINAL RECOMMENDATION
   Binding Status: bound | unbound
 ```
 
-**Invalidation Triggers**: The receipt becomes invalid if:
-- Base commit or uncommitted changes differ from the initial review (source changed)
+**Invalidation Triggers**: A prior review result is stale if:
+- Base commit or uncommitted changes differ from the reviewed input
 - Requirements or acceptance criteria are updated
 - Configured quality gates change (gates added, removed, or mode changed)
 
-**Reuse Rules**: Evidence may be reused across continuation requests only if all binding conditions match and the receipt status is `bound`. A `stale` or `unbound` receipt requires fresh review. Missing or unverifiable bindings never establish approval.
+**Reuse Rules**: Never reuse an old verdict for a changed input. A verified reviewer-requested repair may continue the original lanes to produce a new result; all other changed or unbound inputs require fresh lanes. Missing or unverifiable bindings never establish approval.
 
 ## Exit condition
 

@@ -132,8 +132,8 @@ describe('code-review skill contract', () => {
     });
 
     it('distinguishes fresh review from continuation', () => {
-      assert.match(codeReviewSkill, /Fresh Review.*no prior receipt.*OR source\/requirements\/gates changed/i);
-      assert.match(codeReviewSkill, /Launch both code-reviewer and architect lanes in parallel on clean contexts/i);
+      assert.match(codeReviewSkill, /Fresh Review \/ new work.*no prior receipt.*scope, requirements, or gates changed/i);
+      assert.match(codeReviewSkill, /Launch both new code-reviewer and architect lanes in parallel on clean contexts for the full current scope/i);
     });
 
     it('covers missing lane resumption with evidence reuse', () => {
@@ -148,18 +148,23 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Reuse lane evidence/i);
     });
 
-    it('covers repair re-review with source change', () => {
-      assert.match(codeReviewSkill, /Repair Re-review.*committed source-only repair.*authorized repair owner.*every other receipt input unchanged/i);
-      assert.match(codeReviewSkill, /Resume each first-round reviewer \(same verified handle\) when available/i);
-      assert.match(codeReviewSkill, /clean-start reviewer with the prior findings and their dispositions plus `git diff <source-identity-commit>\.\.<repair-head>`/i);
-      assert.match(codeReviewSkill, /An uncommitted repair is not eligible.*run fresh independent lanes over the full current scope/i);
-      assert.match(codeReviewSkill, /full input binding \(scope, Base Commit, dirty-file hashes, requirements, configured gates\).*on any mismatch, report `independent review unavailable`/i);
-      assert.match(codeReviewSkill, /raising only new P0\/P1 issues in the delta/i);
+    it('separates reviewer-requested repair re-review from fresh review for new work', () => {
+      assert.match(codeReviewSkill, /A changed source needs a new review result, but it does not always need new reviewer agents/i);
+      assert.match(codeReviewSkill, /Fresh Review \/ new work.*unrelated changes were added.*source changed outside a verified repair/i);
+      assert.match(codeReviewSkill, /new head came from an unconfirmed external author/i);
+      assert.match(codeReviewSkill, /Repair Re-review.*all source changes are authorized fixes requested by the prior review.*same scope.*dirty inputs/i);
+      assert.match(codeReviewSkill, /Continue the exact first-round code-reviewer and architect lanes when available/i);
+      assert.match(codeReviewSkill, /creates a new result bound to the current source; never reuse the old verdict/i);
+      assert.match(codeReviewSkill, /Do not reopen resolved findings or add unrelated style\/low-severity nits/i);
+      assert.match(codeReviewSkill, /only newly introduced CRITICAL\/HIGH issues in the repair delta/i);
+      assert.match(codeReviewSkill, /A commit is not required when source binding is verifiable/i);
+      assert.match(codeReviewSkill, /clean-start replacement with the prior findings\/dispositions and repair diff/i);
+      assert.match(codeReviewSkill, /If the exact delta cannot be reconstructed, provide the full current diff and keep the task repair-focused/i);
+      assert.match(codeReviewSkill, /Any unrelated new changes mixed into the diff require a Fresh Review for the full scope/i);
       assert.match(codeReviewSkill, /Never fork the Leader\/author context/i);
-      assert.doesNotMatch(codeReviewSkill, /Re-launch both lanes|reviewed-sha|reviewed SHA and/i);
-      assert.match(codeReviewSkill, /changed, stale, or unbound input is a Fresh Review, except a committed source-only authorized repair with every other input unchanged, which binds a NEW review to the revised source/i);
-      assert.match(codeReviewSkill, /A new head pushed by an external PR author \(not the confirmed repair owner\) is a Fresh Review/i);
-      assert.doesNotMatch(codeReviewSkill, /A new head pushed by an external PR author is a Fresh Review\./i);
+      assert.match(codeReviewSkill, /A source change makes the prior result stale, but does not by itself require new reviewer lanes/i);
+      assert.match(codeReviewSkill, /A missing result with unchanged inputs resumes only through the exact verified reviewer handle/i);
+      assert.doesNotMatch(codeReviewSkill, /An uncommitted repair is not eligible|committed source-only repair|P0\/P1 issues in the delta/i);
     });
 
     it('covers complete evidence termination', () => {
@@ -169,8 +174,9 @@ describe('code-review skill contract', () => {
 
     it('enforces binding rules for evidence reuse', () => {
       assert.match(codeReviewSkill, /Binding Rules/i);
-      assert.match(codeReviewSkill, /source-bound receipt tracks scope identity/i);
-      assert.match(codeReviewSkill, /Missing or unverifiable bindings.*prevent evidence reuse/i);
+      assert.match(codeReviewSkill, /The receipt tracks scope identity \(base commit and dirty-file hashes\)/i);
+      assert.match(codeReviewSkill, /Other changed, stale, or unbound inputs require a Fresh Review/i);
+      assert.match(codeReviewSkill, /Missing or unverifiable bindings never establish approval or merge readiness/i);
     });
   });
 
@@ -202,7 +208,7 @@ describe('code-review skill contract', () => {
       assert.doesNotMatch(codeReviewSkill, /Validation inputs\/results are unavailable or stale/i);
       assert.doesNotMatch(codeReviewSkill, /Required lanes.*are missing or unavailable/i);
       assert.match(codeReviewSkill, /incomplete results.*do not invalidate an otherwise-valid binding/i);
-      assert.match(codeReviewSkill, /missing or unverifiable identity never approves or establishes merge readiness/i);
+      assert.match(codeReviewSkill, /Missing or unverifiable bindings never establish approval or merge readiness/i);
     });
 
     it('records each lane result with recommendation, findings, and artifact', () => {
@@ -220,7 +226,7 @@ describe('code-review skill contract', () => {
     });
 
     it('distinguishes binding status and prevents unverifiable approval', () => {
-      assert.match(codeReviewSkill, /Reuse Rules.*Evidence may be reused.*only if all binding conditions match/i);
+      assert.match(codeReviewSkill, /Reuse Rules.*Never reuse an old verdict for a changed input/i);
       assert.match(codeReviewSkill, /Missing or unverifiable bindings never establish approval/i);
     });
   });
