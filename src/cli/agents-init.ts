@@ -10,7 +10,8 @@ import {
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { getPackageRoot } from "../utils/package.js";
 import { readSessionState, isSessionStale } from "../hooks/session.js";
-import { renderAgentsTemplate } from "./setup.js";
+import { renderAgentsTemplate, type SetupInstallMode, type SetupTeamMode } from "./setup.js";
+import { readPersistedSetupPreferencesSync } from "./setup-preferences.js";
 
 export const AGENTS_INIT_USAGE = [
   "Usage: omx agents-init [path] [--dry-run] [--force] [--verbose]",
@@ -122,14 +123,35 @@ async function readProjectRootTemplate(): Promise<string> {
   return readFile(templatePath, "utf-8");
 }
 
+interface AgentsInitCapabilities {
+  installMode: SetupInstallMode;
+  teamMode: SetupTeamMode;
+}
+
+function resolveAgentsInitCapabilities(cwd: string): AgentsInitCapabilities {
+  const preferences = readPersistedSetupPreferencesSync(cwd);
+  const projectPreferences =
+    preferences && (!preferences.scope || preferences.scope === "project")
+      ? preferences
+      : undefined;
+  return {
+    installMode:
+      preferences?.scope === "project" && preferences.installMode === "plugin"
+        ? "plugin"
+        : "legacy",
+    teamMode: projectPreferences?.teamMode === "disabled" ? "disabled" : "enabled",
+  };
+}
+
 export async function renderManagedProjectRootAgents(
   existingContent?: string,
+  capabilities: Partial<AgentsInitCapabilities> = resolveAgentsInitCapabilities(process.cwd()),
 ): Promise<string> {
   const { markdown: template } = renderAgentsTemplate(
     await readProjectRootTemplate(),
     "project",
-    "legacy",
-    "enabled",
+    capabilities.installMode ?? "legacy",
+    capabilities.teamMode ?? "enabled",
   );
   const manual = extractManualSection(
     existingContent,
@@ -378,6 +400,7 @@ export async function agentsInit(
     );
 
   const summary = createEmptySummary();
+  const capabilities = resolveAgentsInitCapabilities(cwd);
   const plannedDirs = await resolveTargetDirectories(targetDir);
   const backupRoot = join(
     cwd,
@@ -407,7 +430,7 @@ export async function agentsInit(
 
     const content =
       isRootTarget && targetDir === cwd
-        ? await renderManagedProjectRootAgents(existingContent)
+        ? await renderManagedProjectRootAgents(existingContent, capabilities)
         : await renderManagedDirectoryAgents(
             dir,
             existingContent,
