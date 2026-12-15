@@ -5,10 +5,36 @@ import { renderGuidance } from '../utils/guidance-renderer.js';
 
 async function read(path: string): Promise<string> { return await readFile(path, 'utf-8'); }
 
-function replaceBetween(text: string, startMarker: string, endMarker: string, replacement: string): string {
+const guidanceMarker = /<!--\s*OMX:GUIDANCE:/;
+
+function validatePairs(file: string, text: string): void {
+  let open: string | undefined;
+  const seen = new Set<string>();
+  // Match the reserved prefix even when the rest of the marker is malformed.
+  for (const [, id, edge] of text.matchAll(/<!--\s*OMX:GUIDANCE:(?:([^\s<>]+):(START|END)\s*-->)?/g)) {
+    if (!id) throw new Error(`${file}: malformed guidance marker`);
+    if (edge === 'START' && !open && !seen.has(id)) {
+      open = id;
+      seen.add(id);
+    } else if (edge === 'END' && open === id) {
+      open = undefined;
+    } else {
+      throw new Error(`${file}: expected one non-nested pair for ${id}`);
+    }
+  }
+  if (open) throw new Error(`${file}: missing guidance end for ${open}`);
+}
+
+function replaceBetween(file: string, text: string, startMarker: string, endMarker: string, replacement: string): string {
   const start = text.indexOf(startMarker);
-  const end = text.indexOf(endMarker, start + startMarker.length);
-  if (start === -1 || end === -1) throw new Error(`Markers not found: ${startMarker} .. ${endMarker}`);
+  const end = text.indexOf(endMarker);
+  if (start === -1 || end < start
+    || guidanceMarker.test(text.slice(start + startMarker.length, end))) {
+    throw new Error(`${file}: expected one non-nested pair: ${startMarker} .. ${endMarker}`);
+  }
+  if (!replacement || guidanceMarker.test(replacement)) {
+    throw new Error(`${file}: empty fragment or embedded guidance marker for ${startMarker}`);
+  }
   return text.slice(0, start + startMarker.length) + '\n' + replacement.trimEnd() + '\n' + text.slice(end);
 }
 
@@ -27,7 +53,7 @@ async function main(): Promise<void> {
 
   const targets: Array<{ file: string; replacements: Array<[string, string, string]> }> = [
     {
-      file: 'templates/AGENTS.md',
+      file: 'AGENTS.md',
       replacements: [
         ['<!-- OMX:GUIDANCE:OPERATING:START -->', '<!-- OMX:GUIDANCE:OPERATING:END -->', op],
         ['<!-- OMX:GUIDANCE:SPECIALIST-ROUTING:START -->', '<!-- OMX:GUIDANCE:SPECIALIST-ROUTING:END -->', sr],
@@ -35,7 +61,7 @@ async function main(): Promise<void> {
       ],
     },
     {
-      file: 'AGENTS.md',
+      file: 'templates/AGENTS.md',
       replacements: [
         ['<!-- OMX:GUIDANCE:OPERATING:START -->', '<!-- OMX:GUIDANCE:OPERATING:END -->', op],
         ['<!-- OMX:GUIDANCE:SPECIALIST-ROUTING:START -->', '<!-- OMX:GUIDANCE:SPECIALIST-ROUTING:END -->', sr],
@@ -66,29 +92,29 @@ async function main(): Promise<void> {
     },
   ];
 
-  const drift: string[] = [];
+  // Validate the entire set before updating any shared guidance.
+  const updates = new Map<string, string>();
   for (const target of targets) {
     if (target.file === 'AGENTS.md' && !existsSync(target.file)) continue;
     const text = await read(target.file);
+    validatePairs(target.file, text);
     let expected = text;
     for (const [start, end, replacement] of target.replacements) {
-      expected = replaceBetween(expected, start, end, replacement);
+      expected = replaceBetween(target.file, expected, start, end, replacement);
     }
     if (target.file === 'templates/AGENTS.md') {
-      // Validate the canonical modules, but never write an installed variant back to the template.
+      // Validate the canonical modules without writing an installed variant.
       renderGuidance(expected, { scope: 'user', installMode: 'legacy', teamEnabled: true });
     }
-    if (check) {
-      if (expected !== text) drift.push(target.file);
-    } else {
-      if (expected !== text) await writeFile(target.file, expected);
-    }
+    if (expected !== text) updates.set(target.file, expected);
   }
 
-  if (check && drift.length > 0) {
-    throw new Error(`prompt_guidance_fragment_drift:${drift.join(',')}`);
+  if (check) {
+    if (updates.size) throw new Error(`prompt_guidance_fragment_drift:${[...updates.keys()].join(',')}`);
+    console.log('prompt guidance check ok');
+    return;
   }
-  if (check) console.log('prompt guidance check ok');
+  for (const [file, expected] of updates) await writeFile(file, expected);
 }
 
 main().catch((err) => {

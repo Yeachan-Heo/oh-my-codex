@@ -485,19 +485,26 @@ function dropShadowedSkillReferenceLines(
   if (shadowedSkillNames.size === 0) return content;
 
   const lines = content.split("\n");
-  let policyEnd: string | undefined;
+  let blockEnd: string | undefined;
+  let inlinePolicy = false;
   let markdown = INITIAL_MARKDOWN_VISIBILITY_STATE;
   const keptLines = lines.filter((line) => {
     const inspection = inspectMarkdownLine(markdown, line.replace(/\r$/, ""));
     markdown = inspection.nextState;
     if (inspection.scanState === "fenced" || inspection.scanState === "indented-code") return true;
     // Shadow catalog entries, not instructions that mention a skill path.
-    if (!policyEnd) {
-      if (line.includes(OMX_USER_POLICY_START_MARKER)) policyEnd = OMX_USER_POLICY_END_MARKER;
-      else if (line.includes(OMX_POLICY_SOURCE_START_MARKER)) policyEnd = OMX_POLICY_SOURCE_END_MARKER;
+    // A standalone policy can quote its closing delimiter in prose.
+    if (blockEnd) {
+      if (line.trim() === blockEnd) blockEnd = undefined;
+      return true;
     }
-    if (policyEnd) {
-      if (line.includes(policyEnd)) policyEnd = undefined;
+    if (line.trim() === OMX_USER_POLICY_START_MARKER || line.trim() === OMX_POLICY_SOURCE_START_MARKER) {
+      blockEnd = line.trim() === OMX_USER_POLICY_START_MARKER ? OMX_USER_POLICY_END_MARKER : OMX_POLICY_SOURCE_END_MARKER;
+      return true;
+    }
+    if (inlinePolicy || line.includes(OMX_USER_POLICY_START_MARKER)) {
+      inlinePolicy = line.lastIndexOf(OMX_USER_POLICY_END_MARKER) <=
+        line.lastIndexOf(OMX_USER_POLICY_START_MARKER);
       return true;
     }
     const listing = SKILL_LISTING_PATTERN.exec(inspection.visibleText);
