@@ -89,7 +89,15 @@ export function planGuidanceChange(path: string, scope: Scope, purpose: 'write' 
       } else if (typeof base.generatedBase !== 'string' || hash(base.generatedBase) !== base.baseDigest) {
         problem = 'Invalid AGENTS.md generated base. Restore the last matching backup.';
       } else if (original && base.sha256 !== current) {
-        problem = 'Local edits or an interrupted update in AGENTS.md. Compare the managed region with the setup backup before retrying.';
+        // A repository may wrap the previously generated file in local guidance.
+        // Accept only an intact generated body, never a changed managed region.
+        const body = owner.kind === 'omx-managed-block'
+          ? existing.slice(owner.start + OMX_MANAGED_AGENTS_START_MARKER.length,
+            owner.end - OMX_MANAGED_AGENTS_END_MARKER.length).replace(/^\r?\n/, '')
+          : '';
+        if (classifyAgentsFile(body).kind !== 'omx-generated' || digest(body) !== base.sha256) {
+          problem = 'Local edits or an interrupted update in AGENTS.md. Compare the managed region with the setup backup before retrying.';
+        }
       } else if (original && /^(?:\r?\n){1,2}$/.test(base.separator)) {
         separator = base.separator;
       }

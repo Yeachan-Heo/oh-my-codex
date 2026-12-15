@@ -13,6 +13,27 @@ import {
 } from '../prompt-inventory.js';
 
 describe('prompt inventory', () => {
+  it('excludes linked guidance files and linked parents from both inventories', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-inventory-links-'));
+    try {
+      const other = join(root, 'other');
+      await mkdir(join(other, 'model-instructions'), { recursive: true });
+      await writeFile(join(other, 'AGENTS.md'), 'Other installation\n');
+      await writeFile(join(other, 'model-instructions', 'model.md'), 'Other model\n');
+      await symlink(join(other, 'AGENTS.md'), join(root, 'AGENTS.md'));
+      await symlink(other, join(root, 'templates'), 'junction');
+      await mkdir(join(root, 'prompts'));
+      await writeFile(join(root, 'prompts', 'local.md'), 'Local prompt\n');
+
+      const report = buildPromptInventory(root);
+      assert.deepEqual(report.surfaces.map(({ path }) => path.replaceAll('\\', '/')), ['prompts/local.md']);
+      assert.equal(report.repositorySize.groups.agentTemplate.bytes, 0);
+      assert.deepEqual(report.duplicateFragmentFamilies, []);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('counts prompt surfaces, absolute directives, markers, and duplicate fragments', async () => {
     const root = await mkdtemp(join(tmpdir(), 'omx-prompt-inventory-'));
     try {
