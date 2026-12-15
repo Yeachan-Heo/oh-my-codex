@@ -6753,6 +6753,14 @@ describe("buildTmuxPaneCommand", () => {
 });
 
 describe("buildDetachedHudWatchCommand", () => {
+  it("clears an absent session instead of launching with a literal undefined owner", () => {
+    const command = buildDetachedHudWatchCommand(
+      { OMX_SESSION_ID: undefined, OMX_TMUX_HUD_OWNER: "1" }, "/tmp/omx.js", "%42",
+    );
+    assert.ok(command.includes("'OMX_SESSION_ID='"), command);
+    assert.ok(command.includes("'OMX_TMUX_HUD_LEADER_PANE=%42'"), command);
+  });
+
   it("does not leave an interactive PowerShell pane when a Windows watcher stops", () => {
     const entry = "C:\\omx.js";
     const launch = buildDetachedHudWatchCommand({ OMX_SESSION_ID: "sess-a", OMX_TMUX_HUD_OWNER: "1" }, entry, "%42", true);

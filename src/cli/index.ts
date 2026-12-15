@@ -8959,7 +8959,7 @@ export function buildDetachedHudWatchCommand(
     // A stopped watcher must not leave a prompt that still looks like a live HUD.
     return wrapWindowsInvocation(script, false);
   }
-  const hudEnvArgs = Object.entries({ ...hudEnv, ...ownership }).map(([key, value]) => `${key}=${value}`);
+  const hudEnvArgs = Object.entries({ ...hudEnv, ...ownership }).map(([key, value]) => `${key}=${value ?? ""}`);
   return buildTmuxPaneCommand("env", [...hudEnvArgs, "node", omxBin, "hud", "--watch"]);
 }
 
