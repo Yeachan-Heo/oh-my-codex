@@ -416,7 +416,11 @@ function validateAgentsTemplateReferences(
 
 	const activeSkills = new Set(
 		catalog.skills
-			.filter((skill) => skill.status === "active")
+			.filter(
+				(skill) =>
+					skill.status === "active" &&
+					(team || !TEAM_MODE_SKILL_NAMES.has(skill.name)),
+			)
 			.map((skill) => skill.name),
 	);
 	for (const [, token] of markdown.matchAll(/\$([a-z][a-z0-9-]*)/g)) {

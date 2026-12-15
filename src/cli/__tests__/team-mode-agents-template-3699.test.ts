@@ -225,6 +225,19 @@ describe("#4522 setup guidance reference validation", () => {
     );
   });
 
+  it("rejects Team workflow references when Team is disabled", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const edited = `${template}\n- Use \`$team\` when needed.\n`;
+    assert.notEqual(edited, template);
+    assert.ok(
+      renderAgentsTemplate(edited, "user", "legacy", "enabled").markdown.includes("`$team`"),
+    );
+    assert.throws(
+      () => renderAgentsTemplate(edited, "user", "legacy", "disabled"),
+      /AGENTS\.md workflow reference: \$team/,
+    );
+  });
+
   it("rejects duplicate markers and Team markers in Team-disabled renders", async () => {
     const template = await readFile(packagedTemplatePath, "utf-8");
     const duplicated = `${template}\n<!-- OMX:RUNTIME:START -->\n<!-- OMX:RUNTIME:END -->\n`;
