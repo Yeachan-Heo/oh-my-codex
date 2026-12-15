@@ -540,8 +540,8 @@ export async function writeTeamWorkerInstructionsFile(
     // The AGENTS template documents both markers inline. Only standalone
     // marker lines delimit a generated overlay in shared guidance.
     const overlayBlock = new RegExp(
-      `^${TEAM_OVERLAY_START}\\r?\\n[\\s\\S]*?^${TEAM_OVERLAY_END}(?:\\r?\\n|$)`,
-      "m",
+      `^${TEAM_OVERLAY_START}\\r?\\n[\\s\\S]*?^${TEAM_OVERLAY_END}$`,
+      "gm",
     );
     content = content.replace(overlayBlock, "").trim();
     if (sourcePath === userAgentsPath) {

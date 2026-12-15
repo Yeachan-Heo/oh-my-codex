@@ -1161,7 +1161,7 @@ describe("worker bootstrap", () => {
     assert.ok(message.length < 200);
   });
 
-  it("preserves inline worker marker examples while removing a stale overlay", async () => {
+  it("preserves inline worker marker examples and paragraphs around stale overlays", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-worker-bootstrap-"));
     const home = join(cwd, "home", ".codex");
     const restoreCodexHome = setMockCodexHome(home);
@@ -1171,10 +1171,16 @@ describe("worker bootstrap", () => {
       const project = `${example}\nKeep this policy.`;
       const stale = generateWorkerOverlay("old").replaceAll("\n", "\r\n");
       await writeFile(join(home, "AGENTS.md"), example);
-      await writeFile(join(cwd, "AGENTS.md"), `${project}\r\n${stale}`);
+      await writeFile(
+        join(cwd, "AGENTS.md"),
+        `${project}\r\n${stale}\r\nAnother policy.\n${generateWorkerOverlay("older")}`,
+      );
       const overlay = generateWorkerOverlay("current");
       const path = await writeTeamWorkerInstructionsFile("current", cwd, overlay);
-      assert.equal(await readFile(path, "utf8"), `${example}\n\n${project}\n\n${overlay}\n`);
+      assert.equal(
+        await readFile(path, "utf8"),
+        `${example}\n\n${project}\r\n\r\nAnother policy.\n\n${overlay}\n`,
+      );
     } finally {
       restoreCodexHome();
       await rm(cwd, { recursive: true, force: true });
