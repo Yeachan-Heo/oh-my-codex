@@ -1,23 +1,27 @@
 name: Dev Merge Issue Close
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
+    branches: [dev]
 
 permissions:
+  contents: read
   issues: write
   pull-requests: read
 
 jobs:
   close-linked-issues:
     name: Close explicitly linked issues after dev merge
-    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'dev'
+    if: ${{ !github.event.deleted && !github.event.forced && !github.event.created }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts/dev-merge-issue-close.cjs
+          sparse-checkout-cone-mode: false
       - uses: actions/github-script@v9
         with:
           script: |
@@ -27,7 +31,20 @@ jobs:
               postMergedPrFollowUpComment,
             } = require('./.github/scripts/dev-merge-issue-close.cjs');
 
-            const pullRequest = context.payload.pull_request;
+            // Association alone also includes PRs that merely contain the commit.
+            const sha = context.payload.after;
+            const associated = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+              ...context.repo, commit_sha: sha,
+            });
+            const isDevMerge = pr => pr.base.repo.id === context.payload.repository.id &&
+              pr.base.ref === 'dev' && pr.merged_at && pr.merge_commit_sha === sha;
+            const merges = associated.filter(isDevMerge);
+            if (merges.length !== 1) return core.notice('No unique dev merge at push tip.');
+            const { data: pullRequest } = await github.rest.pulls.get({
+              ...context.repo, pull_number: merges[0].number,
+            });
+            if (!pullRequest.merged || !isDevMerge(pullRequest)) return;
+
             const issueNumbers = collectLinkedLocalIssueNumbers({
               title: pullRequest.title,
               body: pullRequest.body,

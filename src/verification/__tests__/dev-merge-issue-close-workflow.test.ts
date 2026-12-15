@@ -34,16 +34,22 @@ const {
 };
 
 describe('dev merge issue close workflow', () => {
-  it('scopes automation to merged pull_request_target closures into dev with issue write permissions', () => {
+  it('requires a confirmed local dev merge at the pushed SHA before closing issues', () => {
     const workflowPath = join(process.cwd(), '.github', 'workflows', 'dev-merge-issue-close.yml');
     assert.equal(existsSync(workflowPath), true, `missing workflow: ${workflowPath}`);
 
     const workflow = readFileSync(workflowPath, 'utf-8');
     assert.match(workflow, /name:\s*Dev Merge Issue Close/);
-    assert.match(workflow, /pull_request_target:\s*\n\s*types:\s*\[closed\]/);
+    assert.match(workflow, /push:\s*branches: \[dev\]/);
+    assert.doesNotMatch(workflow, /pull_request_target|download-artifact/);
+    assert.match(workflow, /ref: refs\/heads\/\$\{\{ github.event.repository.default_branch \}\}/);
+    assert.match(workflow, /persist-credentials: false/);
     assert.match(workflow, /issues:\s*write/);
     assert.match(workflow, /pull-requests:\s*read/);
-    assert.match(workflow, /github\.event\.pull_request\.merged == true && github\.event\.pull_request\.base\.ref == 'dev'/);
+    assert.match(workflow, /listPullRequestsAssociatedWithCommit/);
+    assert.match(workflow, /pr.base.repo.id === context.payload.repository.id/);
+    assert.match(workflow, /pr.base.ref === 'dev' && pr.merged_at && pr.merge_commit_sha === sha/);
+    assert.match(workflow, /if \(!pullRequest.merged \|\| !isDevMerge\(pullRequest\)\) return;/);
     assert.match(workflow, /require\('\.\/\.github\/scripts\/dev-merge-issue-close\.cjs'\)/);
     assert.match(workflow, /title:\s*pullRequest\.title/);
     assert.match(workflow, /body:\s*pullRequest\.body/);
@@ -57,7 +63,7 @@ describe('dev merge issue close workflow', () => {
       workflow,
       /closedIssueNumbers\.length === 0[\s\S]*postMergedPrFollowUpComment\(\{/,
     );
-    assert.doesNotMatch(workflow, /commit/i);
+    assert.doesNotMatch(workflow, /head_commit|\.commits|\.commit\.message/);
     assert.doesNotMatch(workflow, /discussion/i);
   });
 

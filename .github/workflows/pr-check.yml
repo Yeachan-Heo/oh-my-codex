@@ -1,58 +1,14 @@
 name: PR Check
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, edited]
 
+permissions: {}
+
 jobs:
-  size-label:
-    name: PR Size Label
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: write
-    steps:
-      - uses: actions/github-script@v9
-        with:
-          script: |
-            const { additions, deletions } = context.payload.pull_request;
-            const total = additions + deletions;
-
-            let label;
-            if (total < 50) label = 'size/S';
-            else if (total < 200) label = 'size/M';
-            else if (total < 500) label = 'size/L';
-            else label = 'size/XL';
-
-            const existing = context.payload.pull_request.labels
-              .map(l => l.name)
-              .filter(n => n.startsWith('size/'));
-
-            for (const old of existing) {
-              if (old !== label) {
-                await github.rest.issues.removeLabel({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  issue_number: context.issue.number,
-                  name: old,
-                });
-              }
-            }
-
-            if (!existing.includes(label)) {
-              await github.rest.issues.addLabels({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: context.issue.number,
-                labels: [label],
-              });
-            }
-
-            core.notice(`PR size: ${total} changes (${additions}+, ${deletions}-) → ${label}`);
-
   draft-check:
     name: Draft Check
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - uses: actions/github-script@v9

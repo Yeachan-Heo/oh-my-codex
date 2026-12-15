@@ -10,8 +10,9 @@ describe('pr-check workflow', () => {
 
     const workflow = readFileSync(workflowPath, 'utf-8');
     assert.match(workflow, /name:\s*PR Check/);
-    assert.match(workflow, /pull_request_target:\s*\n\s*types:\s*\[opened, synchronize, reopened, edited\]/);
-    assert.match(workflow, /size-label:[\s\S]*pull-requests:\s*write/);
+    assert.match(workflow, /pull_request:\s*\n\s*types:\s*\[opened, synchronize, reopened, edited\]/);
+    assert.match(workflow, /\npermissions: \{\}/);
+    assert.doesNotMatch(workflow, /pull_request_target|: write|head\.repo/);
     assert.match(workflow, /draft-check:/);
 
     const guidanceSection = workflow.match(/base-branch-guidance:[\s\S]*/)?.[0] ?? '';
@@ -25,5 +26,17 @@ describe('pr-check workflow', () => {
     assert.match(guidanceSection, /GITHUB_STEP_SUMMARY/);
     assert.doesNotMatch(guidanceSection, /github\.rest\.(issues|pulls)\.(createComment|addLabels|removeLabel)/);
     assert.doesNotMatch(guidanceSection, /core\.setFailed/);
+  });
+
+  it('labels current fork heads from GitHub metadata only', () => {
+    const workflow = readFileSync('.github/workflows/pr-size-label.yml', 'utf8');
+    assert.match(workflow, /workflow_run:\s*workflows: \[PR Check\]\s*types: \[completed\]/);
+    assert.match(workflow, /workflow_run.event == 'pull_request'/);
+    assert.match(workflow, /workflow_run.conclusion == 'success'/);
+    assert.match(workflow, /pull-requests: write/);
+    assert.doesNotMatch(workflow, /checkout|download-artifact|issues: write/);
+    assert.match(workflow, /pr.head.repo\?\.id === run.head_repository.id/);
+    assert.match(workflow, /pr.head.sha === run.head_sha/);
+    assert.match(workflow, /pulls.get[\s\S]*if \(!matches\(pr\)\) return;[\s\S]*issues.addLabels/);
   });
 });
