@@ -6,7 +6,7 @@ import {
   resolveSessionPointerContext,
   type SessionState,
 } from '../hooks/session.js';
-import { killTmuxPaneIfCurrent, parseCanonicalTmuxPaneId } from './tmux.js';
+import { killTmuxPaneIfCurrent, parseCanonicalTmuxPaneId, type TmuxPaneSnapshot } from './tmux.js';
 
 /** Unknown/replaced state is not proof that this watcher's owner has exited. */
 export function createHudOwnerAliveProbe(
@@ -16,13 +16,21 @@ export function createHudOwnerAliveProbe(
     classify?: typeof classifySessionStateLiveness;
     execTmuxSync?: (args: string[]) => string;
   } = {},
-): (cwd: string) => Promise<boolean> {
+): (cwd: string, observedPanes?: readonly TmuxPaneSnapshot[]) => Promise<boolean> {
   let owner: SessionState | undefined;
   const sessionId = env.OMX_SESSION_ID?.trim();
   const leader = parseCanonicalTmuxPaneId(env.OMX_TMUX_HUD_LEADER_PANE);
   const hud = parseCanonicalTmuxPaneId(env.TMUX_PANE);
-  return async cwd => {
+  return async (cwd, observedPanes) => {
     if (!env.TMUX || env.OMX_TMUX_HUD_OWNER !== '1' || !sessionId || !leader || !hud || leader === hud) return true;
+    // The watch loop already validated this tick's current window snapshot.
+    // If both panes are live in it, no whole-server probe is needed.
+    if (observedPanes) {
+      const livePaneIds = new Set(
+        observedPanes.filter(pane => pane.paneDead !== true).map(pane => pane.paneId),
+      );
+      if (livePaneIds.has(leader) && livePaneIds.has(hud)) return true;
+    }
     try {
       const exec = deps.execTmuxSync ?? ((args: string[]) => execFileSync(
         resolveTmuxBinaryForPlatform() || 'tmux', args,
