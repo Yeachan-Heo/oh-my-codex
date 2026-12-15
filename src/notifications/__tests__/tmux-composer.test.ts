@@ -113,6 +113,26 @@ it('hook SDK marks each insertion but submits only the second payload', requires
   assert.equal(bytes, 'draft; [OMX_TMUX_INJECT]review this [OMX_TMUX_INJECT]\r\rEND');
 });
 
+it('hook SDK never submits a pending draft alone when inserting a Markdown bullet', requiresTmux, async () => {
+  let inserted = false;
+  const bytes = await recordInput(async (paneId, cwd) => {
+    const sdk = createHookPluginTmuxApi({
+      cwd, pluginName: 'composer-probe', sideEffectsEnabled: true,
+      event: { schema_version: '1', event: 'session-start', timestamp: new Date().toISOString(), source: 'native', context: {} },
+    });
+    const draft = await sdk.sendKeys({ paneId, text: 'pending', submit: false, cooldownMs: 0 });
+    assert.ok(draft.ok, draft.error ?? draft.reason);
+    // tmux 3.2a rejects the leading dash as an option (#4330). Check the
+    // failure boundary without requiring future transports to reject it.
+    const bullet = await sdk.sendKeys({ paneId, text: '- review this', cooldownMs: 0 });
+    if (!bullet.ok) assert.equal(bullet.reason, 'tmux_failed', bullet.error);
+    inserted = bullet.ok;
+  });
+  assert.equal(bytes, inserted
+    ? 'pending [OMX_TMUX_INJECT]- review this [OMX_TMUX_INJECT]\r\rEND'
+    : 'pending [OMX_TMUX_INJECT]END');
+});
+
 it('Team keeps a multiline draft inside paste brackets without submitting', requiresTmux, async () => {
   const bytes = await recordInput(async (pane) => {
     const draft = await sendPaneInput({
