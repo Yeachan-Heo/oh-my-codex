@@ -107,6 +107,10 @@ function advanceMarkdownFenceState(
     }
     return activeFence;
   }
+  // Backtick fence info strings cannot contain backticks (unlike tilde fences).
+  if (marker.char === '`' && marker.suffix.includes('`')) {
+    return null;
+  }
   return { char: marker.char, length: marker.length };
 }
 
