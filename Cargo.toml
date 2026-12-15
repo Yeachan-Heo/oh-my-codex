@@ -11,7 +11,7 @@ resolver = "2"
 
 [workspace.package]
 
-version = "0.22.69"
+version = "0.22.70"
 
 edition = "2021"
 rust-version = "1.73"
