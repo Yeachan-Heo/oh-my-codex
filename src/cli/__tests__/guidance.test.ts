@@ -5,7 +5,11 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, symli
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeTeamWorkerInstructionsFile } from '../../team/worker-bootstrap.js';
+import {
+  removeTeamWorkerInstructionsFile,
+  writeTeamWorkerInstructionsFile,
+  writeWorkerRoleInstructionsFile,
+} from '../../team/worker-bootstrap.js';
 import { writeSessionModelInstructionsFile } from '../../hooks/agents-overlay.js';
 import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER } from '../../utils/agents-model-table.js';
 import {
@@ -72,6 +76,26 @@ async function snapshot(root: string, dir = root): Promise<Record<string, unknow
     if (info.isDirectory()) Object.assign(result, await snapshot(root, path));
   }
   return result;
+}
+
+async function withEnv(
+  updates: Record<string, string | undefined>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const saved = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(updates)) {
+    saved.set(key, process.env[key]);
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    await run();
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
 
 async function compose(root: string): Promise<Buffer> {
@@ -564,6 +588,53 @@ describe('omx guidance inspect CLI', () => {
       assert.ok(!report.findings.some((finding: { code: string }) => finding.code === 'artifact-absent'));
       assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_OVERLAY', 'private-session']);
       assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('finds shared and role Team artifacts under the configured team state root', async () => {
+    const root = await fixture();
+    try {
+      const project = join(root, 'project');
+      const teamStateRoot = join(root, 'team-state');
+      await mkdir(teamStateRoot);
+      const teamEnv = {
+        CODEX_HOME: join(root, 'home', '.codex'),
+        OMX_TEAM_STATE_ROOT: teamStateRoot,
+      };
+      let sharedPath = '';
+      let rolePath = '';
+      await withEnv(teamEnv, async () => {
+        sharedPath = await writeTeamWorkerInstructionsFile('example', project, 'PRIVATE_OVERLAY');
+        rolePath = await writeWorkerRoleInstructionsFile(
+          'example', 'worker-1', project, sharedPath, 'executor', 'PRIVATE_ROLE',
+        );
+      });
+      assert.equal(sharedPath, join(teamStateRoot, 'team', 'example', 'worker-agents.md'));
+      assert.equal(rolePath, join(teamStateRoot, 'team', 'example', 'workers', 'worker-1', 'AGENTS.md'));
+      const before = await snapshot(root);
+      const shared = inspect(root, ['--profile', 'worker', '--team', 'example', '--json'], {
+        OMX_TEAM_STATE_ROOT: teamStateRoot,
+      });
+      const worktree = inspect(root, workerArgs, { OMX_TEAM_STATE_ROOT: teamStateRoot });
+      assert.equal(shared.status, 0, shared.stderr);
+      assert.equal(worktree.status, 0, worktree.stderr);
+      const sharedReport = JSON.parse(shared.stdout);
+      const worktreeReport = JSON.parse(worktree.stdout);
+      assert.equal(sharedReport.sources.at(-1).id, 'shared');
+      assert.equal(sharedReport.sources.at(-1).decision, 'observed');
+      assert.equal(sharedReport.totals.generatedFileBytes, Buffer.byteLength(await readFile(sharedPath, 'utf8')));
+      assert.equal(worktreeReport.sources.at(-1).id, 'worktree');
+      assert.equal(worktreeReport.sources.at(-1).decision, 'observed');
+      assert.equal(worktreeReport.totals.generatedFileBytes, Buffer.byteLength(await readFile(rolePath, 'utf8')));
+      assertPrivate(shared.stdout + shared.stderr + worktree.stdout + worktree.stderr,
+        [root, 'PRIVATE_OVERLAY', 'PRIVATE_ROLE']);
+      assert.deepEqual(await snapshot(root), before);
+      await withEnv(teamEnv, async () => {
+        await removeTeamWorkerInstructionsFile('example', project);
+      });
+      await assert.rejects(readFile(sharedPath, 'utf8'));
     } finally {
       await rm(root, { recursive: true, force: true });
     }
