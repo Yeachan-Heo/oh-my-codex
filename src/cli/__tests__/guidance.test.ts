@@ -18,6 +18,7 @@ import {
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
+  OMX_USER_POLICY_PROJECTION_START_MARKER,
   OMX_USER_POLICY_START_MARKER,
   managedAgentsDigest,
   serializeAgentsGuidanceRecord,
@@ -337,6 +338,30 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('withholds managed counts and duplicate bytes on malformed external policy projection', async () => {
+    const root = await fixture();
+    try {
+      const team = join(root, 'project', '.omx', 'state', 'team', 'example');
+      await mkdir(team, { recursive: true });
+      const block = [OMX_MANAGED_AGENTS_START_MARKER, 'PRIVATE_RULE', OMX_MANAGED_AGENTS_END_MARKER].join('\n');
+      const text = [block, block, OMX_USER_POLICY_PROJECTION_START_MARKER, 'PRIVATE_PROJECTION'].join('\n');
+      await writeFile(join(team, 'worker-agents.md'), text);
+      const before = await snapshot(root);
+      const result = inspect(root, workerArgs);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout);
+      const source = report.sources.at(-1);
+      assert.equal(source.ownership, 'malformed');
+      assert.equal(source.managedCopies, null);
+      assert.equal(report.totals.repeatedComponentBytes, null);
+      assert.deepEqual(report.findings.map((finding: { code: string }) => finding.code), ['ambiguous-projection']);
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_RULE', 'PRIVATE_PROJECTION']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('withholds repeated bytes when distinct worker model tables span managed boundaries', async () => {
     const root = await fixture();
     try {
@@ -508,6 +533,34 @@ describe('omx guidance inspect CLI', () => {
         assert.equal(result.status, 0, result.stderr);
         assert.deepEqual(JSON.parse(result.stdout).setup, { scope: expected, installMode: 'unknown', teamMode: 'disabled' });
       }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('warns without failing when setup preferences contain invalid JSON', async () => {
+    const root = await fixture();
+    try {
+      const state = join(root, 'project', '.omx');
+      await mkdir(state);
+      await writeFile(join(state, 'setup-scope.json'), '{"scope":"project","private":"PRIVATE_SETUP_BODY"');
+      const before = await snapshot(root);
+      const json = inspect(root, ['--scope', 'project', '--json']);
+      const text = inspect(root, ['--scope', 'project']);
+      assert.equal(json.status, 0, json.stderr);
+      assert.equal(text.status, 0, text.stderr);
+      assertPrivate(json.stdout + json.stderr + text.stdout + text.stderr, [root, 'PRIVATE_SETUP_BODY']);
+      const report = JSON.parse(json.stdout);
+      assert.deepEqual(report.setup, { scope: 'unknown', installMode: 'unknown', teamMode: 'unknown' });
+      assert.deepEqual(report.findings, [{
+        code: 'setup-invalid',
+        severity: 'warning',
+        sourceIds: ['setup'],
+        nextStep: 'Review or remove .omx/setup-scope.json; setup preferences could not be parsed.',
+      }]);
+      assert.ok(text.stdout.includes(
+        'warning: setup-invalid (setup) Review or remove .omx/setup-scope.json; setup preferences could not be parsed.'));
+      assert.deepEqual(await snapshot(root), before);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

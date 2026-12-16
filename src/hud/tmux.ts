@@ -748,8 +748,12 @@ export function reapDeadHudPanes(
 ): { reaped: string[]; preserved: string[] } {
   const canonicalPanes = canonicalizePaneSnapshotBatch(panes);
   if (!canonicalPanes) return { reaped: [], preserved: panes.map((pane) => pane.paneId) };
+  // A HUD pane cannot be a leader; excluding it prevents orphans whose recorded
+  // leader is another HUD pane from surviving while that HUD is reaped.
   const livePaneIds = new Set(
-    canonicalPanes.filter((pane) => pane.paneDead !== true).map((pane) => pane.paneId),
+    canonicalPanes
+      .filter((pane) => pane.paneDead !== true && !isHudWatchPane(pane))
+      .map((pane) => pane.paneId),
   );
   const isLivePane = opts.isLivePane ?? ((paneId: string) => livePaneIds.has(paneId));
   const killPane = opts.killPane ?? ((paneId: string) => killTmuxPane(paneId));

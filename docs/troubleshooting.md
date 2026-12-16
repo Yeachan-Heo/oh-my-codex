@@ -113,7 +113,7 @@ post-filter contributions, tokens and native discovery totals. CLI selection
 and model consumption remain unknown. Compare reports for the same checkout
 and selectors, not token estimates.
 
-Warnings do not cause failure or repairs. An invalid selector or incomplete
+Warnings do not cause failure or repairs. A readable `.omx/setup-scope.json` with invalid JSON is reported as a `setup-invalid` warning and leaves setup fields unknown; unreadable inputs are errors. An invalid selector or incomplete
 inspection exits nonzero; links, nonregular files, invalid UTF-8 and files over
 4 MiB are refused. Review the JSON before attaching it to a bug report. Share
 that report rather than guidance files, session contents or environment dumps.
