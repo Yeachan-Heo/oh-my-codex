@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.71] - 2026-12-16
+
+### Changed
+
+- Setup records the AGENTS.md guidance baseline even when refresh finds the file unchanged, so later edits are tracked against the current content (#4599).
+- Setup re-checks the planned AGENTS.md snapshot before moving, backing up, or writing managed and default guidance, preserving edits made during refresh, overwrite prompts, or backups (#4600).
+- The AGENTS.md template renderer supports inline `OMX:OPTION:<id>:ELSE` alternate bodies so Team clauses render from template fragments (#4602).
+- HUD resolves runtime state scope from one canonical session binding snapshot shared with session metadata and layout projection (#4603).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.70...v0.22.71
+
 ## [0.22.70] - 2026-12-15
 
 ### Changed

@@ -1,6 +1,6 @@
 {
   "name": "oh-my-codex",
-  "version": "0.22.70",
+  "version": "0.22.71",
   "description": "Multi-agent orchestration layer for OpenAI Codex CLI",
   "author": {
     "name": "Yeachan Heo",
