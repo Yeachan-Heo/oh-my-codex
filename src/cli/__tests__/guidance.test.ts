@@ -138,6 +138,7 @@ describe('omx guidance inspect CLI', () => {
       assert.equal(report.mode, 'observed-files');
       assert.equal(report.totals.generatedFileBytes, output.byteLength);
       assert.equal(report.sources.at(-1).managedCopies, 2);
+      assert.equal(report.sources.at(-1).ownership, 'omx-managed-block');
       const firstCopy = output.subarray(output.indexOf('USER_RULE') + 'USER_RULE'.length, output.indexOf('PROJECT_RULE'));
       assert.equal(report.totals.repeatedComponentBytes, Buffer.byteLength(firstCopy.toString().trim()));
       assert.equal(report.totals.observedInputTokens, null);
