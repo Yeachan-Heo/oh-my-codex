@@ -2461,6 +2461,41 @@ describe('readAllState canonical skill precedence', () => {
 });
 
 describe('readHudLayoutProjection', () => {
+  it('discovers the layout-projection session scope from one pointer read', async (t) => {
+    await withTempRepo('omx-hud-layout-scope-once-', async (cwd) => {
+      const stateRoot = join(cwd, '.omx', 'state');
+      const sessionId = 'sess-layout-once';
+      const sessionDir = join(stateRoot, 'sessions', sessionId);
+      await mkdir(sessionDir, { recursive: true });
+      const pointerPath = join(stateRoot, 'session.json');
+      await writeFile(pointerPath, JSON.stringify({ session_id: sessionId, cwd, state_root: stateRoot }));
+      await writeFile(join(sessionDir, 'skill-active-state.json'), JSON.stringify({
+        active: false,
+        skill: 'team',
+        phase: 'complete',
+        session_id: sessionId,
+        active_skills: [],
+      }));
+      const previousSessionId = process.env.OMX_SESSION_ID;
+      process.env.OMX_SESSION_ID = sessionId;
+      const probe = t.mock.method(fs, 'readFileSync');
+      syncBuiltinESMExports();
+      try {
+        assert.deepEqual(await readHudLayoutProjection(cwd), { ultragoalActive: false, teamWorkerCount: 0 });
+        assert.equal(
+          probe.mock.calls.filter((call) => call.arguments[0] === pointerPath).length,
+          1,
+          'layout projection must resolve its session scope without rediscovering the same pointer',
+        );
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+        if (typeof previousSessionId === 'string') process.env.OMX_SESSION_ID = previousSessionId;
+        else delete process.env.OMX_SESSION_ID;
+      }
+    });
+  });
+
   it('matches render-state precedence for Ultragoal artifacts and canonical Team membership', async () => {
     await withTempRepo('omx-hud-layout-projection-', async (cwd) => {
       const stateRoot = join(cwd, '.omx', 'state');

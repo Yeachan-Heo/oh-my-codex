@@ -451,7 +451,8 @@ function validateAgentsTemplateReferences(
 	}
 }
 
-// Each option appears once, in order. Null selects the template's default text.
+// Each option appears once, in order. Null keeps the primary body; a string replaces it,
+// or selects its ELSE body when the template defines one.
 export function renderAgentsTemplate(
 	content: string,
 	scope: SetupScope,
@@ -466,13 +467,13 @@ export function renderAgentsTemplate(
 		["worker-marker", team ? null : ""],
 		["pane", team ? null : ""],
 		["routing", team ? null : ""],
-		["executor", team ? null : "Outside active `swarm` mode, use `executor`"],
+		["executor", team ? null : ""],
 		["worker", team ? null : ""],
-		["coordination", team ? null : "When"],
+		["coordination", team ? null : ""],
 		["launch", team ? null : ""],
 		["runtime", team ? null : ""],
-		["summary", team ? null : "and cancellation"],
-		["scope", team ? null : "session scope"],
+		["summary", team ? null : ""],
+		["scope", team ? null : ""],
 		["state", team ? null : ""],
 		["artifacts", team ? null : ""],
 		["cancellation", team ? null : ""],
@@ -483,19 +484,26 @@ export function renderAgentsTemplate(
 	// Scope packaged paths before inserting plugin discovery's explicit user fallback.
 	const scoped = scope === "project" ? content.replaceAll("~/.codex", "./.codex") : content;
 	const markdown = scoped.replace(
-		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
-		(_, id: string, startLine: string | undefined, body: string, endLine = "", offset: number) => {
-			if (id !== ids.next().value || !body.trim() || body.includes("OMX:OPTION:")) {
+		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)(?:<!-- OMX:OPTION:\1:ELSE -->([\s\S]*?))?<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
+		(_, id: string, startLine: string | undefined, body: string, alternate: string | undefined, endLine = "", offset: number) => {
+			if (
+				id !== ids.next().value ||
+				!body.trim() ||
+				body.includes("OMX:OPTION:") ||
+				(alternate !== undefined && (!alternate.trim() || alternate.includes("OMX:OPTION:")))
+			) {
 				throw new Error(`Invalid AGENTS.md option: ${id}`);
 			}
 			const replacement = options.get(id);
-			if (replacement === null) included.push(id);
+			const usesPrimary = replacement === null;
+			if (usesPrimary) included.push(id);
+			const selected = usesPrimary ? body : (alternate ?? replacement);
 			// Only standalone markers own their line breaks. Inline prose may wrap after START.
 			if (startLine && (offset === 0 || scoped[offset - 1] === "\n")) {
-				if (replacement !== null) return replacement ? replacement + endLine : "";
+				if (!usesPrimary) return selected ? selected + endLine : "";
 				return body.endsWith("\n") ? body : body + endLine;
 			}
-			return (replacement ?? (startLine ?? "") + body) + endLine;
+			return (usesPrimary ? (startLine ?? "") + body : selected) + endLine;
 		},
 	);
 	if (!ids.next().done || markdown.includes("OMX:OPTION:")) {
@@ -5435,6 +5443,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						console.log("  Stop the active session first, then re-run setup.");
 					} else if (!canApplyManagedAgentsMerge) {
 						summary.agentsMd.unchanged += 1;
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
+							dryRun,
+						});
 						console.log(
 							resolvedScope.scope === "project"
 								? "  Plugin-mode AGENTS.md already up to date in project root."
@@ -5446,22 +5457,25 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								dryRun,
 							});
 						}
-						await syncManagedContent(
+						const result = await syncManagedContent(
 							mergedAgentsContent,
 							pluginAgentsMdDst,
 							summary.agentsMd,
 							backupContext,
 							{ dryRun, verbose },
 							`plugin AGENTS merge ${pluginAgentsMdDst}`,
+							existing,
 						);
-						await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
-							dryRun,
-						});
-						console.log(
-							resolvedScope.scope === "project"
-								? "  Merged plugin-mode OMX-managed AGENTS.md sections into project root."
-								: `  Merged plugin-mode OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
-						);
+						if (result !== "skipped") {
+							await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
+								dryRun,
+							});
+							console.log(
+								resolvedScope.scope === "project"
+									? "  Merged plugin-mode OMX-managed AGENTS.md sections into project root."
+									: `  Merged plugin-mode OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
+							);
+						}
 					}
 				}
 			} else if (usePluginAgentsMdDefault) {
@@ -5524,22 +5538,26 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							force,
 							verbose,
 						},
+						pluginAgentsMdExists ? existingPluginAgentsMd : null,
 					);
 					if (result === "updated") {
-					await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
-						dryRun,
-					});
-					console.log(
-						resolvedScope.scope === "project"
-							? "  Generated plugin-mode AGENTS.md defaults in project root."
-							: `  Generated plugin-mode AGENTS.md defaults in ${scopeDirs.codexHomeDir}.`,
-					);
-				} else if (result === "unchanged") {
-					console.log(
-						resolvedScope.scope === "project"
-							? "  Plugin-mode AGENTS.md defaults already up to date in project root."
-							: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
-					);
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+							dryRun,
+						});
+						console.log(
+							resolvedScope.scope === "project"
+								? "  Generated plugin-mode AGENTS.md defaults in project root."
+								: `  Generated plugin-mode AGENTS.md defaults in ${scopeDirs.codexHomeDir}.`,
+						);
+					} else if (result === "unchanged") {
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+							dryRun,
+						});
+						console.log(
+							resolvedScope.scope === "project"
+								? "  Plugin-mode AGENTS.md defaults already up to date in project root."
+								: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
+						);
 					} else {
 						console.log(
 							`  Skipped plugin-mode AGENTS.md defaults for ${pluginAgentsMdDst}.`,
@@ -5591,8 +5609,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let mergedAgentsContent = "";
 			let delimiterError: string | undefined;
 			let localEditsConflict = false;
+			let plannedExisting: PlannedFileSnapshot | undefined;
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
+				plannedExisting = existing;
 				changed = existing !== rewritten;
 				delimiterError =
 					managedAgentsDelimiterError(existing) ??
@@ -5682,6 +5702,11 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				(effectiveMergeAgents && agentsMdExists && !canApplyManagedAgentsMerge)
 			) {
 				summary.agentsMd.unchanged += 1;
+				await writeAgentsGuidanceRecord(
+					agentsMdDst,
+					effectiveMergeAgents ? mergedAgentsContent : managedRefreshContent,
+					{ dryRun },
+				);
 				console.log(
 					resolvedScope.scope === "project"
 						? "  AGENTS.md already up to date in project root."
@@ -5691,42 +5716,48 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				if (localEditsConflict) {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
 				}
-				await syncManagedContent(
+				const result = await syncManagedContent(
 					mergedAgentsContent,
 					agentsMdDst,
 					summary.agentsMd,
 					backupContext,
 					{ dryRun, verbose },
 					`merged AGENTS ${agentsMdDst}`,
+					plannedExisting,
 				);
-				await writeAgentsGuidanceRecord(agentsMdDst, mergedAgentsContent, {
-					dryRun,
-				});
-				console.log(
-					resolvedScope.scope === "project"
-						? "  Merged OMX-managed AGENTS.md sections into project root."
-						: `  Merged OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
-				);
+				if (result !== "skipped") {
+					await writeAgentsGuidanceRecord(agentsMdDst, mergedAgentsContent, {
+						dryRun,
+					});
+					console.log(
+						resolvedScope.scope === "project"
+							? "  Merged OMX-managed AGENTS.md sections into project root."
+							: `  Merged OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
+					);
+				}
 			} else if (canApplyManagedModelRefresh) {
 				if (localEditsConflict) {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
 				}
-				await syncManagedContent(
+				const result = await syncManagedContent(
 					managedRefreshContent,
 					agentsMdDst,
 					summary.agentsMd,
 					backupContext,
 					{ dryRun, verbose },
 					`AGENTS model table ${agentsMdDst}`,
+					plannedExisting,
 				);
-				await writeAgentsGuidanceRecord(agentsMdDst, managedRefreshContent, {
-					dryRun,
-				});
-				console.log(
-					resolvedScope.scope === "project"
-						? "  Refreshed AGENTS.md model capability table in project root."
-						: `  Refreshed AGENTS.md model capability table in ${scopeDirs.codexHomeDir}.`,
-				);
+				if (result !== "skipped") {
+					await writeAgentsGuidanceRecord(agentsMdDst, managedRefreshContent, {
+						dryRun,
+					});
+					console.log(
+						resolvedScope.scope === "project"
+							? "  Refreshed AGENTS.md model capability table in project root."
+							: `  Refreshed AGENTS.md model capability table in ${scopeDirs.codexHomeDir}.`,
+					);
+				}
 			} else {
 				if (localEditsConflict) {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
@@ -5742,6 +5773,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						force,
 						verbose,
 					},
+					plannedExisting,
 				);
 
 				if (result === "updated") {
@@ -5754,6 +5786,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							: `  Generated AGENTS.md in ${scopeDirs.codexHomeDir}.`,
 					);
 				} else if (result === "unchanged") {
+					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
+						dryRun,
+					});
 					console.log(
 						resolvedScope.scope === "project"
 							? "  AGENTS.md already up to date in project root."
@@ -5982,9 +6017,23 @@ async function syncManagedContent(
 	backupContext: SetupBackupContext,
 	options: Pick<SetupOptions, "dryRun" | "verbose">,
 	verboseLabel: string,
-): Promise<void> {
+	expectedContent?: PlannedFileSnapshot,
+): Promise<"updated" | "unchanged" | "skipped"> {
 	const dstScopeRoot = await getValidationScopeRoot(dstPath);
 	await assertManagedDestination(dstPath, dstScopeRoot);
+	const reportConcurrentChange = (): "skipped" => {
+		summary.skipped += 1;
+		console.log(
+			`  WARNING: ${dstPath} changed during setup; skipping ${verboseLabel} to preserve the newer content.`,
+		);
+		return "skipped";
+	};
+	if (
+		expectedContent !== undefined &&
+		!(await matchesPlannedFileSnapshot(dstPath, expectedContent))
+	) {
+		return reportConcurrentChange();
+	}
 	const destinationExists = existsSync(dstPath);
 	let changed = true;
 	if (destinationExists) {
@@ -5995,7 +6044,7 @@ async function syncManagedContent(
 
 	if (!changed) {
 		summary.unchanged += 1;
-		return;
+		return "unchanged";
 	}
 
 	if (await ensureBackup(dstPath, destinationExists, backupContext, options)) {
@@ -6003,6 +6052,12 @@ async function syncManagedContent(
 	}
 
 	if (!options.dryRun) {
+		if (
+			expectedContent !== undefined &&
+			!(await matchesPlannedFileSnapshot(dstPath, expectedContent))
+		) {
+			return reportConcurrentChange();
+		}
 		await mkdir(dirname(dstPath), { recursive: true });
 		await writeFile(dstPath, content);
 	}
@@ -6013,6 +6068,7 @@ async function syncManagedContent(
 			`  ${options.dryRun ? "would update" : "updated"} ${verboseLabel}`,
 		);
 	}
+	return "updated";
 }
 
 interface NativeAgentInstallManifestEntry {
@@ -6386,6 +6442,21 @@ function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+type PlannedFileSnapshot = string | null;
+
+async function matchesPlannedFileSnapshot(
+	path: string,
+	expected: PlannedFileSnapshot,
+): Promise<boolean> {
+	if (expected === null) return !existsSync(path);
+	if (!existsSync(path)) return false;
+	try {
+		return (await readFile(path, "utf-8")) === expected;
+	} catch {
+		return false;
+	}
+}
+
 function agentsConflictBackupPath(agentsMdDst: string): string {
 	const base = `${agentsMdDst}.bak`;
 	if (!existsSync(base)) return base;
@@ -6485,7 +6556,21 @@ async function syncManagedAgentsContent(
 		SetupOptions,
 		"agentsOverwritePrompt" | "dryRun" | "force" | "verbose"
 	> & { pluginAgentsMdOverwriteAuthorized?: boolean },
+	expectedContent?: PlannedFileSnapshot,
 ): Promise<"updated" | "unchanged" | "skipped"> {
+	const reportConcurrentChange = (): "skipped" => {
+		summary.skipped += 1;
+		console.log(
+			`  WARNING: ${dstPath} changed during setup; skipped AGENTS.md overwrite to preserve the newer content.`,
+		);
+		return "skipped";
+	};
+	if (
+		expectedContent !== undefined &&
+		!(await matchesPlannedFileSnapshot(dstPath, expectedContent))
+	) {
+		return reportConcurrentChange();
+	}
 	const destinationExists = existsSync(dstPath);
 	let existing = "";
 	let changed = true;
@@ -6532,9 +6617,18 @@ async function syncManagedAgentsContent(
 	}
 
 	if (
+		expectedContent !== undefined &&
+		!(await matchesPlannedFileSnapshot(dstPath, expectedContent))
+	) {
+		return reportConcurrentChange();
+	}
+
+	let movedExisting = false;
+	if (
 		acceptedInteractiveOverwrite &&
 		(await moveExistingAgentsToDeterministicBackup(dstPath, options))
 	) {
+		movedExisting = true;
 		summary.backedUp += 1;
 	} else if (
 		await ensureBackup(dstPath, destinationExists, backupContext, options)
@@ -6543,6 +6637,13 @@ async function syncManagedAgentsContent(
 	}
 
 	if (!options.dryRun) {
+		const expectedBeforeWrite = movedExisting ? null : expectedContent;
+		if (
+			expectedBeforeWrite !== undefined &&
+			!(await matchesPlannedFileSnapshot(dstPath, expectedBeforeWrite))
+		) {
+			return reportConcurrentChange();
+		}
 		await mkdir(dirname(dstPath), { recursive: true });
 		await writeFile(dstPath, content);
 	}

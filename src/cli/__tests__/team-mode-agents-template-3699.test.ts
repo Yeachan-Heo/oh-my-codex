@@ -121,6 +121,54 @@ describe("#4522 setup guidance matrix", () => {
     }
   });
 
+  it("keeps paraphrased inline guidance when Team is disabled", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const translated = template
+      .split("\n")
+      .map((line) => {
+        if (line.includes("<!-- OMX:OPTION:executor:START -->")) {
+          return line
+            .replace("Outside active ", "Fuera de ")
+            .replace("`team`", "`equipo`")
+            .replace("`swarm` mode, use `executor`", "`swarm` modo, usa `executor`");
+        }
+        if (line.includes("<!-- OMX:OPTION:coordination:START -->")) {
+          return line
+            .replace(
+              "Use Team only for durable multi-lane coordination that is worth the overhead; when",
+              "Usa Team solo para coordinación multi-lane duradera cuando valga la pena; cuando",
+            )
+            .replace(
+              "<!-- OMX:OPTION:coordination:ELSE -->When<!--",
+              "<!-- OMX:OPTION:coordination:ELSE -->Cuando<!--",
+            );
+        }
+        if (line.includes("single source of truth for durable state ownership")) {
+          return line.replaceAll("cancellation", "cancelación");
+        }
+        if (line.includes("Durable state is authoritative only")) {
+          return line
+            .replace("session", "sesión")
+            .replace("Team", "Equipo")
+            .replace(/scope(?=<!--|\.)/g, "ámbito");
+        }
+        return line;
+      })
+      .join("\n");
+    assert.notEqual(translated, template);
+    const enabled = renderAgentsTemplate(translated, "user", "legacy", "enabled").markdown;
+    const disabled = renderAgentsTemplate(translated, "user", "legacy", "disabled").markdown;
+    assert.ok(enabled.includes("Fuera de `equipo`/`swarm` modo, usa `executor`"));
+    assert.ok(disabled.includes("Fuera de `swarm` modo, usa `executor`"));
+    assert.ok(enabled.includes("cancelación, and Team coordination"));
+    assert.ok(disabled.includes("and cancelación"));
+    assert.ok(disabled.includes("current, proven sesión ámbito."));
+    assert.ok(disabled.includes("Cuando unsupported-mode evidence"));
+    assert.ok(!disabled.includes("Outside active"));
+    assert.ok(!disabled.includes("session scope"));
+    assert.ok(!disabled.includes("When unsupported-mode evidence"));
+  });
+
   it("keeps plugin discovery and Team block spacing consistent on CRLF checkouts", async () => {
     const lf = (await readFile(packagedTemplatePath, "utf-8")).replaceAll("\r\n", "\n");
     const crlf = lf.replaceAll("\n", "\r\n");
