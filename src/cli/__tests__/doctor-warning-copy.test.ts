@@ -40,9 +40,16 @@ import {
 } from "../native-hook-claim-journal.js";
 import { syncRegularFile } from "../../utils/file-durability.js";
 import {
+	agentsGuidanceRecordPath,
 	OMX_MANAGED_AGENTS_END_MARKER,
 	OMX_MANAGED_AGENTS_START_MARKER,
+	OMX_USER_POLICY_PROJECTION_START_MARKER,
+	serializeAgentsGuidanceRecord,
 } from "../../utils/agents-md.js";
+import {
+	OMX_MODELS_END_MARKER,
+	OMX_MODELS_START_MARKER,
+} from "../../utils/agents-model-table.js";
 import {
 	buildManagedCodexNativeHookCommand,
 	buildManagedCodexHooksConfig,
@@ -654,6 +661,94 @@ command = "node"
 			}
 		});
 	}
+
+	for (const scope of ["user", "project"] as const) {
+		it(`warns on a malformed external policy projection in ${scope}-scope AGENTS.md without disclosing or changing it`, async () => {
+			const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-projection-")));
+			try {
+				const home = join(wd, "home");
+				const codexDir = join(home, ".codex");
+				await mkdir(codexDir, { recursive: true });
+				await mkdir(join(wd, ".omx"));
+				await writeFile(join(wd, ".omx", "setup-scope.json"), JSON.stringify({ scope, installMode: "legacy" }));
+				const path = join(scope === "user" ? codexDir : wd, "AGENTS.md");
+				const content = [
+					"<!-- omx:generated:agents-md -->",
+					"# oh-my-codex - Intelligent Multi-Agent Orchestration",
+					"AGENTS.md is the top-level operating contract for the workspace.",
+					"<!-- OMX:GUIDANCE:OPERATING:START -->",
+					"operating guidance",
+					"<!-- OMX:GUIDANCE:OPERATING:END -->",
+					"<!-- OMX:GUIDANCE:VERIFYSEQ:START -->",
+					"verification guidance",
+					"<!-- OMX:GUIDANCE:VERIFYSEQ:END -->",
+					OMX_MODELS_START_MARKER,
+					"| model | table |",
+					OMX_MODELS_END_MARKER,
+					OMX_USER_POLICY_PROJECTION_START_MARKER,
+					"private-projection-rule-4523",
+				].join("\r\n");
+				await writeFile(path, content);
+				const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+				assert.equal(res.status, 0, res.stderr || res.stdout);
+				assert.ok(
+					res.stdout.includes(`[!!] AGENTS.md: Malformed AGENTS.md guidance in ${path}. Malformed external user policy projection (Missing END).`),
+					res.stdout,
+				);
+				assert.match(res.stdout, /keep exactly one/);
+				assert.doesNotMatch(res.stdout + res.stderr, /private-projection-rule-4523|--merge-agents|AGENTS\.md: .*--force/);
+				assert.equal(await readFile(path, "utf8"), content);
+			} finally {
+				await rm(wd, { recursive: true, force: true });
+			}
+		});
+	}
+
+	it("warns when AGENTS.md managed content differs from its recorded baseline", async () => {
+		const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-agents-record-")));
+		try {
+			const home = join(wd, "home");
+			const codexDir = join(home, ".codex");
+			await mkdir(codexDir, { recursive: true });
+			await mkdir(join(wd, ".omx"));
+			await writeFile(join(wd, ".omx", "setup-scope.json"), JSON.stringify({ scope: "project", installMode: "legacy" }));
+			const path = join(wd, "AGENTS.md");
+			const baselineContent = [
+				OMX_MANAGED_AGENTS_START_MARKER,
+				"<!-- omx:generated:agents-md -->",
+				"# oh-my-codex - Intelligent Multi-Agent Orchestration",
+				"AGENTS.md is the top-level operating contract for the workspace.",
+				"<!-- OMX:GUIDANCE:OPERATING:START -->",
+				"operating guidance",
+				"<!-- OMX:GUIDANCE:OPERATING:END -->",
+				"<!-- OMX:GUIDANCE:VERIFYSEQ:START -->",
+				"verification guidance",
+				"<!-- OMX:GUIDANCE:VERIFYSEQ:END -->",
+				OMX_MODELS_START_MARKER,
+				"| model | table |",
+				OMX_MODELS_END_MARKER,
+				OMX_MANAGED_AGENTS_END_MARKER,
+			].join("\n");
+			const recordPath = agentsGuidanceRecordPath(path);
+			await mkdir(dirname(recordPath), { recursive: true });
+			const baseline = serializeAgentsGuidanceRecord(baselineContent, "project");
+			assert.ok(baseline);
+			await writeFile(recordPath, baseline);
+			const edited = baselineContent.replace(
+				"# oh-my-codex - Intelligent Multi-Agent Orchestration",
+				"# locally edited managed guidance",
+			);
+			await writeFile(path, edited);
+			const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			assert.equal(res.status, 0, res.stderr || res.stdout);
+			assert.match(res.stdout, /\[!!\] AGENTS\.md: Local edits detected inside the OMX-managed AGENTS\.md region\. Path: /);
+			assert.doesNotMatch(res.stdout + res.stderr, /locally edited managed guidance/);
+			assert.equal(await readFile(path, "utf8"), edited);
+			assert.equal(await readFile(recordPath, "utf8"), baseline);
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
 
 	it("passes when user AGENTS.md contains the generated OMX contract marker", async () => {
 		const wd = await mkdtemp(join(tmpdir(), "omx-doctor-agents-contract-ok-"));
