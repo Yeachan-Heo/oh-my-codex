@@ -1315,6 +1315,28 @@ describe('dead HUD pane reaper', () => {
     assert.deepEqual(result, { reaped: [], preserved: ['%2'] });
   });
 
+  it('kills HUD panes whose leader pane is dead but retained by remain-on-exit', () => {
+    const panes = [
+      { paneId: '%1', currentCommand: 'codex', startCommand: 'codex', paneDead: true },
+      {
+        paneId: '%2',
+        currentCommand: 'node',
+        startCommand: `exec env OMX_TMUX_HUD_OWNER='1' ${OMX_TMUX_HUD_LEADER_PANE_ENV}='%1' /node /omx.js hud --watch`,
+      },
+    ];
+    const killed: string[] = [];
+
+    const result = reapDeadHudPanes(panes, {
+      killPane: (paneId) => {
+        killed.push(paneId);
+        return true;
+      },
+    });
+
+    assert.deepEqual(killed, ['%2']);
+    assert.deepEqual(result, { reaped: ['%2'], preserved: [] });
+  });
+
   it('preserves legacy HUD panes with no leader tag by default', () => {
     const panes = parseTmuxPaneSnapshot(
       [
