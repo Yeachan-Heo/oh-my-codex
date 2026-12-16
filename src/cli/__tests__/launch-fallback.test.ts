@@ -2673,6 +2673,90 @@ exit 0
     }
   });
 
+  it('reaps a stale-session HUD pane on the same leader before an inside-tmux launch', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-inside-tmux-stale-hud-'));
+    try {
+      const home = join(wd, 'home');
+      const fakeBin = join(wd, 'bin');
+      const killedPath = join(wd, 'stale-hud-killed');
+      const tmuxLogPath = join(wd, 'tmux.log');
+      await mkdir(home, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeExecutable(
+        join(fakeBin, 'codex'),
+        '#!/bin/sh\nprintf \'fake-codex:%s\\n\' "$*"\n',
+      );
+      await writeExecutable(join(fakeBin, 'ps'), '#!/bin/sh\nexit 0\n');
+      await writeExecutable(
+        join(fakeBin, 'tmux'),
+        `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(tmuxLogPath)}, 'tmux:' + args.join(' ') + '\\n');
+const killed = () => fs.existsSync(${JSON.stringify(killedPath)});
+const cwd = ${JSON.stringify(wd)};
+const staleCommand = "exec env OMX_SESSION_ID='sess-old' OMX_TMUX_HUD_OWNER='1' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch";
+const rows = [
+  ['%1', 'codex', '0', '0', '80', '30', '29', '80', '30', '$7', '@1', '0', '1001', 'codex', cwd],
+  ...(killed() ? [] : [['%2', 'node', '0', '30', '80', '3', '32', '80', '30', '$7', '@1', '0', '1002', staleCommand, cwd]]),
+];
+if (args[0] === 'list-panes') {
+  const fmt = args[args.length - 1];
+  console.log((fmt === '#{pane_id}' ? rows.map((row) => row[0]) : rows.map((row) => row.join('\\x1f'))).join('\\n'));
+  process.exit(0);
+}
+if (args[0] === 'kill-pane') {
+  if (args.includes('%2')) fs.writeFileSync(${JSON.stringify(killedPath)}, '1');
+  process.exit(0);
+}
+if (args[0] === 'display-message') {
+  const fmt = args[args.length - 1];
+  if (fmt === '#{window_width}|#{window_height}') console.log('80|30');
+  else if (fmt === '#{socket_path}') console.log('/tmp/tmux-test.sock');
+  else if (fmt === '#S') console.log('managed-session');
+  else if (fmt === '#{pane_id}') console.log('%1');
+  else if (fmt.includes('#{session_id}') && fmt.includes('#{window_id}')) console.log('$7|@1');
+  else console.log('0');
+  process.exit(0);
+}
+process.exit(0);
+`,
+      );
+      const env: Record<string, string> = {
+        HOME: home,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_HOOK_DERIVED_SIGNALS: '0',
+        OMX_ROOT: '',
+        OMX_STATE_ROOT: '',
+        OMXBOX_ACTIVE: '',
+        OMX_SOURCE_CWD: '',
+        OMX_MADMAX_DETACHED_CONTEXT: '',
+      };
+
+      const result = runOmx(
+        wd,
+        ['--madmax'],
+        {
+          ...env,
+          TMUX: '/tmp/tmux-1000/default,123,0',
+          TMUX_PANE: '%1',
+        },
+      );
+
+      if (shouldSkipForSpawnPermissions(result.error)) return;
+
+      const tmuxLog = await readFile(tmuxLogPath, 'utf-8');
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      assert.match(result.stdout, /fake-codex:/);
+      assert.match(tmuxLog, /tmux:kill-pane -t %2/);
+      assert.doesNotMatch(tmuxLog, /tmux:split-window/);
+    } finally {
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+
   it('does not probe an existing tmux server before detached tmux startup', async () => {
 
     const wd = await mkdtemp(join(tmpdir(), 'omx-launch-tmux-missing-socket-'));
