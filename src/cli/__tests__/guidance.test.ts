@@ -827,4 +827,32 @@ describe('omx guidance inspect CLI', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('reports an unreadable ownership record as an incomplete inspection', async () => {
+    const root = await fixture();
+    try {
+      const agentsPath = join(root, 'project', 'AGENTS.md');
+      await writeFile(agentsPath, '# PRIVATE_AGENTS_BODY\n');
+      const target = join(root, 'PRIVATE_RECORD_TARGET');
+      await writeFile(target, 'PRIVATE_RECORD_CONTENT');
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      await symlink(target, recordPath);
+
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project', '--json']);
+      assert.equal(result.status, 1, result.stderr);
+      assertPrivate(result.stdout + result.stderr, [
+        root, 'PRIVATE_RECORD_TARGET', 'PRIVATE_RECORD_CONTENT', 'PRIVATE_AGENTS_BODY',
+      ]);
+      const report = JSON.parse(result.stdout);
+      const source = report.sources.find((entry: { id: string }) => entry.id === 'project');
+      assert.equal(source.ownershipRecord, 'unreadable');
+      assert.ok(report.findings.some((finding: { code: string; severity: string }) =>
+        finding.code === 'ownership-record-unreadable' && finding.severity === 'error'));
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

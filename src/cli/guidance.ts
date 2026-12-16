@@ -80,7 +80,7 @@ function inspectOwnershipRecord(
   scope: 'user' | 'project',
 ): string {
   let raw: string | null;
-  try { raw = readCandidate(agentsGuidanceRecordPath(path)); } catch { return 'invalid'; }
+  try { raw = readCandidate(agentsGuidanceRecordPath(path)); } catch { return 'unreadable'; }
   if (raw === null) return 'missing';
   const record = parseAgentsGuidanceRecord(raw, scope);
   if (record === 'invalid') return 'invalid';
@@ -129,7 +129,9 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
         classification,
         origin as 'user' | 'project',
       );
-      if (source.ownershipRecord === 'invalid') {
+      if (source.ownershipRecord === 'unreadable') {
+        note(id, 'ownership-record-unreadable', 'Check ownership record permissions, links, file type, size and UTF-8 encoding.', 'error');
+      } else if (source.ownershipRecord === 'invalid') {
         note(id, 'ownership-record-invalid', 'Review or remove the AGENTS.md ownership record before refreshing.');
       } else if (source.ownershipRecord === 'mismatch') {
         note(id, 'ownership-record-mismatch', 'Back up local edits and reconcile AGENTS.md with its recorded ownership baseline.');
