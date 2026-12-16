@@ -51,6 +51,7 @@ import {
 	omxRoot,
 	resolveOmxRootCandidate,
 } from "../utils/paths.js";
+import { atomicWriteFile } from "../utils/atomic-file.js";
 import {
 	emitDegradedDurabilityWarning,
 	recordRegularFileSyncOutcome,
@@ -6116,7 +6117,7 @@ async function syncManagedContent(
 			return reportConcurrentChange();
 		}
 		await mkdir(dirname(dstPath), { recursive: true });
-		await writeFile(dstPath, content);
+		await atomicWriteFile(dstPath, content);
 	}
 
 	summary.updated += 1;
@@ -6558,7 +6559,7 @@ async function writeAgentsGuidanceRecord(
 	const scopeRoot = await getValidationScopeRoot(agentsMdDst);
 	await assertManagedDestination(recordPath, scopeRoot);
 	await mkdir(dirname(recordPath), { recursive: true });
-	await writeFile(recordPath, serialized);
+	await atomicWriteFile(recordPath, serialized);
 }
 
 async function syncManagedAgentsContent(
@@ -6659,7 +6660,7 @@ async function syncManagedAgentsContent(
 			return reportConcurrentChange();
 		}
 		await mkdir(dirname(dstPath), { recursive: true });
-		await writeFile(dstPath, content);
+		await atomicWriteFile(dstPath, content);
 	}
 
 	summary.updated += 1;

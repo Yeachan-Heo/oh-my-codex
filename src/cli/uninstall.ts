@@ -2,7 +2,7 @@
  * omx uninstall - Remove oh-my-codex configuration and installed artifacts
  */
 
-import { chmod, copyFile, lstat, open, readFile, readdir, rename, rm, writeFile, type FileHandle } from "fs/promises";
+import { chmod, copyFile, lstat, open, readFile, readdir, rename, rm, type FileHandle } from "fs/promises";
 
 import { constants, existsSync } from "fs";
 import { join, basename, dirname, isAbsolute, relative } from "path";
@@ -47,6 +47,7 @@ import { withCodexConfigLock } from "../config/config-file.js";
 import { getPackageRoot } from "../utils/package.js";
 import { AGENT_DEFINITIONS } from "../agents/definitions.js";
 import { detectLegacySkillRootOverlap } from "../utils/paths.js";
+import { atomicWriteFile } from "../utils/atomic-file.js";
 import {
   decideWindowsNativeHookShimReference,
   resolveScopeDirectories,
@@ -875,7 +876,7 @@ async function removeAgentsMd(
       const retainedPolicies = policies.filter((policy) => !outside.includes(policy));
       const preserved = [before, ...retainedPolicies, after].filter(Boolean).join("\n").trim();
       if (preserved) {
-        if (!options.dryRun) await writeFile(agentsMdPath, `${preserved}\n`, "utf-8");
+        if (!options.dryRun) await atomicWriteFile(agentsMdPath, `${preserved}\n`, "utf-8");
         return "preserve-guidance";
       }
     }
@@ -887,7 +888,7 @@ async function removeAgentsMd(
     const policies = extractUserOmxPolicyBlocks(content);
     if (policies.length > 0) {
       if (!options.dryRun) {
-        await writeFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
+        await atomicWriteFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
       }
       return "preserve-policy";
     }
