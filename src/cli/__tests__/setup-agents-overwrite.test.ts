@@ -1966,6 +1966,68 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('keeps AGENTS.md and its ownership baseline when a content write fails partway', async (t) => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-partial-content-write-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'enabled',
+      });
+      const agentsPath = join(wd, 'AGENTS.md');
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const originalAgents = await readFile(agentsPath, 'utf-8');
+      const originalRecord = await readFile(recordPath, 'utf-8');
+      let partialWrites = 0;
+      const originalWriteFile = fs.writeFile;
+      t.mock.method(fs, 'writeFile', async (...args: unknown[]) => {
+        const [path, data] = args as [string, string | Uint8Array];
+        if (typeof data === 'string' && data.includes('<!-- omx:generated:agents-md -->')) {
+          partialWrites += 1;
+          await Reflect.apply(originalWriteFile, fs, [path, data.slice(0, 64)]);
+          throw new Error('simulated partial AGENTS.md write failure');
+        }
+        return Reflect.apply(originalWriteFile, fs, args);
+      });
+      syncBuiltinESMExports();
+
+      await assert.rejects(
+        () => runSetupWithCapturedLogs(wd, {
+          scope: 'project',
+          installMode: 'legacy',
+          teamMode: 'disabled',
+        }),
+        /simulated partial AGENTS\.md write failure/,
+      );
+
+      assert.equal(partialWrites, 1);
+      assert.equal(await readFile(agentsPath, 'utf-8'), originalAgents);
+      assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
+      const leftovers = (await readdir(wd)).filter((name) => name.startsWith('.AGENTS.md.omx-tmp-'));
+      assert.deepEqual(leftovers, []);
+
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'disabled',
+      });
+      assert.notEqual(await readFile(agentsPath, 'utf-8'), originalAgents);
+      assert.notEqual(await readFile(recordPath, 'utf-8'), originalRecord);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('refreshes and migrates legacy single-digest AGENTS.md ownership records without a conflict', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-record-')));
     const restoreTty = setMockTty(false);
