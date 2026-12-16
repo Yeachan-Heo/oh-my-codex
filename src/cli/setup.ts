@@ -5431,7 +5431,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						const plan = planGuidanceChange({
 							operation: "refresh",
 							existing,
-							record: await readAgentsGuidanceRecord(pluginAgentsMdDst),
+							record: await readAgentsGuidanceRecord(pluginAgentsMdDst, resolvedScope.scope),
 							scope: resolvedScope.scope,
 						});
 						if (plan.action === "skip") guidanceBoundaryError = plan.message;
@@ -5524,7 +5524,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					const plan = planGuidanceChange({
 						operation: "refresh",
 						existing: existingPluginAgentsMd,
-						record: await readAgentsGuidanceRecord(pluginAgentsMdDst),
+						record: await readAgentsGuidanceRecord(pluginAgentsMdDst, resolvedScope.scope),
 						scope: resolvedScope.scope,
 					});
 					if (plan.action === "skip") guidanceBoundaryError = plan.message;
@@ -5660,7 +5660,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					!delimiterError &&
 					!hasOmxAgentsContract(
 						existing,
-						await readAgentsGuidanceRecord(agentsMdDst),
+						await readAgentsGuidanceRecord(agentsMdDst, resolvedScope.scope),
 					)
 				) {
 					const scopeFlag =
@@ -5708,7 +5708,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					canApplyManagedModelRefresh ||
 					(!effectiveMergeAgents && !managedTeamRefreshUnchanged);
 				if (!delimiterError && willAttemptAgentsWrite) {
-					const record = await readAgentsGuidanceRecord(agentsMdDst);
+					const record = await readAgentsGuidanceRecord(agentsMdDst, resolvedScope.scope);
 					const plan = planGuidanceChange({
 						operation: "refresh",
 						existing,

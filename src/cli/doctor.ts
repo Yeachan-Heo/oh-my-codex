@@ -4359,7 +4359,7 @@ async function checkAgentsMd(
 		const userAgentsMd = join(codexHomeDir, "AGENTS.md");
 		if (existsSync(userAgentsMd)) {
 			const content = readFileSync(userAgentsMd, "utf-8");
-			const record = await readAgentsGuidanceRecord(userAgentsMd);
+			const record = await readAgentsGuidanceRecord(userAgentsMd, "user");
 			const warning = checkGuidanceBoundaries(content, userAgentsMd);
 			if (warning) return warning;
 			if (installMode === "plugin") {
@@ -4406,7 +4406,7 @@ async function checkAgentsMd(
 	const projectAgentsMd = join(process.cwd(), "AGENTS.md");
 	if (existsSync(projectAgentsMd)) {
 		const content = readFileSync(projectAgentsMd, "utf-8");
-		const record = await readAgentsGuidanceRecord(projectAgentsMd);
+		const record = await readAgentsGuidanceRecord(projectAgentsMd, "project");
 		const warning = checkGuidanceBoundaries(content, projectAgentsMd);
 		if (warning) return warning;
 		if (installMode === "plugin") {

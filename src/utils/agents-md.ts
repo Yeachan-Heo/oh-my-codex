@@ -221,6 +221,8 @@ function stripUserOmxPolicyBlocks(content: string): string {
 // preserved separately and user-authored wrappers stay outside the digest.
 export const AGENTS_GUIDANCE_RECORD_SCHEMA_VERSION = 1 as const
 export const AGENTS_GUIDANCE_GENERATOR_VERSION = 'omx-agents-md-v1'
+const AGENTS_GUIDANCE_LEGACY_GENERATOR_VERSION = 'omx-agents-md-legacy-v1'
+const AGENTS_GUIDANCE_LEGACY_SECTION_ID = 'legacy-digest'
 
 export type Ownership =
   | 'user-owned'
@@ -267,6 +269,7 @@ export interface AgentsFileClassification {
   modelsAmbiguous: boolean
   policyAmbiguous: boolean
   sections: SectionRecord[]
+  legacyDigest: string | undefined
 }
 
 export interface ClassifyAgentsFileOptions {
@@ -465,6 +468,7 @@ export function classifyAgentsFile(
     modelsAmbiguous: ambiguousModels,
     policyAmbiguous: ambiguousPolicy,
     sections,
+    legacyDigest: managedAgentsDigest(content),
   }
 }
 
@@ -474,6 +478,7 @@ function managedRegionCountOrNull(regions: string[] | null): number {
 
 export function parseAgentsGuidanceRecord(
   raw: string,
+  scope?: 'user' | 'project',
 ): OwnershipRecord | 'invalid' {
   let parsed: unknown
   try {
@@ -485,6 +490,22 @@ export function parseAgentsGuidanceRecord(
     return 'invalid'
   }
   const value = parsed as Record<string, unknown>
+  if (value.schemaVersion === undefined && value.version === 1) {
+    if (!scope) return 'invalid'
+    if (
+      typeof value.sha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/i.test(value.sha256)
+    ) return 'invalid'
+    return {
+      schemaVersion: AGENTS_GUIDANCE_RECORD_SCHEMA_VERSION,
+      generatorVersion: AGENTS_GUIDANCE_LEGACY_GENERATOR_VERSION,
+      scope,
+      managedSections: [{
+        id: AGENTS_GUIDANCE_LEGACY_SECTION_ID,
+        sha256: value.sha256.toLowerCase(),
+      }],
+    }
+  }
   if (value.schemaVersion !== AGENTS_GUIDANCE_RECORD_SCHEMA_VERSION) {
     return 'invalid'
   }
@@ -533,12 +554,13 @@ export function parseAgentsGuidanceRecord(
 
 export async function readAgentsGuidanceRecord(
   agentsMdDst: string,
+  scope?: 'user' | 'project',
 ): Promise<AgentsGuidanceRecordStatus> {
   const recordPath = agentsGuidanceRecordPath(agentsMdDst)
   try {
     const info = await lstat(recordPath)
     if (!info.isFile()) return 'invalid'
-    return parseAgentsGuidanceRecord(await readFile(recordPath, 'utf-8'))
+    return parseAgentsGuidanceRecord(await readFile(recordPath, 'utf-8'), scope)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
     return 'invalid'
@@ -574,6 +596,13 @@ export function guidanceSectionsMatch(
   classification: AgentsFileClassification,
   record: OwnershipRecord,
 ): boolean {
+  if (
+    record.generatorVersion === AGENTS_GUIDANCE_LEGACY_GENERATOR_VERSION &&
+    record.managedSections.length === 1 &&
+    record.managedSections[0]?.id === AGENTS_GUIDANCE_LEGACY_SECTION_ID
+  ) {
+    return classification.legacyDigest === record.managedSections[0].sha256
+  }
   if (classification.sections.length !== record.managedSections.length) {
     return false
   }
