@@ -95,12 +95,19 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
   function note(id: string, code: string, nextStep: string, severity = 'warning') {
     findings.push({ code, severity, sourceIds: [id], nextStep });
   }
-  let preferences;
+  let preferences: ReturnType<typeof parsePersistedSetupPreferences>;
+  let setupRaw: string | null = null;
   try {
-    const raw = readCandidate(getSetupScopeFilePath(cwd));
-    if (raw !== null) preferences = parsePersistedSetupPreferences(raw);
+    setupRaw = readCandidate(getSetupScopeFilePath(cwd));
   } catch {
     note('setup', 'unreadable', 'Check setup preferences and permissions.', 'error');
+  }
+  if (setupRaw !== null) {
+    try {
+      preferences = parsePersistedSetupPreferences(setupRaw);
+    } catch {
+      note('setup', 'setup-invalid', 'Review or remove .omx/setup-scope.json; setup preferences could not be parsed.');
+    }
   }
   const setup = { scope: preferences?.scope ?? 'unknown', installMode: preferences?.installMode ?? 'unknown', teamMode: preferences?.teamMode ?? 'unknown' };
   let repeatedComponentBytes: number | null = null;
@@ -154,7 +161,8 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (
       classification.managedRegionCount === null ||
       classification.policyAmbiguous ||
-      classification.modelsAmbiguous
+      classification.modelsAmbiguous ||
+      classification.projectionAmbiguous
     ) return source;
     source.managedCopies = classification.managedRegionCount;
     if (classification.managedRegionCount) source.reasonCode = 'managed-regions';

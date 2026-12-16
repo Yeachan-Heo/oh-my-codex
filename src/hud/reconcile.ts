@@ -149,7 +149,7 @@ function reapOrphanedSessionHudPanes(
   return reaped;
 }
 
-function reapStaleCurrentLeaderHudPanes(
+export function reapStaleCurrentLeaderHudPanes(
   panes: TmuxPaneSnapshot[],
   opts: {
     sessionIds: string[];

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir as osTmpdir } from 'node:os';
@@ -3275,6 +3276,85 @@ describe('omx uninstall', () => {
       assert.equal(res.status, 0, res.stderr || res.stdout);
       assert.equal(existsSync(join(codexHome, 'AGENTS.md')), false);
     } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves an AGENTS.md edit made between uninstall planning and apply', async (t) => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-concurrent-agents-'));
+    try {
+      const agentsPath = join(wd, 'AGENTS.md');
+      const original = [
+        OMX_GENERATED_AGENTS_MARKER,
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        '',
+      ].join('\n');
+      await writeFile(agentsPath, original);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(original, 'project');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
+      const concurrentEdit = `${original}\n# concurrent user edit\n`;
+      const originalReadFile = fs.readFile;
+      const originalWriteFile = fs.writeFile;
+      let injected = false;
+      t.mock.method(fs, 'readFile', async (...args: unknown[]) => {
+        const result = await Reflect.apply(originalReadFile, fs, args);
+        if (!injected && String(args[0]) === recordPath) {
+          injected = true;
+          await Reflect.apply(originalWriteFile, fs, [agentsPath, concurrentEdit, 'utf-8']);
+        }
+        return result;
+      });
+      syncBuiltinESMExports();
+
+      await withCwd(wd, () => uninstall({ scope: 'project', keepConfig: true }));
+
+      assert.equal(injected, true);
+      assert.equal(readFileSync(agentsPath, 'utf-8'), concurrentEdit);
+      assert.equal(readFileSync(recordPath, 'utf-8'), baseline);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves an AGENTS.md edit made between uninstall policy planning and rewrite', async (t) => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-concurrent-policy-'));
+    try {
+      const agentsPath = join(wd, 'AGENTS.md');
+      const original = `${OMX_GENERATED_AGENTS_MARKER}\n# OMX\n${OMX_USER_POLICY_START_MARKER}\nKeep this.\n${OMX_USER_POLICY_END_MARKER}\n`;
+      await writeFile(agentsPath, original);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(original, 'project');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
+      const concurrentEdit = `${original}\n# concurrent user edit\n`;
+      const originalReadFile = fs.readFile;
+      const originalWriteFile = fs.writeFile;
+      let injected = false;
+      t.mock.method(fs, 'readFile', async (...args: unknown[]) => {
+        const result = await Reflect.apply(originalReadFile, fs, args);
+        if (!injected && String(args[0]) === recordPath) {
+          injected = true;
+          await Reflect.apply(originalWriteFile, fs, [agentsPath, concurrentEdit, 'utf-8']);
+        }
+        return result;
+      });
+      syncBuiltinESMExports();
+
+      await withCwd(wd, () => uninstall({ scope: 'project', keepConfig: true }));
+
+      assert.equal(injected, true);
+      assert.equal(readFileSync(agentsPath, 'utf-8'), concurrentEdit);
+      assert.equal(readFileSync(recordPath, 'utf-8'), baseline);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
       await rm(wd, { recursive: true, force: true });
     }
   });

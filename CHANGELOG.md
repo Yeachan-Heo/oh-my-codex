@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.1] - 2026-12-16
+
+### Fixed
+
+- Uninstall removes the projected external user policy block (`OMX:USER-POLICY:PROJECTION`) together with managed and model sections while skipping overlapping regions and preserving user content (#4638).
+- HUD launch reconciles stale-session HUD panes before reusing an existing HUD pane for tmux launches (#4639).
+- `omx guidance inspect` warns when setup preferences cannot be parsed instead of silently reporting unknown values (#4640).
+- HUD orphan reaping no longer treats HUD panes as live leaders, so orphan HUD panes whose recorded leader is another HUD pane are reaped (#4642).
+- `omx guidance inspect` withholds managed and projected copy counts when the policy projection is ambiguous (#4644).
+- Uninstall re-checks the AGENTS.md snapshot before rewriting or removing the file, preserving concurrent edits (#4643).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.0...v0.24.1
+
 ## [0.24.0] - 2026-12-16
 
 Minor release per owner directive 2026-12-16: includes user-facing capability #4634 (external user policy source projected into AGENTS.md) alongside fixes #4636 and #4633.
