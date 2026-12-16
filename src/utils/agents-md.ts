@@ -980,6 +980,26 @@ export function upsertExternalPolicyProjection(
   return `${content.trimEnd()}\n\n${block}`
 }
 
+export function removeExternalPolicyProjection(content: string): string {
+  if (externalPolicyProjectionDelimiterError(content)) return content
+  const visible = maskMarkdownFencedLines(content)
+  const start = visible.indexOf(OMX_USER_POLICY_PROJECTION_START_MARKER)
+  if (start === -1) return content
+  const end = visible.indexOf(OMX_USER_POLICY_PROJECTION_END_MARKER, start)
+  if (end === -1) return content
+  let removeEnd = end + OMX_USER_POLICY_PROJECTION_END_MARKER.length
+  if (content.startsWith('\r\n', removeEnd)) removeEnd += 2
+  else if (content.startsWith('\n', removeEnd)) removeEnd += 1
+  const after = content.slice(removeEnd)
+  let before = content.slice(0, start)
+  if (after.length === 0) {
+    if (before.trim() === '') return ''
+    const lineEnding = before.includes('\r\n') ? '\r\n' : '\n'
+    before = before.replace(/(?:\r?\n)+$/, '') + lineEnding
+  }
+  return before + after
+}
+
 export async function readExternalUserPolicySource(
   codexHomeDir: string,
 ): Promise<string | undefined> {

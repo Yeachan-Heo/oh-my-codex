@@ -149,6 +149,7 @@ import {
 	type GuidanceChangePlan,
 	readAgentsGuidanceRecord,
 	readExternalUserPolicySource,
+	removeExternalPolicyProjection,
 	serializeAgentsGuidanceRecord,
 	upsertExternalPolicyProjection,
 	upsertManagedAgentsBlock,
@@ -5422,7 +5423,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						classification.delimiterError ??
 						managedAgentsDelimiterError(existing) ??
 						userPolicyDelimiterError(existing);
-					const mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
+					const mergedAgentsContent = upsertManagedAgentsBlock(
+						removeExternalPolicyProjection(existing),
+						rewritten,
+					);
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 					let guidanceBoundaryError: string | undefined;
 					let localEditsConflict = false;
@@ -5710,8 +5714,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						`  Repair safely with "omx setup ${scopeFlag} --merge-agents" to preserve local guidance, or "omx setup ${scopeFlag} --force" to replace it after backup.`,
 					);
 				}
+				const refreshBase = removeExternalPolicyProjection(existing);
 				if (effectiveMergeAgents) {
-					mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
+					mergedAgentsContent = upsertManagedAgentsBlock(refreshBase, rewritten);
 					canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 				} else {
 					if (hasOmxManagedAgentsSections(existing)) {
@@ -5724,12 +5729,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							(!existingIsGeneratedAgentsMd && !hasManagedAgentsBoundary);
 						managedRefreshContent = refreshModelTableOnly
 							? upsertAgentsModelTable(
-								existing,
+								refreshBase,
 								modelTableContext,
 								modelTableDefinitions,
 								{ codexHomeOverride: scopeDirs.codexHomeDir },
 							)
-							: upsertManagedAgentsBlock(existing, rewritten);
+							: upsertManagedAgentsBlock(refreshBase, rewritten);
 						if (externalUserPolicySource !== undefined) {
 							managedRefreshContent = upsertExternalPolicyProjection(
 								managedRefreshContent,
