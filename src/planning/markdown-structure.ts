@@ -166,6 +166,21 @@ export function inspectMarkdownLine(
   };
 }
 
+export function maskMarkdownFencedLines(content: string): string {
+  if (!content.includes('```') && !content.includes('~~~')) {
+    return content;
+  }
+  let state = INITIAL_MARKDOWN_VISIBILITY_STATE;
+  return content.replace(/[^\r\n]+/g, (line, offset: number) => {
+    const inspection = inspectMarkdownLine(
+      state,
+      offset === 0 ? line.replace(/^\uFEFF/, '') : line,
+    );
+    state = inspection.nextState;
+    return inspection.scanState === 'fenced' ? ' '.repeat(line.length) : line;
+  });
+}
+
 export function collectMarkdownVisibleMatches(
   content: string,
   pattern: RegExp,

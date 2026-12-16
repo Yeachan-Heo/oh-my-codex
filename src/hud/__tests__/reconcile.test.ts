@@ -434,6 +434,57 @@ describe('reconcileHudForPromptSubmit', () => {
     }
   });
 
+  it('scopes the reconcile lock to the selected state root', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-reconcile-root-cwd-'));
+    const root = await mkdtemp(join(tmpdir(), 'omx-hud-reconcile-root-state-'));
+    const selectedLockPath = join(root, '.omx', 'state', 'hud-reconcile.lock');
+    const cwdLockPath = join(cwd, '.omx', 'state', 'hud-reconcile.lock');
+    let observedSelectedLock = false;
+    let observedCwdLock = false;
+    let observedLock = false;
+    try {
+      const result = await reconcileHudForPromptSubmit(cwd, {
+        env: {
+          TMUX: '1',
+          TMUX_PANE: '%1',
+          OMX_SESSION_ID: 'sess-selected-root',
+          OMX_ROOT: root,
+          OMX_STATE_ROOT: '',
+          OMX_TEAM_STATE_ROOT: '',
+          [OMX_TMUX_HUD_OWNER_ENV]: '1',
+        },
+        listCurrentWindowPanes: () => {
+          if (!observedLock) {
+            observedLock = true;
+            observedSelectedLock = existsSync(selectedLockPath);
+            observedCwdLock = existsSync(cwdLockPath);
+          }
+          return [{ paneId: '%1', currentCommand: 'codex', startCommand: 'codex' }];
+        },
+        readHudConfig: async () => ({ preset: 'focused', git: { display: 'branch' }, statusLine: { preset: 'focused' } }),
+        readAllState: async () => ({
+          version: null, gitBranch: null, ralph: null, ultragoal: null, ultrawork: null,
+          autopilot: null, ralplan: null, deepInterview: null, autoresearch: null, ultraqa: null,
+          team: null, metrics: null, hudNotify: null, session: null,
+        }),
+        createHudWatchPane: () => '%2',
+        resizeTmuxPane: () => true,
+        unregisterHudResizeHook: noOpUnregisterHudResizeHook,
+        registerHudResizeHook: noOpRegisterHudResizeHook,
+        resolveOmxCliEntryPath: () => '/repo/dist/cli/omx.js',
+      });
+
+      assert.equal(result.status, 'recreated');
+      assert.equal(observedSelectedLock, true, 'reconcile lock must live under the selected state root');
+      assert.equal(observedCwdLock, false, 'reconcile must not lock the unselected cwd state root');
+      assert.equal(existsSync(join(cwd, '.omx', 'state')), false, 'reconcile must not materialize the cwd state root');
+      assert.equal(existsSync(selectedLockPath), false, 'reconcile lock must be released');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('treats EPERM-equivalent stale lock liveness as concurrent and preserves the lock', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-reconcile-eperm-lock-'));
     try {

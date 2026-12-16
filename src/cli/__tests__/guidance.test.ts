@@ -14,10 +14,12 @@ import { writeSessionModelInstructionsFile } from '../../hooks/agents-overlay.js
 import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER } from '../../utils/agents-model-table.js';
 import {
   addGeneratedAgentsMarker,
+  agentsGuidanceRecordPath,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
   OMX_USER_POLICY_START_MARKER,
+  serializeAgentsGuidanceRecord,
   upsertManagedAgentsBlock,
 } from '../../utils/agents-md.js';
 
@@ -712,6 +714,57 @@ describe('omx guidance inspect CLI', () => {
         assertPrivate(result.stdout + result.stderr, [root, privateValue]);
         assert.deepEqual(await snapshot(root), before);
       }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports shared ownership classification and versioned record status read-only', async () => {
+    const root = await fixture();
+    try {
+      const agentsPath = join(root, 'project', 'AGENTS.md');
+      const generated = addGeneratedAgentsMarker([
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        '',
+      ].join('\n'));
+      const content = upsertManagedAgentsBlock('# User wrapper\n', generated);
+      await writeFile(agentsPath, content);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(content, 'project');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
+
+      const before = await snapshot(root);
+      const valid = JSON.parse(inspect(root, ['--scope', 'project', '--json']).stdout);
+      const validSource = valid.sources.find((source: { id: string }) => source.id === 'project');
+      assert.equal(validSource.ownership, 'omx-managed-block');
+      assert.equal(validSource.ownershipRecord, 'valid');
+      assert.deepEqual(valid.findings, []);
+      assert.deepEqual(await snapshot(root), before);
+
+      const edited = content.replace(
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        '# locally edited managed guidance',
+      );
+      await writeFile(agentsPath, edited);
+      const beforeMismatch = await snapshot(root);
+      const mismatch = JSON.parse(inspect(root, ['--scope', 'project', '--json']).stdout);
+      const mismatchSource = mismatch.sources.find((source: { id: string }) => source.id === 'project');
+      assert.equal(mismatchSource.ownershipRecord, 'mismatch');
+      assert.ok(mismatch.findings.some((finding: { code: string }) => finding.code === 'ownership-record-mismatch'));
+      assertPrivate(JSON.stringify(mismatch), ['locally edited managed guidance']);
+      assert.deepEqual(await snapshot(root), beforeMismatch);
+
+      const parsed = JSON.parse(baseline) as { schemaVersion: number };
+      await writeFile(recordPath, JSON.stringify({ ...parsed, schemaVersion: 2 }) + '\n');
+      const beforeInvalid = await snapshot(root);
+      const invalid = JSON.parse(inspect(root, ['--scope', 'project', '--json']).stdout);
+      const invalidSource = invalid.sources.find((source: { id: string }) => source.id === 'project');
+      assert.equal(invalidSource.ownershipRecord, 'invalid');
+      assert.ok(invalid.findings.some((finding: { code: string }) => finding.code === 'ownership-record-invalid'));
+      assert.deepEqual(await snapshot(root), beforeInvalid);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
