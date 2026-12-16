@@ -22,8 +22,8 @@ const OMX_AGENTS_OWNERSHIP_V1_REQUIRED_TEXT = [
   '<!-- OMX:GUIDANCE:OPERATING:END -->',
   '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
   '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
-  '<!-- OMX:RUNTIME:START -->',
-  '<!-- OMX:RUNTIME:END -->',
+  // RUNTIME markers are injected by the session overlay; the generated
+  // template only documents them inside inline code.
   OMX_MODELS_START_MARKER,
   OMX_MODELS_END_MARKER,
 ] as const

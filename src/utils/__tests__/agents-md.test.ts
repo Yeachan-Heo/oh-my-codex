@@ -604,6 +604,59 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('ignores inline code marker examples when classifying, hashing and updating managed blocks', () => {
+    const inlineExamples = [
+      `Literal markers: \`${OMX_MANAGED_AGENTS_START_MARKER}\` and \`${OMX_MANAGED_AGENTS_END_MARKER}\`.`,
+      `Policy example: \`${OMX_USER_POLICY_START_MARKER}\` ... \`${OMX_USER_POLICY_END_MARKER}\`.`,
+    ].join('\n');
+    const managed = (example: string) => [
+      '# User wrapper',
+      inlineExamples,
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      example,
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n');
+    const pristine = managed('ORIGINAL_EXAMPLE');
+    const edited = managed('EDITED_EXAMPLE');
+
+    const classification = classifyAgentsFile(pristine);
+    assert.equal(classification.ownership, 'omx-managed-block');
+    assert.equal(classification.managedRegionCount, 1);
+    assert.equal(classification.delimiterError, undefined);
+    assert.deepEqual(classification.issues, []);
+    assert.deepEqual(classification.policyBlocks, []);
+    assert.equal(managedAgentsDelimiterError(pristine), undefined);
+    assert.equal(userPolicyDelimiterError(pristine), undefined);
+    assert.notEqual(managedAgentsDigest(pristine), managedAgentsDigest(edited));
+
+    const record = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(pristine, 'project') ?? '',
+    );
+    assert.notEqual(record, 'invalid');
+    if (record === 'invalid') return;
+    assert.equal(guidanceSectionsMatch(classifyAgentsFile(edited), record), false);
+    const plan = planGuidanceChange({
+      operation: 'refresh',
+      existing: edited,
+      record,
+      scope: 'project',
+    });
+    assert.equal(plan.action, 'conflict');
+    assert.equal(plan.reason, 'record-mismatch');
+
+    assert.equal(
+      upsertManagedAgentsBlock(pristine, 'NEW_GUIDANCE'),
+      [
+        '# User wrapper',
+        inlineExamples,
+        OMX_MANAGED_AGENTS_START_MARKER,
+        'NEW_GUIDANCE',
+        OMX_MANAGED_AGENTS_END_MARKER,
+      ].join('\n'),
+    );
+  });
+
   it('hashes fenced and indented user policy marker examples as managed content', () => {
     const examples = [
       '```md',
