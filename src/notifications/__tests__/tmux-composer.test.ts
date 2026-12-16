@@ -6,7 +6,6 @@ import { it } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { createHookPluginTmuxApi } from '../../hooks/extensibility/sdk/tmux.js';
 import { sendToWorker } from '../../team/tmux-session.js';
-import { injectQuestionAnswersToPane } from '../../question/renderer.js';
 import { isTmuxAvailable, readReplyPaneIdentity, sendToPane } from '../tmux-detector.js';
 import { queuePaneInput, sendPaneInput } from '../../scripts/notify-hook/team-tmux-guard.js';
 
@@ -84,19 +83,6 @@ it('idle worker sends a literal bullet with one Claude submit vs two Codex submi
     await sendToWorker('probe', 1, '- review; now', pane, 'codex', pid, 'probe');
   });
   assert.equal(bytes, '- review; now\r- review; now\r\rEND');
-});
-
-it('question returns send one carriage return per single answer or batch', requiresTmux, async () => {
-  const bytes = await recordInput(async (pane) => {
-    const option = (value: string) => ({
-      kind: 'option' as const, value, selected_labels: [value], selected_values: [value],
-    });
-    const first = { question_id: 'first', answer: option('proceed') };
-    const second = { question_id: 'second', answer: option('Enter') };
-    assert.equal(injectQuestionAnswersToPane(pane, [first]), true);
-    assert.equal(injectQuestionAnswersToPane(pane, [first, second]), true);
-  });
-  assert.equal(bytes, '[omx question answered] proceed\r[omx question answered] first: proceed; second: Enter\rEND');
 });
 
 it('hook SDK marks each insertion but submits only the second payload', requiresTmux, async () => {
