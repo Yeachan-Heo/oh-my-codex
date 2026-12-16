@@ -1,25 +1,22 @@
-# oh-my-codex v0.22.67
+# oh-my-codex v0.22.73
 
-Released: 2026-12-12
+Original target date: 2026-12-16
 
 ## Highlights
 
-- Per-turn session execution profiling exposes tool-call counts and tool time (#4289).
-- Session search honors `--context 0` (#4457).
-- Search and friction match the current directory exactly, excluding sibling path prefixes (#4460).
-- GPT-6.3 Astra becomes the frontier default for Planner, Architect, and Critic (#4444).
-- A test-only concurrent MDM fixture repair preserves the exact-four capture invariant (#4458).
+- HUD authority state follows the selected state root, keeping owner/cooldown/lock files, state fingerprints, and watcher idle checks isolated per selected root and avoiding authority files under an unselected cwd root (#4612).
+- AGENTS.md ownership checks recognize versioned generated guidance from stable machine markers and versioned baselines while keeping the legacy English heading contract for older files (#4613).
 
 ## Compatibility
 
-GPT-6.2 Astra remains selectable through explicit model overrides. Explicit project fragments retain substring matching; exact matching applies to the current-directory selection.
+No migration steps. Run `omx update` to upgrade.
 
 ## Verification
 
-Dev CI passed for candidate `061adc3c57c845a12b54d89175080bd7a500cffe`. Release checks and publication must complete separately.
+Dev CI passed for candidate `356d4819923457cb483e332262a96b06c94fe87a`; `release/0.22.73` merges `dev` `356d4819923457cb483e332262a96b06c94fe87a` (includes #4612 and #4613) for the eventual merge into `main` `3b2333c0974337c3e4307034053a630654e3b71c`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.22.73.md`.
 
 ## Contributors
 
-Thanks to @hiSandog, @Oscar-Williams, @ev78394, and @Yeachan-Heo.
+Thanks to @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.66...v0.22.67
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.72...v0.22.73

@@ -618,7 +618,7 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
-  it('keeps new and unchanged plugin AGENTS defaults to one existing prompt each', async () => {
+  it('prompts once for new plugin AGENTS defaults and skips the prompt when content is unchanged', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-default-new-unchanged-'));
     const restoreTty = setMockTty(true);
     const home = join(wd, 'home');
@@ -647,9 +647,10 @@ describe('omx setup AGENTS refresh behavior', () => {
       const firstContent = await readFile(codexAgentsPath, 'utf-8');
       const unchangedOutput = await runSetupWithCapturedLogs(wd, options);
 
-      assert.equal(defaultsPromptCalls, 2);
+      assert.equal(defaultsPromptCalls, 1);
       assert.equal(overwritePromptCalls, 0);
       assert.match(newOutput, /agents_md: updated=1, unchanged=0, backed_up=0, skipped=0, removed=0/);
+      assert.match(unchangedOutput, /Plugin-mode AGENTS\.md defaults already up to date/);
       assert.match(unchangedOutput, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
       assert.equal(await readFile(codexAgentsPath, 'utf-8'), firstContent);
       assert.equal(existsSync(join(home, '.codex', '.AGENTS.md.bkup')), false);
@@ -659,6 +660,83 @@ describe('omx setup AGENTS refresh behavior', () => {
       await rm(wd, { recursive: true, force: true });
     }
   });
+
+  for (const scope of ['user', 'project'] as const) {
+    it(`does not prompt when ${scope}-scope plugin AGENTS defaults are already up to date`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), `omx-setup-plugin-agents-unchanged-${scope}-`));
+      const restoreTty = setMockTty(true);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      const agentsPath = scope === 'project' ? join(wd, 'AGENTS.md') : join(home, '.codex', 'AGENTS.md');
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const baseOptions = {
+          scope,
+          installMode: 'plugin' as const,
+          persistedSetupReviewPrompt: async () => 'keep' as const,
+          pluginDeveloperInstructionsPrompt: async () => false,
+        };
+        await runSetupWithCapturedLogs(wd, {
+          ...baseOptions,
+          pluginAgentsMdPrompt: async () => true,
+        });
+        const generated = await readFile(agentsPath, 'utf-8');
+        let promptCalls = 0;
+
+        const output = await runSetupWithCapturedLogs(wd, {
+          ...baseOptions,
+          pluginAgentsMdPrompt: async () => {
+            promptCalls += 1;
+            return true;
+          },
+        });
+
+        assert.equal(promptCalls, 0);
+        assert.match(output, /Plugin-mode AGENTS\.md defaults already up to date/);
+        assert.match(output, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
+        assert.equal(await readFile(agentsPath, 'utf-8'), generated);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
+    it(`prompts once when ${scope}-scope plugin AGENTS defaults differ from existing content`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), `omx-setup-plugin-agents-diff-${scope}-`));
+      const restoreTty = setMockTty(true);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      const agentsPath = scope === 'project' ? join(wd, 'AGENTS.md') : join(home, '.codex', 'AGENTS.md');
+      const existing = '# Local AGENTS guidance\n\nKeep this content.\n';
+      let promptCalls = 0;
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        await mkdir(join(agentsPath, '..'), { recursive: true });
+        await writeFile(agentsPath, existing);
+
+        const output = await runSetupWithCapturedLogs(wd, {
+          scope,
+          installMode: 'plugin',
+          persistedSetupReviewPrompt: async () => 'keep',
+          pluginDeveloperInstructionsPrompt: async () => false,
+          pluginAgentsMdPrompt: async () => {
+            promptCalls += 1;
+            return false;
+          },
+        });
+
+        assert.equal(promptCalls, 1);
+        assert.match(output, /Plugin-mode AGENTS\.md defaults not selected/);
+        assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+        assert.equal(await readFile(agentsPath, 'utf-8'), existing);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
 
   it('discloses replacement, keeps Enter=yes, and rejects malformed plugin-default answers', async () => {
     for (const { answer, accepted } of [

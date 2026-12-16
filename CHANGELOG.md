@@ -2,6 +2,129 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.73] - 2026-12-16
+
+### Changed
+
+- HUD authority state uses the selected state root for its fingerprint, cooldown/lock, and watcher idle checks, preventing isolated state roots sharing a checkout from contending and avoiding materializing authority files under the unselected cwd root (#4612).
+- AGENTS.md ownership checks recognize versioned generated files from stable machine markers and matching versioned guidance baselines while retaining the legacy English heading contract for older files; doctor and setup pass the versioned baseline record when available (#4613).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.72...v0.22.73
+
+## [0.22.72] - 2026-12-16
+
+### Changed
+
+- Uninstall clears the stored AGENTS.md guidance baseline whenever it removes or rewrites managed AGENTS.md content, so a later setup does not treat preserved user guidance as a local managed edit (#4606).
+- Uninstall skips rewriting edited OMX-managed AGENTS.md content when its digest no longer matches the recorded baseline (#4608).
+- AGENTS.md discovery wording and inline Team clauses render from template inputs and plugin-scope option fragments (#4607).
+
+### Fixed
+
+- Question composer avoids injecting answers into the shared composer, preventing shared composer answer collisions (#4605).
+- HUD reads canonical team phase from the selected state root instead of the default cwd/env root, so descendant shadow phase files cannot override roster/status state (#4609).
+
+### Contributors
+
+Thanks to @iqdoctor and @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.71...v0.22.72
+
+## [0.22.71] - 2026-12-16
+
+### Changed
+
+- Setup records the AGENTS.md guidance baseline even when refresh finds the file unchanged, so later edits are tracked against the current content (#4599).
+- Setup re-checks the planned AGENTS.md snapshot before moving, backing up, or writing managed and default guidance, preserving edits made during refresh, overwrite prompts, or backups (#4600).
+- The AGENTS.md template renderer supports inline `OMX:OPTION:<id>:ELSE` alternate bodies so Team clauses render from template fragments (#4602).
+- HUD resolves runtime state scope from one canonical session binding snapshot shared with session metadata and layout projection (#4603).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.70...v0.22.71
+
+## [0.22.70] - 2026-12-15
+
+### Changed
+
+- Setup and agents-init preserve locally edited managed AGENTS.md regions and inline user policy blocks across refreshes, validate AGENTS.md references before rendering, and derive root guidance from persisted setup capabilities (#4582, #4587, #4592, #4597).
+- Forced guidance refresh backs up edited managed regions first, and managed-region conflicts now have a backup recovery path documented in troubleshooting (#4589, #4590).
+- Guidance refresh preserves AGENTS.md when user policy boundaries are malformed, resolves the session overlay under the configured state root, and refreshes the explicit model block when Team mode is disabled (#4584, #4586, #4588).
+- Guidance rejects Team workflow references when Team is disabled and resolves team worker artifacts under the configured state root (#4596, #4598).
+- Doctor shares malformed managed AGENTS.md boundary diagnostics with setup and uninstall, and plugin-mode AGENTS.md defaults skip byte-for-byte instead of overwriting malformed managed boundaries (#4594).
+- HUD reuses the leader-owner probe while pane layout is stable and reuses pane snapshots for session attachment and owner liveness (#4585, #4591, #4593).
+
+### Fixed
+
+- Owned HUD watchers now require a canonical leader pane id and never run without one; detached launches capture the leader pane id before creating the HUD pane (#4323; fixes #4320).
+
+### Documentation
+
+- Documented AGENTS.md managed-region conflict backup recovery and updated README guidance for user policy boundaries (#4589).
+- Added a reproduction and tmux caller map for hook SDK composer submission failures (#4479).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.69...v0.22.70
+
+## [0.22.69] - 2026-12-15
+
+### Added
+
+- Read-only `omx guidance inspect` for AGENTS.md guidance sources, managed duplicates, channel totals, and marker/policy/model-boundary diagnostics (#4529, #4530, #4536, #4541, #4547, #4548, #4553, #4556, #4559, #4560, #4568, #4569, #4571, #4573, #4580, #4581).
+
+### Changed
+
+- AGENTS.md guidance lifecycle preserves user and manual content across setup, uninstall, doctor, and agents-init, validates shared fragments and targets, and reports duplicate, misplaced, malformed, fenced, or quoted markers without changing ownership precedence (#4526, #4527, #4528, #4531, #4534, #4535, #4540, #4544, #4546, #4549, #4554, #4555, #4561, #4562, #4572, #4577).
+- Code-review follow-through is bounded to four active-session PR review slots and reviewer lanes are reused for authorized repairs (#4503, #4550); ralplan revisions reuse the Planner lane (#4494).
+- HUD frame rendering and session/mode/Git discovery share cached observations, skip noncanonical detail reads, and back off failed resize repairs (#4477, #4478, #4480-#4483, #4490, #4492-#4493, #4495-#4499, #4502, #4504-#4505, #4508-#4513, #4515-#4516, #4518, #4532, #4539, #4542, #4545, #4552); HUD authority ticks fingerprint the resolved Team state root (#4579).
+- Supervision targets one exact active OMX session and clarifies sampling, publishing, and polling flags (#4488, #4489); Darwin helper startup is separated from request deadlines (#4474).
+- Updated serde_json to 1.0.157, serde to 1.0.230, and @types/node to 26.6.12 (#4557, #4558, #4563).
+
+### Fixed
+
+- Session resume recognizes symlinked session directories (#4470); scoped Chinese and Japanese goal routing follows the CJK counting fix (#4471); CLI cleans retained dead detached leaders when tmux clears `pane_pid` (#4566).
+- Doctor explains when setup preserves agent files without model fields (#4500); uninstall retains explicit user policy (#4526, #4577); Team opt-out refresh preserves local AGENTS guidance and native delegation wording stays independent of Team wording (#4531, #4534).
+- Shared worker guidance preserves user rules referencing shadowed skills, Markdown example indentation, inline overlay examples, and fenced examples, reports duplicate managed guidance, and preserves policy quoting its closing marker (#4527, #4535, #4546, #4549, #4554, #4562, #4576); model-table refresh preserves CRLF line endings (#4581).
+- Template leader and worker escalation rules are stated once (#4476); HUD watcher polling state is documented separately from authority files (#4485).
+
+### Documentation / CI
+
+- Replaced `pull_request_target` metadata workflows with isolated permissionless PR checks and size labeling (#4570).
+- Expanded real-tmux composer, question, notification, and hook tests; isolated CLI and HUD fixtures; exercised Darwin mode-lease stress; synchronized HUD watchdog reconciliation (#4472, #4473, #4475, #4484, #4491, #4501, #4507, #4514, #4517, #4533, #4538, #4543, #4564, #4575).
+
+### Contributors
+
+Thanks to @dependabot, @ev78394, @iqdoctor, @wangxingzhen, and @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.68...v0.22.69
+
+## [0.22.68] - Original target date: 2026-12-13
+
+### Fixed
+
+- `omx mission` skips leading HTML comment blocks, including multiline and adjacent blocks (#4463, #4465; fixes #4462).
+- Run-state no longer leaks a stale `lifecycle_outcome` into an active run (#4466).
+- URL reader preserves the logical `final_url` and resolves each redirect hop once (#4467).
+
+### Documentation
+
+- The code-review skill binds PR reviews to the reviewed head SHA and tracks follow-up during the active session (#4402).
+
+### Contributors
+
+Thanks to @nurlanmnn, @Yeachan-Heo, @xqnode, @xiaobai-Lethe, and @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.67...v0.22.68
+
 ## [0.22.67] - 2026-12-12
 
 ### Changed

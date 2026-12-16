@@ -4833,20 +4833,8 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 		pluginAgentsMdPathExists = false;
 		pluginAgentsMdIsSymlink = false;
 	}
-	let pluginAgentsMdOverwriteAuthorized = false;
-	let usePluginAgentsMdDefault = false;
-	if (isPluginInstallMode && !effectiveMergeAgents && !pluginAgentsMdIsSymlink) {
-		if (force) {
-			usePluginAgentsMdDefault = true;
-		} else {
-			const acceptedPluginAgentsMdDefaults = pluginAgentsMdPrompt
-				? await pluginAgentsMdPrompt(pluginAgentsMdDst)
-				: await promptForPluginAgentsMdDefault(pluginAgentsMdDst);
-			usePluginAgentsMdDefault = acceptedPluginAgentsMdDefaults;
-			pluginAgentsMdOverwriteAuthorized =
-				pluginAgentsMdPathExists && acceptedPluginAgentsMdDefaults;
-		}
-	}
+	const usePluginAgentsMdDefault =
+		isPluginInstallMode && !effectiveMergeAgents && !pluginAgentsMdIsSymlink;
 	const codexHookFeatureSupport = resolveCodexHookFeatureSupportForCli({
 		codexFeaturesProbe: options.codexFeaturesProbe,
 		codexVersionProbe: options.codexVersionProbe,
@@ -5490,7 +5478,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						if (result !== "skipped") {
 							await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
 								dryRun,
-						scope: resolvedScope.scope,
+								scope: resolvedScope.scope,
 							});
 							console.log(
 								resolvedScope.scope === "project"
@@ -5555,49 +5543,66 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					);
 					console.log("  Stop the active session first, then re-run setup.");
 				} else {
-					if (localEditsConflict) {
-						await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
-							dryRun,
-						});
+					let acceptedPluginAgentsMdDefaults = true;
+					if (!force && defaultWouldChange) {
+						acceptedPluginAgentsMdDefaults = pluginAgentsMdPrompt
+							? await pluginAgentsMdPrompt(pluginAgentsMdDst)
+							: await promptForPluginAgentsMdDefault(pluginAgentsMdDst);
 					}
-					const result = await syncManagedAgentsContent(
-						pluginAgentsMdContent,
-						pluginAgentsMdDst,
-						summary.agentsMd,
-						backupContext,
-						{
-							agentsOverwritePrompt: options.agentsOverwritePrompt,
-							pluginAgentsMdOverwriteAuthorized,
-							dryRun,
-							force,
-							verbose,
-						},
-						pluginAgentsMdExists ? existingPluginAgentsMd : null,
-					);
-					if (result === "updated") {
-						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
-							dryRun,
-							scope: resolvedScope.scope,
-						});
+					if (!acceptedPluginAgentsMdDefaults) {
+						summary.agentsMd.skipped += 1;
 						console.log(
-							resolvedScope.scope === "project"
-								? "  Generated plugin-mode AGENTS.md defaults in project root."
-								: `  Generated plugin-mode AGENTS.md defaults in ${scopeDirs.codexHomeDir}.`,
-						);
-					} else if (result === "unchanged") {
-						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
-							dryRun,
-							scope: resolvedScope.scope,
-						});
-						console.log(
-							resolvedScope.scope === "project"
-								? "  Plugin-mode AGENTS.md defaults already up to date in project root."
-								: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
+							pluginAgentsMdExists
+								? "  Plugin-mode AGENTS.md defaults not selected; existing AGENTS.md left untouched.\n"
+								: "  Plugin-mode AGENTS.md defaults not selected; no AGENTS.md was generated.\n",
 						);
 					} else {
-						console.log(
-							`  Skipped plugin-mode AGENTS.md defaults for ${pluginAgentsMdDst}.`,
+						const pluginAgentsMdOverwriteAuthorized =
+							pluginAgentsMdExists && acceptedPluginAgentsMdDefaults;
+						if (localEditsConflict) {
+							await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
+								dryRun,
+							});
+						}
+						const result = await syncManagedAgentsContent(
+							pluginAgentsMdContent,
+							pluginAgentsMdDst,
+							summary.agentsMd,
+							backupContext,
+							{
+								agentsOverwritePrompt: options.agentsOverwritePrompt,
+								pluginAgentsMdOverwriteAuthorized,
+								dryRun,
+								force,
+								verbose,
+							},
+							pluginAgentsMdExists ? existingPluginAgentsMd : null,
 						);
+						if (result === "updated") {
+							await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+								dryRun,
+								scope: resolvedScope.scope,
+							});
+							console.log(
+								resolvedScope.scope === "project"
+									? "  Generated plugin-mode AGENTS.md defaults in project root."
+									: `  Generated plugin-mode AGENTS.md defaults in ${scopeDirs.codexHomeDir}.`,
+							);
+						} else if (result === "unchanged") {
+							await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+								dryRun,
+								scope: resolvedScope.scope,
+							});
+							console.log(
+								resolvedScope.scope === "project"
+									? "  Plugin-mode AGENTS.md defaults already up to date in project root."
+									: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
+							);
+						} else {
+							console.log(
+								`  Skipped plugin-mode AGENTS.md defaults for ${pluginAgentsMdDst}.`,
+							);
+						}
 					}
 				}
 			} else {

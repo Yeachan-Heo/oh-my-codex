@@ -217,13 +217,17 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Files Reviewed/i);
       assert.match(codeReviewSkill, /Changed Lines/i);
       assert.match(codeReviewSkill, /Base Commit/i);
+      assert.match(codeReviewSkill, /Reviewed Head SHA: <PR head commit hash reviewed; PR scope only>/);
+      assert.match(codeReviewSkill, /bound to Reviewed Head SHA for a PR, else Base Commit/);
+      assert.match(codeReviewSkill, /equals the receipt's\s+Reviewed Head SHA \(never the PR base commit\)/);
+      assert.match(codeReviewSkill, /scoped to the active session.*session ends\. No durable state or background monitor survives the\s+session/s);
       assert.match(codeReviewSkill, /Uncommitted Changes.*file hashes if present/i);
     });
 
     it('tracks source binding status and invalidation triggers', () => {
       assert.match(codeReviewSkill, /Source Binding: <valid\|stale\|unbound>/i);
       assert.match(codeReviewSkill, /Invalidation Triggers/i);
-      assert.match(codeReviewSkill, /Base commit or uncommitted changes differ/i);
+      assert.match(codeReviewSkill, /Base commit, PR reviewed head SHA, or uncommitted changes differ/i);
       assert.match(codeReviewSkill, /Requirements or acceptance criteria are updated/i);
       assert.match(codeReviewSkill, /Configured quality gates change/i);
       assert.doesNotMatch(codeReviewSkill, /Validation inputs\/results are unavailable or stale/i);
