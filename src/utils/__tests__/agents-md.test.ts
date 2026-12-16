@@ -456,6 +456,35 @@ describe('agents-md helpers', () => {
     assert.deepEqual(extractUserOmxPolicyBlocks(content), [livePolicy]);
   });
 
+  it('ignores indented code marker examples when classifying and updating managed blocks', () => {
+    const indentedExample = [
+      `    ${OMX_MANAGED_AGENTS_START_MARKER}`,
+      `    ${OMX_USER_POLICY_START_MARKER}`,
+      '    EXAMPLE_ONLY',
+      `    ${OMX_USER_POLICY_END_MARKER}`,
+      `    ${OMX_MANAGED_AGENTS_END_MARKER}`,
+      `    ${OMX_GENERATED_AGENTS_MARKER}`,
+    ].join('\n');
+    const live = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      'OLD_GUIDANCE',
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n');
+    const content = [indentedExample, '# Local notes', live].join('\n');
+
+    assert.equal(managedAgentsDelimiterError(content), undefined);
+    assert.equal(isOmxGeneratedAgentsMd(content), false);
+    assert.deepEqual(extractUserOmxPolicyBlocks(content), []);
+    const classification = classifyAgentsFile(content);
+    assert.equal(classification.ownership, 'omx-managed-block');
+    assert.equal(classification.managedRegionCount, 1);
+    assert.deepEqual(classification.issues, []);
+    assert.equal(
+      upsertManagedAgentsBlock(content, 'NEW_GUIDANCE'),
+      [indentedExample, '# Local notes', OMX_MANAGED_AGENTS_START_MARKER, 'NEW_GUIDANCE', OMX_MANAGED_AGENTS_END_MARKER].join('\n'),
+    );
+  });
+
   it('classifies ownership and records per-section digests with versioned metadata', () => {
     const managed = [
       '# Shared AGENTS',
