@@ -18,9 +18,15 @@ import { uninstall } from "../uninstall.js";
 import {
   agentsGuidanceRecordPath,
   agentsUserPolicySourcePath,
+  OMX_MANAGED_AGENTS_END_MARKER,
+  OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_PROJECTION_END_MARKER,
   OMX_USER_POLICY_PROJECTION_START_MARKER,
 } from "../../utils/agents-md.js";
+import {
+  OMX_MODELS_END_MARKER,
+  OMX_MODELS_START_MARKER,
+} from "../../utils/agents-model-table.js";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
@@ -150,6 +156,107 @@ describe("external user policy source projection", () => {
         assert.ok(
           report.findings.some((finding) => finding.code === "policy-projection"),
         );
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a projected section outside managed regions on uninstall while preserving wrapper guidance", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-wrapper-uninstall-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const source = "External rule survives only in the source.\n";
+        await writeFile(sourcePath, source);
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        await writeFile(agentsPath, [
+          "# My user guidance",
+          "",
+          OMX_MODELS_START_MARKER,
+          "| Old model table |",
+          OMX_MODELS_END_MARKER,
+          "",
+          "Keep this footer.",
+          "",
+        ].join("\n"));
+
+        await runSetup(wd);
+        const generated = await readFile(agentsPath, "utf8");
+        assert.match(generated, /External rule survives only in the source\./);
+        assert.match(generated, /# My user guidance/);
+
+        const previousCwd = process.cwd();
+        process.chdir(wd);
+        try {
+          await uninstall({ scope: "user" });
+        } finally {
+          process.chdir(previousCwd);
+        }
+
+        const remaining = await readFile(agentsPath, "utf8");
+        assert.equal(remaining.includes(OMX_USER_POLICY_PROJECTION_START_MARKER), false);
+        assert.equal(remaining.includes(OMX_USER_POLICY_PROJECTION_END_MARKER), false);
+        assert.equal(remaining.includes("External rule survives only in the source."), false);
+        assert.equal(remaining.includes(OMX_MODELS_START_MARKER), false);
+        assert.match(remaining, /# My user guidance/);
+        assert.match(remaining, /Keep this footer\./);
+        assert.equal(await readFile(sourcePath, "utf8"), source);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("removes nested model and projection sections from a merged AGENTS.md on uninstall", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-merged-uninstall-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const source = "Merged external rule.\n";
+        await writeFile(sourcePath, source);
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        await writeFile(agentsPath, "# User wrapper\n\nKeep this wrapper.\n");
+
+        const previousCwd = process.cwd();
+        process.chdir(wd);
+        try {
+          await setup({ ...TEST_CODEX_PROBES, scope: "user", mergeAgents: true });
+        } finally {
+          process.chdir(previousCwd);
+        }
+
+        const merged = await readFile(agentsPath, "utf8");
+        assert.match(merged, /Merged external rule\./);
+        assert.ok(merged.indexOf(OMX_MANAGED_AGENTS_START_MARKER) < merged.indexOf(OMX_MODELS_START_MARKER));
+        assert.ok(merged.indexOf(OMX_MODELS_END_MARKER) < merged.indexOf(OMX_MANAGED_AGENTS_END_MARKER));
+
+        process.chdir(wd);
+        try {
+          await uninstall({ scope: "user" });
+        } finally {
+          process.chdir(previousCwd);
+        }
+
+        const remaining = await readFile(agentsPath, "utf8");
+        assert.match(remaining, /# User wrapper/);
+        assert.match(remaining, /Keep this wrapper\./);
+        for (const marker of [
+          OMX_MANAGED_AGENTS_START_MARKER,
+          OMX_MANAGED_AGENTS_END_MARKER,
+          OMX_MODELS_START_MARKER,
+          OMX_MODELS_END_MARKER,
+          OMX_USER_POLICY_PROJECTION_START_MARKER,
+          OMX_USER_POLICY_PROJECTION_END_MARKER,
+        ]) {
+          assert.equal(remaining.includes(marker), false, marker);
+        }
+        assert.equal(remaining.includes("Merged external rule."), false);
+        assert.equal(await readFile(sourcePath, "utf8"), source);
       });
     } finally {
       await rm(wd, { recursive: true, force: true });
