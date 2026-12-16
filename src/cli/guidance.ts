@@ -82,7 +82,7 @@ function inspectOwnershipRecord(
   let raw: string | null;
   try { raw = readCandidate(agentsGuidanceRecordPath(path)); } catch { return 'invalid'; }
   if (raw === null) return 'missing';
-  const record = parseAgentsGuidanceRecord(raw);
+  const record = parseAgentsGuidanceRecord(raw, scope);
   if (record === 'invalid') return 'invalid';
   if (record.scope !== scope) return 'invalid';
   return guidanceSectionsMatch(classification, record) ? 'valid' : 'mismatch';
