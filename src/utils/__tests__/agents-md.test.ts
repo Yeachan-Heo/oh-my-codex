@@ -576,6 +576,28 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('classifies multiple complete managed regions as valid only when the channel allows them', () => {
+    const content = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      'FIRST_GUIDANCE',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      OMX_MANAGED_AGENTS_START_MARKER,
+      'SECOND_GUIDANCE',
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n');
+
+    const singleRegion = classifyAgentsFile(content);
+    assert.equal(singleRegion.ownership, 'malformed');
+    assert.ok(singleRegion.delimiterError);
+    assert.ok(singleRegion.issues.some((issue) => issue.code === 'ambiguous-agents'));
+
+    const workerChannel = classifyAgentsFile(content, { allowMultipleManagedRegions: true });
+    assert.equal(workerChannel.ownership, 'omx-managed-block');
+    assert.equal(workerChannel.delimiterError, undefined);
+    assert.deepEqual(workerChannel.issues, []);
+    assert.equal(workerChannel.managedRegionCount, 2);
+  });
+
   it('classifies ownership and records per-section digests with versioned metadata', () => {
     const managed = [
       '# Shared AGENTS',

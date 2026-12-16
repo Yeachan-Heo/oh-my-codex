@@ -409,8 +409,12 @@ export function classifyAgentsFile(
     })
   }
 
+  const managedDelimiterError =
+    managed !== null && options.allowMultipleManagedRegions
+      ? undefined
+      : managedAgentsDelimiterError(masked)
   const delimiterError =
-    managedAgentsDelimiterError(masked) ?? userPolicyDelimiterError(masked)
+    managedDelimiterError ?? userPolicyDelimiterError(masked)
   const hasGeneratedMarker = isOmxGeneratedAgentsMd(masked)
   const managedRegions = managed
     ? offsetBoundaryRegions(masked, OMX_MANAGED_AGENTS_START_MARKER, managed)
