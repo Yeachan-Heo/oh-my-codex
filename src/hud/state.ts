@@ -907,8 +907,10 @@ export interface HudLayoutProjection {
 }
 
 export async function readHudLayoutProjection(cwd: string): Promise<HudLayoutProjection> {
-  const currentSessionId = await readCurrentSessionId(cwd);
-  const stateDir = getBaseStateDir(cwd);
+  const scope = await resolveRuntimeStateScope(cwd);
+  // Legacy local session pointers can supply an ID without runtime metadata.
+  const currentSessionId = scope.sessionId ?? await readCurrentSessionId(cwd);
+  const stateDir = scope.baseStateDir;
   const modeDir = getStateDirFromBase(stateDir, currentSessionId);
   const [canonicalSkillState, ultragoalArtifact, subagentTracking] = await Promise.all([
     readVisibleSkillActiveStateForStateDir(stateDir, currentSessionId),
