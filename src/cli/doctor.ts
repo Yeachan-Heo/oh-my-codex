@@ -104,6 +104,7 @@ import {
 	resolvePackagedOmxMarketplace,
 } from "./plugin-marketplace.js";
 import {
+	externalPolicyProjectionDelimiterError,
 	hasOmxAgentsContract,
 	managedAgentsDelimiterError,
 	readAgentsGuidanceRecord,
@@ -4331,6 +4332,14 @@ function checkGuidanceBoundaries(content: string, path: string): Check | undefin
 	}
 	const reason = userPolicyBoundaryError(content);
 	if (reason) return policyWarning(path, reason);
+	const projectionError = externalPolicyProjectionDelimiterError(content);
+	if (projectionError) {
+		return {
+			name: "AGENTS.md",
+			status: "warn",
+			message: `Malformed external user policy projection in ${path}. ${projectionError}`,
+		};
+	}
 }
 
 function policyWarning(path: string, reason: string): Check {
