@@ -10,6 +10,7 @@ import { setup } from '../setup.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import {
   addGeneratedAgentsMarker,
+  managedAgentsDigest,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
@@ -1881,6 +1882,44 @@ describe('omx setup AGENTS refresh behavior', () => {
     } finally {
       t.mock.restoreAll();
       syncBuiltinESMExports();
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('refreshes and migrates legacy single-digest AGENTS.md ownership records without a conflict', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-record-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const initialOptions = {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'enabled',
+      } as const;
+      await runSetupWithCapturedLogs(wd, initialOptions);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const digest = managedAgentsDigest(generated);
+      assert.ok(digest);
+      await writeFile(recordPath, JSON.stringify({ version: 1, sha256: digest }) + '\n');
+
+      const output = await runSetupWithCapturedLogs(wd, {
+        ...initialOptions,
+        teamMode: 'disabled',
+      });
+      assert.doesNotMatch(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+      assert.match(output, /agents_md: updated=1/);
+      const record = JSON.parse(await readFile(recordPath, 'utf-8')) as Record<string, unknown>;
+      assert.equal(record.schemaVersion, 1);
+      assert.equal(record.scope, 'project');
+      assert.ok(Array.isArray(record.managedSections) && record.managedSections.length > 0);
+      assert.equal(record.version, undefined);
+    } finally {
       restoreHome();
       restoreTty();
       await rm(wd, { recursive: true, force: true });

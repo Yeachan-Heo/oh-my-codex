@@ -22,6 +22,7 @@ import {
   OMX_MANAGED_AGENTS_END_MARKER as end,
   OMX_USER_POLICY_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
+  managedAgentsDigest,
   serializeAgentsGuidanceRecord,
   upsertManagedAgentsBlock,
 } from '../../utils/agents-md.js';
@@ -2943,6 +2944,44 @@ describe('omx uninstall', () => {
         assert.equal(preview.status, 0, preview.stderr || preview.stdout);
         assert.match(preview.stdout, /Would skip AGENTS\.md.*recorded baseline/i);
         assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
+    it('removes untouched generated AGENTS.md with a legacy single-digest baseline record', async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-legacy-agents-baseline-'));
+      try {
+        const home = join(wd, 'home');
+        await mkdir(home, { recursive: true });
+        const agentsPath = join(wd, 'AGENTS.md');
+        const original = [
+          OMX_GENERATED_AGENTS_MARKER,
+          '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+          'AGENTS.md is the top-level operating contract for the workspace.',
+          '',
+        ].join('\n');
+        await writeFile(agentsPath, original);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const digest = managedAgentsDigest(original);
+        assert.ok(digest);
+        await writeFile(
+          recordPath,
+          JSON.stringify({ version: 1, sha256: digest }) + '\n',
+        );
+
+        const args = ['uninstall', '--scope', 'project', '--keep-config'];
+        const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.doesNotMatch(preview.stdout, /Would skip AGENTS\.md/);
+        assert.equal(await readFile(agentsPath, 'utf-8'), original);
+
+        const result = runOmx(wd, args, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.equal(existsSync(agentsPath), false);
+        assert.equal(existsSync(recordPath), false);
       } finally {
         await rm(wd, { recursive: true, force: true });
       }

@@ -19,6 +19,7 @@ import {
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
   OMX_USER_POLICY_START_MARKER,
+  managedAgentsDigest,
   serializeAgentsGuidanceRecord,
   upsertManagedAgentsBlock,
 } from '../../utils/agents-md.js';
@@ -662,6 +663,36 @@ describe('omx guidance inspect CLI', () => {
       assert.equal(report.totals.generatedFileBytes, Buffer.byteLength(block.repeat(2)));
       assert.equal(report.totals.repeatedComponentBytes, 0);
       assertPrivate(result.stdout, ['private-', root]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('treats legacy single-digest ownership records as valid baselines read-only', async () => {
+    const root = await fixture();
+    try {
+      const agentsPath = join(root, 'project', 'AGENTS.md');
+      const content = addGeneratedAgentsMarker([
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        '',
+      ].join('\n'));
+      await writeFile(agentsPath, content);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const digest = managedAgentsDigest(content);
+      assert.ok(digest);
+      await writeFile(recordPath, JSON.stringify({ version: 1, sha256: digest }) + '\n');
+
+      const before = await snapshot(root);
+      const report = JSON.parse(inspect(root, ['--scope', 'project', '--json']).stdout);
+      const source = report.sources.find((entry: { id: string }) => entry.id === 'project');
+      assert.equal(source.ownershipRecord, 'valid');
+      assert.equal(
+        report.findings.some((finding: { code: string }) => finding.code === 'ownership-record-invalid'),
+        false,
+      );
+      assert.deepEqual(await snapshot(root), before);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

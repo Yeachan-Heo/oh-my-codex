@@ -835,7 +835,7 @@ async function removeAgentsMd(
     // A policy rewrite must not modify guidance shared through a link.
     const { content } = await readFileSnapshot(agentsMdPath);
     if (content === null) return "none";
-    const record = await readAgentsGuidanceRecord(agentsMdPath);
+    const record = await readAgentsGuidanceRecord(agentsMdPath, scope);
     const classification = classifyAgentsFile(content);
     const plan = planGuidanceChange({
       operation: "uninstall",
