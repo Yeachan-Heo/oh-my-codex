@@ -2,7 +2,9 @@
 
 All notable changes to this project are documented in this file.
 
-## [0.23.3] - 2026-12-16
+## [0.24.0] - 2026-12-16
+
+Minor release per owner directive 2026-12-16: includes user-facing capability #4634 (external user policy source projected into AGENTS.md) alongside fixes #4636 and #4633.
 
 ### Fixed
 
@@ -14,7 +16,7 @@ All notable changes to this project are documented in this file.
 
 Thanks to @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.2...v0.23.3
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.2...v0.24.0
 
 ## [0.23.2] - 2026-12-16
 
