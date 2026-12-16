@@ -42,6 +42,7 @@ import {
   resizeTmuxPaneIfCurrent,
   readHudHookHealth,
   readHudLeaderOwnerIdentity,
+  reapDeadHudPanes,
   type ReadHudHookHealthInput,
   type HudHookHealth,
 } from './tmux.js';
@@ -874,7 +875,13 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
   const currentPaneId = envPaneId || readActiveTmuxPaneId() || undefined;
   const leaderPaneId = currentPaneId;
   const sessionId = process.env.OMX_SESSION_ID?.trim() || undefined;
-  const panes = listCurrentWindowPanes(undefined, leaderPaneId);
+  const panelSnapshot = listCurrentWindowPanes(undefined, leaderPaneId);
+  const { reaped: reapedHudPaneIds } = reapDeadHudPanes(panelSnapshot, {
+    killPane: paneId => killTmuxPane(paneId),
+  });
+  const panes = reapedHudPaneIds.length > 0
+    ? panelSnapshot.filter(pane => !reapedHudPaneIds.includes(pane.paneId))
+    : panelSnapshot;
   const existingHudPaneIds = leaderPaneId || sessionId
     ? findHudWatchPaneIds(panes, leaderPaneId, leaderPaneId ? { leaderPaneId } : { sessionId })
     : [];

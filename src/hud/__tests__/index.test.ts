@@ -1402,6 +1402,59 @@ if (args[0] === 'list-panes') {
     });
   }
 
+  it('reaps a dead retained HUD pane before choosing a keeper HUD', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'omx-hud-launch-dead-keeper-'));
+    const logPath = join(tmp, 'tmux.log');
+    const panePath = join(tmp, 'panes.json');
+    const fakeBin = join(tmp, 'bin');
+    await mkdir(fakeBin);
+    const command = "env OMX_SESSION_ID='sess-a' OMX_TMUX_HUD_OWNER='1' OMX_TMUX_HUD_LEADER_PANE='%1' node omx hud --watch";
+    await writeFile(panePath, JSON.stringify([
+      ['%1', 'codex', 0, 0, 80, 40, 39, 160, 45, 'codex', tmp, 0, 1001],
+      ['%2', 'node', 0, 41, 80, 3, 43, 160, 45, command, tmp, 1, 1002],
+    ]));
+    const shim = join(fakeBin, 'tmux');
+    await writeFile(shim, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, args.join(' ') + '\\n');
+const panes = JSON.parse(fs.readFileSync(${JSON.stringify(panePath)}, 'utf8'));
+if (args[0] === 'list-panes') {
+  console.log(panes.map(pane => args.at(-1) === '#{pane_id}' ? pane[0] : pane.join('\\x1f')).join('\\n'));
+} else if (args[0] === 'display-message') {
+  console.log('$7\\t@3');
+}
+`);
+    await chmod(shim, 0o755);
+    const keys = ['PATH', 'TMUX', 'TMUX_PANE', 'OMX_SESSION_ID', 'OMX_ROOT', 'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT'];
+    const previousEnv = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    const previousLog = console.log;
+    const logs: string[] = [];
+    try {
+      process.env.PATH = `${fakeBin}${delimiter}${process.env.PATH ?? ''}`;
+      process.env.TMUX = 'private-test';
+      process.env.TMUX_PANE = '%1';
+      process.env.OMX_SESSION_ID = 'sess-a';
+      delete process.env.OMX_ROOT;
+      delete process.env.OMX_STATE_ROOT;
+      delete process.env.OMX_TEAM_STATE_ROOT;
+      console.log = (message?: unknown) => { logs.push(String(message ?? '')); };
+      await hudCommand(['--tmux'], { cwd: tmp });
+      const log = await readFile(logPath, 'utf8');
+      assert.match(log, /kill-pane -t %2/);
+      assert.match(log, /split-window -v -l 2 -t %1/);
+      assert.doesNotMatch(log, /resize-pane -t %2/);
+      assert.equal(logs.some(line => line.includes('Reused existing HUD pane')), false);
+    } finally {
+      console.log = previousLog;
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('does not reuse duplicate HUD snapshots without complete current authority', async () => {
     const tmp = await mkdtemp(join(tmpdir(), 'omx-hud-tmux-duplicate-test-'));
     const logPath = join(tmp, 'tmux.log');
