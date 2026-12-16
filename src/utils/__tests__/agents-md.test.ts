@@ -10,6 +10,7 @@ import {
   hasOmxManagedAgentsSections,
   hasVersionedOmxAgentsOwnership,
   isOmxGeneratedAgentsMd,
+  managedAgentsDelimiterError,
   managedAgentsDigest,
   OMX_AGENTS_CONTRACT_HEADING,
   OMX_GENERATED_AGENTS_MARKER,
@@ -389,6 +390,70 @@ describe('agents-md helpers', () => {
       managedAgentsDigest(generated),
     );
     assert.notEqual(managedAgentsDigest(edited), managedAgentsDigest(generated));
+  });
+
+  it('ignores fenced marker examples when classifying managed boundaries and policy', () => {
+    const fenced = [
+      '```md',
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_USER_POLICY_START_MARKER,
+      OMX_MODELS_START_MARKER,
+      OMX_GENERATED_AGENTS_MARKER,
+      '```',
+    ].join('\n');
+    const live = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      'OLD_GUIDANCE',
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n');
+    const content = [fenced, '# Local notes', live].join('\n');
+
+    assert.equal(managedAgentsDelimiterError(content), undefined);
+    assert.equal(userPolicyDelimiterError(content), undefined);
+    assert.equal(isOmxGeneratedAgentsMd(content), false);
+    assert.equal(hasOmxAgentsContract(content), false);
+    assert.deepEqual(extractUserOmxPolicyBlocks(content), []);
+    assert.notEqual(managedAgentsDelimiterError(`${content}\n${OMX_MANAGED_AGENTS_START_MARKER}`), undefined);
+    assert.notEqual(userPolicyDelimiterError(`${content}\n${OMX_USER_POLICY_END_MARKER}`), undefined);
+  });
+
+  it('updates the live managed block without targeting fenced marker examples', () => {
+    const fenced = [
+      '```md',
+      OMX_MANAGED_AGENTS_START_MARKER,
+      'EXAMPLE_ONLY',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '```',
+    ].join('\n');
+    const live = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      'OLD_GUIDANCE',
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n');
+    const original = [fenced, '# Local notes', live].join('\n');
+
+    assert.equal(
+      upsertManagedAgentsBlock(original, 'NEW_GUIDANCE'),
+      [fenced, '# Local notes', OMX_MANAGED_AGENTS_START_MARKER, 'NEW_GUIDANCE', OMX_MANAGED_AGENTS_END_MARKER].join('\n'),
+    );
+  });
+
+  it('extracts only live user policy blocks and ignores fenced policy examples', () => {
+    const livePolicy = [
+      OMX_USER_POLICY_START_MARKER,
+      'LIVE_POLICY',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const content = [
+      '```md',
+      OMX_USER_POLICY_START_MARKER,
+      'FENCED_EXAMPLE',
+      OMX_USER_POLICY_END_MARKER,
+      '```',
+      livePolicy,
+    ].join('\n');
+
+    assert.deepEqual(extractUserOmxPolicyBlocks(content), [livePolicy]);
   });
 
   it('classifies ownership and records per-section digests with versioned metadata', () => {

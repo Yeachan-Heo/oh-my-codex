@@ -5,10 +5,7 @@ import {
   OMX_MODELS_END_MARKER,
   OMX_MODELS_START_MARKER,
 } from './agents-model-table.js'
-import {
-  INITIAL_MARKDOWN_VISIBILITY_STATE,
-  inspectMarkdownLine,
-} from '../planning/markdown-structure.js'
+import { maskMarkdownFencedLines } from '../planning/markdown-structure.js'
 
 export const OMX_GENERATED_AGENTS_MARKER = '<!-- omx:generated:agents-md -->'
 export const OMX_MANAGED_AGENTS_START_MARKER = '<!-- OMX:AGENTS:START -->'
@@ -39,18 +36,19 @@ const OMX_AGENTS_CONTRACT_REQUIRED_TEXT = [
 const AUTONOMY_DIRECTIVE_END_MARKER = '<!-- END AUTONOMY DIRECTIVE -->'
 
 export function isOmxGeneratedAgentsMd(content: string): boolean {
-  return content.includes(OMX_GENERATED_AGENTS_MARKER)
+  return maskMarkdownFencedLines(content).includes(OMX_GENERATED_AGENTS_MARKER)
 }
 
 // A generated marker inside a damaged block cannot establish whole-file ownership.
 export function managedAgentsDelimiterError(content: string): string | undefined {
-  const start = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
-  const end = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  const visible = maskMarkdownFencedLines(content)
+  const start = visible.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const end = visible.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
   if (start === -1 && end === -1) return
   if (
     start >= 0 && end > start &&
-    start === content.lastIndexOf(OMX_MANAGED_AGENTS_START_MARKER) &&
-    end === content.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER)
+    start === visible.lastIndexOf(OMX_MANAGED_AGENTS_START_MARKER) &&
+    end === visible.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER)
   ) return
 
   const reason = start === -1 ? 'Missing START' : end === -1 ? 'Missing END'
@@ -59,11 +57,12 @@ export function managedAgentsDelimiterError(content: string): string | undefined
 }
 
 export function userPolicyBoundaryError(content: string): string | undefined {
+  const visible = maskMarkdownFencedLines(content)
   let inside = false
   let cursor = 0
-  while (cursor < content.length) {
-    const start = content.indexOf(OMX_USER_POLICY_START_MARKER, cursor)
-    const end = content.indexOf(OMX_USER_POLICY_END_MARKER, cursor)
+  while (cursor < visible.length) {
+    const start = visible.indexOf(OMX_USER_POLICY_START_MARKER, cursor)
+    const end = visible.indexOf(OMX_USER_POLICY_END_MARKER, cursor)
     if (start === -1 && end === -1) break
     const next = start === -1 ? end : end === -1 ? start : Math.min(start, end)
     const starts = next === start
@@ -83,18 +82,20 @@ export function userPolicyDelimiterError(content: string): string | undefined {
 }
 
 export function hasOmxManagedAgentsSections(content: string): boolean {
+  const visible = maskMarkdownFencedLines(content)
   return (
     isOmxGeneratedAgentsMd(content) ||
-    (content.includes(OMX_MANAGED_AGENTS_START_MARKER) &&
-      content.includes(OMX_MANAGED_AGENTS_END_MARKER)) ||
-    (content.includes(OMX_MODELS_START_MARKER) &&
-      content.includes(OMX_MODELS_END_MARKER))
+    (visible.includes(OMX_MANAGED_AGENTS_START_MARKER) &&
+      visible.includes(OMX_MANAGED_AGENTS_END_MARKER)) ||
+    (visible.includes(OMX_MODELS_START_MARKER) &&
+      visible.includes(OMX_MODELS_END_MARKER))
   )
 }
 
 function managedAgentsBlockBody(content: string): string | undefined {
-  const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
-  const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  const visible = maskMarkdownFencedLines(content)
+  const startIndex = visible.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const endIndex = visible.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
   if (startIndex === -1 || endIndex <= startIndex) return
   return content.slice(
     startIndex + OMX_MANAGED_AGENTS_START_MARKER.length,
@@ -125,8 +126,9 @@ export function hasVersionedOmxAgentsOwnership(
 }
 
 function candidateHasVersionedOmxAgentsOwnership(content: string): boolean {
+  const visible = maskMarkdownFencedLines(content)
   return OMX_AGENTS_OWNERSHIP_V1_REQUIRED_TEXT.every((text) =>
-    content.includes(text),
+    visible.includes(text),
   )
 }
 
@@ -138,20 +140,22 @@ export function hasOmxAgentsContract(
 }
 
 function candidateHasOmxAgentsContract(content: string): boolean {
+  const visible = maskMarkdownFencedLines(content)
   return OMX_AGENTS_CONTRACT_REQUIRED_TEXT.every((text) =>
-    content.includes(text),
+    visible.includes(text),
   )
 }
 
 export function extractUserOmxPolicyBlocks(content: string): string[] {
   const blocks: string[] = []
+  const visible = maskMarkdownFencedLines(content)
   let searchFrom = 0
 
-  while (searchFrom < content.length) {
-    const startIndex = content.indexOf(OMX_USER_POLICY_START_MARKER, searchFrom)
+  while (searchFrom < visible.length) {
+    const startIndex = visible.indexOf(OMX_USER_POLICY_START_MARKER, searchFrom)
     if (startIndex === -1) break
 
-    const endIndex = content.indexOf(OMX_USER_POLICY_END_MARKER, startIndex)
+    const endIndex = visible.indexOf(OMX_USER_POLICY_END_MARKER, startIndex)
     if (endIndex === -1) break
 
     const blockEnd = endIndex + OMX_USER_POLICY_END_MARKER.length
@@ -276,19 +280,6 @@ export function agentsGuidanceRecordPath(agentsMdDst: string): string {
   return join(dirname(agentsMdDst), '.omx', 'agents-guidance.json')
 }
 
-function maskMarkdownFences(text: string): string {
-  if (!text.includes('```') && !text.includes('~~~')) return text
-  let state = INITIAL_MARKDOWN_VISIBILITY_STATE
-  return text.replace(/[^\r\n]+/g, (line, offset: number) => {
-    const inspection = inspectMarkdownLine(
-      state,
-      offset === 0 ? line.replace(/^\uFEFF/, '') : line,
-    )
-    state = inspection.nextState
-    return inspection.scanState === 'fenced' ? ' '.repeat(line.length) : line
-  })
-}
-
 function parseBoundaryRegions(
   text: string,
   start: string,
@@ -340,7 +331,7 @@ export function classifyAgentsFile(
   content: string,
   options: ClassifyAgentsFileOptions = {},
 ): AgentsFileClassification {
-  const masked = maskMarkdownFences(content)
+  const masked = maskMarkdownFencedLines(content)
   const issues: AgentsClassificationIssue[] = []
   const parseRegions = (
     code: AgentsClassificationIssue['code'],
@@ -724,8 +715,9 @@ export function planGuidanceChange(
 
 export function managedAgentsDigest(content: string): string | undefined {
   let region: string | undefined
-  const managedStart = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
-  const managedEnd = content.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  const visible = maskMarkdownFencedLines(content)
+  const managedStart = visible.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const managedEnd = visible.lastIndexOf(OMX_MANAGED_AGENTS_END_MARKER)
   if (managedStart >= 0 && managedEnd > managedStart) {
     region = content.slice(
       managedStart + OMX_MANAGED_AGENTS_START_MARKER.length,
@@ -734,8 +726,8 @@ export function managedAgentsDigest(content: string): string | undefined {
   } else if (isOmxGeneratedAgentsMd(content)) {
     region = content
   } else {
-    const modelsStart = content.indexOf(OMX_MODELS_START_MARKER)
-    const modelsEnd = content.lastIndexOf(OMX_MODELS_END_MARKER)
+    const modelsStart = visible.indexOf(OMX_MODELS_START_MARKER)
+    const modelsEnd = visible.lastIndexOf(OMX_MODELS_END_MARKER)
     if (modelsStart >= 0 && modelsEnd > modelsStart) {
       region = content.slice(
         modelsStart + OMX_MODELS_START_MARKER.length,
@@ -753,8 +745,9 @@ export function preserveUserOmxPolicyBlocks(
   existingContent: string,
   nextContent: string,
 ): string {
+  const visibleNext = maskMarkdownFencedLines(nextContent)
   const missingBlocks = extractUserOmxPolicyBlocks(existingContent).filter(
-    (block) => !nextContent.includes(block),
+    (block) => !visibleNext.includes(block),
   )
   if (missingBlocks.length === 0) return nextContent
 
@@ -773,8 +766,9 @@ export function upsertManagedAgentsBlock(
   const normalizedManaged = managedContent.endsWith('\n')
     ? managedContent
     : `${managedContent}\n`
-  const startIndex = existingContent.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
-  const endIndex = existingContent.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
+  const visible = maskMarkdownFencedLines(existingContent)
+  const startIndex = visible.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
+  const endIndex = visible.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
   if (startIndex >= 0 && endIndex > startIndex) {
     const bodyStart = startIndex + OMX_MANAGED_AGENTS_START_MARKER.length
     const body = preserveUserOmxPolicyBlocks(
