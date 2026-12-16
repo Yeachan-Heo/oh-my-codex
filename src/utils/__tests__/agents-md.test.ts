@@ -576,6 +576,48 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('hashes fenced and indented user policy marker examples as managed content', () => {
+    const examples = [
+      '```md',
+      OMX_USER_POLICY_START_MARKER,
+      'FENCED_EXAMPLE',
+      OMX_USER_POLICY_END_MARKER,
+      '```',
+      `    ${OMX_USER_POLICY_START_MARKER}`,
+      '    INDENTED_EXAMPLE',
+      `    ${OMX_USER_POLICY_END_MARKER}`,
+    ].join('\n');
+    const managed = (example: string) => [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      example,
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n');
+    const pristine = managed(examples);
+    const edited = managed(examples
+      .replace('FENCED_EXAMPLE', 'FENCED_EDIT')
+      .replace('INDENTED_EXAMPLE', 'INDENTED_EDIT'));
+
+    assert.equal(classifyAgentsFile(pristine).policyBlocks.length, 0);
+    assert.equal(classifyAgentsFile(edited).policyBlocks.length, 0);
+    assert.notEqual(managedAgentsDigest(pristine), managedAgentsDigest(edited));
+
+    const record = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(pristine, 'project') ?? '',
+    );
+    assert.notEqual(record, 'invalid');
+    if (record === 'invalid') return;
+    assert.equal(guidanceSectionsMatch(classifyAgentsFile(edited), record), false);
+    const plan = planGuidanceChange({
+      operation: 'refresh',
+      existing: edited,
+      record,
+      scope: 'project',
+    });
+    assert.equal(plan.action, 'conflict');
+    assert.equal(plan.reason, 'record-mismatch');
+  });
+
   it('classifies multiple complete managed regions as valid only when the channel allows them', () => {
     const content = [
       OMX_MANAGED_AGENTS_START_MARKER,
