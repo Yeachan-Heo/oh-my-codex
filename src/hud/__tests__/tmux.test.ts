@@ -1278,6 +1278,33 @@ describe('dead HUD pane reaper', () => {
     assert.deepEqual(result, { reaped: [], preserved: [] });
   });
 
+  it('kills HUD panes whose recorded leader is itself another HUD pane', () => {
+    const panes = [
+      { paneId: '%1', currentCommand: 'codex', startCommand: 'codex' },
+      {
+        paneId: '%2',
+        currentCommand: 'node',
+        startCommand: `exec env OMX_TMUX_HUD_OWNER='1' ${OMX_TMUX_HUD_LEADER_PANE_ENV}='%3' /node /omx.js hud --watch`,
+      },
+      {
+        paneId: '%3',
+        currentCommand: 'node',
+        startCommand: `exec env OMX_TMUX_HUD_OWNER='1' ${OMX_TMUX_HUD_LEADER_PANE_ENV}='%21' /node /omx.js hud --watch`,
+      },
+    ];
+    const killed: string[] = [];
+
+    const result = reapDeadHudPanes(panes, {
+      killPane: (paneId) => {
+        killed.push(paneId);
+        return true;
+      },
+    });
+
+    assert.deepEqual(killed, ['%2', '%3']);
+    assert.deepEqual(result, { reaped: ['%2', '%3'], preserved: [] });
+  });
+
   it('kills HUD panes whose leader pane is not present in the snapshot', () => {
     const panes = parseTmuxPaneSnapshot(
       [
