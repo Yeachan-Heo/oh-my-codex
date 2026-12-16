@@ -1,4 +1,4 @@
-# oh-my-codex v0.23.3
+# oh-my-codex v0.24.0
 
 Original target date: 2026-12-16
 
@@ -13,14 +13,18 @@ Original target date: 2026-12-16
 - Run `omx update` to upgrade.
 - No dependency changes in this release.
 
+## Versioning rationale
+
+Minor bump from `0.23.2` to `0.24.0` per owner directive 2026-12-16. Included PRs: #4634, #4636, #4633. #4634 adds a new user-facing capability (optional external policy source `$CODEX_HOME/omx/user-policy.md` projected into a new delimited `OMX:USER-POLICY:PROJECTION` section in user-scope `AGENTS.md`), so this is a minor bump despite the `fix(...)` PR title.
+
 ## Merged PR inventory
 
 - [#4634](https://github.com/Yeachan-Heo/oh-my-codex/pull/4634) fix(guidance): project external user policy source into AGENTS.md (#4523) (@Yeachan-Heo)
 - [#4636](https://github.com/Yeachan-Heo/oh-my-codex/pull/4636) fix(hud): reap retained dead HUD panes behind live leaders (#4326) (@Yeachan-Heo)
 - [#4633](https://github.com/Yeachan-Heo/oh-my-codex/pull/4633) fix(guidance): ignore inline code marker examples in AGENTS.md classifier (@Yeachan-Heo)
 
-Note: #4635 is the previous release PR for v0.23.2 and is excluded from this range.
+Note: #4635 is the previous release PR for v0.23.2 and is excluded from this range. #4637 is the superseded and unpublished v0.23.3 release prep commit and is excluded from the product PR inventory.
 
 ## Validation
 
-See [docs/qa/release-readiness-0.23.3.md](./qa/release-readiness-0.23.3.md).
+See [docs/qa/release-readiness-0.24.0.md](./qa/release-readiness-0.24.0.md).
