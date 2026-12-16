@@ -171,24 +171,29 @@ function stripLineEnding(line: string): string {
 }
 
 function stripUserOmxPolicyBlocks(content: string): string {
-  const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  const linePattern = /[^\n]*\n|[^\n]+$/g
+  const lines = content.match(linePattern) ?? []
+  const maskedLines = maskMarkdownFencedLines(content).match(linePattern) ?? []
   const visible: string[] = []
+  const visibleMasked: string[] = []
   let index = 0
   while (index < lines.length) {
-    if (stripLineEnding(lines[index]).trim() !== OMX_USER_POLICY_START_MARKER) {
+    if (stripLineEnding(maskedLines[index]).trim() !== OMX_USER_POLICY_START_MARKER) {
       visible.push(lines[index])
+      visibleMasked.push(maskedLines[index])
       index += 1
       continue
     }
     let end = -1
     for (let next = index + 1; next < lines.length; next += 1) {
-      if (stripLineEnding(lines[next]).trim() === OMX_USER_POLICY_END_MARKER) {
+      if (stripLineEnding(maskedLines[next]).trim() === OMX_USER_POLICY_END_MARKER) {
         end = next
         break
       }
     }
     if (end === -1) {
       visible.push(lines[index])
+      visibleMasked.push(maskedLines[index])
       index += 1
       continue
     }
@@ -204,12 +209,13 @@ function stripUserOmxPolicyBlocks(content: string): string {
     if (previousBlank && nextBlank) index += 1
   }
   const standaloneStripped = visible.join('')
+  const maskedStripped = visibleMasked.join('')
   let result = ''
   let cursor = 0
   while (cursor < standaloneStripped.length) {
-    const start = standaloneStripped.indexOf(OMX_USER_POLICY_START_MARKER, cursor)
+    const start = maskedStripped.indexOf(OMX_USER_POLICY_START_MARKER, cursor)
     if (start === -1) break
-    const end = standaloneStripped.indexOf(OMX_USER_POLICY_END_MARKER, start)
+    const end = maskedStripped.indexOf(OMX_USER_POLICY_END_MARKER, start)
     if (end === -1) break
     result += standaloneStripped.slice(cursor, start)
     cursor = end + OMX_USER_POLICY_END_MARKER.length
@@ -266,6 +272,7 @@ export interface AgentsFileClassification {
   policyRegionCount: number | null
   policyBlocks: string[]
   managedRegions: AgentsManagedRegion[]
+  modelRegions: AgentsManagedRegion[]
   modelsAmbiguous: boolean
   policyAmbiguous: boolean
   sections: SectionRecord[]
@@ -409,8 +416,12 @@ export function classifyAgentsFile(
     })
   }
 
+  const managedDelimiterError =
+    managed !== null && options.allowMultipleManagedRegions
+      ? undefined
+      : managedAgentsDelimiterError(masked)
   const delimiterError =
-    managedAgentsDelimiterError(masked) ?? userPolicyDelimiterError(masked)
+    managedDelimiterError ?? userPolicyDelimiterError(masked)
   const hasGeneratedMarker = isOmxGeneratedAgentsMd(masked)
   const managedRegions = managed
     ? offsetBoundaryRegions(masked, OMX_MANAGED_AGENTS_START_MARKER, managed)
@@ -465,6 +476,7 @@ export function classifyAgentsFile(
     policyRegionCount: policy === null ? null : policy.length,
     policyBlocks: policy === null ? extractUserOmxPolicyBlocks(masked) : policy,
     managedRegions,
+    modelRegions,
     modelsAmbiguous: ambiguousModels,
     policyAmbiguous: ambiguousPolicy,
     sections,
@@ -706,8 +718,7 @@ export function planGuidanceChange(
     return { ...base, action: 'write', reason: 'refresh' }
   }
 
-  const hasOwnedContent =
-    classification.hasManagedBlock || classification.hasGeneratedMarker
+  const hasOwnedContent = classification.sections.length > 0
   if (!hasOwnedContent) {
     return { ...base, action: 'noop', reason: 'user-owned' }
   }

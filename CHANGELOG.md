@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.23.2] - 2026-12-16
+
+### Fixed
+
+- Guidance classification respects `allowMultipleManagedRegions` for worker guidance, so multiple complete OMX:AGENTS regions no longer report a spurious duplicate-delimiter error and inspect reports `omx-managed-block` (#4626).
+- Setup preserves the existing AGENTS.md guidance baseline when content is unchanged, reporting invalid-record or scope-mismatch conflicts instead of silently rewriting the baseline, and backs up local edits before a forced refresh (#4627).
+- HUD orphan reaping treats panes retained by `remain-on-exit` as dead, so orphaned HUD panes behind dead leaders are reaped (#4629).
+- Managed-region and legacy digests mask policy markers inside fenced and indented Markdown code examples using the same mask as classification, so edits inside documented examples no longer bypass refresh conflict detection (#4630).
+- Uninstall removes all verified managed and model-table AGENTS.md sections while preserving surrounding user content and unowned policy blocks (#4631).
+- Team HUD spawns forward all configured root overrides (`OMX_ROOT`, `OMX_STATE_ROOT`, `OMX_TEAM_STATE_ROOT`) instead of only `OMX_ROOT` (#4632).
+
+### Changed
+
+- README adds Star History rank and trending badges (#4628).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.1...v0.23.2
+
 ## [0.23.1] - 2026-12-16
 
 ### Fixed

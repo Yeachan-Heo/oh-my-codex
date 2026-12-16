@@ -60,8 +60,6 @@ import {
   agentsGuidanceRecordPath,
   classifyAgentsFile,
   extractUserOmxPolicyBlocks,
-  OMX_MANAGED_AGENTS_END_MARKER,
-  OMX_MANAGED_AGENTS_START_MARKER,
   planGuidanceChange,
   readAgentsGuidanceRecord,
 } from "../utils/agents-md.js";
@@ -861,26 +859,40 @@ async function removeAgentsMd(
         console.log("  AGENTS.md is not OMX-generated, skipping.");
       return "none";
     }
-    const hasManagedSection = classification.managedRegions.length > 0;
-    if (hasManagedSection) {
-      const region = classification.managedRegions[0];
-      const startIndex = region.start;
-      const blockEnd = region.end;
-      const bodyStart = startIndex + OMX_MANAGED_AGENTS_START_MARKER.length;
-      const endIndex = blockEnd - OMX_MANAGED_AGENTS_END_MARKER.length;
-      const managed = content.slice(bodyStart, endIndex);
-      const policies = extractUserOmxPolicyBlocks(managed);
-      const before = content.slice(0, startIndex).trimEnd();
-      const after = content.slice(blockEnd).trimStart();
-      const outside = `${before}\n${after}`;
-      const retainedPolicies = policies.filter((policy) => !outside.includes(policy));
-      const preserved = [before, ...retainedPolicies, after].filter(Boolean).join("\n").trim();
+    const ownedRegions = [
+      ...classification.managedRegions.map((region) => ({ ...region, managed: true })),
+      ...classification.modelRegions.map((region) => ({ ...region, managed: false })),
+    ].sort((left, right) => left.start - right.start);
+    if (ownedRegions.length > 0) {
+      const segments: string[] = [];
+      let cursor = 0;
+      for (const region of ownedRegions) {
+        segments.push(content.slice(cursor, region.start));
+        cursor = region.end;
+      }
+      segments.push(content.slice(cursor));
+      const outside = segments.join("\n");
+      const pieces: string[] = [];
+      for (let index = 0; index < ownedRegions.length; index += 1) {
+        const segment = segments[index] ?? "";
+        const trimmed = index === 0 ? segment.trimEnd() : segment.trim();
+        if (trimmed) pieces.push(trimmed);
+        const region = ownedRegions[index];
+        if (region.managed) {
+          for (const policy of extractUserOmxPolicyBlocks(content.slice(region.start, region.end))) {
+            if (!outside.includes(policy)) pieces.push(policy);
+          }
+        }
+      }
+      const tail = segments[segments.length - 1]?.trimStart() ?? "";
+      if (tail) pieces.push(tail);
+      const preserved = pieces.join("\n").trim();
       if (preserved) {
         if (!options.dryRun) await atomicWriteFile(agentsMdPath, `${preserved}\n`, "utf-8");
         return "preserve-guidance";
       }
     }
-    if (!classification.hasGeneratedMarker) {
+    if (!classification.hasGeneratedMarker && ownedRegions.length === 0) {
       if (options.verbose)
         console.log("  AGENTS.md is not OMX-generated, skipping.");
       return "none";

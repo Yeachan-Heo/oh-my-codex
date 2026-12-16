@@ -48,7 +48,7 @@ import { resolveCanonicalTeamStateRoot } from './state-root.js';
 const execFileAsync = promisify(execFile);
 import { HUD_RESIZE_RECONCILE_DELAY_SECONDS, HUD_TMUX_TEAM_HEIGHT_LINES } from '../hud/constants.js';
 import { OMX_TMUX_HUD_OWNER_ENV } from '../hud/reconcile.js';
-import { findHudWatchPaneIds, hudPaneMatchesOwner, OMX_TMUX_HUD_LEADER_PANE_ENV } from '../hud/tmux.js';
+import { buildHudRuntimeEnv, findHudWatchPaneIds, hudPaneMatchesOwner, OMX_TMUX_HUD_LEADER_PANE_ENV } from '../hud/tmux.js';
 
 const OMX_INSTANCE_OPTION = '@omx_instance_id';
 const OMX_PANE_INSTANCE_OPTION = '@omx_pane_instance_id';
@@ -1310,17 +1310,17 @@ function formatHudEnvAssignments(
   env: NodeJS.ProcessEnv = process.env,
   owner: { sessionId?: string | null; leaderPaneId?: string | null } = {},
 ): string {
-  const sessionId = (owner.sessionId ?? '').trim();
-  const leaderPaneId = (owner.leaderPaneId ?? '').trim();
-  const assignments = [
-    sessionId ? `OMX_SESSION_ID=${shellQuoteSingle(sessionId)}` : '',
-    `${OMX_TMUX_HUD_OWNER_ENV}=1`,
-    leaderPaneId ? `${OMX_TMUX_HUD_LEADER_PANE_ENV}=${shellQuoteSingle(leaderPaneId)}` : '',
-    ...(typeof env.OMX_ROOT === 'string' && env.OMX_ROOT.trim() !== ''
-      ? [`OMX_ROOT=${shellQuoteSingle(env.OMX_ROOT)}`]
-      : []),
-  ].filter(Boolean);
-  return assignments.join(' ');
+  const { env: hudEnv } = buildHudRuntimeEnv({
+    sessionId: owner.sessionId ?? undefined,
+    leaderPaneId: owner.leaderPaneId ?? undefined,
+    omxRoot: env.OMX_ROOT,
+    omxStateRoot: env.OMX_STATE_ROOT,
+    omxTeamStateRoot: env.OMX_TEAM_STATE_ROOT,
+  });
+  return Object.entries(hudEnv)
+    .filter(([, value]) => value.trim() !== '')
+    .map(([key, value]) => `${key}=${key === OMX_TMUX_HUD_OWNER_ENV ? value : shellQuoteSingle(value)}`)
+    .join(' ');
 }
 
 function quotePowerShellArg(value: string): string {
