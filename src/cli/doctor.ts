@@ -106,6 +106,7 @@ import {
 import {
 	hasOmxAgentsContract,
 	managedAgentsDelimiterError,
+	readAgentsGuidanceRecord,
 	userPolicyBoundaryError,
 } from "../utils/agents-md.js";
 import {
@@ -921,7 +922,7 @@ export async function doctor(options: DoctorOptions = {}): Promise<void> {
 
 	// Check 7: AGENTS.md in project
 	checks.push(
-		checkAgentsMd(
+		await checkAgentsMd(
 			scopeResolution.scope,
 			paths.codexHomeDir,
 			scopeResolution.installMode,
@@ -4340,11 +4341,11 @@ function policyWarning(path: string, reason: string): Check {
 	};
 }
 
-function checkAgentsMd(
+async function checkAgentsMd(
 	scope: DoctorSetupScope,
 	codexHomeDir: string,
 	installMode?: SetupInstallMode,
-): Check {
+): Promise<Check> {
 	const scopeFlag = scope === "project" ? "--scope project" : "--scope user";
 	const repairMessage =
 		`OMX AGENTS contract markers missing; file may have been overwritten by another tool. ` +
@@ -4358,10 +4359,11 @@ function checkAgentsMd(
 		const userAgentsMd = join(codexHomeDir, "AGENTS.md");
 		if (existsSync(userAgentsMd)) {
 			const content = readFileSync(userAgentsMd, "utf-8");
+			const record = await readAgentsGuidanceRecord(userAgentsMd);
 			const warning = checkGuidanceBoundaries(content, userAgentsMd);
 			if (warning) return warning;
 			if (installMode === "plugin") {
-				if (!hasOmxAgentsContract(content)) {
+				if (!hasOmxAgentsContract(content, record)) {
 					return {
 						name: "AGENTS.md",
 						status: "warn",
@@ -4374,7 +4376,7 @@ function checkAgentsMd(
 					message: `persistent plugin-mode AGENTS.md found in ${userAgentsMd}`,
 				};
 			}
-			if (!hasOmxAgentsContract(content)) {
+			if (!hasOmxAgentsContract(content, record)) {
 				return {
 					name: "AGENTS.md",
 					status: "warn",
@@ -4404,10 +4406,11 @@ function checkAgentsMd(
 	const projectAgentsMd = join(process.cwd(), "AGENTS.md");
 	if (existsSync(projectAgentsMd)) {
 		const content = readFileSync(projectAgentsMd, "utf-8");
+		const record = await readAgentsGuidanceRecord(projectAgentsMd);
 		const warning = checkGuidanceBoundaries(content, projectAgentsMd);
 		if (warning) return warning;
 		if (installMode === "plugin") {
-			if (!hasOmxAgentsContract(content)) {
+			if (!hasOmxAgentsContract(content, record)) {
 				return {
 					name: "AGENTS.md",
 					status: "warn",
@@ -4420,7 +4423,7 @@ function checkAgentsMd(
 				message: "persistent plugin-mode AGENTS.md found in project root",
 			};
 		}
-		if (!hasOmxAgentsContract(content)) {
+		if (!hasOmxAgentsContract(content, record)) {
 			return {
 				name: "AGENTS.md",
 				status: "warn",

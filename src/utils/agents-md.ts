@@ -12,6 +12,19 @@ export const OMX_MANAGED_AGENTS_END_MARKER = '<!-- OMX:AGENTS:END -->'
 export const OMX_USER_POLICY_START_MARKER = '<!-- USER:OMX:POLICY:START -->'
 export const OMX_USER_POLICY_END_MARKER = '<!-- USER:OMX:POLICY:END -->'
 
+export const OMX_AGENTS_OWNERSHIP_VERSION = 1
+const OMX_AGENTS_OWNERSHIP_V1_REQUIRED_TEXT = [
+  OMX_GENERATED_AGENTS_MARKER,
+  '<!-- OMX:GUIDANCE:OPERATING:START -->',
+  '<!-- OMX:GUIDANCE:OPERATING:END -->',
+  '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
+  '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
+  '<!-- OMX:RUNTIME:START -->',
+  '<!-- OMX:RUNTIME:END -->',
+  OMX_MODELS_START_MARKER,
+  OMX_MODELS_END_MARKER,
+] as const
+
 export const OMX_AGENTS_CONTRACT_HEADING =
   '# oh-my-codex - Intelligent Multi-Agent Orchestration'
 const OMX_AGENTS_CONTRACT_REQUIRED_TEXT = [
@@ -75,18 +88,48 @@ export function hasOmxManagedAgentsSections(content: string): boolean {
   )
 }
 
-export function hasOmxAgentsContract(content: string): boolean {
-  if (candidateHasOmxAgentsContract(content)) return true
-
+function managedAgentsBlockBody(content: string): string | undefined {
   const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
   const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
-  if (startIndex === -1 || endIndex <= startIndex) return false
-
-  const managedBlock = content.slice(
+  if (startIndex === -1 || endIndex <= startIndex) return
+  return content.slice(
     startIndex + OMX_MANAGED_AGENTS_START_MARKER.length,
     endIndex,
   )
-  return candidateHasOmxAgentsContract(managedBlock)
+}
+
+// Version 1 ownership relies on stable machine markers instead of translated
+// headings or a matching versioned baseline record. Older generated files without
+// those markers or records fall back to the legacy English header contract.
+export function hasVersionedOmxAgentsOwnership(
+  content: string,
+  record?: AgentsGuidanceRecord | 'missing' | 'invalid',
+): boolean {
+  if (record !== undefined && record !== 'missing' && record !== 'invalid') {
+    if (record.version !== 1) return false
+    const digest = managedAgentsDigest(content)
+    if (digest !== undefined && digest === record.sha256) return true
+  }
+  if (candidateHasVersionedOmxAgentsOwnership(content)) return true
+  const managedBlock = managedAgentsBlockBody(content)
+  if (managedBlock !== undefined && candidateHasVersionedOmxAgentsOwnership(managedBlock)) {
+    return true
+  }
+  if (candidateHasOmxAgentsContract(content)) return true
+  return managedBlock !== undefined && candidateHasOmxAgentsContract(managedBlock)
+}
+
+function candidateHasVersionedOmxAgentsOwnership(content: string): boolean {
+  return OMX_AGENTS_OWNERSHIP_V1_REQUIRED_TEXT.every((text) =>
+    content.includes(text),
+  )
+}
+
+export function hasOmxAgentsContract(
+  content: string,
+  record?: AgentsGuidanceRecord | 'missing' | 'invalid',
+): boolean {
+  return hasVersionedOmxAgentsOwnership(content, record)
 }
 
 function candidateHasOmxAgentsContract(content: string): boolean {
