@@ -14,6 +14,12 @@
 [![Node.js](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
 [![Discord](https://img.shields.io/discord/1452487457085063218?color=5865F2&logo=discord&logoColor=white&label=Discord)](https://discord.gg/wSyUQYfhAw)
 
+<p align="center">
+ <a href="https://www.star-history.com/yeachan-heo/oh-my-codex">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/badge?repo=Yeachan-Heo/oh-my-codex&type=rank&theme=dark" /><source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/badge?repo=Yeachan-Heo/oh-my-codex&type=rank" /><img alt="Star History Rank" src="https://api.star-history.com/badge?repo=Yeachan-Heo/oh-my-codex&type=rank" /></picture> <picture><source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/badge?repo=Yeachan-Heo/oh-my-codex&type=trending&theme=dark" /><source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/badge?repo=Yeachan-Heo/oh-my-codex&type=trending" /><img alt="GitHub Trending Repository of the Day" src="https://api.star-history.com/badge?repo=Yeachan-Heo/oh-my-codex&type=trending" /></picture>
+ </a>
+</p>
+
 **Sitio web:** https://yeachan-heo.github.io/oh-my-codex-website/
 
 **Documentación:** [Primeros pasos](../getting-started.html) · [Agentes](../agents.html) · [Skills](../skills.html) · [Integraciones](../integrations.html) · [Demostración](../../DEMO.md) · [Guía de OpenClaw](../../docs/openclaw-integration.md)
