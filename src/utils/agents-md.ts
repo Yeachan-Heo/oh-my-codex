@@ -334,6 +334,7 @@ export interface AgentsFileClassification {
   externalPolicyRegions: AgentsManagedRegion[]
   modelsAmbiguous: boolean
   policyAmbiguous: boolean
+  projectionAmbiguous: boolean
   sections: SectionRecord[]
   legacyDigest: string | undefined
 }
@@ -594,6 +595,7 @@ export function classifyAgentsFile(
     externalPolicyRegions,
     modelsAmbiguous: ambiguousModels,
     policyAmbiguous: ambiguousPolicy,
+    projectionAmbiguous: ambiguousProjection,
     sections,
     legacyDigest: managedAgentsDigest(content),
   }
