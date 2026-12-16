@@ -8,18 +8,13 @@ import {
   buildQuestionUiTmuxArgs,
   closeQuestionRenderer,
   computeAdaptiveQuestionPaneHeight,
-  formatQuestionAnswerForInjection,
-  formatQuestionAnswersForInjection,
-  injectQuestionAnswerToPane,
   findLiveQuestionsForSession,
-  injectQuestionAnswersToPane,
   launchQuestionRenderer,
   resolveQuestionRendererStrategy,
   estimateQuestionRenderFootprint,
   shouldOpenQuestionInNewWindow,
   supersedeLiveQuestionsForSession,
 } from '../renderer.js';
-import { buildSendPaneArgvs } from '../../notifications/tmux-detector.js';
 
 describe('resolveQuestionRendererStrategy', () => {
   it('prefers inside-tmux when TMUX is present', () => {
@@ -1443,120 +1438,6 @@ describe('launchQuestionRenderer', () => {
     }
   });
 });
-
-describe('question answer injection', () => {
-  it('formats other answers into a single-line continuation-safe prompt', () => {
-    assert.equal(
-      formatQuestionAnswerForInjection({
-        kind: 'other',
-        value: 'hello\nworld',
-        selected_labels: ['Other'],
-        selected_values: ['hello\nworld'],
-        other_text: 'hello\nworld',
-      }),
-      '[omx question answered] hello world',
-    );
-  });
-
-  it('formats batch answers into one continuation-safe prompt', () => {
-    assert.equal(
-      formatQuestionAnswersForInjection([
-        {
-          question_id: 'first',
-          answer: {
-            kind: 'option',
-            value: 'a',
-            selected_labels: ['A'],
-            selected_values: ['a'],
-          },
-        },
-        {
-          question_id: 'second',
-          answer: {
-            kind: 'multi',
-            value: ['b', 'custom\nvalue'],
-            selected_labels: ['B', 'Other'],
-            selected_values: ['b', 'custom\nvalue'],
-            other_text: 'custom\nvalue',
-          },
-        },
-      ]),
-      '[omx question answered] first: a; second: b, custom value',
-    );
-  });
-
-  it('injects the answered text back into the requester pane and submits once with Enter', () => {
-    const calls: string[][] = [];
-    const sleeps: number[] = [];
-    const ok = injectQuestionAnswerToPane(
-      '%11',
-      {
-        kind: 'option',
-        value: 'proceed',
-        selected_labels: ['Proceed'],
-        selected_values: ['proceed'],
-      },
-      (args) => {
-        calls.push(args);
-        return '';
-      },
-      (ms) => {
-        sleeps.push(ms);
-      },
-    );
-
-    assert.equal(ok, true);
-    assert.deepEqual(calls, [
-      ...buildSendPaneArgvs('%11', '[omx question answered] proceed', false),
-      ['send-keys', '-t', '%11', 'Enter'],
-    ]);
-    assert.deepEqual(sleeps, [250]);
-    assert.equal(calls.some((argv) => argv.includes('C-m')), false);
-  });
-
-  it('injects all batch answers back into the requester pane', () => {
-    const calls: string[][] = [];
-    const sleeps: number[] = [];
-    const ok = injectQuestionAnswersToPane(
-      '%11',
-      [
-        {
-          question_id: 'first',
-          answer: {
-            kind: 'option',
-            value: 'a',
-            selected_labels: ['A'],
-            selected_values: ['a'],
-          },
-        },
-        {
-          question_id: 'second',
-          answer: {
-            kind: 'option',
-            value: 'd',
-            selected_labels: ['D'],
-            selected_values: ['d'],
-          },
-        },
-      ],
-      (args) => {
-        calls.push(args);
-        return '';
-      },
-      (ms) => {
-        sleeps.push(ms);
-      },
-    );
-
-    assert.equal(ok, true);
-    assert.deepEqual(calls, [
-      ...buildSendPaneArgvs('%11', '[omx question answered] first: a; second: d', false),
-      ['send-keys', '-t', '%11', 'Enter'],
-    ]);
-    assert.deepEqual(sleeps, [250]);
-  });
-});
-
 
 describe('question renderer in-flight dedupe', () => {
   function writeQuestionRecord(path: string, overrides: Record<string, unknown>): void {

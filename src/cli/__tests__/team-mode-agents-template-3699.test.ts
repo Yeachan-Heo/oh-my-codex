@@ -179,12 +179,71 @@ describe("#4522 setup guidance matrix", () => {
     }
   });
 
-  it("scopes packaged paths outside discovery without rewriting the plugin's user fallback", async () => {
+  it("resolves discovery paths from explicit inputs without rewriting unrelated template prose", async () => {
     const template = await readFile(packagedTemplatePath, "utf-8") + "\nSee `~/.codex/config.toml`.\n";
-    for (const install of ["legacy", "plugin"] as const) {
-      const { markdown } = renderAgentsTemplate(template, "project", install, "enabled");
-      assert.ok(markdown.includes("See `./.codex/config.toml`."));
-      assert.equal(markdown.includes("`~/.codex/skills` for user-installed skills"), install === "plugin");
+    for (const scope of ["user", "project"] as const) {
+      for (const install of ["legacy", "plugin"] as const) {
+        const { markdown } = renderAgentsTemplate(template, scope, install, "enabled");
+        assert.ok(markdown.includes("See `~/.codex/config.toml`."));
+        assert.ok(!markdown.includes("{{"));
+        if (install === "legacy") {
+          const home = scope === "project" ? "./.codex" : "~/.codex";
+          for (const dir of ["prompts", "skills", "agents"]) {
+            assert.ok(markdown.includes(`\`${home}/${dir}\``), `${scope} legacy ${dir}`);
+          }
+          assert.ok(!markdown.includes("Registered Codex plugin marketplace"));
+        } else if (scope === "project") {
+          assert.ok(markdown.includes("`./.codex/skills` for project scope, or `~/.codex/skills` for user-installed skills"));
+        } else {
+          assert.ok(markdown.includes("User-installed skills may still live under `~/.codex/skills`."));
+          assert.ok(!markdown.includes("for project scope"));
+        }
+      }
+    }
+  });
+
+  it("keeps paraphrased discovery and plugin wording in the template", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const edited = template
+      .replace("Role prompts under", "Las indicaciones de rol bajo")
+      .replace(
+        "When OMX is installed, load the installed prompt/skill/agent surfaces from",
+        "Cuando OMX está instalado, carga las superficies instaladas desde",
+      )
+      .replace(
+        "Registered Codex plugin marketplace surfaces supply OMX workflows and plugin-scoped companion resources when the plugin is installed.",
+        "Las superficies del marketplace de Codex suministran los flujos de OMX cuando el plugin está instalado.",
+      )
+      .replace(
+        "User-installed skills may still live under `~/.codex/skills`.",
+        "Las habilidades instaladas por el usuario pueden vivir en `~/.codex/skills`.",
+      )
+      .replace(
+        "User-installed skills may still live under `./.codex/skills` for project scope, or `~/.codex/skills` for user-installed skills.",
+        "Las habilidades del proyecto viven en `./.codex/skills` y las del usuario en `~/.codex/skills`.",
+      );
+    assert.notEqual(edited, template);
+
+    for (const scope of ["user", "project"] as const) {
+      const legacy = renderAgentsTemplate(edited, scope, "legacy", "enabled").markdown;
+      assert.ok(legacy.includes("Las indicaciones de rol bajo"));
+      assert.ok(legacy.includes("Cuando OMX está instalado, carga las superficies instaladas desde"));
+      assert.ok(!legacy.includes("Role prompts under"));
+      assert.ok(!legacy.includes("When OMX is installed"));
+      assert.ok(!legacy.includes("Registered Codex plugin marketplace"));
+
+      const plugin = renderAgentsTemplate(edited, scope, "plugin", "enabled").markdown;
+      assert.ok(plugin.includes("Las superficies del marketplace de Codex"));
+      assert.ok(
+        plugin.includes(
+          scope === "project"
+            ? "Las habilidades del proyecto viven en `./.codex/skills` y las del usuario en `~/.codex/skills`."
+            : "Las habilidades instaladas por el usuario pueden vivir en `~/.codex/skills`.",
+        ),
+      );
+      assert.ok(!plugin.includes("Registered Codex plugin marketplace"));
+      assert.ok(!plugin.includes("User-installed skills"));
+      assert.ok(!plugin.includes("Role prompts under"));
     }
   });
 
@@ -206,7 +265,10 @@ describe("#4522 setup guidance matrix", () => {
           for (const { markdown, included } of [baseline, result]) {
             assert.equal(included.includes("complement"), mode === "enabled");
             assert.equal(included.includes("discovery"), install === "legacy");
+            assert.equal(included.includes("plugin-skills-user"), install === "plugin" && scope === "user");
+            assert.equal(included.includes("plugin-skills-project"), install === "plugin" && scope === "project");
             assert.equal(markdown.includes("Registered Codex plugin marketplace"), install === "plugin");
+            assert.ok(!markdown.includes("{{"));
             assert.ok(markdown.includes(scope === "project" ? "./.codex/skills" : "~/.codex/skills"));
             assert.equal(markdown.includes("$team"), mode === "enabled");
             assert.ok(!markdown.includes("OMX:OPTION:"));
@@ -242,7 +304,7 @@ describe("#4522 setup guidance reference validation", () => {
       ],
       [
         "discovery",
-        template.replace("`~/.codex/skills`", "`~/.codex/other`"),
+        template.replace("{{codexHome}}/skills", "{{codexHome}}/other"),
         /AGENTS\.md discovery path/,
       ],
       [
@@ -255,6 +317,25 @@ describe("#4522 setup guidance reference validation", () => {
       assert.notEqual(edited, template, label);
       assert.throws(() => renderAgentsTemplate(edited, "project", "legacy", "enabled"), error, label);
     }
+    const brokenPluginPath = template.replace(
+      "User-installed skills may still live under `~/.codex/skills`.",
+      "User-installed skills may still live under `~/.codex/other`.",
+    );
+    assert.notEqual(brokenPluginPath, template);
+    assert.throws(
+      () => renderAgentsTemplate(brokenPluginPath, "user", "plugin", "enabled"),
+      /AGENTS\.md discovery path/,
+    );
+  });
+
+  it("rejects unresolved template inputs", async () => {
+    const template = await readFile(packagedTemplatePath, "utf-8");
+    const edited = template.replace("{{codexHome}}/prompts", "{{missingInput}}/prompts");
+    assert.notEqual(edited, template);
+    assert.throws(
+      () => renderAgentsTemplate(edited, "project", "legacy", "enabled"),
+      /Unresolved AGENTS\.md template input: \{\{missingInput\}\}/,
+    );
   });
 
   it("rejects role references unavailable when Team is disabled", async () => {

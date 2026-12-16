@@ -19,7 +19,6 @@ import {
   writeQuestionRecord,
 } from '../state.js';
 import { appendQuestionAnsweredEventOnce, appendQuestionEvent, readQuestionEvents } from '../events.js';
-import type { QuestionAnswerEntry } from '../types.js';
 
 const tempDirs: string[] = [];
 
@@ -102,7 +101,6 @@ describe('question state', () => {
       return_transport: 'tmux-send-keys',
     });
 
-    const injected: Array<{ paneId: string; value: string | string[] }> = [];
     const closed: string[] = [];
     const answered = await markQuestionAnswered(recordPath, {
       kind: 'option',
@@ -110,10 +108,6 @@ describe('question state', () => {
       selected_labels: ['A'],
       selected_values: ['a'],
     }, {
-      injectAnswersToPane: (paneId, answers) => {
-        injected.push({ paneId, value: answers[0]!.answer.value });
-        return true;
-      },
       closeQuestionRenderer: (renderer) => {
         if (renderer?.target) closed.push(renderer.target);
         return true;
@@ -121,11 +115,11 @@ describe('question state', () => {
     });
 
     assert.equal(answered.status, 'answered');
-    assert.deepEqual(injected, [{ paneId: '%11', value: 'a' }]);
     assert.deepEqual(closed, ['%42']);
     const loaded = await readQuestionRecord(recordPath);
     assert.equal(loaded?.renderer?.target, '%42');
     assert.equal(loaded?.status, 'answered');
+    assert.deepEqual(loaded?.answers?.map((entry) => entry.answer.value), ['a']);
     assert.equal(record.status, 'pending');
   });
 
@@ -189,10 +183,8 @@ describe('question state', () => {
       renderer: 'tmux-pane', target: '%42', launched_at: new Date().toISOString(),
       return_target: '%11', return_transport: 'tmux-send-keys',
     });
-    let injected = 0;
     let closed = 0;
     const effects = {
-      injectAnswersToPane: () => { injected += 1; return true; },
       closeQuestionRenderer: () => { closed += 1; return true; },
     };
     await submitQuestionAnswerById(cwd, record.question_id, {
@@ -207,7 +199,6 @@ describe('question state', () => {
     assert.deepEqual(await markQuestionTerminalError(recordPath, 'error', 'question_ui_failed', 'cancelled'), accepted);
     assert.equal(await markQuestionSuperseded(recordPath, effects), null);
     assert.deepEqual(await readQuestionRecord(recordPath), accepted);
-    assert.equal(injected, 1);
     assert.equal(closed, 1);
     assert.equal((await readQuestionEvents(cwd)).filter((event) => event.type === 'question-answered').length, 1);
   });
@@ -223,7 +214,6 @@ describe('question state', () => {
       await writeQuestionRecord(recordPath, terminal);
       const answer = { kind: 'option' as const, value: 'a', selected_labels: ['A'], selected_values: ['a'] };
       const unchanged = await markQuestionAnswered(recordPath, answer, {
-        injectAnswersToPane: () => { assert.fail('Terminal question must not inject another answer'); },
         closeQuestionRenderer: () => { assert.fail('Terminal question must not close a renderer again'); },
       });
       assert.deepEqual(unchanged, terminal);
@@ -279,13 +269,8 @@ describe('question state', () => {
       renderer: 'tmux-pane', target: '%42', launched_at: new Date().toISOString(),
       return_target: '%11', return_transport: 'tmux-send-keys',
     });
-    const injected: Array<string | string[]> = [];
     let closed = 0;
     const effects = {
-      injectAnswersToPane: (_pane: string, answers: QuestionAnswerEntry[]) => {
-        injected.push(answers[0]!.answer.value);
-        return true;
-      },
       closeQuestionRenderer: () => { closed += 1; return true; },
     };
     const [api, ui] = await Promise.allSettled([
@@ -300,7 +285,6 @@ describe('question state', () => {
     assert.equal(terminal?.status, 'answered');
     assert.equal(ui.status, 'fulfilled');
     assert.equal(ui.status === 'fulfilled' ? ui.value.answer?.value : undefined, terminal?.answer?.value);
-    assert.deepEqual(injected, [terminal?.answer?.value]);
     assert.equal(closed, 1);
     if (api.status === 'rejected') {
       assert.equal(api.reason instanceof QuestionSubmitError, true);
@@ -742,15 +726,19 @@ describe('question state', () => {
     assert.deepEqual(closed, ['%42']);
   });
 
-  it('still closes the renderer when return-pane injection throws after persisting the answer', async () => {
+  it('persists batch answers and closes the renderer without sending them to legacy return-pane metadata', async () => {
     const cwd = await makeRepo();
     const { recordPath } = await createQuestionRecord(cwd, {
-      question: 'Pick one',
-      options: [{ label: 'A', value: 'a' }],
+      question: 'Batch question',
+      options: [],
       allow_other: false,
       other_label: 'Other',
       multi_select: false,
-    }, 'sess-close-after-inject-failure');
+      questions: [
+        { id: 'first', question: 'First?', options: [{ label: 'A', value: 'a' }], allow_other: false, other_label: 'Other', multi_select: false, type: 'single-answerable' },
+        { id: 'second', question: 'Second?', options: [{ label: 'B', value: 'b' }], allow_other: false, other_label: 'Other', multi_select: false, type: 'single-answerable' },
+      ],
+    }, 'sess-no-pane-answer-send');
     await markQuestionPrompting(recordPath, {
       renderer: 'tmux-pane',
       target: '%42',
@@ -760,103 +748,19 @@ describe('question state', () => {
     });
 
     const closed: string[] = [];
-    await assert.rejects(
-      () => markQuestionAnswered(recordPath, {
-        kind: 'option',
-        value: 'a',
-        selected_labels: ['A'],
-        selected_values: ['a'],
-      }, {
-        injectAnswersToPane: () => { throw new Error('inject failed'); },
-        closeQuestionRenderer: (renderer) => {
-          if (renderer?.target) closed.push(renderer.target);
-          return true;
-        },
-      }),
-      /inject failed/,
-    );
+    const answered = await markQuestionAnswered(recordPath, [
+      { question_id: 'first', index: 0, answer: { kind: 'option', value: 'a', selected_labels: ['A'], selected_values: ['a'] } },
+      { question_id: 'second', index: 1, answer: { kind: 'option', value: 'b', selected_labels: ['B'], selected_values: ['b'] } },
+    ], {
+      closeQuestionRenderer: (renderer) => {
+        if (renderer?.target) closed.push(renderer.target);
+        return true;
+      },
+    });
 
     const loaded = await readQuestionRecord(recordPath);
-    assert.equal(loaded?.status, 'answered');
-    assert.equal(loaded?.answer?.value, 'a');
+    assert.equal(answered.status, 'answered');
+    assert.deepEqual(loaded?.answers?.map((entry) => entry.answer.value), ['a', 'b']);
     assert.deepEqual(closed, ['%42']);
-  });
-
-  it('injects answered text to the persisted renderer return pane', async () => {
-    const cwd = await makeRepo();
-    const { recordPath } = await createQuestionRecord(cwd, {
-      question: 'Pick one',
-      options: [{ label: 'A', value: 'a' }],
-      allow_other: false,
-      other_label: 'Other',
-      multi_select: false,
-    }, 'sess-inject');
-    await markQuestionPrompting(recordPath, {
-      renderer: 'tmux-pane',
-      target: '%42',
-      launched_at: '2026-05-14T00:00:00.000Z',
-      return_target: '%11',
-      return_transport: 'tmux-send-keys',
-    });
-
-    const injected: Array<{ paneId: string; values: Array<string | string[]> }> = [];
-    const record = await markQuestionAnswered(
-      recordPath,
-      {
-        kind: 'option',
-        value: 'a',
-        selected_labels: ['A'],
-        selected_values: ['a'],
-      },
-      {
-        injectAnswersToPane: (paneId, answers) => {
-          injected.push({ paneId, values: answers.map((entry) => entry.answer.value) });
-          return true;
-        },
-        closeQuestionRenderer: () => true,
-      },
-    );
-
-    assert.equal(record.status, 'answered');
-    assert.deepEqual(injected, [{ paneId: '%11', values: ['a'] }]);
-  });
-
-  it('skips return-pane injection when renderer metadata has no valid tmux return target', async () => {
-    const cwd = await makeRepo();
-    const { recordPath } = await createQuestionRecord(cwd, {
-      question: 'Pick one',
-      options: [{ label: 'A', value: 'a' }],
-      allow_other: false,
-      other_label: 'Other',
-      multi_select: false,
-    }, 'sess-no-inject');
-    await markQuestionPrompting(recordPath, {
-      renderer: 'tmux-pane',
-      target: '%42',
-      launched_at: '2026-05-14T00:00:00.000Z',
-      return_target: 'not-a-pane',
-      return_transport: 'tmux-send-keys',
-    });
-
-    let injected = false;
-    const record = await markQuestionAnswered(
-      recordPath,
-      {
-        kind: 'option',
-        value: 'a',
-        selected_labels: ['A'],
-        selected_values: ['a'],
-      },
-      {
-        injectAnswersToPane: () => {
-          injected = true;
-          return true;
-        },
-        closeQuestionRenderer: () => true,
-      },
-    );
-
-    assert.equal(record.status, 'answered');
-    assert.equal(injected, false);
   });
 });

@@ -16,7 +16,7 @@ import {
   hermesSubmitQuestionAnswer,
   hermesStartSession,
 } from "../hermes-bridge.js";
-import { createQuestionRecord, markQuestionPrompting } from "../../question/state.js";
+import { createQuestionRecord, markQuestionPrompting, readQuestionRecord } from "../../question/state.js";
 
 const originalRoots = process.env.OMX_MCP_WORKDIR_ROOTS;
 const originalOmxRoot = process.env.OMX_ROOT;
@@ -202,7 +202,7 @@ describe("Hermes MCP bridge core", () => {
     assert.equal(result.code, "mutation_not_allowed");
   });
 
-  it("lists question events and submits bounded answers with safe leader-pane resume injection", async () => {
+  it("lists question events and returns structured answers without sending them to legacy return-pane metadata", async () => {
     const cwd = await tempWorkspace("omx-hermes-questions-");
     try {
       const { record, recordPath } = await createQuestionRecord(cwd, {
@@ -244,7 +244,6 @@ describe("Hermes MCP bridge core", () => {
       assert.equal(missingMutation.ok, false);
       assert.equal(missingMutation.code, "mutation_not_allowed");
 
-      const injected: Array<{ paneId: string; value: string | string[] }> = [];
       const submitted = await hermesSubmitQuestionAnswer(
         {
           workingDirectory: cwd,
@@ -253,17 +252,13 @@ describe("Hermes MCP bridge core", () => {
           answer: { kind: "option", value: "a", selected_labels: ["A"], selected_values: ["a"] },
           allow_mutation: true,
         },
-        {
-          injectAnswersToPane: (paneId, answers) => {
-            injected.push({ paneId, value: answers[0]!.answer.value });
-            return true;
-          },
-        },
       );
       assert.equal(submitted.ok, true);
       assert.equal(submitted.data?.question.status, "answered");
       assert.equal(submitted.data?.answers[0]?.answer.value, "a");
-      assert.deepEqual(injected, [{ paneId: "%11", value: "a" }]);
+      assert.equal(submitted.data?.answers.length, 1);
+      const persisted = await readQuestionRecord(recordPath);
+      assert.deepEqual(persisted?.answers, submitted.data?.answers);
       const answeredEvents = await hermesListQuestionEvents({ workingDirectory: cwd });
       assert.equal(answeredEvents.data?.events.find((event) => event.type === "question-answered")?.run_id, "run-q");
 
@@ -276,6 +271,8 @@ describe("Hermes MCP bridge core", () => {
       });
       assert.equal(duplicate.ok, false);
       assert.equal(duplicate.code, "question_not_open");
+      const eventsAfterDuplicate = await hermesListQuestionEvents({ workingDirectory: cwd });
+      assert.equal(eventsAfterDuplicate.data?.events.filter((event) => event.type === "question-answered").length, 1);
 
       const unknown = await hermesSubmitQuestionAnswer({
         workingDirectory: cwd,

@@ -16,11 +16,14 @@ import {
 } from '../../config/codex-hooks.js';
 import { setUninstallClaimJournalDurabilityForTest, uninstall } from '../uninstall.js';
 import {
+  agentsGuidanceRecordPath,
+  managedAgentsDigest,
   OMX_GENERATED_AGENTS_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER as start,
   OMX_MANAGED_AGENTS_END_MARKER as end,
   OMX_USER_POLICY_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
+  serializeAgentsGuidanceRecord,
   upsertManagedAgentsBlock,
 } from '../../utils/agents-md.js';
 import TOML from '@iarna/toml';
@@ -2772,8 +2775,177 @@ describe('omx uninstall', () => {
     }
   });
 
-  for (const scope of ['user', 'project']) {
-    it(`preserves explicit policy inside ${scope}-scope managed AGENTS.md sections`, async () => {
+  for (const scope of ['user', 'project'] as const) {
+      it(`skips edited ${scope}-scope generated AGENTS.md when the recorded baseline mismatches`, async () => {
+        const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-edited-agents-`));
+        try {
+          const home = join(wd, 'home');
+          const codexHome = join(home, '.codex');
+          await mkdir(codexHome, { recursive: true });
+          const agentsPath = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+          const original = [
+            OMX_GENERATED_AGENTS_MARKER,
+            '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+            'AGENTS.md is the top-level operating contract for the workspace.',
+            '',
+          ].join('\n');
+          await writeFile(agentsPath, original);
+          const recordPath = agentsGuidanceRecordPath(agentsPath);
+          await mkdir(dirname(recordPath), { recursive: true });
+          const baseline = serializeAgentsGuidanceRecord(original);
+          assert.ok(baseline);
+          await writeFile(recordPath, baseline);
+          const edited = original.replace(
+            '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+            '# locally edited generated guidance',
+          );
+          assert.notEqual(edited, original);
+          await writeFile(agentsPath, edited);
+
+          const args = ['uninstall', '--scope', scope, '--keep-config'];
+          const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+          if (shouldSkipForSpawnPermissions(preview.error)) return;
+          assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+          assert.match(preview.stdout, /Would skip AGENTS\.md.*recorded baseline/i);
+          assert.doesNotMatch(preview.stdout + preview.stderr, /locally edited generated guidance/);
+          assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+
+          for (let pass = 0; pass < 2; pass++) {
+            const result = runOmx(wd, args, { HOME: home });
+            assert.equal(result.status, 0, result.stderr || result.stdout);
+            assert.match(result.stdout, /Skipped AGENTS\.md.*recorded baseline/i);
+            assert.doesNotMatch(result.stdout, /locally edited generated guidance/);
+            assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+          }
+
+          await writeFile(agentsPath, original);
+          const cleaned = runOmx(wd, args, { HOME: home });
+          assert.equal(cleaned.status, 0, cleaned.stderr || cleaned.stdout);
+          assert.equal(existsSync(agentsPath), false);
+        } finally {
+          await rm(wd, { recursive: true, force: true });
+        }
+      });
+
+    it(`re-merges ${scope}-scope managed AGENTS guidance after uninstall clears its baseline`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-agents-baseline-'));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        const agentsPath = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+        const baselinePath = join(scope === 'user' ? codexHome : wd, '.omx', 'agents-guidance.json');
+        const userGuidance = '# User instructions\n\nKeep this guidance.\n';
+        const original = `${userGuidance}\n${start}\n${OMX_GENERATED_AGENTS_MARKER}\n# oh-my-codex - Intelligent Multi-Agent Orchestration\n${end}\n`;
+        await mkdir(dirname(agentsPath), { recursive: true });
+        await writeFile(agentsPath, original);
+        await mkdir(dirname(baselinePath), { recursive: true });
+        const digest = managedAgentsDigest(original);
+        assert.ok(digest);
+        await writeFile(baselinePath, `${JSON.stringify({ version: 1, sha256: digest })}\n`);
+
+        const uninstallArgs = ['uninstall', '--scope', scope, '--keep-config'];
+        const preview = runOmx(wd, [...uninstallArgs, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.equal(existsSync(baselinePath), true);
+
+        const result = runOmx(wd, uninstallArgs, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.equal(await readFile(agentsPath, 'utf-8'), userGuidance);
+        assert.equal(existsSync(baselinePath), false);
+
+        const setupResult = runOmx(wd, [
+          'setup', '--scope', scope, '--install-mode', 'legacy', '--team-mode', 'disabled', '--merge-agents',
+        ], { HOME: home });
+        assert.equal(setupResult.status, 0, setupResult.stderr || setupResult.stdout);
+        assert.doesNotMatch(setupResult.stdout, /Local edits detected/);
+        assert.match(setupResult.stdout, /Merged OMX-managed AGENTS\.md sections/);
+        const merged = await readFile(agentsPath, 'utf-8');
+        assert.ok(merged.startsWith(userGuidance));
+        assert.match(merged, /<!-- OMX:AGENTS:START -->/);
+        assert.equal(existsSync(baselinePath), true);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+    }
+
+    it('skips a locally edited managed AGENTS.md section and still cleans the unedited baseline', async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-edited-managed-agents-'));
+      try {
+        const home = join(wd, 'home');
+        await mkdir(home, { recursive: true });
+        const agentsPath = join(wd, 'AGENTS.md');
+        const userGuidance = '# User project instructions\n\nPreserve this guidance.\n';
+        const original = `${userGuidance}\n${start}\n${OMX_GENERATED_AGENTS_MARKER}\n`
+          + `# oh-my-codex - Intelligent Multi-Agent Orchestration\n${end}\n`;
+        await writeFile(agentsPath, original);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(original);
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
+        const edited = original.replace(
+          '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+          '# locally edited managed section',
+        );
+        assert.notEqual(edited, original);
+        await writeFile(agentsPath, edited);
+
+        const args = ['uninstall', '--scope', 'project', '--keep-config'];
+        const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.match(preview.stdout, /Would skip AGENTS\.md.*recorded baseline/i);
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+
+        const result = runOmx(wd, args, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.match(result.stdout, /Skipped AGENTS\.md.*recorded baseline/i);
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+
+        await writeFile(agentsPath, original);
+        const cleaned = runOmx(wd, args, { HOME: home });
+        assert.equal(cleaned.status, 0, cleaned.stderr || cleaned.stdout);
+        assert.equal(await readFile(agentsPath, 'utf-8'), userGuidance);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
+    it('skips AGENTS.md when the recorded baseline version is unknown', async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-unknown-agents-baseline-'));
+      try {
+        const home = join(wd, 'home');
+        await mkdir(home, { recursive: true });
+        const agentsPath = join(wd, 'AGENTS.md');
+        const original = `${OMX_GENERATED_AGENTS_MARKER}\n# oh-my-codex - Intelligent Multi-Agent Orchestration\n`;
+        await writeFile(agentsPath, original);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(original);
+        assert.ok(baseline);
+        const parsed = JSON.parse(baseline) as { version: number; sha256: string };
+        await writeFile(recordPath, JSON.stringify({ ...parsed, version: 2 }) + '\n');
+
+        const args = ['uninstall', '--scope', 'project', '--keep-config'];
+        const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.match(preview.stdout, /Would skip AGENTS\.md.*recorded baseline/i);
+        assert.equal(await readFile(agentsPath, 'utf-8'), original);
+
+        const result = runOmx(wd, args, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.match(result.stdout, /Skipped AGENTS\.md.*recorded baseline/i);
+        assert.equal(await readFile(agentsPath, 'utf-8'), original);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
+    for (const scope of ['user', 'project']) {
+      it(`preserves explicit policy inside ${scope}-scope managed AGENTS.md sections`, async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-merged-policy-'));
       try {
         const home = join(wd, 'home');

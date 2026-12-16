@@ -23,7 +23,6 @@ interface QuestionUiDeps {
   input?: QuestionUiInput;
   output?: QuestionUiOutput;
   env?: NodeJS.ProcessEnv;
-  injectAnswersToPane?: (paneId: string, answers: QuestionAnswerEntry[]) => boolean;
   closeQuestionRenderer?: (renderer: QuestionRecord['renderer']) => boolean;
 }
 
@@ -550,7 +549,6 @@ export async function runQuestionUi(recordPath: string, deps: QuestionUiDeps = {
     }
     submitting = true;
     await markQuestionAnswered(recordPath, answers, {
-      injectAnswersToPane: deps.injectAnswersToPane,
       closeQuestionRenderer: deps.closeQuestionRenderer,
     });
   } catch (error) {
