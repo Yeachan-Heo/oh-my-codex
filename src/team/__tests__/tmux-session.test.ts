@@ -8816,6 +8816,56 @@ esac
     }
   });
 
+  it('restores standalone HUD panes with every configured root override forwarded', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-standalone-all-roots-hud-'));
+    const previousOmxRoot = process.env.OMX_ROOT;
+    const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+    const previousOmxTeamStateRoot = process.env.OMX_TEAM_STATE_ROOT;
+
+    try {
+      await withMockTmuxFixture(
+        'omx-tmux-all-roots-standalone-hud-',
+        (logPath) => `#!/bin/sh
+set -eu
+printf '%s\\n' "$*" >> "${logPath}"
+case "\${1:-}" in
+  split-window)
+    echo "%44"
+    exit 0
+    ;;
+  run-shell|select-pane|resize-pane|set-hook)
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`,
+        async ({ logPath }) => {
+          process.env.OMX_ROOT = "/tmp/boxed root/it's";
+          process.env.OMX_STATE_ROOT = "/tmp/state root/it's";
+          process.env.OMX_TEAM_STATE_ROOT = "/tmp/team root/it's";
+
+          const paneId = restoreStandaloneHudPane('%11', cwd);
+          assert.equal(paneId, '%44');
+
+          const tmuxLog = await readFile(logPath, 'utf-8');
+          assert.match(tmuxLog, /OMX_ROOT='\/tmp\/boxed root\/it'\\''s'/);
+          assert.match(tmuxLog, /OMX_STATE_ROOT='\/tmp\/state root\/it'\\''s'/);
+          assert.match(tmuxLog, /OMX_TEAM_STATE_ROOT='\/tmp\/team root\/it'\\''s'/);
+        },
+      );
+    } finally {
+      if (typeof previousOmxRoot === 'string') process.env.OMX_ROOT = previousOmxRoot;
+      else delete process.env.OMX_ROOT;
+      if (typeof previousOmxStateRoot === 'string') process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+      else delete process.env.OMX_STATE_ROOT;
+      if (typeof previousOmxTeamStateRoot === 'string') process.env.OMX_TEAM_STATE_ROOT = previousOmxTeamStateRoot;
+      else delete process.env.OMX_TEAM_STATE_ROOT;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('restores standalone HUD panes with OMX_ROOT forwarded and shell-escaped', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-standalone-root-hud-'));
     const previousOmxRoot = process.env.OMX_ROOT;
