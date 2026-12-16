@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { dirname, join } from 'node:path'
 import {
   OMX_MODELS_END_MARKER,
   OMX_MODELS_START_MARKER,
@@ -9,6 +10,10 @@ export const OMX_MANAGED_AGENTS_START_MARKER = '<!-- OMX:AGENTS:START -->'
 export const OMX_MANAGED_AGENTS_END_MARKER = '<!-- OMX:AGENTS:END -->'
 export const OMX_USER_POLICY_START_MARKER = '<!-- USER:OMX:POLICY:START -->'
 export const OMX_USER_POLICY_END_MARKER = '<!-- USER:OMX:POLICY:END -->'
+
+export function agentsGuidanceRecordPath(agentsMdPath: string): string {
+  return join(dirname(agentsMdPath), '.omx', 'agents-guidance.json')
+}
 
 export const OMX_AGENTS_CONTRACT_HEADING =
   '# oh-my-codex - Intelligent Multi-Agent Orchestration'

@@ -135,6 +135,7 @@ import {
 } from "../config/team-mode.js";
 import {
 	addGeneratedAgentsMarker,
+	agentsGuidanceRecordPath,
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
@@ -6401,10 +6402,6 @@ async function syncNativeAgentToml(
 interface AgentsGuidanceRecord {
 	version: 1;
 	sha256: string;
-}
-
-function agentsGuidanceRecordPath(agentsMdDst: string): string {
-	return join(dirname(agentsMdDst), ".omx", "agents-guidance.json");
 }
 
 async function readAgentsGuidanceRecord(
