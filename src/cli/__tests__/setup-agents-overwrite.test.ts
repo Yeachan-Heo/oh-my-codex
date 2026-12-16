@@ -1744,7 +1744,58 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
-  it('backs up local edits in plugin-mode AGENTS.md defaults on forced refresh', async () => {
+  for (const scope of ['project', 'user'] as const) {
+    for (const installMode of ['legacy', 'plugin'] as const) {
+      it(`records an AGENTS.md baseline on an unchanged ${installMode} refresh for ${scope} scope`, async () => {
+        const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-${scope}-${installMode}-unchanged-baseline-`)));
+        const restoreTty = setMockTty(false);
+        const home = join(wd, 'home');
+        const restoreHome = setMockHome(home);
+        try {
+          await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+          const options = {
+            scope,
+            installMode,
+            teamMode: 'disabled',
+            pluginAgentsMdPrompt: async () => true,
+            pluginDeveloperInstructionsPrompt: async () => false,
+          } as const;
+          await runSetupWithCapturedLogs(wd, options);
+          const agentsPath = scope === 'project'
+            ? join(wd, 'AGENTS.md')
+            : join(home, '.codex', 'AGENTS.md');
+          const recordPath = scope === 'project'
+            ? join(wd, '.omx', 'agents-guidance.json')
+            : join(home, '.codex', '.omx', 'agents-guidance.json');
+          const generated = await readFile(agentsPath, 'utf-8');
+          assert.equal(existsSync(recordPath), true);
+          await rm(recordPath);
+
+          const unchanged = await runSetupWithCapturedLogs(wd, options);
+          assert.equal(await readFile(agentsPath, 'utf-8'), generated);
+          assert.match(unchanged, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
+          assert.equal(existsSync(recordPath), true);
+
+          const edited = generated.replace(
+            '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+            '# locally edited after baseline was re-established',
+          );
+          assert.notEqual(edited, generated);
+          await writeFile(agentsPath, edited);
+          const conflict = await runSetupWithCapturedLogs(wd, options);
+          assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+          assert.match(conflict, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+          assert.match(conflict, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+        } finally {
+          restoreHome();
+          restoreTty();
+          await rm(wd, { recursive: true, force: true });
+        }
+      });
+    }
+  }
+
+    it('backs up local edits in plugin-mode AGENTS.md defaults on forced refresh', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-plugin-managed-edit-')));
     const restoreTty = setMockTty(false);
     const home = join(wd, 'home');

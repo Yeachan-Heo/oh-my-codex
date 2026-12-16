@@ -5435,6 +5435,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						console.log("  Stop the active session first, then re-run setup.");
 					} else if (!canApplyManagedAgentsMerge) {
 						summary.agentsMd.unchanged += 1;
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
+							dryRun,
+						});
 						console.log(
 							resolvedScope.scope === "project"
 								? "  Plugin-mode AGENTS.md already up to date in project root."
@@ -5526,20 +5529,23 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						},
 					);
 					if (result === "updated") {
-					await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
-						dryRun,
-					});
-					console.log(
-						resolvedScope.scope === "project"
-							? "  Generated plugin-mode AGENTS.md defaults in project root."
-							: `  Generated plugin-mode AGENTS.md defaults in ${scopeDirs.codexHomeDir}.`,
-					);
-				} else if (result === "unchanged") {
-					console.log(
-						resolvedScope.scope === "project"
-							? "  Plugin-mode AGENTS.md defaults already up to date in project root."
-							: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
-					);
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+							dryRun,
+						});
+						console.log(
+							resolvedScope.scope === "project"
+								? "  Generated plugin-mode AGENTS.md defaults in project root."
+								: `  Generated plugin-mode AGENTS.md defaults in ${scopeDirs.codexHomeDir}.`,
+						);
+					} else if (result === "unchanged") {
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+							dryRun,
+						});
+						console.log(
+							resolvedScope.scope === "project"
+								? "  Plugin-mode AGENTS.md defaults already up to date in project root."
+								: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
+						);
 					} else {
 						console.log(
 							`  Skipped plugin-mode AGENTS.md defaults for ${pluginAgentsMdDst}.`,
@@ -5682,6 +5688,11 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				(effectiveMergeAgents && agentsMdExists && !canApplyManagedAgentsMerge)
 			) {
 				summary.agentsMd.unchanged += 1;
+				await writeAgentsGuidanceRecord(
+					agentsMdDst,
+					effectiveMergeAgents ? mergedAgentsContent : managedRefreshContent,
+					{ dryRun },
+				);
 				console.log(
 					resolvedScope.scope === "project"
 						? "  AGENTS.md already up to date in project root."
@@ -5754,6 +5765,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							: `  Generated AGENTS.md in ${scopeDirs.codexHomeDir}.`,
 					);
 				} else if (result === "unchanged") {
+					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
+						dryRun,
+					});
 					console.log(
 						resolvedScope.scope === "project"
 							? "  AGENTS.md already up to date in project root."
