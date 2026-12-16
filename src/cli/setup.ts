@@ -146,6 +146,7 @@ import {
 	OMX_MANAGED_AGENTS_START_MARKER,
 	planGuidanceChange,
 	preserveUserOmxPolicyBlocks,
+	type GuidanceChangePlan,
 	readAgentsGuidanceRecord,
 	serializeAgentsGuidanceRecord,
 	upsertManagedAgentsBlock,
@@ -5451,16 +5452,19 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						);
 						console.log("  Stop the active session first, then re-run setup.");
 					} else if (!canApplyManagedAgentsMerge) {
-						summary.agentsMd.unchanged += 1;
-						await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
-							dryRun,
-							scope: resolvedScope.scope,
-						});
-						console.log(
-							resolvedScope.scope === "project"
-								? "  Plugin-mode AGENTS.md already up to date in project root."
-								: `  Plugin-mode AGENTS.md already up to date in ${scopeDirs.codexHomeDir}.`,
+						const adopted = await adoptUnchangedAgentsGuidanceBaseline(
+							pluginAgentsMdDst,
+							existing,
+							summary.agentsMd,
+							{ dryRun, force, scope: resolvedScope.scope },
 						);
+						if (adopted) {
+							console.log(
+								resolvedScope.scope === "project"
+									? "  Plugin-mode AGENTS.md already up to date in project root."
+									: `  Plugin-mode AGENTS.md already up to date in ${scopeDirs.codexHomeDir}.`,
+							);
+						}
 					} else {
 						if (localEditsConflict) {
 							await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
@@ -5543,6 +5547,20 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						"  Skipping AGENTS.md overwrite to avoid corrupting runtime overlay.",
 					);
 					console.log("  Stop the active session first, then re-run setup.");
+				} else if (pluginAgentsMdExists && !defaultWouldChange) {
+					const adopted = await adoptUnchangedAgentsGuidanceBaseline(
+						pluginAgentsMdDst,
+						existingPluginAgentsMd,
+						summary.agentsMd,
+						{ dryRun, force, scope: resolvedScope.scope },
+					);
+					if (adopted) {
+						console.log(
+							resolvedScope.scope === "project"
+								? "  Plugin-mode AGENTS.md defaults already up to date in project root."
+								: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
+						);
+					}
 				} else {
 					let acceptedPluginAgentsMdDefaults = true;
 					if (!force && defaultWouldChange) {
@@ -5653,8 +5671,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let guidanceBoundaryError: string | undefined;
 			let localEditsConflict = false;
 			let plannedExisting: PlannedFileSnapshot | undefined;
+			let existingAgentsContent = "";
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
+				existingAgentsContent = existing;
 				plannedExisting = existing;
 				changed = existing !== rewritten;
 				const classification = classifyAgentsFile(existing);
@@ -5760,17 +5780,19 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				managedTeamRefreshUnchanged ||
 				(effectiveMergeAgents && agentsMdExists && !canApplyManagedAgentsMerge)
 			) {
-				summary.agentsMd.unchanged += 1;
-				await writeAgentsGuidanceRecord(
+				const adopted = await adoptUnchangedAgentsGuidanceBaseline(
 					agentsMdDst,
-					effectiveMergeAgents ? mergedAgentsContent : managedRefreshContent,
-					{ dryRun, scope: resolvedScope.scope },
+					existingAgentsContent,
+					summary.agentsMd,
+					{ dryRun, force, scope: resolvedScope.scope },
 				);
-				console.log(
-					resolvedScope.scope === "project"
-						? "  AGENTS.md already up to date in project root."
-						: `  AGENTS.md already up to date in ${scopeDirs.codexHomeDir}.`,
-				);
+				if (adopted) {
+					console.log(
+						resolvedScope.scope === "project"
+							? "  AGENTS.md already up to date in project root."
+							: `  AGENTS.md already up to date in ${scopeDirs.codexHomeDir}.`,
+					);
+				}
 			} else if (canApplyManagedAgentsMerge) {
 				if (localEditsConflict) {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
@@ -6508,10 +6530,13 @@ async function reportAgentsGuidanceConflict(
 	agentsMdDst: string,
 	summary: SetupCategorySummary,
 	options: Pick<SetupOptions, "dryRun"> & { scope: SetupScope },
+	conflict?: Pick<GuidanceChangePlan, "reason" | "message">,
 ): Promise<void> {
 	summary.skipped += 1;
 	console.log(
-		`  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
+		conflict?.reason === "invalid-record" || conflict?.reason === "scope-mismatch"
+			? `  WARNING: ${conflict.message} (${agentsMdDst}).`
+			: `  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
 	);
 	const backupPath = await writeAgentsGuidanceConflictBackup(agentsMdDst, options);
 	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
@@ -6550,6 +6575,39 @@ async function backupAgentsEditsBeforeForcedRefresh(
 		`  Backed up local AGENTS.md edits to ${backupPath} before refreshing with --force.`,
 	);
 	console.log(`  Recover local edits with: cp ${backupPath} ${agentsMdDst}`);
+}
+
+async function adoptUnchangedAgentsGuidanceBaseline(
+	agentsMdDst: string,
+	existing: string,
+	summary: SetupCategorySummary,
+	options: Pick<SetupOptions, "dryRun" | "force"> & { scope: SetupScope },
+): Promise<boolean> {
+	const plan = planGuidanceChange({
+		operation: "refresh",
+		existing,
+		incoming: existing,
+		record: await readAgentsGuidanceRecord(agentsMdDst, options.scope),
+		scope: options.scope,
+	});
+	if (plan.action === "skip") {
+		summary.skipped += 1;
+		console.warn(`  Skipping ${agentsMdDst}: ${plan.message}`);
+		return false;
+	}
+	if (plan.action === "conflict") {
+		if (!options.force || options.dryRun) {
+			await reportAgentsGuidanceConflict(agentsMdDst, summary, options, plan);
+			return false;
+		}
+		await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun: options.dryRun });
+	}
+	summary.unchanged += 1;
+	await writeAgentsGuidanceRecord(agentsMdDst, existing, {
+		dryRun: options.dryRun,
+		scope: options.scope,
+	});
+	return true;
 }
 
 async function writeAgentsGuidanceRecord(
