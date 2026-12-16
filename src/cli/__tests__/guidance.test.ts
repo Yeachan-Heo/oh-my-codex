@@ -513,6 +513,34 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('warns without failing when setup preferences contain invalid JSON', async () => {
+    const root = await fixture();
+    try {
+      const state = join(root, 'project', '.omx');
+      await mkdir(state);
+      await writeFile(join(state, 'setup-scope.json'), '{"scope":"project","private":"PRIVATE_SETUP_BODY"');
+      const before = await snapshot(root);
+      const json = inspect(root, ['--scope', 'project', '--json']);
+      const text = inspect(root, ['--scope', 'project']);
+      assert.equal(json.status, 0, json.stderr);
+      assert.equal(text.status, 0, text.stderr);
+      assertPrivate(json.stdout + json.stderr + text.stdout + text.stderr, [root, 'PRIVATE_SETUP_BODY']);
+      const report = JSON.parse(json.stdout);
+      assert.deepEqual(report.setup, { scope: 'unknown', installMode: 'unknown', teamMode: 'unknown' });
+      assert.deepEqual(report.findings, [{
+        code: 'setup-invalid',
+        severity: 'warning',
+        sourceIds: ['setup'],
+        nextStep: 'Review or remove .omx/setup-scope.json; setup preferences could not be parsed.',
+      }]);
+      assert.ok(text.stdout.includes(
+        'warning: setup-invalid (setup) Review or remove .omx/setup-scope.json; setup preferences could not be parsed.'));
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('distinguishes local session cleanup from native override discovery', async () => {
     const root = await fixture();
     try {
