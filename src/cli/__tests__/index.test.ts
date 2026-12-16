@@ -62,6 +62,7 @@ import {
   type DetachedLaunchDependencies,
   type DetachedReleaseFailureResolution,
   resolveOmxRootForLaunch,
+  resolveHudRuntimeRootForLaunch,
   resolveDisposableWorktreeOmxRootForLaunch,
   prepareCodexHomeForLaunch,
   prepareRuntimeCodexHomeForProjectLaunch,
@@ -794,6 +795,34 @@ describe("resolveOmxRootForLaunch", () => {
         OMX_STATE_ROOT: "/state-root",
       }),
       "C:\\Users\\me\\root",
+    );
+  });
+});
+
+describe("resolveHudRuntimeRootForLaunch", () => {
+  it("preserves every configured root override without dropping siblings", () => {
+    assert.deepEqual(
+      resolveHudRuntimeRootForLaunch("/repo", {
+        OMX_TEAM_STATE_ROOT: "team-root",
+        OMX_ROOT: "boxed-root",
+        OMX_STATE_ROOT: "state-root",
+      }),
+      {
+        omxTeamStateRoot: join("/repo", "team-root"),
+        omxRoot: join("/repo", "boxed-root"),
+        omxStateRoot: join("/repo", "state-root"),
+      },
+    );
+  });
+
+  it("returns no overrides when all root variables are unset or blank", () => {
+    assert.deepEqual(
+      resolveHudRuntimeRootForLaunch("/repo", {
+        OMX_TEAM_STATE_ROOT: "  ",
+        OMX_ROOT: "",
+        OMX_STATE_ROOT: "\t",
+      }),
+      {},
     );
   });
 });
@@ -5701,7 +5730,7 @@ exit 0
 
   it("runCodex builds inside-tmux HUD command through explicit runtime-root resolver", async () => {
     const source = await readFile(join(repoRoot, 'src', 'cli', 'index.ts'), 'utf-8');
-    assert.match(source, /const hudRuntimeRoot: HudRuntimeRootForLaunch = runtimeContext\s*\? \{ omxRoot: runtimeContext\.omxRoot, rootSource: 'omx-root-env' \}\s*: resolveHudRuntimeRootForLaunch\(cwd, process\.env\);/);
+    assert.match(source, /const hudRuntimeRoot: HudRuntimeRootForLaunch = runtimeContext\s*\? \{ omxRoot: runtimeContext\.omxRoot \}\s*: resolveHudRuntimeRootForLaunch\(cwd, process\.env\);/);
     assert.match(
       source,
       /const hudRuntimeEnv = launchOwnedControlPlane\s*\? Object\.fromEntries\([\s\S]*?\)\s*:\s*\{\s*\.\.\.buildHudRuntimeEnv\(/,

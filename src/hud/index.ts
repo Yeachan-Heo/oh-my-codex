@@ -839,7 +839,7 @@ export function buildTmuxSplitArgs(
     sessionId,
     leaderPaneId,
     omxRoot,
-    ...(rootEnv ?? { rootSource: 'omx-root-env' }),
+    ...(rootEnv ?? {}),
   }).env).map(([key, value]) => `${key}=${key === OMX_TMUX_HUD_OWNER_ENV ? value : shellEscape(value)}`);
   const envPrefix = envAssignments.length > 0 ? `env ${envAssignments.join(' ')} ` : '';
   const cmd = `exec ${envPrefix}${shellEscape(process.execPath)} ${shellEscape(omxBin)} hud --watch${presetArg}`;
@@ -910,7 +910,6 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
     {
       omxStateRoot: process.env.OMX_STATE_ROOT,
       omxTeamStateRoot: process.env.OMX_TEAM_STATE_ROOT,
-      rootSource: process.env.OMX_TEAM_STATE_ROOT ? 'team-env' : process.env.OMX_ROOT ? 'omx-root-env' : process.env.OMX_STATE_ROOT ? 'omx-state-root-env' : 'cwd-default',
     },
   );
 
