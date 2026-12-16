@@ -778,6 +778,32 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('ignores inline code marker examples when inspecting project guidance', async () => {
+    const root = await fixture();
+    try {
+      const secret = 'PRIVATE_INLINE_EXAMPLE';
+      const text = [
+        `Literal markers: \`${OMX_MANAGED_AGENTS_START_MARKER}\` and \`${OMX_MANAGED_AGENTS_END_MARKER}\`.`,
+        `Policy example: \`${OMX_USER_POLICY_START_MARKER}\` ${secret} \`${OMX_USER_POLICY_END_MARKER}\`.`,
+        '',
+        '# Local notes',
+      ].join('\n');
+      await writeFile(join(root, 'project', 'AGENTS.md'), text);
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      assertPrivate(result.stdout + result.stderr, [root, secret]);
+      const report = JSON.parse(result.stdout);
+      const project = report.sources.find((source: { id: string }) => source.id === 'project');
+      assert.equal(project.ownership, 'user-owned');
+      assert.equal(project.managedCopies, 0);
+      assert.deepEqual(report.findings, []);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reports shared ownership classification and versioned record status read-only', async () => {
     const root = await fixture();
     try {

@@ -771,6 +771,12 @@ export function reapDeadHudPanes(
       continue;
     }
 
+    if (pane.paneDead === true) {
+      if (killPane(pane.paneId)) reaped.push(pane.paneId);
+      else preserved.push(pane.paneId);
+      continue;
+    }
+
     const leaderPaneId = readHudPaneOwner(pane).leaderPaneId;
     if (!leaderPaneId) {
       preserved.push(pane.paneId);

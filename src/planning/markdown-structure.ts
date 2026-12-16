@@ -121,6 +121,52 @@ function isMarkdownCommentLine(
   return state.commentDepth > 0 || MARKDOWN_COMMENT_LINE_PATTERN.test(line);
 }
 
+function isEscapedMarkdownBacktick(line: string, index: number): boolean {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && line[cursor] === '\\'; cursor -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function maskMarkdownInlineCode(line: string): string {
+  let masked = '';
+  let copiedUntil = 0;
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== '`' || isEscapedMarkdownBacktick(line, index)) {
+      index += 1;
+      continue;
+    }
+    let openEnd = index;
+    while (openEnd < line.length && line[openEnd] === '`') openEnd += 1;
+    const runLength = openEnd - index;
+    let closeEnd = -1;
+    let search = openEnd;
+    while (search < line.length) {
+      if (line[search] !== '`') {
+        search += 1;
+        continue;
+      }
+      let runEnd = search;
+      while (runEnd < line.length && line[runEnd] === '`') runEnd += 1;
+      if (runEnd - search === runLength) {
+        closeEnd = runEnd;
+        break;
+      }
+      search = runEnd;
+    }
+    if (closeEnd === -1) {
+      index = openEnd;
+      continue;
+    }
+    masked += line.slice(copiedUntil, index) + ' '.repeat(closeEnd - index);
+    copiedUntil = closeEnd;
+    index = closeEnd;
+  }
+  return copiedUntil === 0 ? line : masked + line.slice(copiedUntil);
+}
+
 export function inspectMarkdownLine(
   state: MarkdownVisibilityState,
   line: string,
@@ -158,7 +204,7 @@ export function inspectMarkdownLine(
   const nextFence = advanceMarkdownFenceState(null, line);
   return {
     scanState: nextFence ? 'fenced' : 'normal',
-    visibleText: nextFence ? '' : line,
+    visibleText: nextFence ? '' : maskMarkdownInlineCode(line),
     nextState: {
       fence: nextFence,
       commentDepth: 0,
@@ -176,9 +222,10 @@ export function maskMarkdownFencedLines(content: string): string {
       offset === 0 ? line.replace(/^\uFEFF/, '') : line,
     );
     state = inspection.nextState;
-    return inspection.scanState === 'fenced' || inspection.scanState === 'indented-code'
-      ? ' '.repeat(line.length)
-      : line;
+    if (inspection.scanState === 'fenced' || inspection.scanState === 'indented-code') {
+      return ' '.repeat(line.length);
+    }
+    return inspection.scanState === 'normal' ? maskMarkdownInlineCode(line) : line;
   });
 }
 

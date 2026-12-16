@@ -12,6 +12,8 @@ export const OMX_MANAGED_AGENTS_START_MARKER = '<!-- OMX:AGENTS:START -->'
 export const OMX_MANAGED_AGENTS_END_MARKER = '<!-- OMX:AGENTS:END -->'
 export const OMX_USER_POLICY_START_MARKER = '<!-- USER:OMX:POLICY:START -->'
 export const OMX_USER_POLICY_END_MARKER = '<!-- USER:OMX:POLICY:END -->'
+export const OMX_USER_POLICY_PROJECTION_START_MARKER = '<!-- OMX:USER-POLICY:PROJECTION:START -->'
+export const OMX_USER_POLICY_PROJECTION_END_MARKER = '<!-- OMX:USER-POLICY:PROJECTION:END -->'
 
 export const OMX_AGENTS_OWNERSHIP_VERSION = 1
 const OMX_AGENTS_OWNERSHIP_V1_REQUIRED_TEXT = [
@@ -20,8 +22,8 @@ const OMX_AGENTS_OWNERSHIP_V1_REQUIRED_TEXT = [
   '<!-- OMX:GUIDANCE:OPERATING:END -->',
   '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
   '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
-  '<!-- OMX:RUNTIME:START -->',
-  '<!-- OMX:RUNTIME:END -->',
+  // RUNTIME markers are injected by the session overlay; the generated
+  // template only documents them inside inline code.
   OMX_MODELS_START_MARKER,
   OMX_MODELS_END_MARKER,
 ] as const
@@ -81,6 +83,57 @@ export function userPolicyDelimiterError(content: string): string | undefined {
   return `Malformed USER:OMX:POLICY (${reason}). Repair: Back up the file and pair each START with one END without nesting before setup, update or uninstall.`
 }
 
+export function externalPolicyProjectionDelimiterError(content: string): string | undefined {
+  const visible = maskMarkdownFencedLines(content)
+  const start = visible.indexOf(OMX_USER_POLICY_PROJECTION_START_MARKER)
+  const end = visible.indexOf(OMX_USER_POLICY_PROJECTION_END_MARKER)
+  if (start === -1 && end === -1) return
+  if (
+    start >= 0 && end > start &&
+    start === visible.lastIndexOf(OMX_USER_POLICY_PROJECTION_START_MARKER) &&
+    end === visible.lastIndexOf(OMX_USER_POLICY_PROJECTION_END_MARKER)
+  ) return
+
+  const reason = start === -1 ? 'Missing START' : end === -1 ? 'Missing END'
+    : end < start ? 'Reversed delimiters' : 'Duplicate delimiters'
+  return `Malformed external user policy projection (${reason}). Repair: Back up the file and keep exactly one ${OMX_USER_POLICY_PROJECTION_START_MARKER} followed by one ${OMX_USER_POLICY_PROJECTION_END_MARKER}, then retry.`
+}
+
+export function agentsUserPolicySourcePath(codexHomeDir: string): string {
+  return join(codexHomeDir, 'omx', 'user-policy.md')
+}
+
+function stripExternalPolicyProjections(content: string): string {
+  const visible = maskMarkdownFencedLines(content)
+  let result = ''
+  let cursor = 0
+  while (cursor < visible.length) {
+    const start = visible.indexOf(OMX_USER_POLICY_PROJECTION_START_MARKER, cursor)
+    if (start === -1) break
+    const end = visible.indexOf(OMX_USER_POLICY_PROJECTION_END_MARKER, start)
+    if (end === -1) break
+    result += content.slice(cursor, start)
+    cursor = end + OMX_USER_POLICY_PROJECTION_END_MARKER.length
+  }
+  return result + content.slice(cursor)
+}
+
+function projectionRanges(content: string): Array<[number, number]> {
+  const visible = maskMarkdownFencedLines(content)
+  const ranges: Array<[number, number]> = []
+  let cursor = 0
+  while (cursor < visible.length) {
+    const start = visible.indexOf(OMX_USER_POLICY_PROJECTION_START_MARKER, cursor)
+    if (start === -1) break
+    const end = visible.indexOf(OMX_USER_POLICY_PROJECTION_END_MARKER, start)
+    if (end === -1) break
+    const blockEnd = end + OMX_USER_POLICY_PROJECTION_END_MARKER.length
+    ranges.push([start, blockEnd])
+    cursor = blockEnd
+  }
+  return ranges
+}
+
 export function hasOmxManagedAgentsSections(content: string): boolean {
   const visible = maskMarkdownFencedLines(content)
   return (
@@ -88,7 +141,9 @@ export function hasOmxManagedAgentsSections(content: string): boolean {
     (visible.includes(OMX_MANAGED_AGENTS_START_MARKER) &&
       visible.includes(OMX_MANAGED_AGENTS_END_MARKER)) ||
     (visible.includes(OMX_MODELS_START_MARKER) &&
-      visible.includes(OMX_MODELS_END_MARKER))
+      visible.includes(OMX_MODELS_END_MARKER)) ||
+    (visible.includes(OMX_USER_POLICY_PROJECTION_START_MARKER) &&
+      visible.includes(OMX_USER_POLICY_PROJECTION_END_MARKER))
   )
 }
 
@@ -149,6 +204,7 @@ function candidateHasOmxAgentsContract(content: string): boolean {
 export function extractUserOmxPolicyBlocks(content: string): string[] {
   const blocks: string[] = []
   const visible = maskMarkdownFencedLines(content)
+  const projections = projectionRanges(content)
   let searchFrom = 0
 
   while (searchFrom < visible.length) {
@@ -159,7 +215,9 @@ export function extractUserOmxPolicyBlocks(content: string): string[] {
     if (endIndex === -1) break
 
     const blockEnd = endIndex + OMX_USER_POLICY_END_MARKER.length
-    blocks.push(content.slice(startIndex, blockEnd))
+    if (!projections.some(([start, end]) => startIndex >= start && startIndex < end)) {
+      blocks.push(content.slice(startIndex, blockEnd))
+    }
     searchFrom = blockEnd
   }
 
@@ -251,7 +309,7 @@ export interface OwnershipRecord {
 }
 
 export interface AgentsClassificationIssue {
-  code: 'ambiguous-agents' | 'ambiguous-models' | 'ambiguous-policy'
+  code: 'ambiguous-agents' | 'ambiguous-models' | 'ambiguous-policy' | 'ambiguous-projection'
   nextStep: string
 }
 
@@ -273,6 +331,7 @@ export interface AgentsFileClassification {
   policyBlocks: string[]
   managedRegions: AgentsManagedRegion[]
   modelRegions: AgentsManagedRegion[]
+  externalPolicyRegions: AgentsManagedRegion[]
   modelsAmbiguous: boolean
   policyAmbiguous: boolean
   sections: SectionRecord[]
@@ -333,8 +392,14 @@ function offsetBoundaryRegions(
 
 function digestManagedRegion(region: string): string {
   return createHash('sha256')
-    .update(stripUserOmxPolicyBlocks(region).trim())
+    .update(
+      stripUserOmxPolicyBlocks(stripExternalPolicyProjections(region)).trim(),
+    )
     .digest('hex')
+}
+
+function digestPolicyProjection(region: string): string {
+  return createHash('sha256').update(region.trim()).digest('hex')
 }
 
 export function classifyAgentsFile(
@@ -376,6 +441,12 @@ export function classifyAgentsFile(
     OMX_USER_POLICY_START_MARKER,
     OMX_USER_POLICY_END_MARKER,
   )
+  const projection = parseRegions(
+    'ambiguous-projection',
+    'OMX:USER-POLICY:PROJECTION',
+    OMX_USER_POLICY_PROJECTION_START_MARKER,
+    OMX_USER_POLICY_PROJECTION_END_MARKER,
+  )
 
   const overlap =
     models?.some((block) =>
@@ -384,14 +455,30 @@ export function classifyAgentsFile(
     policy?.some((block) =>
       block.includes(OMX_MODELS_START_MARKER) ||
       block.includes(OMX_MODELS_END_MARKER))
+  const projectionOverlap =
+    projection?.some((block) =>
+      block.includes(OMX_USER_POLICY_START_MARKER) ||
+      block.includes(OMX_USER_POLICY_END_MARKER) ||
+      block.includes(OMX_MODELS_START_MARKER) ||
+      block.includes(OMX_MODELS_END_MARKER)) ||
+    policy?.some((block) =>
+      block.includes(OMX_USER_POLICY_PROJECTION_START_MARKER) ||
+      block.includes(OMX_USER_POLICY_PROJECTION_END_MARKER)) ||
+    models?.some((block) =>
+      block.includes(OMX_USER_POLICY_PROJECTION_START_MARKER) ||
+      block.includes(OMX_USER_POLICY_PROJECTION_END_MARKER))
   const multipleModels =
     !options.allowMultipleModelTables && models !== null && models.length > 1
   const ambiguousModels =
-    !models || Boolean(overlap) || multipleModels ||
+    !models || Boolean(overlap || projectionOverlap) || multipleModels ||
     Boolean(models?.some(containsManagedBoundary))
   const ambiguousPolicy =
-    !policy || Boolean(overlap) ||
+    !policy || Boolean(overlap || projectionOverlap) ||
     Boolean(policy?.some(containsManagedBoundary))
+  const ambiguousProjection =
+    !projection || Boolean(projectionOverlap) ||
+    (projection !== null && projection.length > 1) ||
+    Boolean(projection?.some(containsManagedBoundary))
 
   if (models && ambiguousModels) {
     issues.push({
@@ -405,6 +492,12 @@ export function classifyAgentsFile(
     issues.push({
       code: 'ambiguous-policy',
       nextStep: 'Review USER:OMX:POLICY boundaries before refreshing.',
+    })
+  }
+  if (projection && ambiguousProjection) {
+    issues.push({
+      code: 'ambiguous-projection',
+      nextStep: 'Review the external user policy projection boundaries before refreshing.',
     })
   }
   if (
@@ -421,13 +514,22 @@ export function classifyAgentsFile(
       ? undefined
       : managedAgentsDelimiterError(masked)
   const delimiterError =
-    managedDelimiterError ?? userPolicyDelimiterError(masked)
+    managedDelimiterError ??
+    userPolicyDelimiterError(masked) ??
+    externalPolicyProjectionDelimiterError(masked)
   const hasGeneratedMarker = isOmxGeneratedAgentsMd(masked)
   const managedRegions = managed
     ? offsetBoundaryRegions(masked, OMX_MANAGED_AGENTS_START_MARKER, managed)
     : []
   const modelRegions = models
     ? offsetBoundaryRegions(masked, OMX_MODELS_START_MARKER, models)
+    : []
+  const externalPolicyRegions = projection
+    ? offsetBoundaryRegions(
+      masked,
+      OMX_USER_POLICY_PROJECTION_START_MARKER,
+      projection,
+    )
     : []
 
   const sections: SectionRecord[] = []
@@ -453,13 +555,25 @@ export function classifyAgentsFile(
       sha256: digestManagedRegion(content),
     })
   }
+  if (externalPolicyRegions.length === 1) {
+    const region = externalPolicyRegions[0]
+    const body = content.slice(
+      region.start + OMX_USER_POLICY_PROJECTION_START_MARKER.length,
+      region.end - OMX_USER_POLICY_PROJECTION_END_MARKER.length,
+    )
+    sections.push({
+      id: 'external-policy-projection',
+      sha256: digestPolicyProjection(body),
+    })
+  }
 
   const ownership: Ownership = delimiterError
     ? 'malformed'
     : issues.length > 0
       ? 'ambiguous'
       : managedRegionCountOrNull(managed) > 0 ||
-          modelRegions.length > 0
+          modelRegions.length > 0 ||
+          externalPolicyRegions.length > 0
         ? 'omx-managed-block'
         : hasGeneratedMarker
           ? 'omx-generated'
@@ -477,6 +591,7 @@ export function classifyAgentsFile(
     policyBlocks: policy === null ? extractUserOmxPolicyBlocks(masked) : policy,
     managedRegions,
     modelRegions,
+    externalPolicyRegions,
     modelsAmbiguous: ambiguousModels,
     policyAmbiguous: ambiguousPolicy,
     sections,
@@ -777,7 +892,9 @@ export function managedAgentsDigest(content: string): string | undefined {
   }
   if (region === undefined) return undefined
   return createHash('sha256')
-    .update(stripUserOmxPolicyBlocks(region).trim())
+    .update(
+      stripUserOmxPolicyBlocks(stripExternalPolicyProjections(region)).trim(),
+    )
     .digest('hex')
 }
 
@@ -829,6 +946,50 @@ export function upsertManagedAgentsBlock(
   ].join('\n')
 
   return `${existingContent.trimEnd()}\n\n${block}\n`
+}
+
+export function renderExternalPolicyProjection(source: string): string {
+  const body = source.endsWith('\n') ? source : `${source}\n`
+  return [
+    OMX_USER_POLICY_PROJECTION_START_MARKER,
+    body.trimEnd(),
+    OMX_USER_POLICY_PROJECTION_END_MARKER,
+  ].join('\n') + '\n'
+}
+
+export function upsertExternalPolicyProjection(
+  content: string,
+  source: string,
+): string {
+  if (externalPolicyProjectionDelimiterError(content)) return content
+  const block = renderExternalPolicyProjection(source)
+  const visible = maskMarkdownFencedLines(content)
+  const start = visible.indexOf(OMX_USER_POLICY_PROJECTION_START_MARKER)
+  const end = visible.indexOf(OMX_USER_POLICY_PROJECTION_END_MARKER)
+  if (
+    start >= 0 && end > start &&
+    start === visible.lastIndexOf(OMX_USER_POLICY_PROJECTION_START_MARKER) &&
+    end === visible.lastIndexOf(OMX_USER_POLICY_PROJECTION_END_MARKER)
+  ) {
+    let replaceEnd = end + OMX_USER_POLICY_PROJECTION_END_MARKER.length
+    if (content.startsWith('\n', replaceEnd)) replaceEnd += 1
+    return content.slice(0, start) + block + content.slice(replaceEnd)
+  }
+  return `${content.trimEnd()}\n\n${block}`
+}
+
+export async function readExternalUserPolicySource(
+  codexHomeDir: string,
+): Promise<string | undefined> {
+  const sourcePath = agentsUserPolicySourcePath(codexHomeDir)
+  try {
+    const info = await lstat(sourcePath)
+    if (!info.isFile()) return undefined
+    return await readFile(sourcePath, 'utf-8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    return undefined
+  }
 }
 
 export function addGeneratedAgentsMarker(content: string): string {

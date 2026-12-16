@@ -242,6 +242,25 @@ describe('collectMarkdownVisibleMatches', () => {
     assert.deepEqual(matches.map((match) => match[0]), ['match-visible']);
   });
 
+  it('ignores matches inside inline code spans', () => {
+    const matches = collectMarkdownVisibleMatches(
+      [
+        '# PRD',
+        '',
+        'Use `match-hidden` and `` `match-hidden-too` `` literally.',
+        'An escaped \\`match-visibleescaped\\` stays visible.',
+        '',
+        'match-visible',
+      ].join('\n'),
+      MATCH_TOKEN_PATTERN,
+    );
+
+    assert.deepEqual(
+      matches.map((match) => match[0]),
+      ['match-visibleescaped', 'match-visible'],
+    );
+  });
+
   it('treats fences with up to three leading spaces as real fenced blocks', () => {
     const matches = collectMarkdownVisibleMatches(
       [
