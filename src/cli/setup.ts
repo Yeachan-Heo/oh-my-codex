@@ -5446,22 +5446,25 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								dryRun,
 							});
 						}
-						await syncManagedContent(
+						const result = await syncManagedContent(
 							mergedAgentsContent,
 							pluginAgentsMdDst,
 							summary.agentsMd,
 							backupContext,
 							{ dryRun, verbose },
 							`plugin AGENTS merge ${pluginAgentsMdDst}`,
+							existing,
 						);
-						await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
-							dryRun,
-						});
-						console.log(
-							resolvedScope.scope === "project"
-								? "  Merged plugin-mode OMX-managed AGENTS.md sections into project root."
-								: `  Merged plugin-mode OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
-						);
+						if (result !== "skipped") {
+							await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
+								dryRun,
+							});
+							console.log(
+								resolvedScope.scope === "project"
+									? "  Merged plugin-mode OMX-managed AGENTS.md sections into project root."
+									: `  Merged plugin-mode OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
+							);
+						}
 					}
 				}
 			} else if (usePluginAgentsMdDefault) {
@@ -5524,6 +5527,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							force,
 							verbose,
 						},
+						pluginAgentsMdExists ? existingPluginAgentsMd : null,
 					);
 					if (result === "updated") {
 					await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
@@ -5591,8 +5595,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let mergedAgentsContent = "";
 			let delimiterError: string | undefined;
 			let localEditsConflict = false;
+			let plannedExisting: PlannedFileSnapshot | undefined;
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
+				plannedExisting = existing;
 				changed = existing !== rewritten;
 				delimiterError =
 					managedAgentsDelimiterError(existing) ??
@@ -5691,42 +5697,48 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				if (localEditsConflict) {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
 				}
-				await syncManagedContent(
+				const result = await syncManagedContent(
 					mergedAgentsContent,
 					agentsMdDst,
 					summary.agentsMd,
 					backupContext,
 					{ dryRun, verbose },
 					`merged AGENTS ${agentsMdDst}`,
+					plannedExisting,
 				);
-				await writeAgentsGuidanceRecord(agentsMdDst, mergedAgentsContent, {
-					dryRun,
-				});
-				console.log(
-					resolvedScope.scope === "project"
-						? "  Merged OMX-managed AGENTS.md sections into project root."
-						: `  Merged OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
-				);
+				if (result !== "skipped") {
+					await writeAgentsGuidanceRecord(agentsMdDst, mergedAgentsContent, {
+						dryRun,
+					});
+					console.log(
+						resolvedScope.scope === "project"
+							? "  Merged OMX-managed AGENTS.md sections into project root."
+							: `  Merged OMX-managed AGENTS.md sections into ${scopeDirs.codexHomeDir}.`,
+					);
+				}
 			} else if (canApplyManagedModelRefresh) {
 				if (localEditsConflict) {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
 				}
-				await syncManagedContent(
+				const result = await syncManagedContent(
 					managedRefreshContent,
 					agentsMdDst,
 					summary.agentsMd,
 					backupContext,
 					{ dryRun, verbose },
 					`AGENTS model table ${agentsMdDst}`,
+					plannedExisting,
 				);
-				await writeAgentsGuidanceRecord(agentsMdDst, managedRefreshContent, {
-					dryRun,
-				});
-				console.log(
-					resolvedScope.scope === "project"
-						? "  Refreshed AGENTS.md model capability table in project root."
-						: `  Refreshed AGENTS.md model capability table in ${scopeDirs.codexHomeDir}.`,
-				);
+				if (result !== "skipped") {
+					await writeAgentsGuidanceRecord(agentsMdDst, managedRefreshContent, {
+						dryRun,
+					});
+					console.log(
+						resolvedScope.scope === "project"
+							? "  Refreshed AGENTS.md model capability table in project root."
+							: `  Refreshed AGENTS.md model capability table in ${scopeDirs.codexHomeDir}.`,
+					);
+				}
 			} else {
 				if (localEditsConflict) {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
@@ -5742,6 +5754,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						force,
 						verbose,
 					},
+					plannedExisting,
 				);
 
 				if (result === "updated") {
@@ -5982,9 +5995,23 @@ async function syncManagedContent(
 	backupContext: SetupBackupContext,
 	options: Pick<SetupOptions, "dryRun" | "verbose">,
 	verboseLabel: string,
-): Promise<void> {
+	expectedContent?: PlannedFileSnapshot,
+): Promise<"updated" | "unchanged" | "skipped"> {
 	const dstScopeRoot = await getValidationScopeRoot(dstPath);
 	await assertManagedDestination(dstPath, dstScopeRoot);
+	const reportConcurrentChange = (): "skipped" => {
+		summary.skipped += 1;
+		console.log(
+			`  WARNING: ${dstPath} changed during setup; skipping ${verboseLabel} to preserve the newer content.`,
+		);
+		return "skipped";
+	};
+	if (
+		expectedContent !== undefined &&
+		!(await matchesPlannedFileSnapshot(dstPath, expectedContent))
+	) {
+		return reportConcurrentChange();
+	}
 	const destinationExists = existsSync(dstPath);
 	let changed = true;
 	if (destinationExists) {
@@ -5995,7 +6022,7 @@ async function syncManagedContent(
 
 	if (!changed) {
 		summary.unchanged += 1;
-		return;
+		return "unchanged";
 	}
 
 	if (await ensureBackup(dstPath, destinationExists, backupContext, options)) {
@@ -6003,6 +6030,12 @@ async function syncManagedContent(
 	}
 
 	if (!options.dryRun) {
+		if (
+			expectedContent !== undefined &&
+			!(await matchesPlannedFileSnapshot(dstPath, expectedContent))
+		) {
+			return reportConcurrentChange();
+		}
 		await mkdir(dirname(dstPath), { recursive: true });
 		await writeFile(dstPath, content);
 	}
@@ -6013,6 +6046,7 @@ async function syncManagedContent(
 			`  ${options.dryRun ? "would update" : "updated"} ${verboseLabel}`,
 		);
 	}
+	return "updated";
 }
 
 interface NativeAgentInstallManifestEntry {
@@ -6386,6 +6420,21 @@ function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+type PlannedFileSnapshot = string | null;
+
+async function matchesPlannedFileSnapshot(
+	path: string,
+	expected: PlannedFileSnapshot,
+): Promise<boolean> {
+	if (expected === null) return !existsSync(path);
+	if (!existsSync(path)) return false;
+	try {
+		return (await readFile(path, "utf-8")) === expected;
+	} catch {
+		return false;
+	}
+}
+
 function agentsConflictBackupPath(agentsMdDst: string): string {
 	const base = `${agentsMdDst}.bak`;
 	if (!existsSync(base)) return base;
@@ -6485,7 +6534,21 @@ async function syncManagedAgentsContent(
 		SetupOptions,
 		"agentsOverwritePrompt" | "dryRun" | "force" | "verbose"
 	> & { pluginAgentsMdOverwriteAuthorized?: boolean },
+	expectedContent?: PlannedFileSnapshot,
 ): Promise<"updated" | "unchanged" | "skipped"> {
+	const reportConcurrentChange = (): "skipped" => {
+		summary.skipped += 1;
+		console.log(
+			`  WARNING: ${dstPath} changed during setup; skipped AGENTS.md overwrite to preserve the newer content.`,
+		);
+		return "skipped";
+	};
+	if (
+		expectedContent !== undefined &&
+		!(await matchesPlannedFileSnapshot(dstPath, expectedContent))
+	) {
+		return reportConcurrentChange();
+	}
 	const destinationExists = existsSync(dstPath);
 	let existing = "";
 	let changed = true;
@@ -6532,9 +6595,18 @@ async function syncManagedAgentsContent(
 	}
 
 	if (
+		expectedContent !== undefined &&
+		!(await matchesPlannedFileSnapshot(dstPath, expectedContent))
+	) {
+		return reportConcurrentChange();
+	}
+
+	let movedExisting = false;
+	if (
 		acceptedInteractiveOverwrite &&
 		(await moveExistingAgentsToDeterministicBackup(dstPath, options))
 	) {
+		movedExisting = true;
 		summary.backedUp += 1;
 	} else if (
 		await ensureBackup(dstPath, destinationExists, backupContext, options)
@@ -6543,6 +6615,13 @@ async function syncManagedAgentsContent(
 	}
 
 	if (!options.dryRun) {
+		const expectedBeforeWrite = movedExisting ? null : expectedContent;
+		if (
+			expectedBeforeWrite !== undefined &&
+			!(await matchesPlannedFileSnapshot(dstPath, expectedBeforeWrite))
+		) {
+			return reportConcurrentChange();
+		}
 		await mkdir(dirname(dstPath), { recursive: true });
 		await writeFile(dstPath, content);
 	}
