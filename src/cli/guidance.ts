@@ -161,7 +161,8 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (
       classification.managedRegionCount === null ||
       classification.policyAmbiguous ||
-      classification.modelsAmbiguous
+      classification.modelsAmbiguous ||
+      classification.projectionAmbiguous
     ) return source;
     source.managedCopies = classification.managedRegionCount;
     if (classification.managedRegionCount) source.reasonCode = 'managed-regions';
