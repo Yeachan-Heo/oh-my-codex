@@ -1491,6 +1491,66 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
+  it('reads canonical team phase from the selected ancestor state root instead of a descendant shadow root', async () => {
+    await withTempRepo('omx-hud-team-phase-root-', async (cwd) => {
+      const descendant = join(cwd, 'packages', 'app');
+      const rootStateDir = join(cwd, '.omx', 'state');
+      const sessionId = 'sess-team-phase-root';
+      const sessionDir = join(rootStateDir, 'sessions', sessionId);
+      const teamDir = join(rootStateDir, 'team', 'alpha');
+      const shadowTeamDir = join(descendant, '.omx', 'state', 'team', 'alpha');
+      await mkdir(sessionDir, { recursive: true });
+      await mkdir(teamDir, { recursive: true });
+      await mkdir(shadowTeamDir, { recursive: true });
+      await writeFile(join(rootStateDir, 'session.json'), JSON.stringify({
+        session_id: sessionId,
+        cwd,
+        state_root: rootStateDir,
+      }));
+      await writeFile(join(sessionDir, 'skill-active-state.json'), JSON.stringify({
+        active: true,
+        skill: 'team',
+        phase: 'starting',
+        session_id: sessionId,
+        active_skills: [{ skill: 'team', phase: 'starting', active: true, session_id: sessionId }],
+      }));
+      await writeFile(join(sessionDir, 'team-state.json'), JSON.stringify({
+        active: true,
+        team_name: 'alpha',
+        current_phase: 'starting',
+      }));
+      await writeFile(join(teamDir, 'phase.json'), JSON.stringify({
+        current_phase: 'team-exec',
+        max_fix_attempts: 3,
+        current_fix_attempt: 0,
+        transitions: [],
+        updated_at: new Date().toISOString(),
+      }));
+      await writeFile(join(shadowTeamDir, 'phase.json'), JSON.stringify({
+        current_phase: 'team-verify',
+        max_fix_attempts: 3,
+        current_fix_attempt: 0,
+        transitions: [],
+        updated_at: new Date().toISOString(),
+      }));
+
+      const keys = ['OMX_SESSION_ID', 'OMX_ROOT', 'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT'] as const;
+      const saved = keys.map(key => process.env[key]);
+      try {
+        for (const key of keys) delete process.env[key];
+        process.env.OMX_SESSION_ID = sessionId;
+        const state = await readAllState(descendant);
+        assert.deepEqual(state.team, { active: true, team_name: 'alpha', current_phase: 'team-exec' });
+      } finally {
+        keys.forEach((key, index) => {
+          const previous = saved[index];
+          if (previous === undefined) delete process.env[key];
+          else process.env[key] = previous;
+        });
+      }
+    });
+  });
+
   it('keeps session-scoped ralplan phase authoritative over stale canonical autopilot phase', async () => {
     await withTempRepo('omx-hud-ralplan-session-authority-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');
