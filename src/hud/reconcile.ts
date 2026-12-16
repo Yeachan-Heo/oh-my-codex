@@ -121,13 +121,14 @@ function reapOrphanedSessionHudPanes(
       .filter((candidate) => candidate !== ''),
   );
   if (sameSessionIds.size === 0) return [];
-  // A recorded leader only counts as "live" if it exists in this window AND is not
-  // itself a HUD watcher. Without the HUD exclusion, an orphan whose recorded leader
-  // is *another HUD pane* would be preserved here; that referenced HUD could be
-  // reaped on a later iteration, leaving a dangling orphan that still never matches
-  // the real current pane — so the all-HUD-strip state is only partially cleaned.
+  // A recorded leader only counts as "live" if it exists in this window, is not
+  // itself a HUD watcher, and is not a dead pane retained by remain-on-exit.
+  // Without the HUD exclusion, an orphan whose recorded leader is *another HUD
+  // pane* would be preserved here; that referenced HUD could be reaped on a later
+  // iteration, leaving a dangling orphan that still never matches the real
+  // current pane — so the all-HUD-strip state is only partially cleaned.
   const liveNonHudPaneIds = new Set(
-    panes.filter((pane) => !isHudWatchPane(pane)).map((pane) => pane.paneId),
+    panes.filter((pane) => !isHudWatchPane(pane) && pane.paneDead !== true).map((pane) => pane.paneId),
   );
   const reaped: string[] = [];
   for (const pane of panes) {

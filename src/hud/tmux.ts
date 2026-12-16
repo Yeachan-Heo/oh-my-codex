@@ -748,7 +748,9 @@ export function reapDeadHudPanes(
 ): { reaped: string[]; preserved: string[] } {
   const canonicalPanes = canonicalizePaneSnapshotBatch(panes);
   if (!canonicalPanes) return { reaped: [], preserved: panes.map((pane) => pane.paneId) };
-  const livePaneIds = new Set(canonicalPanes.map((pane) => pane.paneId));
+  const livePaneIds = new Set(
+    canonicalPanes.filter((pane) => pane.paneDead !== true).map((pane) => pane.paneId),
+  );
   const isLivePane = opts.isLivePane ?? ((paneId: string) => livePaneIds.has(paneId));
   const killPane = opts.killPane ?? ((paneId: string) => killTmuxPane(paneId));
   const reaped: string[] = [];
