@@ -522,7 +522,7 @@ export function renderAgentsTemplate(
 	return { markdown: rendered, included };
 }
 
-function getAgentsModelTableDefinitionsForTeamMode(teamMode: SetupTeamMode) {
+export function getAgentsModelTableDefinitionsForTeamMode(teamMode: SetupTeamMode) {
 	if (teamModeEnabled(teamMode)) return AGENT_DEFINITIONS;
 	return Object.fromEntries(
 		Object.entries(AGENT_DEFINITIONS).filter(
@@ -5625,7 +5625,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				delimiterError =
 					managedAgentsDelimiterError(existing) ??
 					userPolicyDelimiterError(existing);
-				if (!delimiterError && !hasOmxAgentsContract(existing)) {
+				if (
+					!delimiterError &&
+					!hasOmxAgentsContract(
+						existing,
+						await readAgentsGuidanceRecord(agentsMdDst),
+					)
+				) {
 					const scopeFlag =
 						resolvedScope.scope === "project" ? "--scope project" : "--scope user";
 					console.log(
