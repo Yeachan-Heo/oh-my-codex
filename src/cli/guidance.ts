@@ -2,16 +2,16 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from '
 import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
-import { maskMarkdownFencedLines } from '../planning/markdown-structure.js';
 import { getStateDir, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import { resolveCanonicalTeamStateRoot } from '../team/state-root.js';
 import {
-  extractUserOmxPolicyBlocks,
-  OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER,
+  agentsGuidanceRecordPath,
+  classifyAgentsFile,
+  guidanceSectionsMatch,
   OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER,
+  parseAgentsGuidanceRecord,
 } from '../utils/agents-md.js';
-import { OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER } from '../utils/agents-model-table.js';
 import { getSetupScopeFilePath, parsePersistedSetupPreferences, isSetupScope } from './setup-preferences.js';
 
 const usage = `omx guidance inspect [--json] [--scope user|project] [--profile main|native-child|worker]
@@ -67,28 +67,25 @@ function readCandidate(path: string): string | null {
   }
 }
 
-// Diagnostic only: no recovery of damaged regions or inference from similar prose.
-function regions(text: string, start: string, end: string): string[] | 'start' | 'end' {
-  const parts = text.split(start);
-  if (parts[0].includes(end)) return 'end';
-  const blocks: string[] = [];
-  for (const part of parts.slice(1)) {
-    const at = part.indexOf(end);
-    if (at < 0) return 'start';
-    if (at !== part.lastIndexOf(end)) return 'end';
-    blocks.push(start + part.slice(0, at + end.length));
-  }
-  return blocks;
-}
-
-function containsManagedBoundary(block: string): boolean {
-  return block.includes(OMX_MANAGED_AGENTS_START_MARKER) || block.includes(OMX_MANAGED_AGENTS_END_MARKER);
-}
-
 interface Finding { code: string; severity: string; sourceIds: string[]; nextStep: string }
 interface Source {
   id: string; scope: string; channel: string; decision: string; reasonCode: string;
   inputBytes: number | null; contributedBytes: number | null; managedCopies: number | null;
+  ownership: string | null; ownershipRecord: string | null;
+}
+
+function inspectOwnershipRecord(
+  path: string,
+  classification: ReturnType<typeof classifyAgentsFile>,
+  scope: 'user' | 'project',
+): string {
+  let raw: string | null;
+  try { raw = readCandidate(agentsGuidanceRecordPath(path)); } catch { return 'invalid'; }
+  if (raw === null) return 'missing';
+  const record = parseAgentsGuidanceRecord(raw);
+  if (record === 'invalid') return 'invalid';
+  if (record.scope !== scope) return 'invalid';
+  return guidanceSectionsMatch(classification, record) ? 'valid' : 'mismatch';
 }
 
 function inspect({ profile, scope, session, team, worker }: ReturnType<typeof selectors>) {
@@ -108,7 +105,7 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
   const setup = { scope: preferences?.scope ?? 'unknown', installMode: preferences?.installMode ?? 'unknown', teamMode: preferences?.teamMode ?? 'unknown' };
   let repeatedComponentBytes: number | null = null;
   function observe(id: string, origin: string, channel: string, path: string) {
-    const source: Source = { id, scope: origin, channel, decision: 'missing', reasonCode: 'absent', inputBytes: null, contributedBytes: null, managedCopies: null };
+    const source: Source = { id, scope: origin, channel, decision: 'missing', reasonCode: 'absent', inputBytes: null, contributedBytes: null, managedCopies: null, ownership: null, ownershipRecord: null };
     sources.push(source);
     let text;
     try { text = readCandidate(path); } catch {
@@ -121,48 +118,42 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     source.inputBytes = Buffer.byteLength(text);
     source.decision = 'observed';
     source.reasonCode = text.trim() ? 'opaque' : 'empty';
-    const boundaries = maskMarkdownFencedLines(text);
-    const check = (code: string, label: string, start: string, end: string) => {
-      const result = regions(boundaries, start, end);
-      if (Array.isArray(result)) return result;
-      note(id, code, `Review the unmatched ${label} ${result} delimiter before refreshing.`);
-      return null;
-    };
-    const managed = check('ambiguous-agents', 'OMX:AGENTS', OMX_MANAGED_AGENTS_START_MARKER, OMX_MANAGED_AGENTS_END_MARKER);
-    const models = check('ambiguous-models', 'OMX:MODELS', OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER);
-    const policy = check('ambiguous-policy', 'USER:OMX:POLICY', OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER);
-    // Individually paired markers can still straddle managed regions.
-    // Generated model tables and user-owned policy must not overlap.
-    const overlap = models?.some(block =>
-      block.includes(OMX_USER_POLICY_START_MARKER) || block.includes(OMX_USER_POLICY_END_MARKER)) ||
-      policy?.some(block => block.includes(OMX_MODELS_START_MARKER) || block.includes(OMX_MODELS_END_MARKER));
-    // Worker files can legitimately contain one model table per managed region.
-    const multipleModels = channel !== 'worker-file' && models !== null && models.length > 1;
-    const ambiguousModels = !models || overlap || multipleModels || models.some(containsManagedBoundary);
-    const ambiguousPolicy = !policy || overlap || policy.some(containsManagedBoundary);
-    if (models && ambiguousModels) note(id, 'ambiguous-models', multipleModels
-      ? 'Check for multiple model tables before refreshing.'
-      : 'Review OMX:MODELS boundaries before refreshing.');
-    if (policy && ambiguousPolicy) note(id, 'ambiguous-policy', 'Review USER:OMX:POLICY boundaries before refreshing.');
-    // An orphan does not erase evidence of other policy blocks. Keep ownership ambiguous.
-    if (policy?.length ?? extractUserOmxPolicyBlocks(boundaries).length) {
+    const classification = classifyAgentsFile(text, {
+      allowMultipleManagedRegions: channel === 'worker-file',
+      allowMultipleModelTables: channel === 'worker-file',
+    });
+    source.ownership = classification.ownership;
+    if (channel === 'native-discovery' && id === origin) {
+      source.ownershipRecord = inspectOwnershipRecord(
+        path,
+        classification,
+        origin as 'user' | 'project',
+      );
+      if (source.ownershipRecord === 'invalid') {
+        note(id, 'ownership-record-invalid', 'Review or remove the AGENTS.md ownership record before refreshing.');
+      } else if (source.ownershipRecord === 'mismatch') {
+        note(id, 'ownership-record-mismatch', 'Back up local edits and reconcile AGENTS.md with its recorded ownership baseline.');
+      }
+    }
+    for (const issue of classification.issues) {
+      note(id, issue.code, issue.nextStep);
+    }
+    if (classification.policyBlocks.length) {
       note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
     }
-    if (managed && channel !== 'worker-file' && managed.length > 1) {
-      note(id, 'ambiguous-agents', 'Check for multiple managed regions before refreshing.');
-    }
-    if (!managed || ambiguousPolicy || ambiguousModels) return source;
-    source.managedCopies = managed.length;
-    if (managed.length) source.reasonCode = 'managed-regions';
+    if (
+      classification.managedRegionCount === null ||
+      classification.policyAmbiguous ||
+      classification.modelsAmbiguous
+    ) return source;
+    source.managedCopies = classification.managedRegionCount;
+    if (classification.managedRegionCount) source.reasonCode = 'managed-regions';
     if (channel === 'worker-file') {
       const seen = new Set<string>();
       repeatedComponentBytes = 0;
-      let cursor = 0;
-      for (const region of managed) {
-        const start = boundaries.indexOf(OMX_MANAGED_AGENTS_START_MARKER, cursor);
-        cursor = start + region.length;
-        if (region.includes(OMX_USER_POLICY_START_MARKER) || region.includes(OMX_USER_POLICY_END_MARKER)) continue;
-        const block = text.slice(start, cursor);
+      for (const region of classification.managedRegions) {
+        if (region.maskedBlock.includes(OMX_USER_POLICY_START_MARKER) || region.maskedBlock.includes(OMX_USER_POLICY_END_MARKER)) continue;
+        const block = text.slice(region.start, region.end);
         if (seen.has(block)) repeatedComponentBytes += Buffer.byteLength(block);
         seen.add(block);
       }
@@ -196,7 +187,7 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     try {
       sessionDir = getStateDir(cwd, session);
     } catch {
-      sources.push({ id: 'session', scope: 'session', channel: 'session-overlay', decision: 'unknown', reasonCode: 'unreadable', inputBytes: null, contributedBytes: null, managedCopies: null });
+      sources.push({ id: 'session', scope: 'session', channel: 'session-overlay', decision: 'unknown', reasonCode: 'unreadable', inputBytes: null, contributedBytes: null, managedCopies: null, ownership: null, ownershipRecord: null });
       note('session', 'unreadable', 'Check state root selection and permissions.', 'error');
     }
     if (sessionDir) generated = observe('session', 'session', 'session-overlay', join(sessionDir, 'AGENTS.md'));

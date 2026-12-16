@@ -1919,4 +1919,41 @@ describe('omx setup AGENTS refresh behavior', () => {
       await rm(wd, { recursive: true, force: true });
     }
   });
+
+  it('writes versioned per-section AGENTS.md ownership records', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-versioned-record-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'enabled',
+      });
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const record = JSON.parse(await readFile(recordPath, 'utf-8')) as {
+        schemaVersion: unknown;
+        generatorVersion: unknown;
+        scope: unknown;
+        managedSections: Array<{ id: unknown; sha256: unknown }>;
+      };
+      assert.equal(record.schemaVersion, 1);
+      assert.equal(typeof record.generatorVersion, 'string');
+      assert.ok(typeof record.generatorVersion === 'string' && record.generatorVersion.length > 0);
+      assert.equal(record.scope, 'project');
+      const ids = record.managedSections.map((section) => section.id);
+      assert.ok(ids.includes('generated-file'), ids.join(','));
+      assert.ok(ids.includes('model-table'), ids.join(','));
+      for (const section of record.managedSections) {
+        assert.equal(typeof section.id, 'string');
+        assert.match(String(section.sha256), /^[0-9a-f]{64}$/);
+      }
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
 });
