@@ -143,6 +143,14 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (classification.policyBlocks.length) {
       note(id, 'policy-present', 'Preserve personal policy separately.', 'info');
     }
+    if (classification.externalPolicyRegions.length) {
+      note(
+        id,
+        'policy-projection',
+        'Edit the external user policy source and refresh instead of editing its projected copy.',
+        'info',
+      );
+    }
     if (
       classification.managedRegionCount === null ||
       classification.policyAmbiguous ||

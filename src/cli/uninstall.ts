@@ -863,7 +863,9 @@ async function removeAgentsMd(
       ...classification.managedRegions.map((region) => ({ ...region, managed: true })),
       ...classification.modelRegions.map((region) => ({ ...region, managed: false })),
     ].sort((left, right) => left.start - right.start);
-    if (ownedRegions.length > 0) {
+    const wholeGeneratedFile =
+      classification.hasGeneratedMarker && classification.managedRegions.length === 0;
+    if (ownedRegions.length > 0 && !wholeGeneratedFile) {
       const segments: string[] = [];
       let cursor = 0;
       for (const region of ownedRegions) {

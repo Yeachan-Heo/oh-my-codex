@@ -134,8 +134,14 @@ function reapOrphanedSessionHudPanes(
   for (const pane of panes) {
     if (!isHudWatchPane(pane)) continue;
     const owner = readHudPaneOwner(pane);
-    // Only reclaim HUDs that explicitly belong to this session and name a leader.
-    if (!owner.sessionId || !sameSessionIds.has(owner.sessionId) || !owner.leaderPaneId) continue;
+    // Only reclaim HUDs that explicitly belong to this session.
+    if (!owner.sessionId || !sameSessionIds.has(owner.sessionId)) continue;
+    // A watcher that exited while remain-on-exit retained its pane is not live.
+    if (pane.paneDead === true) {
+      if (killPane(pane.paneId)) reaped.push(pane.paneId);
+      continue;
+    }
+    if (!owner.leaderPaneId) continue;
     // Keep HUDs whose leader is the current pane or another live non-HUD leader pane.
     if (owner.leaderPaneId === currentPaneId || liveNonHudPaneIds.has(owner.leaderPaneId)) continue;
     if (killPane(pane.paneId)) reaped.push(pane.paneId);
@@ -633,6 +639,7 @@ export async function reconcileHudForPromptSubmit(
     const reapedPaneIdSet = new Set(reapedStaleLeaderPaneIds);
     panes = panes.filter((pane) => !reapedPaneIdSet.has(pane.paneId));
   }
+  const reapedHudPaneIds = new Set([...reapedOrphanPaneIds, ...reapedStaleLeaderPaneIds]);
 
   const hudPaneIds = [
     ...findHudWatchPaneIds(panes, currentPaneId, owner),
@@ -762,7 +769,7 @@ export async function reconcileHudForPromptSubmit(
   // and collapse same-owner panes so the second creator cleans up the race
   // instead of leaving a duplicate HUD in the user window.
   const postCreate = planOwnedHudPaneDedupe(
-    listPanes(currentPaneId).filter((pane) => !removedHudPaneIds.has(pane.paneId)),
+    listPanes(currentPaneId).filter((pane) => !removedHudPaneIds.has(pane.paneId) && !reapedHudPaneIds.has(pane.paneId)),
     currentPaneId,
     owner,
     paneId,

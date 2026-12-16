@@ -1,15 +1,12 @@
-# oh-my-codex v0.23.2
+# oh-my-codex v0.23.3
 
 Original target date: 2026-12-16
 
 ## Highlights
 
-- Guidance classification respects `allowMultipleManagedRegions` for worker guidance, so multiple complete OMX:AGENTS regions no longer report a spurious duplicate-delimiter error and inspect reports `omx-managed-block` (#4626).
-- Setup preserves the existing AGENTS.md guidance baseline when content is unchanged, reporting invalid-record or scope-mismatch conflicts instead of silently rewriting the baseline, and backs up local edits before a forced refresh (#4627).
-- HUD orphan reaping treats panes retained by `remain-on-exit` as dead, so orphaned HUD panes behind dead leaders are reaped (#4629).
-- Managed-region and legacy digests mask policy markers inside fenced and indented Markdown code examples using the same mask as classification, so edits inside documented examples no longer bypass refresh conflict detection (#4630).
-- Uninstall removes all verified managed and model-table AGENTS.md sections while preserving surrounding user content and unowned policy blocks (#4631).
-- Team HUD spawns forward all configured root overrides (`OMX_ROOT`, `OMX_STATE_ROOT`, `OMX_TEAM_STATE_ROOT`) instead of only `OMX_ROOT` (#4632).
+- Setup projects an optional operator-owned external policy source at `$CODEX_HOME/omx/user-policy.md` into one delimited `OMX:USER-POLICY:PROJECTION` block in user-scope `$CODEX_HOME/AGENTS.md`; edits to the projected copy are reported as baseline conflicts, malformed projection delimiters skip writes, and uninstall preserves the external source (#4634).
+- HUD cleanup reaps owner-tagged and same-session dead HUD panes before leader-liveness and dedupe checks, so panes retained after exit behind dead leaders no longer block a live HUD (#4636).
+- AGENTS.md classification and shared Markdown visibility helpers mask inline code spans, so marker examples in inline code no longer trigger malformed or duplicate-delimiter classifications (#4633).
 
 ## Compatibility
 
@@ -17,10 +14,10 @@ No migration steps. Run `omx update` to upgrade.
 
 ## Verification
 
-Dev CI passed for candidate `aac36bdfdcc332a8bb70bfe9907b1098b3a40503`; `release/0.23.2` merges `dev` `aac36bdfdcc332a8bb70bfe9907b1098b3a40503` (includes #4626, #4627, #4628, #4629, #4630, #4631, and #4632) for the eventual merge into `main` `f906766d8bda7e237fb83595a55bd181d9fc3039`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.23.2.md`.
+Dev CI passed for candidate `3560747bc5b6623e40dcf93bb18808208cecba88`; `release/0.23.3` merges `dev` `3560747bc5b6623e40dcf93bb18808208cecba88` (includes #4634, #4636, and #4633) for the eventual merge into `main` `49ebbe07a0c508b4d954c01ba2ad3e1375eba816`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.23.3.md`.
 
 ## Contributors
 
 Thanks to @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.1...v0.23.2
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.2...v0.23.3
