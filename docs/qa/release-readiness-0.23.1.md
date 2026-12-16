@@ -16,7 +16,17 @@
 
 ## Local gates
 
-- Pending.
+- `npm ci`: passed
+- `npm run build`: passed
+- `npm run lint`: passed (Biome checked 958 files; existing config deprecation notice only)
+- `npm run check:no-unused`: passed
+- `npm run verify:generated`: passed (plugin bundle, capabilities lock, prompt guidance, catalog docs)
+- `npm run verify:native-agents`: passed (18 installable native agents and 32 setup prompt assets)
+- `npm run build:runtime`: passed (built `omx-runtime` at 0.23.1)
+- `node dist/scripts/check-version-sync.js --tag v0.23.1`: passed (`package=0.23.1 workspace=0.23.1 tag=v0.23.1`)
+- Targeted tests: passed across `guidance`, `setup-agents-overwrite`, `uninstall`, HUD `tmux`, HUD `reconcile`, `hud-tmux-injection`, and `agents-md` (7 files, 405 tests); `npm run test:plugin-boundaries:compiled` passed (77 tests).
+- `generate-release-body.js` validation with a temporary local ref `v0.23.1` (removed after validation): passed; the template keeps all Highlights, the `## Contributors` section, and the correct `v0.23.0...v0.23.1` Full Changelog.
+- `git diff --check`: passed.
 
 ## CI run IDs
 

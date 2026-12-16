@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.23.1] - 2026-12-16
+
+### Fixed
+
+- Plugin-mode setup prompts for AGENTS.md defaults only when the rendered content differs from the existing file, avoiding unnecessary overwrite prompts and preserving guidance records when unchanged (#4621).
+- `omx guidance inspect` reports unreadable AGENTS.md ownership records as inspection errors with remediation guidance instead of silently treating them as missing or invalid (#4622).
+- AGENTS.md and guidance-record writes now go through an atomic temp-file rename, and a failed write preserves the previously recorded ownership baseline (#4623).
+- HUD layout reconcile hooks forward the observed leader owner as `OMX_SESSION_ID` instead of dropping it when the launch environment omits the variable (#4624).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.0...v0.23.1
+
 ## [0.23.0] - 2026-12-16
 
 ### Added
