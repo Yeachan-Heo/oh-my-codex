@@ -56,6 +56,7 @@ import {
 import { resolveCodexHookFeatureFlagForCli } from "./codex-feature-probe.js";
 import { readPersistedSetupScope } from "./index.js";
 import {
+  agentsGuidanceRecordPath,
   extractUserOmxPolicyBlocks,
   isOmxGeneratedAgentsMd,
   managedAgentsDelimiterError,
@@ -2127,6 +2128,17 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     dryRun,
     verbose,
   });
+  if (summary.agentsMdAction !== "none") {
+    const guidanceRecordPath = agentsGuidanceRecordPath(agentsMdPath);
+    if (existsSync(guidanceRecordPath)) {
+      if (!dryRun) await rm(guidanceRecordPath, { force: true });
+      if (verbose) {
+        console.log(
+          `  ${dryRun ? "Would remove" : "Removed"} ${basename(guidanceRecordPath)}`,
+        );
+      }
+    }
+  }
   if (purge) {
     summary.cacheDirectoryRemoved = await removeCacheDirectory(projectRoot, {
       dryRun,

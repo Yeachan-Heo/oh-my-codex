@@ -17,6 +17,7 @@ import {
 import { setUninstallClaimJournalDurabilityForTest, uninstall } from '../uninstall.js';
 import {
   OMX_GENERATED_AGENTS_MARKER,
+  managedAgentsDigest,
   OMX_MANAGED_AGENTS_START_MARKER as start,
   OMX_MANAGED_AGENTS_END_MARKER as end,
   OMX_USER_POLICY_START_MARKER,
@@ -2771,6 +2772,50 @@ describe('omx uninstall', () => {
       await rm(wd, { recursive: true, force: true });
     }
   });
+
+  for (const scope of ['user', 'project'] as const) {
+    it(`re-merges ${scope}-scope managed AGENTS guidance after uninstall clears its baseline`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-agents-baseline-'));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        const agentsPath = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+        const baselinePath = join(scope === 'user' ? codexHome : wd, '.omx', 'agents-guidance.json');
+        const userGuidance = '# User instructions\n\nKeep this guidance.\n';
+        const original = `${userGuidance}\n${start}\n${OMX_GENERATED_AGENTS_MARKER}\n# oh-my-codex - Intelligent Multi-Agent Orchestration\n${end}\n`;
+        await mkdir(dirname(agentsPath), { recursive: true });
+        await writeFile(agentsPath, original);
+        await mkdir(dirname(baselinePath), { recursive: true });
+        const digest = managedAgentsDigest(original);
+        assert.ok(digest);
+        await writeFile(baselinePath, `${JSON.stringify({ version: 1, sha256: digest })}\n`);
+
+        const uninstallArgs = ['uninstall', '--scope', scope, '--keep-config'];
+        const preview = runOmx(wd, [...uninstallArgs, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.equal(existsSync(baselinePath), true);
+
+        const result = runOmx(wd, uninstallArgs, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.equal(await readFile(agentsPath, 'utf-8'), userGuidance);
+        assert.equal(existsSync(baselinePath), false);
+
+        const setupResult = runOmx(wd, [
+          'setup', '--scope', scope, '--install-mode', 'legacy', '--team-mode', 'disabled', '--merge-agents',
+        ], { HOME: home });
+        assert.equal(setupResult.status, 0, setupResult.stderr || setupResult.stdout);
+        assert.doesNotMatch(setupResult.stdout, /Local edits detected/);
+        assert.match(setupResult.stdout, /Merged OMX-managed AGENTS\.md sections/);
+        const merged = await readFile(agentsPath, 'utf-8');
+        assert.ok(merged.startsWith(userGuidance));
+        assert.match(merged, /<!-- OMX:AGENTS:START -->/);
+        assert.equal(existsSync(baselinePath), true);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
 
   for (const scope of ['user', 'project']) {
     it(`preserves explicit policy inside ${scope}-scope managed AGENTS.md sections`, async () => {
