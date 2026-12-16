@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { readAllState, readHudConfig } from './state.js';
 import { getHudRenderMaxLines } from './render.js';
@@ -28,6 +28,7 @@ import {
   type HudPaneOwner,
   type TmuxPaneSnapshot,
 } from './tmux.js';
+import { getBaseStateDir } from '../mcp/state-paths.js';
 import { resolveOmxCliEntryPath } from '../utils/paths.js';
 
 export const OMX_TMUX_HUD_OWNER_ENV = 'OMX_TMUX_HUD_OWNER';
@@ -551,7 +552,13 @@ export async function reconcileHudForPromptSubmit(
   // Layout-change hooks for every OMX pane in a window may fire together. Keep
   // tmux layout mutations serialized, but wait briefly for a fresh holder so a
   // neighboring leader's one-shot hook does not get dropped as concurrent.
-  const lockPath = join(cwd, '.omx', 'state', 'hud-reconcile.lock');
+  const stateRootEnv = { ...env };
+  // Root overrides are relative to the reconcile cwd, matching the watcher.
+  for (const key of ['OMX_TEAM_STATE_ROOT', 'OMX_ROOT', 'OMX_STATE_ROOT']) {
+    const root = stateRootEnv[key]?.trim();
+    if (root) stateRootEnv[key] = resolve(cwd, root);
+  }
+  const lockPath = join(getBaseStateDir(cwd, stateRootEnv), 'hud-reconcile.lock');
   const lockDirReady = await mkdir(dirname(lockPath), { recursive: true }).then(() => true).catch(() => false);
   const lock = lockDirReady
     ? await waitForHudReconcileLock(
@@ -641,7 +648,6 @@ export async function reconcileHudForPromptSubmit(
   const hudCmd = buildHudWatchCommand(omxBin, preset, resolvedSessionId, env.OMX_ROOT, currentPaneId, {
     omxStateRoot: env.OMX_STATE_ROOT,
     omxTeamStateRoot: env.OMX_TEAM_STATE_ROOT,
-    rootSource: env.OMX_TEAM_STATE_ROOT ? 'team-env' : env.OMX_ROOT ? 'omx-root-env' : env.OMX_STATE_ROOT ? 'omx-state-root-env' : 'cwd-default',
   });
   const leaderPane = currentPaneId
     ? panes.find((pane) => pane.paneId === currentPaneId && !isHudWatchPane(pane))
