@@ -141,7 +141,12 @@ function reapOrphanedSessionHudPanes(
       if (killPane(pane.paneId)) reaped.push(pane.paneId);
       continue;
     }
-    if (!owner.leaderPaneId) continue;
+    if (!owner.leaderPaneId) {
+      // An explicitly owned HUD without a leader identity cannot be matched or
+      // reconciled; clean it up so a fresh HUD can replace it.
+      if (hasValidHudOwnerMarker(pane) && killPane(pane.paneId)) reaped.push(pane.paneId);
+      continue;
+    }
     // Keep HUDs whose leader is the current pane or another live non-HUD leader pane.
     if (owner.leaderPaneId === currentPaneId || liveNonHudPaneIds.has(owner.leaderPaneId)) continue;
     if (killPane(pane.paneId)) reaped.push(pane.paneId);
