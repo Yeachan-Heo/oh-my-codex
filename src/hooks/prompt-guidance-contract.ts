@@ -24,7 +24,7 @@ const ROOT_TEMPLATE_PATTERNS = [
   rx('smallest useful tool loop|reflexive web/tool escalation'),
   rx('Choose the lane before acting'),
   rx('Solo execute'),
-  rx('Outside active `team`/`swarm` mode, use `executor`'),
+  rx('Outside active(?:\\s|<!--[^>]*-->)*`team`/(?:<!--[^>]*-->)*`swarm` mode, use `executor`'),
   rx('Reserve `worker` strictly for active `team`/`swarm` sessions'),
   rx('Leader responsibilities'),
   rx('Worker responsibilities'),

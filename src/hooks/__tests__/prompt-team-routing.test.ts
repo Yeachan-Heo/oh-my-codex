@@ -15,7 +15,7 @@ for (const surface of listTrackedAgentSurfaces()) {
     it('routes non-team implementation work to executor instead of worker', () => {
       assert.match(
         loadSurface(surface),
-        /Outside active `team`\/`swarm` mode, use `executor`.*do not invoke `worker`/i,
+        /Outside active(?:\s|<!--[^>]*-->)*`team`\/(?:<!--[^>]*-->)*`swarm` mode, use `executor`.*do not invoke `worker`/i,
       );
     });
 

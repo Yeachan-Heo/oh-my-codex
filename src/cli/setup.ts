@@ -451,7 +451,8 @@ function validateAgentsTemplateReferences(
 	}
 }
 
-// Each option appears once, in order. Null selects the template's default text.
+// Each option appears once, in order. Null keeps the primary body; a string replaces it,
+// or selects its ELSE body when the template defines one.
 export function renderAgentsTemplate(
 	content: string,
 	scope: SetupScope,
@@ -466,13 +467,13 @@ export function renderAgentsTemplate(
 		["worker-marker", team ? null : ""],
 		["pane", team ? null : ""],
 		["routing", team ? null : ""],
-		["executor", team ? null : "Outside active `swarm` mode, use `executor`"],
+		["executor", team ? null : ""],
 		["worker", team ? null : ""],
-		["coordination", team ? null : "When"],
+		["coordination", team ? null : ""],
 		["launch", team ? null : ""],
 		["runtime", team ? null : ""],
-		["summary", team ? null : "and cancellation"],
-		["scope", team ? null : "session scope"],
+		["summary", team ? null : ""],
+		["scope", team ? null : ""],
 		["state", team ? null : ""],
 		["artifacts", team ? null : ""],
 		["cancellation", team ? null : ""],
@@ -483,19 +484,26 @@ export function renderAgentsTemplate(
 	// Scope packaged paths before inserting plugin discovery's explicit user fallback.
 	const scoped = scope === "project" ? content.replaceAll("~/.codex", "./.codex") : content;
 	const markdown = scoped.replace(
-		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
-		(_, id: string, startLine: string | undefined, body: string, endLine = "", offset: number) => {
-			if (id !== ids.next().value || !body.trim() || body.includes("OMX:OPTION:")) {
+		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)(?:<!-- OMX:OPTION:\1:ELSE -->([\s\S]*?))?<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
+		(_, id: string, startLine: string | undefined, body: string, alternate: string | undefined, endLine = "", offset: number) => {
+			if (
+				id !== ids.next().value ||
+				!body.trim() ||
+				body.includes("OMX:OPTION:") ||
+				(alternate !== undefined && (!alternate.trim() || alternate.includes("OMX:OPTION:")))
+			) {
 				throw new Error(`Invalid AGENTS.md option: ${id}`);
 			}
 			const replacement = options.get(id);
-			if (replacement === null) included.push(id);
+			const usesPrimary = replacement === null;
+			if (usesPrimary) included.push(id);
+			const selected = usesPrimary ? body : (alternate ?? replacement);
 			// Only standalone markers own their line breaks. Inline prose may wrap after START.
 			if (startLine && (offset === 0 || scoped[offset - 1] === "\n")) {
-				if (replacement !== null) return replacement ? replacement + endLine : "";
+				if (!usesPrimary) return selected ? selected + endLine : "";
 				return body.endsWith("\n") ? body : body + endLine;
 			}
-			return (replacement ?? (startLine ?? "") + body) + endLine;
+			return (usesPrimary ? (startLine ?? "") + body : selected) + endLine;
 		},
 	);
 	if (!ids.next().done || markdown.includes("OMX:OPTION:")) {

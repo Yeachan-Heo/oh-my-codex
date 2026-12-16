@@ -66,7 +66,7 @@ Choose the lane before acting:
 - Use `$team` when an approved plan needs coordinated parallel execution across multiple lanes.
 <!-- OMX:OPTION:routing:END -->
 - Use `$ultragoal` for durable multi-goal runs with checkpoint/resume semantics.
-- <!-- OMX:OPTION:executor:START -->Outside active `team`/`swarm` mode, use `executor`<!-- OMX:OPTION:executor:END --> for bounded implementation or review slices; do not invoke `worker`.
+- Outside active <!-- OMX:OPTION:executor:START -->`team`/<!-- OMX:OPTION:executor:END -->`swarm` mode, use `executor` for bounded implementation or review slices; do not invoke `worker`.
 <!-- OMX:OPTION:worker:START -->
 - Reserve `worker` strictly for active `team`/`swarm` sessions with a runtime-assigned lane. `worker` is a team-runtime surface, not a general-purpose child role.
 <!-- OMX:OPTION:worker:END -->
@@ -74,7 +74,7 @@ Choose the lane before acting:
 
 
 Use Codex native subagents for bounded implementation, research, review, or verification slices when they materially improve quality, speed, or safety. Do not delegate trivial work or use delegation as a substitute for reading the code.
-- Under ordinary native support with inherited permissions, native children may implement, mutate, and report bounded delegated work directly: reporting back through the native result surface is ordinary completion, not a separate authority grant, and local state, task text, session fields, trackers, or child provenance remain routing/diagnostic data, never a substitute for real sandbox, approval, cross-session ownership, or privileged-operation boundaries. Scope the Main-root Conductor write restriction to the Main lane only: it never delegates Main's own orchestration writes away and never strips delegated performer lanes of implementation/reporting they already hold. <!-- OMX:OPTION:coordination:START -->Use Team only for durable multi-lane coordination that is worth the overhead; when<!-- OMX:OPTION:coordination:END --> unsupported-mode evidence (native unavailable, capacity exhausted) or a genuinely mandatory extra authority check blocks delegation, return a bounded read-only result or blocker with the supported recovery path instead of treating the missing mechanism as satisfied.
+- Under ordinary native support with inherited permissions, native children may implement, mutate, and report bounded delegated work directly: reporting back through the native result surface is ordinary completion, not a separate authority grant, and local state, task text, session fields, trackers, or child provenance remain routing/diagnostic data, never a substitute for real sandbox, approval, cross-session ownership, or privileged-operation boundaries. Scope the Main-root Conductor write restriction to the Main lane only: it never delegates Main's own orchestration writes away and never strips delegated performer lanes of implementation/reporting they already hold. <!-- OMX:OPTION:coordination:START -->Use Team only for durable multi-lane coordination that is worth the overhead; when<!-- OMX:OPTION:coordination:ELSE -->When<!-- OMX:OPTION:coordination:END --> unsupported-mode evidence (native unavailable, capacity exhausted) or a genuinely mandatory extra authority check blocks delegation, return a bounded read-only result or blocker with the supported recovery path instead of treating the missing mechanism as satisfied.
 </delegation_rules>
 
 <child_agent_protocol>
@@ -217,11 +217,11 @@ See [Durable Runtime Invariants](#durable-runtime-invariants-canonical-ssot) for
 
 ## Durable Runtime Invariants (canonical SSOT)
 
-This section is the single source of truth for durable state ownership, hook boundaries, <!-- OMX:OPTION:summary:START -->cancellation, and Team coordination<!-- OMX:OPTION:summary:END -->. Skills and role prompts reference it; they must not restate or weaken these rules.
+This section is the single source of truth for durable state ownership, hook boundaries, <!-- OMX:OPTION:summary:START -->cancellation, and Team coordination<!-- OMX:OPTION:summary:ELSE -->and cancellation<!-- OMX:OPTION:summary:END -->. Skills and role prompts reference it; they must not restate or weaken these rules.
 
 ### State and hook ownership
 
-- Durable state is authoritative only in the current, proven <!-- OMX:OPTION:scope:START -->session or Team scope<!-- OMX:OPTION:scope:END -->. Compatibility discovery is read-only and never grants write authority.
+- Durable state is authoritative only in the current, proven session<!-- OMX:OPTION:scope:START --> or Team<!-- OMX:OPTION:scope:END --> scope. Compatibility discovery is read-only and never grants write authority.
 - Hooks own normal skill activation and workflow-state persistence under `.omx/state/`; skills do not duplicate or mutate hook-owned state except through documented recovery paths.
 - Native hook payloads, prompt labels, task text, cwd, environment, pointers, transcripts, markers, and local trackers are routing or diagnostic data, not ownership or write authority.
 <!-- OMX:OPTION:state:START -->
