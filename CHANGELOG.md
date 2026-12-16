@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.73] - 2026-12-16
+
+### Changed
+
+- HUD authority state uses the selected state root for its fingerprint, cooldown/lock, and watcher idle checks, preventing isolated state roots sharing a checkout from contending and avoiding materializing authority files under the unselected cwd root (#4612).
+- AGENTS.md ownership checks recognize versioned generated files from stable machine markers and matching versioned guidance baselines while retaining the legacy English heading contract for older files; doctor and setup pass the versioned baseline record when available (#4613).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.72...v0.22.73
+
 ## [0.22.72] - 2026-12-16
 
 ### Changed
