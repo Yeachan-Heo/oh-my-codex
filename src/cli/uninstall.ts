@@ -859,10 +859,17 @@ async function removeAgentsMd(
         console.log("  AGENTS.md is not OMX-generated, skipping.");
       return "none";
     }
-    const ownedRegions = [
+    const ownedRegions: Array<{ start: number; end: number; managed: boolean }> = [];
+    let ownedEnd = -1;
+    for (const region of [
       ...classification.managedRegions.map((region) => ({ ...region, managed: true })),
       ...classification.modelRegions.map((region) => ({ ...region, managed: false })),
-    ].sort((left, right) => left.start - right.start);
+      ...classification.externalPolicyRegions.map((region) => ({ ...region, managed: false })),
+    ].sort((left, right) => left.start - right.start || right.end - left.end)) {
+      if (region.start < ownedEnd) continue;
+      ownedRegions.push(region);
+      ownedEnd = region.end;
+    }
     const wholeGeneratedFile =
       classification.hasGeneratedMarker && classification.managedRegions.length === 0;
     if (ownedRegions.length > 0 && !wholeGeneratedFile) {
