@@ -148,7 +148,9 @@ import {
 	preserveUserOmxPolicyBlocks,
 	type GuidanceChangePlan,
 	readAgentsGuidanceRecord,
+	readExternalUserPolicySource,
 	serializeAgentsGuidanceRecord,
+	upsertExternalPolicyProjection,
 	upsertManagedAgentsBlock,
 	userPolicyDelimiterError,
 } from "../utils/agents-md.js";
@@ -5379,6 +5381,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 	const sessionIsActive =
 		activeSession !== null &&
 		classifySessionStateLiveness(activeSession) !== "stale-dead";
+	const externalUserPolicySource =
+		resolvedScope.scope === "user"
+			? await readExternalUserPolicySource(scopeDirs.codexHomeDir)
+			: undefined;
 	if (isPluginInstallMode) {
 		const agentsMdSrc = join(pkgRoot, "templates", "AGENTS.md");
 		const pluginAgentsMdExists = pluginAgentsMdPathExists;
@@ -5392,7 +5398,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			);
 			const modelTableDefinitions =
 				getAgentsModelTableDefinitionsForTeamMode(resolvedTeamMode);
-			const rewritten = upsertAgentsModelTable(
+			let rewritten = upsertAgentsModelTable(
 				addGeneratedAgentsMarker(
 					renderAgentsTemplate(content, resolvedScope.scope, "plugin", resolvedTeamMode).markdown,
 				),
@@ -5400,6 +5406,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				modelTableDefinitions,
 				{ codexHomeOverride: scopeDirs.codexHomeDir },
 			);
+			if (externalUserPolicySource !== undefined) {
+				rewritten = upsertExternalPolicyProjection(rewritten, externalUserPolicySource);
+			}
 			if (effectiveMergeAgents && pluginAgentsMdExists) {
 				if (pluginAgentsMdIsSymlink) {
 					summary.agentsMd.skipped += 1;
@@ -5652,7 +5661,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			});
 			const modelTableDefinitions =
 				getAgentsModelTableDefinitionsForTeamMode(resolvedTeamMode);
-			const rewritten = upsertAgentsModelTable(
+			let rewritten = upsertAgentsModelTable(
 				addGeneratedAgentsMarker(
 					renderAgentsTemplate(content, resolvedScope.scope, "legacy", resolvedTeamMode).markdown,
 				),
@@ -5660,6 +5669,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				modelTableDefinitions,
 				{ codexHomeOverride: scopeDirs.codexHomeDir },
 			);
+			if (externalUserPolicySource !== undefined) {
+				rewritten = upsertExternalPolicyProjection(rewritten, externalUserPolicySource);
+			}
 			let changed = true;
 			let canApplyManagedModelRefresh = false;
 			let managedTeamRefreshUnchanged = false;
@@ -5718,6 +5730,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								{ codexHomeOverride: scopeDirs.codexHomeDir },
 							)
 							: upsertManagedAgentsBlock(existing, rewritten);
+						if (externalUserPolicySource !== undefined) {
+							managedRefreshContent = upsertExternalPolicyProjection(
+								managedRefreshContent,
+								externalUserPolicySource,
+							);
+						}
 						canApplyManagedModelRefresh = managedRefreshContent !== existing;
 						// A preserved policy or wrapper differs from the bare template even
 						// when current. Don't fall through to a forced full-file overwrite.
