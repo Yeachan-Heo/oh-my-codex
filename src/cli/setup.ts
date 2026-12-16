@@ -138,11 +138,14 @@ import {
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
+	agentsGuidanceRecordPath,
 	managedAgentsDigest,
 	managedAgentsDelimiterError,
 	OMX_MANAGED_AGENTS_END_MARKER,
 	OMX_MANAGED_AGENTS_START_MARKER,
 	preserveUserOmxPolicyBlocks,
+	readAgentsGuidanceRecord,
+	serializeAgentsGuidanceRecord,
 	upsertManagedAgentsBlock,
 	userPolicyDelimiterError,
 } from "../utils/agents-md.js";
@@ -6398,36 +6401,6 @@ async function syncNativeAgentToml(
 }
 
 
-interface AgentsGuidanceRecord {
-	version: 1;
-	sha256: string;
-}
-
-function agentsGuidanceRecordPath(agentsMdDst: string): string {
-	return join(dirname(agentsMdDst), ".omx", "agents-guidance.json");
-}
-
-async function readAgentsGuidanceRecord(
-	agentsMdDst: string,
-): Promise<AgentsGuidanceRecord | "missing" | "invalid"> {
-	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
-	if (!existsSync(recordPath)) return "missing";
-	try {
-		const parsed = JSON.parse(await readFile(recordPath, "utf-8")) as {
-			version?: unknown;
-			sha256?: unknown;
-		};
-		if (
-			parsed.version !== 1 ||
-			typeof parsed.sha256 !== "string" ||
-			!/^[0-9a-f]{64}$/i.test(parsed.sha256)
-		) return "invalid";
-		return { version: 1, sha256: parsed.sha256.toLowerCase() };
-	} catch {
-		return "invalid";
-	}
-}
-
 async function hasLocalAgentsEdits(
 	agentsMdDst: string,
 	existing: string,
@@ -6535,16 +6508,13 @@ async function writeAgentsGuidanceRecord(
 	options: Pick<SetupOptions, "dryRun">,
 ): Promise<void> {
 	if (options.dryRun) return;
-	const sha256 = managedAgentsDigest(content);
-	if (!sha256) return;
+	const serialized = serializeAgentsGuidanceRecord(content);
+	if (!serialized) return;
 	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
 	const scopeRoot = await getValidationScopeRoot(agentsMdDst);
 	await assertManagedDestination(recordPath, scopeRoot);
 	await mkdir(dirname(recordPath), { recursive: true });
-	await writeFile(
-		recordPath,
-		`${JSON.stringify({ version: 1, sha256 }, null, 2)}\n`,
-	);
+	await writeFile(recordPath, serialized);
 }
 
 async function syncManagedAgentsContent(
