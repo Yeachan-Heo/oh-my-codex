@@ -2777,6 +2777,40 @@ describe('omx uninstall', () => {
   });
 
   for (const scope of ['user', 'project'] as const) {
+    it(`removes a verified standalone model table from ${scope}-scope AGENTS.md while preserving user guidance`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-model-table-`));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        await mkdir(codexHome, { recursive: true });
+        const path = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+        const userGuidance = '# User instructions\n\nKeep this guidance.\n';
+        const original = `${userGuidance}\n${OMX_MODELS_START_MARKER}\n| Model | table |\n${OMX_MODELS_END_MARKER}\n`;
+        await writeFile(path, original);
+        const recordPath = agentsGuidanceRecordPath(path);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(original, scope);
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
+
+        const args = ['uninstall', '--scope', scope, '--keep-config'];
+        const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+        if (shouldSkipForSpawnPermissions(preview.error)) return;
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.match(preview.stdout, /AGENTS\.md.*user guidance/i);
+        assert.equal(await readFile(path, 'utf-8'), original);
+
+        const result = runOmx(wd, args, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.equal(await readFile(path, 'utf-8'), userGuidance);
+        assert.equal(existsSync(recordPath), false);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const scope of ['user', 'project'] as const) {
       it(`skips edited ${scope}-scope generated AGENTS.md when the recorded baseline mismatches`, async () => {
         const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-edited-agents-`));
         try {
