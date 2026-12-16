@@ -136,13 +136,14 @@ import {
 import {
 	addGeneratedAgentsMarker,
 	agentsGuidanceRecordPath,
+	classifyAgentsFile,
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
-	managedAgentsDigest,
 	managedAgentsDelimiterError,
 	OMX_MANAGED_AGENTS_END_MARKER,
 	OMX_MANAGED_AGENTS_START_MARKER,
+	planGuidanceChange,
 	preserveUserOmxPolicyBlocks,
 	readAgentsGuidanceRecord,
 	serializeAgentsGuidanceRecord,
@@ -5417,18 +5418,29 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					);
 				} else {
 					const existing = await readFile(pluginAgentsMdDst, "utf-8");
+					const classification = classifyAgentsFile(existing);
 					const delimiterError =
+						classification.delimiterError ??
 						managedAgentsDelimiterError(existing) ??
 						userPolicyDelimiterError(existing);
 					const mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
-					const localEditsConflict =
-						!delimiterError &&
-						canApplyManagedAgentsMerge &&
-						(await hasLocalAgentsEdits(pluginAgentsMdDst, existing));
-					if (delimiterError) {
+					let guidanceBoundaryError: string | undefined;
+					let localEditsConflict = false;
+					if (!delimiterError && canApplyManagedAgentsMerge) {
+						const plan = planGuidanceChange({
+							operation: "refresh",
+							existing,
+							record: await readAgentsGuidanceRecord(pluginAgentsMdDst),
+							scope: resolvedScope.scope,
+						});
+						if (plan.action === "skip") guidanceBoundaryError = plan.message;
+						else if (plan.action === "conflict") localEditsConflict = true;
+					}
+					const blockingGuidanceError = delimiterError ?? guidanceBoundaryError;
+					if (blockingGuidanceError) {
 						summary.agentsMd.skipped += 1;
-						console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
+						console.warn(`  Skipping ${pluginAgentsMdDst}: ${blockingGuidanceError}`);
 					} else if (localEditsConflict && (!force || dryRun)) {
 						await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 							dryRun,
@@ -5453,6 +5465,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						summary.agentsMd.unchanged += 1;
 						await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
 							dryRun,
+							scope: resolvedScope.scope,
 						});
 						console.log(
 							resolvedScope.scope === "project"
@@ -5477,6 +5490,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						if (result !== "skipped") {
 							await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
 								dryRun,
+						scope: resolvedScope.scope,
 							});
 							console.log(
 								resolvedScope.scope === "project"
@@ -5490,8 +5504,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				const existingPluginAgentsMd = pluginAgentsMdExists
 					? await readFile(pluginAgentsMdDst, "utf-8")
 					: "";
+				const pluginClassification = pluginAgentsMdExists
+					? classifyAgentsFile(existingPluginAgentsMd)
+					: undefined;
 				const delimiterError = pluginAgentsMdExists
-					? managedAgentsDelimiterError(existingPluginAgentsMd) ??
+					? pluginClassification?.delimiterError ??
+						managedAgentsDelimiterError(existingPluginAgentsMd) ??
 						userPolicyDelimiterError(existingPluginAgentsMd)
 					: undefined;
 				const pluginAgentsMdContent = pluginAgentsMdExists
@@ -5500,14 +5518,22 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				const defaultWouldChange = pluginAgentsMdExists
 					? existingPluginAgentsMd !== pluginAgentsMdContent
 					: true;
-				const localEditsConflict =
-					!delimiterError &&
-					pluginAgentsMdExists &&
-					defaultWouldChange &&
-					(await hasLocalAgentsEdits(pluginAgentsMdDst, existingPluginAgentsMd));
-				if (delimiterError) {
+				let guidanceBoundaryError: string | undefined;
+				let localEditsConflict = false;
+				if (!delimiterError && pluginAgentsMdExists && defaultWouldChange) {
+					const plan = planGuidanceChange({
+						operation: "refresh",
+						existing: existingPluginAgentsMd,
+						record: await readAgentsGuidanceRecord(pluginAgentsMdDst),
+						scope: resolvedScope.scope,
+					});
+					if (plan.action === "skip") guidanceBoundaryError = plan.message;
+					else if (plan.action === "conflict") localEditsConflict = true;
+				}
+				const blockingGuidanceError = delimiterError ?? guidanceBoundaryError;
+				if (blockingGuidanceError) {
 					summary.agentsMd.skipped += 1;
-					console.warn(`  Skipping ${pluginAgentsMdDst}: ${delimiterError}`);
+					console.warn(`  Skipping ${pluginAgentsMdDst}: ${blockingGuidanceError}`);
 				} else if (localEditsConflict && (!force || dryRun)) {
 					await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 						dryRun,
@@ -5551,6 +5577,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					if (result === "updated") {
 						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
 							dryRun,
+							scope: resolvedScope.scope,
 						});
 						console.log(
 							resolvedScope.scope === "project"
@@ -5560,6 +5587,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					} else if (result === "unchanged") {
 						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
 							dryRun,
+							scope: resolvedScope.scope,
 						});
 						console.log(
 							resolvedScope.scope === "project"
@@ -5616,13 +5644,16 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let canApplyManagedAgentsMerge = false;
 			let mergedAgentsContent = "";
 			let delimiterError: string | undefined;
+			let guidanceBoundaryError: string | undefined;
 			let localEditsConflict = false;
 			let plannedExisting: PlannedFileSnapshot | undefined;
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
 				plannedExisting = existing;
 				changed = existing !== rewritten;
+				const classification = classifyAgentsFile(existing);
 				delimiterError =
+					classification.delimiterError ??
 					managedAgentsDelimiterError(existing) ??
 					userPolicyDelimiterError(existing);
 				if (!delimiterError && !hasOmxAgentsContract(existing)) {
@@ -5670,18 +5701,26 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					canApplyManagedAgentsMerge ||
 					canApplyManagedModelRefresh ||
 					(!effectiveMergeAgents && !managedTeamRefreshUnchanged);
-				if (
-					!delimiterError &&
-					willAttemptAgentsWrite &&
-					(await hasLocalAgentsEdits(agentsMdDst, existing))
-				) {
-					localEditsConflict = true;
+				if (!delimiterError && willAttemptAgentsWrite) {
+					const record = await readAgentsGuidanceRecord(agentsMdDst);
+					const plan = planGuidanceChange({
+						operation: "refresh",
+						existing,
+						record,
+						scope: resolvedScope.scope,
+					});
+					if (plan.action === "skip") {
+						guidanceBoundaryError = plan.message;
+					} else if (plan.action === "conflict") {
+						localEditsConflict = true;
+					}
 				}
 			}
 
-			if (delimiterError) {
+			const blockingGuidanceError = delimiterError ?? guidanceBoundaryError;
+			if (blockingGuidanceError) {
 				summary.agentsMd.skipped += 1;
-				console.warn(`  Skipping ${agentsMdDst}: ${delimiterError}`);
+				console.warn(`  Skipping ${agentsMdDst}: ${blockingGuidanceError}`);
 			} else if (localEditsConflict && (!force || dryRun)) {
 				await reportAgentsGuidanceConflict(agentsMdDst, summary.agentsMd, {
 					dryRun,
@@ -5713,7 +5752,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				await writeAgentsGuidanceRecord(
 					agentsMdDst,
 					effectiveMergeAgents ? mergedAgentsContent : managedRefreshContent,
-					{ dryRun },
+					{ dryRun, scope: resolvedScope.scope },
 				);
 				console.log(
 					resolvedScope.scope === "project"
@@ -5736,6 +5775,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				if (result !== "skipped") {
 					await writeAgentsGuidanceRecord(agentsMdDst, mergedAgentsContent, {
 						dryRun,
+						scope: resolvedScope.scope,
 					});
 					console.log(
 						resolvedScope.scope === "project"
@@ -5759,6 +5799,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				if (result !== "skipped") {
 					await writeAgentsGuidanceRecord(agentsMdDst, managedRefreshContent, {
 						dryRun,
+						scope: resolvedScope.scope,
 					});
 					console.log(
 						resolvedScope.scope === "project"
@@ -5787,6 +5828,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				if (result === "updated") {
 					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
 						dryRun,
+						scope: resolvedScope.scope,
 					});
 					console.log(
 						resolvedScope.scope === "project"
@@ -5796,6 +5838,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				} else if (result === "unchanged") {
 					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
 						dryRun,
+						scope: resolvedScope.scope,
 					});
 					console.log(
 						resolvedScope.scope === "project"
@@ -6406,16 +6449,6 @@ async function syncNativeAgentToml(
 }
 
 
-async function hasLocalAgentsEdits(
-	agentsMdDst: string,
-	existing: string,
-): Promise<boolean> {
-	const record = await readAgentsGuidanceRecord(agentsMdDst);
-	if (record === "missing") return false;
-	if (record === "invalid") return true;
-	return managedAgentsDigest(existing) !== record.sha256;
-}
-
 function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -6510,10 +6543,10 @@ async function backupAgentsEditsBeforeForcedRefresh(
 async function writeAgentsGuidanceRecord(
 	agentsMdDst: string,
 	content: string,
-	options: Pick<SetupOptions, "dryRun">,
+	options: Pick<SetupOptions, "dryRun"> & { scope: SetupScope },
 ): Promise<void> {
 	if (options.dryRun) return;
-	const serialized = serializeAgentsGuidanceRecord(content);
+	const serialized = serializeAgentsGuidanceRecord(content, options.scope);
 	if (!serialized) return;
 	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
 	const scopeRoot = await getValidationScopeRoot(agentsMdDst);
