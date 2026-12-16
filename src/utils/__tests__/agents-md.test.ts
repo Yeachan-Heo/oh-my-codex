@@ -19,11 +19,14 @@ import {
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
   OMX_USER_POLICY_START_MARKER,
+  OMX_USER_POLICY_PROJECTION_END_MARKER,
+  OMX_USER_POLICY_PROJECTION_START_MARKER,
   parseAgentsGuidanceRecord,
   planGuidanceChange,
   type OwnershipRecord,
   preserveUserOmxPolicyBlocks,
   serializeAgentsGuidanceRecord,
+  upsertExternalPolicyProjection,
   upsertManagedAgentsBlock,
   userPolicyDelimiterError,
 } from '../agents-md.js';
@@ -664,6 +667,54 @@ describe('agents-md helpers', () => {
     assert.deepEqual(workerChannel.issues, []);
     assert.equal(workerChannel.managedRegionCount, 2);
   });
+
+  it('projects an external user policy section and detects projected-copy edits', () => {
+    const managed = [
+      '# Shared AGENTS',
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n')
+
+    const projected = upsertExternalPolicyProjection(managed, 'Rule alpha\n')
+    assert.match(projected, new RegExp(OMX_USER_POLICY_PROJECTION_START_MARKER))
+    assert.match(projected, new RegExp(OMX_USER_POLICY_PROJECTION_END_MARKER))
+    assert.match(projected, /Rule alpha/)
+
+    const classification = classifyAgentsFile(projected)
+    assert.equal(classification.delimiterError, undefined)
+    assert.deepEqual(classification.sections.map((section) => section.id), [
+      'managed-agents',
+      'external-policy-projection',
+    ])
+    const serialized = serializeAgentsGuidanceRecord(projected, 'user')
+    assert.ok(serialized)
+    const record = parseAgentsGuidanceRecord(serialized, 'user')
+    assert.notEqual(record, 'invalid')
+    if (record === 'invalid') return
+    assert.ok(guidanceSectionsMatch(classification, record))
+
+    const updated = upsertExternalPolicyProjection(projected, 'Rule beta\n')
+    assert.doesNotMatch(updated, /Rule alpha/)
+    assert.match(updated, /Rule beta/)
+    const updatedClassification = classifyAgentsFile(updated)
+    assert.equal(
+      updatedClassification.sections.find((s) => s.id === 'managed-agents')?.sha256,
+      classification.sections.find((s) => s.id === 'managed-agents')?.sha256,
+    )
+    assert.equal(guidanceSectionsMatch(updatedClassification, record), false)
+
+    const editedCopy = projected.replace('Rule alpha', 'Local projected edit')
+    const editedPlan = planGuidanceChange({
+      operation: 'refresh',
+      existing: editedCopy,
+      record,
+      scope: 'user',
+    })
+    assert.equal(editedPlan.action, 'conflict')
+    assert.equal(editedPlan.reason, 'record-mismatch')
+  })
 
   it('classifies ownership and records per-section digests with versioned metadata', () => {
     const managed = [
