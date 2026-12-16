@@ -11,7 +11,10 @@ All notable changes to this project are documented in this file.
 ### Fixed
 
 - AGENTS.md boundary classification, user policy extraction, digest boundary lookup, and managed-block upsert ignore marker examples inside fenced Markdown code blocks, so documented `<!-- OMX:AGENTS:START -->` examples no longer trigger malformed/duplicate delimiter reports or cause setup/uninstall to target fenced examples (#4615).
+- The shared AGENTS.md classifier also masks marker examples in Markdown indented code blocks (4+ spaces or a tab), so documented examples are no longer classified as live OMX boundaries by inspect, setup, or managed-block upsert (#4619).
 - HUD prompt-submit reconciliation resolves `hud-reconcile.lock` under the selected state root (`OMX_ROOT` / `OMX_STATE_ROOT` / `OMX_TEAM_STATE_ROOT`) instead of always `<cwd>/.omx/state`, preventing contention between isolated state roots and avoiding materializing an unselected state directory (#4614).
+- HUD launch and reconcile forward every configured root override (`OMX_ROOT`, `OMX_STATE_ROOT`, `OMX_TEAM_STATE_ROOT`) verbatim instead of selecting only one, so downstream consumers such as the notify-fallback watcher keep their configured runtime root (#4620).
+- Legacy single-digest `{version: 1, sha256}` AGENTS.md guidance records from `<= 0.22.73` remain accepted at read/parse time (scoped to the owning path scope), so untouched generated files do not conflict on setup refresh, get skipped by uninstall, or report `ownership-record-invalid`; the next setup refresh rewrites them into the versioned per-section schema (#4618).
 
 ### Contributors
 
