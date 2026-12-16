@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.2] - 2026-12-16
+
+### Fixed
+
+- `omx doctor` routes AGENTS.md checks through the shared `classifyAgentsFile` / `planGuidanceChange` contract, warns on malformed external user policy projections and ambiguous guidance boundaries without echoing user text, and warns when managed content differs from its recorded ownership baseline (#4647).
+- HUD reapers reap owner-tagged HUD panes whose leader pane identity is missing or empty, preventing stale HUD panes from accumulating while leaving legacy untagged and unowned watcher panes untouched (#4648).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.1...v0.24.2
+
 ## [0.24.1] - 2026-12-16
 
 ### Fixed

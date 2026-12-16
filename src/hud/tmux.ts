@@ -783,7 +783,14 @@ export function reapDeadHudPanes(
 
     const leaderPaneId = readHudPaneOwner(pane).leaderPaneId;
     if (!leaderPaneId) {
-      preserved.push(pane.paneId);
+      // An explicitly owned HUD cannot name its leader, so it can never be
+      // matched or reconciled. Reap old invalid owners left by launches from
+      // before leader-pane ownership was required.
+      if (hasValidHudOwnerMarker(pane) && killPane(pane.paneId)) {
+        reaped.push(pane.paneId);
+      } else {
+        preserved.push(pane.paneId);
+      }
       continue;
     }
 
