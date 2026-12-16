@@ -334,7 +334,7 @@ describe('runHudAuthorityTick', () => {
       const env = rootEnv(omxRoot);
       const watcherRoot = env.OMX_ROOT === 'run-root' ? join(cwd, 'run-root') : omxRoot;
       const watcherStateDir = join(watcherRoot, '.omx', 'state');
-      const authorityStateDir = join(cwd, '.omx', 'state');
+      const authorityStateDir = watcherStateDir;
       let spawns = 0;
       let idle = true;
       const tick = (nowMs: number) => runHudAuthorityTick(
@@ -459,6 +459,48 @@ describe('runHudAuthorityTick', () => {
       assert.deepEqual(files.map((file) => ({ body: readFileSync(file, 'utf-8'), mtimeMs: statSync(file).mtimeMs })), before);
     } finally {
       await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('scopes authority owner and cooldown state to the selected watcher root', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-authority-root-cwd-'));
+    const rootA = await mkdtemp(join(tmpdir(), 'omx-hud-authority-root-a-'));
+    const rootB = await mkdtemp(join(tmpdir(), 'omx-hud-authority-root-b-'));
+    let spawnsA = 0;
+    let spawnsB = 0;
+    const tick = (omxRoot: string, nowMs: number, onSpawn: () => void) => runHudAuthorityTick(
+      {
+        cwd,
+        nodePath: '/node',
+        packageRoot: '/pkg',
+        minIntervalMs: 5_000,
+        jitterMs: 0,
+        env: { OMX_ROOT: omxRoot, OMX_STATE_ROOT: '', OMX_TEAM_STATE_ROOT: '' },
+      },
+      {
+        nowMs: () => nowMs,
+        random: () => 0,
+        runProcess: async () => { onSpawn(); },
+      },
+    );
+    try {
+      await tick(rootA, 1_000, () => { spawnsA += 1; });
+      await tick(rootB, 2_000, () => { spawnsB += 1; });
+
+      assert.equal(spawnsA, 1);
+      assert.equal(spawnsB, 1, 'separate selected roots must not share the cwd authority cooldown');
+      const stateA = JSON.parse(await readFile(
+        join(rootA, '.omx', 'state', 'notify-fallback-authority-state.json'),
+        'utf-8',
+      ));
+      assert.equal(stateA.last_status, 'spawned');
+      assert.equal(existsSync(join(cwd, '.omx', 'state', 'notify-fallback-authority-state.json')), false);
+      assert.equal(existsSync(join(cwd, '.omx', 'state', 'notify-fallback-authority-owner.json')), false);
+      assert.equal(existsSync(join(cwd, '.omx', 'state', 'notify-fallback-authority.lock')), false);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await rm(rootA, { recursive: true, force: true });
+      await rm(rootB, { recursive: true, force: true });
     }
   });
 

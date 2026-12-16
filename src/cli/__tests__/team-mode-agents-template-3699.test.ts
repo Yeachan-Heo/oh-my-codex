@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { renderAgentsTemplate } from "../setup.js";
+import { getAgentsModelTableDefinitionsForTeamMode, renderAgentsTemplate } from "../setup.js";
+import {
+  addGeneratedAgentsMarker,
+  hasOmxAgentsContract,
+  hasVersionedOmxAgentsOwnership,
+  upsertManagedAgentsBlock,
+} from "../../utils/agents-md.js";
+import {
+  OMX_MODELS_END_MARKER,
+  OMX_MODELS_START_MARKER,
+  resolveAgentsModelTableContext,
+  upsertAgentsModelTable,
+} from "../../utils/agents-model-table.js";
 
 const packagedTemplatePath = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -13,6 +25,40 @@ const packagedTemplatePath = join(
   "templates",
   "AGENTS.md",
 );
+const packageJsonPath = join(dirname(packagedTemplatePath), "..", "package.json");
+
+const capabilityCells = [
+  ["U1", "user", "legacy", "enabled"],
+  ["U2", "user", "legacy", "disabled"],
+  ["P1", "project", "legacy", "enabled"],
+  ["P2", "project", "legacy", "disabled"],
+  ["U3", "user", "plugin", "enabled"],
+  ["U4", "user", "plugin", "disabled"],
+  ["P3", "project", "plugin", "enabled"],
+  ["P4", "project", "plugin", "disabled"],
+] as const;
+
+function capabilityRender(content: string, cell: (typeof capabilityCells)[number]) {
+  const [, scope, installMode, teamMode] = cell;
+  const rendered = renderAgentsTemplate(content, scope, installMode, teamMode);
+  const context = resolveAgentsModelTableContext("", {
+    codexHomeOverride: packageJsonPath,
+    env: {},
+  });
+  const definitions = getAgentsModelTableDefinitionsForTeamMode(teamMode);
+  const withModelTable = upsertAgentsModelTable(
+    rendered.markdown,
+    context,
+    definitions,
+    { codexHomeOverride: packageJsonPath },
+  );
+  return {
+    ...rendered,
+    definitions,
+    withModelTable,
+    generated: addGeneratedAgentsMarker(withModelTable),
+  };
+}
 
 async function renderTeamDisabledTemplate(): Promise<string> {
   const template = await readFile(packagedTemplatePath, "utf-8");
@@ -253,11 +299,14 @@ describe("#4522 setup guidance matrix", () => {
         it(`${scope} ${install} Team ${mode}`, async () => {
           const template = await readFile(packagedTemplatePath, "utf-8");
           const edited = template
+            .replace("# oh-my-codex - Intelligent Multi-Agent Orchestration", "# oh-my-codex - Orquestación Multi-Agente Inteligente")
+            .replace("AGENTS.md is the top-level operating contract for the workspace.", "AGENTS.md es el contrato operativo de nivel superior del espacio de trabajo.")
             .replace("THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "OMX TEAM MODE\nIS ALSO AVAILABLE!")
             .replace("### Team protocol", "### Protocole collectif")
-            .replace("### Cancellation boundary", "### Límites de cancelación")
+            .replace("### Cancellation boundary", "### Límites de cancelación!")
             .replace("For prompt-side `$team`,", "Desde el chat,\npara `$team`…")
-            .replace("Role prompts under", "Role prompts\nunder");
+            .replace("Role prompts under", "Role prompts\nunder")
+            .replace("Rules: max 6 concurrent child agents;", "Rules,\nmax 6 concurrent child agents;");
           const baseline = renderAgentsTemplate(template, scope, install, mode);
           const result = renderAgentsTemplate(edited, scope, install, mode);
           assert.deepEqual(result, renderAgentsTemplate(edited, scope, install, mode));
@@ -278,13 +327,133 @@ describe("#4522 setup guidance matrix", () => {
               "Cancellation parses and validates", "legacy roots", "tmux sessions untouched",
             ]) assert.ok(markdown.includes(required), required);
           }
-          assert.ok(result.markdown.includes("Límites de cancelación"));
+          assert.ok(result.markdown.includes("Límites de cancelación!"));
           assert.equal(result.markdown.includes("Protocole collectif"), mode === "enabled");
           assert.equal(result.markdown.includes("Desde el chat,\npara `$team`…"), mode === "enabled");
           assert.equal(result.markdown.includes("IS ALSO AVAILABLE!"), mode === "enabled");
+          assert.ok(result.markdown.includes("Rules,\nmax 6 concurrent child agents;"));
         });
       }
     }
+  }
+
+  for (const cell of capabilityCells) {
+    it(`${cell[0]} checks capabilities, ownership, and byte stability`, async () => {
+      const [cellId, scope, installMode, teamMode] = cell;
+      const enabled = teamMode === "enabled";
+      const template = await readFile(packagedTemplatePath, "utf-8");
+      const first = capabilityRender(template, cell);
+      const second = capabilityRender(template, cell);
+      assert.equal(first.markdown, second.markdown, `${cellId} repeated render changed`);
+      assert.equal(first.withModelTable, second.withModelTable, `${cellId} model table render changed`);
+      assert.deepEqual(first.included, second.included, `${cellId} selected IDs changed`);
+
+      const { markdown, included, withModelTable, generated, definitions } = first;
+      const home = scope === "project" ? "./.codex" : "~/.codex";
+      assert.equal(included.includes("complement"), enabled);
+      assert.equal(included.includes("discovery"), installMode === "legacy");
+      assert.equal(included.includes("plugin-skills-user"), installMode === "plugin" && scope === "user");
+      assert.equal(included.includes("plugin-skills-project"), installMode === "plugin" && scope === "project");
+      assert.ok(!markdown.includes("{{"));
+      assert.ok(!markdown.includes("OMX:OPTION:"));
+      for (const marker of ["GUIDANCE:OPERATING", "GUIDANCE:VERIFYSEQ", "MODELS", "RUNTIME"]) {
+        assert.equal(markdown.split(`<!-- OMX:${marker}:START -->`).length - 1, 1, `${cellId} ${marker} START`);
+        assert.equal(markdown.split(`<!-- OMX:${marker}:END -->`).length - 1, 1, `${cellId} ${marker} END`);
+      }
+      assert.equal(markdown.split("<!-- OMX:TEAM:WORKER:START -->").length - 1, enabled ? 1 : 0);
+
+      if (installMode === "legacy") {
+        for (const dir of ["prompts", "skills", "agents"]) {
+          assert.ok(markdown.includes(`\`${home}/${dir}\``), `${cellId} ${dir}`);
+        }
+        assert.ok(!markdown.includes("Registered Codex plugin marketplace"));
+      } else {
+        assert.ok(markdown.includes("Registered Codex plugin marketplace"));
+        assert.ok(!markdown.includes("Role prompts under"));
+        if (scope === "project") {
+          assert.ok(markdown.includes("`./.codex/skills` for project scope, or `~/.codex/skills`"));
+        } else {
+          assert.ok(markdown.includes("User-installed skills may still live under `~/.codex/skills`."));
+        }
+        for (const dir of ["prompts", "agents"]) {
+          assert.ok(!markdown.includes(`\`${home}/${dir}\``), `${cellId} no legacy ${dir}`);
+        }
+      }
+
+      assert.ok(markdown.includes("USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS"));
+      assert.ok(markdown.includes("use `executor`"));
+      assert.ok(markdown.includes("Codex native subagents for bounded implementation"));
+      for (const role of [
+        "explore", "researcher", "dependency-expert", "planner", "architect",
+        "debugger", "executor", "test-engineer", "verifier", "critic",
+      ]) {
+        assert.ok(markdown.includes(`\`${role}\``), `${cellId} role ${role}`);
+      }
+
+      assert.ok(markdown.includes("<verification>"));
+      assert.ok(markdown.includes("Verify before claiming completion."));
+      assert.equal(Object.hasOwn(definitions, "team-executor"), enabled);
+      assert.ok(withModelTable.includes("## Model Capability Table"));
+      assert.ok(withModelTable.includes("| Leader/main session | config.toml root |"));
+      assert.ok(withModelTable.includes("| `executor` |"));
+      assert.ok(withModelTable.includes("| `explore` |"));
+      assert.equal(withModelTable.includes("| `team-executor` |"), enabled);
+      assert.ok(withModelTable.includes(OMX_MODELS_START_MARKER));
+      assert.ok(withModelTable.includes(OMX_MODELS_END_MARKER));
+
+      assert.ok(hasVersionedOmxAgentsOwnership(generated), `${cellId} versioned ownership`);
+      assert.ok(hasOmxAgentsContract(generated), `${cellId} contract ownership`);
+      const wrapped = upsertManagedAgentsBlock("# User notes\nKeep my rule.\n", generated);
+      assert.ok(wrapped.startsWith("# User notes\nKeep my rule.\n"));
+      assert.ok(wrapped.includes(generated.trimEnd()));
+
+      assert.ok(markdown.includes("### Cancellation boundary"));
+      assert.ok(markdown.includes("Cancellation parses and validates arguments before mutation"));
+      assert.ok(markdown.includes("`--force` does not widen cancellation scope"));
+      assert.ok(markdown.includes("leaves unrelated sessions, legacy roots,"));
+      assert.ok(markdown.includes("tmux sessions untouched."));
+      assert.equal(markdown.includes("Team cancellation requires exact frozen Team root"), enabled);
+      assert.equal(markdown.includes("### Team protocol"), enabled);
+      assert.equal(markdown.includes("$team"), enabled);
+      if (!enabled) assert.ok(!markdown.toLowerCase().includes("team"), `${cellId} leaked team`);
+    });
+  }
+
+  for (const cell of capabilityCells) {
+    it(`${cell[0]} old/new outputs keep machine markers and capabilities aligned`, async () => {
+      const [cellId] = cell;
+      const template = await readFile(packagedTemplatePath, "utf-8");
+      const paraphrased = template
+        .replace("# oh-my-codex - Intelligent Multi-Agent Orchestration", "# oh-my-codex - Orchestration multi-agents intelligente")
+        .replace("AGENTS.md is the top-level operating contract for the workspace.", "AGENTS.md est le contrat opérationnel principal de l’espace de travail.")
+        .replace("THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "En modo de equipo,\nla delegación sigue disponible.")
+        .replace("### Team protocol", "### Protocolo del equipo")
+        .replace("### Cancellation boundary", "### Límites de cancelación")
+        .replace("Role prompts under", "Rôles disponibles\ndans")
+        .replace("For prompt-side `$team`,", "Desde el chat,\npara `$team`…")
+        .replace("Registered Codex plugin marketplace surfaces", "Plugin surfaces\nfrom the marketplace")
+        .replace("USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES THROUGHPUT.", "USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS — WHEN THAT IMPROVES THROUGHPUT!")
+        .replace("Rules: max 6 concurrent child agents;", "Rules — max 6 concurrent child agents;");
+      assert.notEqual(paraphrased, template);
+      const oldOutput = capabilityRender(template, cell);
+      const newOutput = capabilityRender(paraphrased, cell);
+      assert.deepEqual(newOutput.included, oldOutput.included, `${cellId} included IDs`);
+      assert.equal(newOutput.markdown, capabilityRender(paraphrased, cell).markdown);
+      const markers = (markdown: string) =>
+        [...markdown.matchAll(/<!-- OMX:[A-Z:]+:(?:START|END) -->/g)].map((match) => match[0]);
+      assert.deepEqual(markers(newOutput.markdown), markers(oldOutput.markdown), `${cellId} markers`);
+      assert.ok(hasOmxAgentsContract(newOutput.generated), `${cellId} new ownership`);
+      assert.ok(hasOmxAgentsContract(oldOutput.generated), `${cellId} old ownership`);
+      for (const capability of [
+        "USE CODEX NATIVE SUBAGENTS", "use `executor`", "<verification>",
+        "## Model Capability Table", "### Límites de cancelación", "Cancellation parses and validates",
+      ]) {
+        assert.ok(newOutput.withModelTable.includes(capability), `${cellId} ${capability}`);
+      }
+      assert.ok(newOutput.markdown.includes("Límites de cancelación"));
+      assert.equal(newOutput.markdown.includes("Protocolo del equipo"), cell[3] === "enabled");
+      assert.equal(newOutput.markdown.includes("Rôles disponibles\ndans"), cell[2] === "legacy");
+    });
   }
 });
 

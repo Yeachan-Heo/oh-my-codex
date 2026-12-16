@@ -8,8 +8,10 @@ import {
   guidanceSectionsMatch,
   hasOmxAgentsContract,
   hasOmxManagedAgentsSections,
+  hasVersionedOmxAgentsOwnership,
   isOmxGeneratedAgentsMd,
   managedAgentsDigest,
+  OMX_AGENTS_CONTRACT_HEADING,
   OMX_GENERATED_AGENTS_MARKER,
   extractUserOmxPolicyBlocks,
   OMX_MANAGED_AGENTS_END_MARKER,
@@ -18,12 +20,16 @@ import {
   OMX_USER_POLICY_START_MARKER,
   parseAgentsGuidanceRecord,
   planGuidanceChange,
+  type OwnershipRecord,
   preserveUserOmxPolicyBlocks,
   serializeAgentsGuidanceRecord,
   upsertManagedAgentsBlock,
   userPolicyDelimiterError,
 } from '../agents-md.js';
-import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER } from '../agents-model-table.js';
+import {
+  OMX_MODELS_END_MARKER,
+  OMX_MODELS_START_MARKER,
+} from '../agents-model-table.js';
 
 describe('agents-md helpers', () => {
   it('inserts the generated marker after the autonomy directive block', () => {
@@ -144,6 +150,119 @@ describe('agents-md helpers', () => {
     ].join('\n');
 
     assert.equal(hasOmxAgentsContract(content), false);
+    assert.equal(hasVersionedOmxAgentsOwnership(content), false);
+  });
+
+  it('recognizes versioned ownership when translated headings replace the legacy contract text', () => {
+    const translated = [
+      '<!-- AUTONOMY DIRECTIVE — DO NOT REMOVE -->',
+      'directive body',
+      '<!-- END AUTONOMY DIRECTIVE -->',
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Orquestación Multi-Agente Inteligente',
+      'Este archivo es el contrato operativo de nivel superior.',
+      '<!-- OMX:GUIDANCE:OPERATING:START -->',
+      'operating guidance',
+      '<!-- OMX:GUIDANCE:OPERATING:END -->',
+      '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
+      'verification guidance',
+      '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
+      '<!-- OMX:RUNTIME:START -->',
+      '<!-- OMX:RUNTIME:END -->',
+      OMX_MODELS_START_MARKER,
+      'model table',
+      OMX_MODELS_END_MARKER,
+    ].join('\n');
+
+    assert.equal(hasVersionedOmxAgentsOwnership(translated), true);
+    assert.equal(hasOmxAgentsContract(translated), true);
+    assert.equal(isOmxGeneratedAgentsMd(translated), true);
+  });
+
+  it('recognizes older generated files through the legacy heading contract', () => {
+    const legacy = [
+      OMX_GENERATED_AGENTS_MARKER,
+      OMX_AGENTS_CONTRACT_HEADING,
+      'AGENTS.md is the top-level operating contract for the workspace.',
+    ].join('\n');
+
+    assert.equal(hasVersionedOmxAgentsOwnership(legacy), true);
+    assert.equal(hasOmxAgentsContract(legacy), true);
+  });
+
+  it('recognizes versioned ownership inside a managed block with translated headings', () => {
+    const translatedBlock = [
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Orchestration multi-agents',
+      '<!-- OMX:GUIDANCE:OPERATING:START -->',
+      'operating guidance',
+      '<!-- OMX:GUIDANCE:OPERATING:END -->',
+      '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
+      'verification guidance',
+      '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
+      '<!-- OMX:RUNTIME:START -->',
+      '<!-- OMX:RUNTIME:END -->',
+      OMX_MODELS_START_MARKER,
+      OMX_MODELS_END_MARKER,
+    ].join('\n');
+    const content = [
+      '# User wrapper',
+      OMX_MANAGED_AGENTS_START_MARKER,
+      translatedBlock,
+      OMX_MANAGED_AGENTS_END_MARKER,
+      'user footer',
+    ].join('\n');
+
+    assert.equal(hasVersionedOmxAgentsOwnership(content), true);
+    assert.equal(hasOmxAgentsContract(content), true);
+  });
+
+  it('recognizes a matching versioned baseline record and rejects unknown versions', () => {
+    const content = [
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Contrato multiagente',
+      'Texto generado traducido sin el encabezado legado.',
+    ].join('\n');
+    const record = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(content, 'project') ?? '',
+    );
+    assert.notEqual(record, 'invalid');
+    if (record === 'invalid') return;
+
+    assert.equal(hasVersionedOmxAgentsOwnership(content), false);
+    assert.equal(hasVersionedOmxAgentsOwnership(content, record), true);
+    assert.equal(hasOmxAgentsContract(content, record), true);
+    assert.equal(
+      hasVersionedOmxAgentsOwnership(content, {
+        ...record,
+        managedSections: [{ id: 'generated-file', sha256: '0'.repeat(64) }],
+      }),
+      false,
+    );
+    assert.equal(
+      hasVersionedOmxAgentsOwnership(content, {
+        ...record,
+        schemaVersion: 2,
+      } as unknown as OwnershipRecord),
+      false,
+    );
+  });
+
+  it('requires the generated marker for versioned ownership', () => {
+    const withoutGeneratedMarker = [
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      '<!-- OMX:GUIDANCE:OPERATING:START -->',
+      '<!-- OMX:GUIDANCE:OPERATING:END -->',
+      '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
+      '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
+      '<!-- OMX:RUNTIME:START -->',
+      '<!-- OMX:RUNTIME:END -->',
+      OMX_MODELS_START_MARKER,
+      OMX_MODELS_END_MARKER,
+    ].join('\n');
+
+    assert.equal(hasVersionedOmxAgentsOwnership(withoutGeneratedMarker), false);
+    assert.equal(hasOmxAgentsContract(withoutGeneratedMarker), false);
   });
 
   it('does not accept a managed AGENTS block that lacks the generated contract marker', () => {
