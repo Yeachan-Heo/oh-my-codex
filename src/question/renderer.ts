@@ -5,7 +5,6 @@ import { stdin as processStdin, stdout as processStdout } from 'node:process';
 import { parsePaneIdFromTmuxOutput, shellEscapeSingle } from '../hud/tmux.js';
 import { buildSendPaneArgvs } from '../notifications/tmux-detector.js';
 import { sleepSync } from '../utils/sleep.js';
-import { sanitizeReplyInput } from '../notifications/reply-listener.js';
 import { getCurrentTmuxPaneId } from '../notifications/tmux.js';
 import { getStateDir, getStatePath } from '../mcp/state-paths.js';
 import { TRACKED_WORKFLOW_MODES } from '../state/workflow-transition.js';
@@ -13,7 +12,7 @@ import { isRunningUnderCmux, resolveTmuxBinaryForPlatform } from '../utils/platf
 import { resolveOmxCliEntryPath } from '../utils/paths.js';
 import { createInitialInteractiveSelectionState, createInitialQuestionWizardState, renderInteractiveQuestionFrame, renderQuestionWizardFrame } from './ui.js';
 import { markQuestionSuperseded } from './state.js';
-import type { NormalizedQuestionItem, QuestionAnswer, QuestionRecord, QuestionRendererState } from './types.js';
+import type { NormalizedQuestionItem, QuestionRecord, QuestionRendererState } from './types.js';
 
 export type QuestionRendererStrategy = 'inside-tmux' | 'detached-tmux' | 'inline-tty' | 'windows-console' | 'windows-psmux-shell-pane' | 'test-noop' | 'unsupported';
 
@@ -48,7 +47,6 @@ export class QuestionRendererLaunchError extends Error {
 }
 
 const QUESTION_TEXT_SETTLE_MS = 120;
-const QUESTION_ANSWER_SETTLE_MS = 250; // Defensive margin beyond Codex's 120 ms paste-burst Enter window.
 const QUESTION_RENDERER_PANE_SETTLE_MS = 120;
 const QUESTION_RENDERER_SESSION_SETTLE_MS = 120;
 
@@ -714,73 +712,6 @@ export function closeQuestionRenderer(
   }
   return false;
 }
-
-export function formatQuestionAnswerForInjection(answer: QuestionAnswer): string {
-  const prefix = '[omx question answered]';
-  if (answer.kind === 'other') {
-    return sanitizeReplyInput(`${prefix} ${answer.other_text ?? String(answer.value)}`);
-  }
-  if (answer.kind === 'multi') {
-    const raw = Array.isArray(answer.value) ? answer.value.join(', ') : String(answer.value);
-    return sanitizeReplyInput(`${prefix} ${raw}`);
-  }
-  return sanitizeReplyInput(`${prefix} ${String(answer.value)}`);
-}
-
-export function formatQuestionAnswersForInjection(answers: Array<{ question_id: string; answer: QuestionAnswer }>): string {
-  const prefix = '[omx question answered]';
-  const body = answers
-    .map((entry) => {
-      const value = Array.isArray(entry.answer.value) ? entry.answer.value.join(', ') : String(entry.answer.value);
-      return `${entry.question_id}: ${value}`;
-    })
-    .join('; ');
-  return sanitizeReplyInput(`${prefix} ${body}`);
-}
-
-function sendQuestionAnswerToPane(
-  paneId: string,
-  text: string,
-  execTmux: ExecTmuxSync,
-  sleepImpl: SleepSync,
-): boolean {
-  const argvs = [
-    ...buildSendPaneArgvs(paneId, text, false),
-    // Send only one Enter after the paste-burst window so it cannot become a draft newline.
-    ['send-keys', '-t', paneId, 'Enter'],
-  ];
-  for (const [index, argv] of argvs.entries()) {
-    execTmux(argv);
-    if (index < argvs.length - 1) sleepImpl(QUESTION_ANSWER_SETTLE_MS);
-  }
-  return true;
-}
-
-export function injectQuestionAnswerToPane(
-  paneId: string,
-  answer: QuestionAnswer,
-  execTmux: ExecTmuxSync = defaultExecTmux,
-  sleepImpl: SleepSync = sleepSync,
-): boolean {
-  if (!isPaneId(paneId)) return false;
-  const text = formatQuestionAnswerForInjection(answer);
-  if (!text) return false;
-  return sendQuestionAnswerToPane(paneId, text, execTmux, sleepImpl);
-}
-
-export function injectQuestionAnswersToPane(
-  paneId: string,
-  answers: Array<{ question_id: string; answer: QuestionAnswer }>,
-  execTmux: ExecTmuxSync = defaultExecTmux,
-  sleepImpl: SleepSync = sleepSync,
-): boolean {
-  if (!isPaneId(paneId) || answers.length === 0) return false;
-  if (answers.length === 1) return injectQuestionAnswerToPane(paneId, answers[0]!.answer, execTmux, sleepImpl);
-  const text = formatQuestionAnswersForInjection(answers);
-  if (!text) return false;
-  return sendQuestionAnswerToPane(paneId, text, execTmux, sleepImpl);
-}
-
 
 export interface LiveQuestionRecord {
   recordPath: string;

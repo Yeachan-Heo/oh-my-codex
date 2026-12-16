@@ -135,10 +135,10 @@ import {
 } from "../config/team-mode.js";
 import {
 	addGeneratedAgentsMarker,
+	agentsGuidanceRecordPath,
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
-	agentsGuidanceRecordPath,
 	managedAgentsDigest,
 	managedAgentsDelimiterError,
 	OMX_MANAGED_AGENTS_END_MARKER,

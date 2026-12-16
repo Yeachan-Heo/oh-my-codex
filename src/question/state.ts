@@ -5,10 +5,7 @@ import { getStateDir } from '../mcp/state-paths.js';
 import { writeAtomic } from '../team/state.js';
 import { sleep } from '../utils/sleep.js';
 import { appendQuestionAnsweredEventOnce, appendQuestionEvent, normalizeSubmittedAnswers, resolveQuestionRunId } from './events.js';
-import {
-  closeQuestionRenderer as defaultCloseQuestionRenderer,
-  injectQuestionAnswersToPane as defaultInjectQuestionAnswersToPane,
-} from './renderer.js';
+import { closeQuestionRenderer as defaultCloseQuestionRenderer } from './renderer.js';
 import { getNormalizedQuestionType, isMultiAnswerableQuestion, normalizeQuestionInput } from './types.js';
 import type {
   NormalizedQuestionItem,
@@ -24,11 +21,6 @@ const QUESTION_NAMESPACE = 'questions';
 const DEFAULT_POLL_INTERVAL_MS = 100;
 const QUESTION_SUBMIT_LOCK_STALE_MS = 30_000;
 const QUESTION_SUBMIT_LOCK_TIMEOUT_MS = 10_000;
-
-export type InjectQuestionAnswersToPane = (
-  paneId: string,
-  answers: QuestionAnswerEntry[],
-) => boolean;
 
 export type CloseQuestionRenderer = (renderer: QuestionRendererState | undefined) => boolean;
 
@@ -159,7 +151,7 @@ export async function markQuestionPrompting(
 export async function markQuestionAnswered(
   recordPath: string,
   answerOrAnswers: QuestionAnswer | QuestionAnswerEntry[],
-  options: { injectAnswersToPane?: InjectQuestionAnswersToPane; closeQuestionRenderer?: CloseQuestionRenderer } = {},
+  options: { closeQuestionRenderer?: CloseQuestionRenderer } = {},
 ): Promise<QuestionRecord> {
   const { record, answered } = await withQuestionSubmitLock(recordPath, () => persistQuestionAnswered(recordPath, answerOrAnswers));
   if (answered) runAnsweredQuestionSideEffects(record, options);
@@ -192,28 +184,9 @@ async function persistQuestionAnswered(
 
 function runAnsweredQuestionSideEffects(
   record: QuestionRecord,
-  options: { injectAnswersToPane?: InjectQuestionAnswersToPane; closeQuestionRenderer?: CloseQuestionRenderer } = {},
+  options: { closeQuestionRenderer?: CloseQuestionRenderer } = {},
 ): void {
-  let injectError: unknown;
-  try {
-    maybeInjectQuestionAnswersToReturnPane(record, options.injectAnswersToPane);
-  } catch (error) {
-    injectError = error;
-  } finally {
-    maybeCloseQuestionRenderer(record.renderer, options.closeQuestionRenderer);
-  }
-  if (injectError) throw injectError;
-}
-
-function maybeInjectQuestionAnswersToReturnPane(
-  record: QuestionRecord,
-  injectAnswersToPane: InjectQuestionAnswersToPane = defaultInjectQuestionAnswersToPane,
-): boolean {
-  const returnTarget = record.renderer?.return_target;
-  if (record.renderer?.return_transport !== 'tmux-send-keys') return false;
-  if (typeof returnTarget !== 'string' || !/^%\d+$/.test(returnTarget.trim())) return false;
-  if (!record.answers?.length) return false;
-  return injectAnswersToPane(returnTarget.trim(), record.answers);
+  maybeCloseQuestionRenderer(record.renderer, options.closeQuestionRenderer);
 }
 
 function maybeCloseQuestionRenderer(
@@ -465,7 +438,7 @@ export async function submitQuestionAnswerById(
   cwd: string,
   questionId: string,
   answerPayload: unknown,
-  options: { sessionId?: string; runId?: string; injectAnswersToPane?: InjectQuestionAnswersToPane; closeQuestionRenderer?: CloseQuestionRenderer } = {},
+  options: { sessionId?: string; runId?: string; closeQuestionRenderer?: CloseQuestionRenderer } = {},
 ): Promise<{ recordPath: string; record: QuestionRecord }> {
   const normalizedQuestionId = questionId.trim();
   if (!isValidQuestionId(normalizedQuestionId)) {
