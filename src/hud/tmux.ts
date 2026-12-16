@@ -74,15 +74,12 @@ export interface HudTmuxMutationAuthority {
   leaderPanePid: string;
   ownerId: string;
 }
-export type HudRuntimeRootSource = 'team-env' | 'omx-root-env' | 'omx-state-root-env' | 'cwd-default';
-
 export interface HudRuntimeEnvInput {
   sessionId?: string;
   leaderPaneId?: string;
   omxRoot?: string;
   omxStateRoot?: string;
   omxTeamStateRoot?: string;
-  rootSource?: HudRuntimeRootSource;
 }
 
 export interface HudRuntimeEnvOutput {
@@ -1454,13 +1451,12 @@ export function buildHudRuntimeEnv(input: HudRuntimeEnvInput = {}, role: 'watche
   // Watchers must overwrite any stale ownership inherited from tmux.
   env[OMX_TMUX_HUD_OWNER_ENV] = leaderPaneId || role === 'leader' ? '1' : '';
   if (leaderPaneId) env[OMX_TMUX_HUD_LEADER_PANE_ENV] = leaderPaneId;
-  if (input.rootSource === 'team-env' && input.omxTeamStateRoot?.trim()) {
-    env.OMX_TEAM_STATE_ROOT = input.omxTeamStateRoot.trim();
-  } else if (input.rootSource === 'omx-state-root-env' && input.omxStateRoot?.trim()) {
-    env.OMX_STATE_ROOT = input.omxStateRoot.trim();
-  } else if (input.omxRoot?.trim()) {
-    env.OMX_ROOT = input.omxRoot.trim();
-  }
+  const omxRoot = input.omxRoot?.trim();
+  if (omxRoot) env.OMX_ROOT = omxRoot;
+  const omxStateRoot = input.omxStateRoot?.trim();
+  if (omxStateRoot) env.OMX_STATE_ROOT = omxStateRoot;
+  const omxTeamStateRoot = input.omxTeamStateRoot?.trim();
+  if (omxTeamStateRoot) env.OMX_TEAM_STATE_ROOT = omxTeamStateRoot;
   if (!leaderPaneId && role === 'watcher') env[OMX_TMUX_HUD_LEADER_PANE_ENV] = '';
   return {
     env,
@@ -1477,14 +1473,14 @@ export function buildHudWatchCommand(
   sessionId?: string,
   omxRoot?: string,
   leaderPaneId?: string,
-  rootEnv?: Pick<HudRuntimeEnvInput, 'omxStateRoot' | 'omxTeamStateRoot' | 'rootSource'>,
+  rootEnv?: Pick<HudRuntimeEnvInput, 'omxStateRoot' | 'omxTeamStateRoot'>,
   platform: NodeJS.Platform = process.platform,
 ): string {
   const { env: runtimeEnv } = buildHudRuntimeEnv({
     sessionId,
     leaderPaneId,
     omxRoot,
-    ...(rootEnv ?? { rootSource: 'omx-root-env' }),
+    ...(rootEnv ?? {}),
   });
   return writeHudWatchCommand({
     omxEntry: omxBin,

@@ -1028,7 +1028,7 @@ describe('reconcileHudForPromptSubmit', () => {
     assert.doesNotMatch(created[0] ?? '', /OMX_ROOT=/);
   });
 
-  it('forwards OMX_TEAM_STATE_ROOT before boxed roots when recreating HUD', async () => {
+  it('forwards every configured root override when recreating HUD', async () => {
     const created: string[] = [];
     const result = await reconcileHudForPromptSubmit('/repo', {
       env: {
@@ -1068,8 +1068,8 @@ describe('reconcileHudForPromptSubmit', () => {
 
     assert.equal(result.status, 'recreated');
     assert.match(created[0] ?? '', /OMX_TEAM_STATE_ROOT='\/team-state-root'/);
-    assert.doesNotMatch(created[0] ?? '', /OMX_ROOT=/);
-    assert.doesNotMatch(created[0] ?? '', /OMX_STATE_ROOT=/);
+    assert.match(created[0] ?? '', /OMX_ROOT='\/boxed-root'/);
+    assert.match(created[0] ?? '', /OMX_STATE_ROOT='\/boxed-state-root'/);
   });
 
   it('targets the emitting pane window when listing and creating HUD panes', async () => {
