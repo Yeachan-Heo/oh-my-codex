@@ -57,14 +57,12 @@ import { resolveCodexHookFeatureFlagForCli } from "./codex-feature-probe.js";
 import { readPersistedSetupScope } from "./index.js";
 import {
   agentsGuidanceRecordPath,
+  classifyAgentsFile,
   extractUserOmxPolicyBlocks,
-  isOmxGeneratedAgentsMd,
-  managedAgentsDigest,
-  managedAgentsDelimiterError,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
+  planGuidanceChange,
   readAgentsGuidanceRecord,
-  userPolicyDelimiterError,
 } from "../utils/agents-md.js";
 import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
 import TOML from "@iarna/toml";
@@ -828,6 +826,7 @@ async function removeAgentConfigs(
 
 async function removeAgentsMd(
   agentsMdPath: string,
+  scope: SetupScope,
   options: Pick<UninstallOptions, "dryRun" | "verbose">,
 ): Promise<UninstallSummary["agentsMdAction"]> {
   if (!existsSync(agentsMdPath)) return "none";
@@ -836,30 +835,38 @@ async function removeAgentsMd(
     // A policy rewrite must not modify guidance shared through a link.
     const { content } = await readFileSnapshot(agentsMdPath);
     if (content === null) return "none";
-    const delimiterError =
-      managedAgentsDelimiterError(content) ?? userPolicyDelimiterError(content);
-    if (delimiterError) {
-      console.log(`  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md at ${agentsMdPath}: ${delimiterError}`);
+    const record = await readAgentsGuidanceRecord(agentsMdPath, scope);
+    const classification = classifyAgentsFile(content);
+    const plan = planGuidanceChange({
+      operation: "uninstall",
+      existing: content,
+      record,
+      scope,
+    });
+    if (plan.action === "skip") {
+      const recordPath = agentsGuidanceRecordPath(agentsMdPath);
+      const detail =
+        plan.reason === "malformed" || plan.reason === "ambiguous"
+          ? plan.message
+          : `${plan.message ?? "OMX-generated content differs from its recorded baseline."} ` +
+            `Back up local edits, then restore the generated region or remove ${recordPath} to allow uninstall.`;
+      console.log(
+        `  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md at ${agentsMdPath}: ${detail}`,
+      );
       return "none";
     }
-    const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
-    const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER);
-    const hasManagedSection = startIndex >= 0 && endIndex > startIndex;
-    if (hasManagedSection || isOmxGeneratedAgentsMd(content)) {
-      const digest = managedAgentsDigest(content);
-      const record = await readAgentsGuidanceRecord(agentsMdPath);
-      if (digest !== undefined && record !== "missing" && (record === "invalid" || digest !== record.sha256)) {
-        const recordPath = agentsGuidanceRecordPath(agentsMdPath);
-        console.log(
-          `  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md at ${agentsMdPath}: OMX-generated content differs from its recorded baseline. ` +
-          `Back up local edits, then restore the generated region or remove ${recordPath} to allow uninstall.`,
-        );
-        return "none";
-      }
+    if (plan.action === "noop") {
+      if (options.verbose)
+        console.log("  AGENTS.md is not OMX-generated, skipping.");
+      return "none";
     }
+    const hasManagedSection = classification.managedRegions.length > 0;
     if (hasManagedSection) {
+      const region = classification.managedRegions[0];
+      const startIndex = region.start;
+      const blockEnd = region.end;
       const bodyStart = startIndex + OMX_MANAGED_AGENTS_START_MARKER.length;
-      const blockEnd = endIndex + OMX_MANAGED_AGENTS_END_MARKER.length;
+      const endIndex = blockEnd - OMX_MANAGED_AGENTS_END_MARKER.length;
       const managed = content.slice(bodyStart, endIndex);
       const policies = extractUserOmxPolicyBlocks(managed);
       const before = content.slice(0, startIndex).trimEnd();
@@ -872,7 +879,7 @@ async function removeAgentsMd(
         return "preserve-guidance";
       }
     }
-    if (!isOmxGeneratedAgentsMd(content)) {
+    if (!classification.hasGeneratedMarker) {
       if (options.verbose)
         console.log("  AGENTS.md is not OMX-generated, skipping.");
       return "none";
@@ -2139,7 +2146,7 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     scope === "project"
       ? join(projectRoot, "AGENTS.md")
       : join(scopeDirs.codexHomeDir, "AGENTS.md");
-  summary.agentsMdAction = await removeAgentsMd(agentsMdPath, {
+  summary.agentsMdAction = await removeAgentsMd(agentsMdPath, scope, {
     dryRun,
     verbose,
   });
