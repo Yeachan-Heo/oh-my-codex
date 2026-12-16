@@ -2,7 +2,7 @@ import { constants, closeSync, fstatSync, lstatSync, openSync, readSync } from '
 import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
-import { INITIAL_MARKDOWN_VISIBILITY_STATE, inspectMarkdownLine } from '../planning/markdown-structure.js';
+import { maskMarkdownFencedLines } from '../planning/markdown-structure.js';
 import { getStateDir, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import { resolveCanonicalTeamStateRoot } from '../team/state-root.js';
@@ -67,17 +67,6 @@ function readCandidate(path: string): string | null {
   }
 }
 
-// Hide literal marker examples without moving offsets into the original file.
-function boundaryText(text: string): string {
-  if (!text.includes('```') && !text.includes('~~~')) return text;
-  let state = INITIAL_MARKDOWN_VISIBILITY_STATE;
-  return text.replace(/[^\r\n]+/g, (line, offset: number) => {
-    const inspection = inspectMarkdownLine(state, offset === 0 ? line.replace(/^\uFEFF/, '') : line);
-    state = inspection.nextState;
-    return inspection.scanState === 'fenced' ? ' '.repeat(line.length) : line;
-  });
-}
-
 // Diagnostic only: no recovery of damaged regions or inference from similar prose.
 function regions(text: string, start: string, end: string): string[] | 'start' | 'end' {
   const parts = text.split(start);
@@ -132,7 +121,7 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     source.inputBytes = Buffer.byteLength(text);
     source.decision = 'observed';
     source.reasonCode = text.trim() ? 'opaque' : 'empty';
-    const boundaries = boundaryText(text);
+    const boundaries = maskMarkdownFencedLines(text);
     const check = (code: string, label: string, start: string, end: string) => {
       const result = regions(boundaries, start, end);
       if (Array.isArray(result)) return result;
