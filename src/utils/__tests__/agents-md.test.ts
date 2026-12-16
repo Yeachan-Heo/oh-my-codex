@@ -325,6 +325,21 @@ describe('agents-md helpers', () => {
     assert.equal(uninstallPlan.action, 'skip')
     assert.equal(uninstallPlan.reason, 'record-mismatch')
 
+    const generatedFile = addGeneratedAgentsMarker(
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration\n',
+    )
+    const generatedRecord = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(generatedFile, 'project') ?? '',
+    )
+    assert.notEqual(generatedRecord, 'invalid')
+    if (generatedRecord !== 'invalid') {
+      const wrapped = upsertManagedAgentsBlock('# Wrapper\n', generatedFile)
+      assert.equal(
+        guidanceSectionsMatch(classifyAgentsFile(wrapped), generatedRecord),
+        true,
+      )
+    }
+
     const cleanUninstall = planGuidanceChange({
       operation: 'uninstall',
       existing: managed,

@@ -529,6 +529,12 @@ export function serializeAgentsGuidanceRecord(
   return `${JSON.stringify(record, null, 2)}\n`
 }
 
+function canonicalSectionId(id: string): string {
+  // Legacy records could hash a whole generated file before it was wrapped in
+  // an explicit OMX:AGENTS block. Both describe the same generated section.
+  return id === 'generated-file' ? 'managed-agents' : id
+}
+
 export function guidanceSectionsMatch(
   classification: AgentsFileClassification,
   record: OwnershipRecord,
@@ -537,11 +543,18 @@ export function guidanceSectionsMatch(
     return false
   }
   const current = new Map(
-    classification.sections.map((section) => [section.id, section.sha256]),
+    classification.sections.map((section) => [
+      canonicalSectionId(section.id),
+      section.sha256,
+    ]),
   )
-  return record.managedSections.every(
-    (section) => current.get(section.id) === section.sha256,
-  )
+  const seen = new Set<string>()
+  return record.managedSections.every((section) => {
+    const id = canonicalSectionId(section.id)
+    if (seen.has(id)) return false
+    seen.add(id)
+    return current.get(id) === section.sha256
+  })
 }
 
 export interface PlanGuidanceChangeInput {
