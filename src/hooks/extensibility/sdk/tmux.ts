@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'fs/promises';
 import { dirname } from 'path';
 import { spawnSync } from 'child_process';
 import { sleepSync } from '../../../utils/sleep.js';
+import { buildTmuxLiteralSendKeysArgv } from '../../../utils/tmux-literal.js';
 import { resolveCodexPane } from '../../../scripts/tmux-hook-engine.js';
 import { resolveTmuxBinaryForPlatform } from '../../../utils/platform-command.js';
 import type {
@@ -173,7 +174,7 @@ async function sendTmuxKeys(
   }
 
   const markedText = `${text} ${INJECTION_MARKER}`;
-  const typed = runTmux(['send-keys', '-t', targetResolution.target, '-l', markedText]);
+  const typed = runTmux(buildTmuxLiteralSendKeysArgv(targetResolution.target, markedText));
   if (!typed.ok) {
     return {
       ok: false,

@@ -11,6 +11,7 @@ import { resolveCommandPathForPlatform, resolveTmuxBinaryForPlatform } from '../
 import { buildCapturePaneArgv as sharedBuildCapturePaneArgv } from '../scripts/tmux-hook-engine.js';
 import { readExactPaneProofSync } from '../team/exact-pane.js';
 import { shellEscapeSingle } from '../hud/tmux.js';
+import { buildTmuxLiteralSendKeysArgv } from '../utils/tmux-literal.js';
 
 export interface ReplyPaneIdentity {
   panePid: number;
@@ -123,6 +124,7 @@ export function buildSendPaneArgvs(
   paneId: string,
   text: string,
   pressEnter: boolean = true,
+  options: { encodeLiteral?: boolean } = {},
 ): string[][] {
   // Replace newlines with spaces so they cannot act as submit keypresses when the text
   // is delivered byte-for-byte via -l (literal) mode.
@@ -130,8 +132,12 @@ export function buildSendPaneArgvs(
 
   // Use -l (literal) so tmux key names inside the text are never interpreted
   // as key presses. Use -- to prevent text starting with '-' from being
-  // parsed as tmux flags.
-  const argvs: string[][] = [['send-keys', '-t', paneId, '-l', '--', safe]];
+  // parsed as tmux flags. Direct argv also needs a protected trailing ';';
+  // guarded if-shell payloads are single-quoted by their command string.
+  const literalArgv = options.encodeLiteral === false
+    ? ['send-keys', '-t', paneId, '-l', '--', safe]
+    : buildTmuxLiteralSendKeysArgv(paneId, safe);
+  const argvs: string[][] = [literalArgv];
 
   if (pressEnter) {
     // Codex CLI uses raw input mode; send C-m (carriage return) twice
@@ -186,9 +192,9 @@ export function sendToPane(
 ): boolean {
   const spawnSyncImpl = deps.spawnSyncImpl ?? spawnSync;
   const sleepImpl = deps.sleepImpl ?? sleepSync;
-  const argvs = buildSendPaneArgvs(paneId, text, pressEnter);
   const tmuxCommand = resolveTmuxBinaryForPlatform() || 'tmux';
   const expected = deps.expectedIdentity;
+  const argvs = buildSendPaneArgvs(paneId, text, pressEnter, { encodeLiteral: !expected });
   if (expected && (!/^%\d+$/.test(paneId) || !Number.isSafeInteger(expected.panePid) || expected.panePid <= 0
     || !/^\$\d+$/.test(expected.sessionId) || !/^\d+$/.test(expected.sessionCreated)
     || !/^[A-Za-z0-9_.:/-]*$/.test(expected.sessionOwner) || !/^[A-Za-z0-9_.:/-]*$/.test(expected.paneOwner)
