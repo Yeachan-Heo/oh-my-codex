@@ -333,14 +333,6 @@ function getSetupInstallableSkillNames(
 	]);
 }
 
-function pluginDiscovery(scope: SetupScope): string {
-	const userSkillPath =
-		scope === "project"
-			? "`./.codex/skills` for project scope, or `~/.codex/skills` for user-installed skills"
-			: "`~/.codex/skills`";
-	return `Registered Codex plugin marketplace surfaces supply OMX workflows and plugin-scoped companion resources when the plugin is installed. Native agent roles are installed as setup-owned Codex agent TOML files in plugin mode so agent_type routing works. They must follow this file, not override it.\nUser-installed skills may still live under ${userSkillPath}.`;
-}
-
 // Only packaged prose enters this renderer, before any merge with user content.
 const REQUIRED_AGENTS_MARKER_REFERENCES = [
 	"GUIDANCE:OPERATING",
@@ -461,9 +453,14 @@ export function renderAgentsTemplate(
 ) {
 	const team = teamModeEnabled(teamMode);
 	const newline = content.includes("\r\n") ? "\r\n" : "\n";
+	const templateInputs = new Map<string, string>([
+		["codexHome", scope === "project" ? "./.codex" : "~/.codex"],
+	]);
 	const options = new Map<string, string | null>([
 		["complement", team ? null : ""],
-		["discovery", installMode === "plugin" ? pluginDiscovery(scope).replaceAll("\n", newline) : null],
+		["discovery", installMode === "plugin" ? "" : null],
+		["plugin-skills-user", installMode === "plugin" && scope === "user" ? null : ""],
+		["plugin-skills-project", installMode === "plugin" && scope === "project" ? null : ""],
 		["worker-marker", team ? null : ""],
 		["pane", team ? null : ""],
 		["routing", team ? null : ""],
@@ -481,11 +478,9 @@ export function renderAgentsTemplate(
 	]);
 	const ids = options.keys();
 	const included: string[] = [];
-	// Scope packaged paths before inserting plugin discovery's explicit user fallback.
-	const scoped = scope === "project" ? content.replaceAll("~/.codex", "./.codex") : content;
-	const markdown = scoped.replace(
-		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)(?:<!-- OMX:OPTION:\1:ELSE -->([\s\S]*?))?<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
-		(_, id: string, startLine: string | undefined, body: string, alternate: string | undefined, endLine = "", offset: number) => {
+	const markdown = content.replace(
+		/<!-- OMX:OPTION:([\w-]+):START -->(\r?\n)?([\s\S]*?)(?:<!-- OMX:OPTION:\1:ELSE -->(\r?\n)?([\s\S]*?))?<!-- OMX:OPTION:\1:END -->(\r?\n)?/g,
+		(_, id: string, startLine: string | undefined, body: string, _elseLine: string | undefined, alternate: string | undefined, endLine = "", offset: number) => {
 			if (
 				id !== ids.next().value ||
 				!body.trim() ||
@@ -499,8 +494,11 @@ export function renderAgentsTemplate(
 			if (usesPrimary) included.push(id);
 			const selected = usesPrimary ? body : (alternate ?? replacement);
 			// Only standalone markers own their line breaks. Inline prose may wrap after START.
-			if (startLine && (offset === 0 || scoped[offset - 1] === "\n")) {
-				if (!usesPrimary) return selected ? selected + endLine : "";
+			if (startLine && (offset === 0 || content[offset - 1] === "\n")) {
+				if (!usesPrimary) {
+					if (!selected) return "";
+					return selected.endsWith("\n") ? selected : selected + endLine;
+				}
 				return body.endsWith("\n") ? body : body + endLine;
 			}
 			return (usesPrimary ? (startLine ?? "") + body : selected) + endLine;
@@ -509,7 +507,14 @@ export function renderAgentsTemplate(
 	if (!ids.next().done || markdown.includes("OMX:OPTION:")) {
 		throw new Error("Missing or malformed AGENTS.md option");
 	}
-	const rendered = team ? markdown : markdown.replace(/(?:\r?\n){3,}/g, newline.repeat(2));
+	const tokenized = markdown.replace(/\{\{([A-Za-z][\w.-]*)\}\}/g, (token, name: string) => {
+		const value = templateInputs.get(name);
+		if (value === undefined) {
+			throw new Error(`Unresolved AGENTS.md template input: ${token}`);
+		}
+		return value;
+	});
+	const rendered = team ? tokenized : tokenized.replace(/(?:\r?\n){3,}/g, newline.repeat(2));
 	validateAgentsTemplateReferences(rendered, scope, installMode, teamMode);
 	return { markdown: rendered, included };
 }
