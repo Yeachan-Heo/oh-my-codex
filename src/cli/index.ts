@@ -197,7 +197,7 @@ import {
 } from "../config/generator.js";
 import { isCodexConfigSidecar, readCodexConfig, updateCodexConfig } from "../config/config-file.js";
 import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_MIN_LAUNCH_WINDOW_HEIGHT_LINES, isTmuxWindowTooCrampedForHudSplit } from "../hud/constants.js";
-import { OMX_TMUX_HUD_OWNER_ENV } from "../hud/reconcile.js";
+import { OMX_TMUX_HUD_OWNER_ENV, reapStaleCurrentLeaderHudPanes } from "../hud/reconcile.js";
 import { readUltragoalState } from "../hud/state.js";
 import {
   createHudWatchPane as createSharedHudWatchPane,
@@ -8343,16 +8343,27 @@ async function runCodex(
   if (launchPolicy === "inside-tmux") {
     // Already in tmux: launch codex in current pane, HUD in bottom split
     const currentWindowPanes = currentPaneId ? listCurrentWindowPanes(undefined, currentPaneId) : [];
-    reapDeadHudPanes(currentWindowPanes, {
-      killPane: (paneId) => {
-        try {
-          return killSharedTmuxPane(paneId);
-        } catch (err) {
-          logCliOperationFailure(err);
-          return false;
-        }
-      },
+    const killHudPane = (paneId: string): boolean => {
+      try {
+        return killSharedTmuxPane(paneId);
+      } catch (err) {
+        logCliOperationFailure(err);
+        return false;
+      }
+    };
+    const { reaped: reapedDeadHudPaneIds } = reapDeadHudPanes(currentWindowPanes, {
+      killPane: killHudPane,
     });
+    const liveWindowPanes = reapedDeadHudPaneIds.length > 0
+      ? currentWindowPanes.filter((pane) => !reapedDeadHudPaneIds.includes(pane.paneId))
+      : currentWindowPanes;
+    if (currentPaneId) {
+      reapStaleCurrentLeaderHudPanes(liveWindowPanes, {
+        sessionIds: sessionId ? [sessionId] : [],
+        currentPaneId,
+        killPane: killHudPane,
+      });
+    }
 
     const staleHudPaneIds = currentPaneId
       ? listHudWatchPaneIdsInCurrentWindow(currentPaneId, { sessionId, leaderPaneId: currentPaneId })
