@@ -648,7 +648,6 @@ export async function reconcileHudForPromptSubmit(
   const hudCmd = buildHudWatchCommand(omxBin, preset, resolvedSessionId, env.OMX_ROOT, currentPaneId, {
     omxStateRoot: env.OMX_STATE_ROOT,
     omxTeamStateRoot: env.OMX_TEAM_STATE_ROOT,
-    rootSource: env.OMX_TEAM_STATE_ROOT ? 'team-env' : env.OMX_ROOT ? 'omx-root-env' : env.OMX_STATE_ROOT ? 'omx-state-root-env' : 'cwd-default',
   });
   const leaderPane = currentPaneId
     ? panes.find((pane) => pane.paneId === currentPaneId && !isHudWatchPane(pane))

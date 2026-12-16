@@ -3862,13 +3862,10 @@ export function resolveOmxRootForLaunch(
   if (typeof raw !== "string" || raw.trim() === "") return undefined;
   return isCrossPlatformAbsolutePath(raw) ? raw : join(cwd, raw);
 }
-type HudRuntimeRootSource = 'team-env' | 'omx-root-env' | 'omx-state-root-env' | 'cwd-default';
-
 interface HudRuntimeRootForLaunch {
   omxRoot?: string;
   omxStateRoot?: string;
   omxTeamStateRoot?: string;
-  rootSource: HudRuntimeRootSource;
 }
 
 function resolveLaunchPath(cwd: string, raw: string): string {
@@ -3881,30 +3878,13 @@ export function resolveHudRuntimeRootForLaunch(
   env: NodeJS.ProcessEnv = process.env,
 ): HudRuntimeRootForLaunch {
   const omxTeamStateRoot = env.OMX_TEAM_STATE_ROOT?.trim();
-  if (omxTeamStateRoot) {
-    return {
-      omxTeamStateRoot: resolveLaunchPath(cwd, omxTeamStateRoot),
-      rootSource: 'team-env',
-    };
-  }
-
   const omxRoot = env.OMX_ROOT?.trim();
-  if (omxRoot) {
-    return {
-      omxRoot: resolveLaunchPath(cwd, omxRoot),
-      rootSource: 'omx-root-env',
-    };
-  }
-
   const omxStateRoot = env.OMX_STATE_ROOT?.trim();
-  if (omxStateRoot) {
-    return {
-      omxStateRoot: resolveLaunchPath(cwd, omxStateRoot),
-      rootSource: 'omx-state-root-env',
-    };
-  }
-
-  return { rootSource: 'cwd-default' };
+  return {
+    ...(omxTeamStateRoot ? { omxTeamStateRoot: resolveLaunchPath(cwd, omxTeamStateRoot) } : {}),
+    ...(omxRoot ? { omxRoot: resolveLaunchPath(cwd, omxRoot) } : {}),
+    ...(omxStateRoot ? { omxStateRoot: resolveLaunchPath(cwd, omxStateRoot) } : {}),
+  };
 }
 
 function hasExplicitOmxRootEnv(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -8295,7 +8275,7 @@ async function runCodex(
     : omxRootOverride;
   const currentPaneId = process.env.TMUX_PANE;
   const hudRuntimeRoot: HudRuntimeRootForLaunch = runtimeContext
-    ? { omxRoot: runtimeContext.omxRoot, rootSource: 'omx-root-env' }
+    ? { omxRoot: runtimeContext.omxRoot }
     : resolveHudRuntimeRootForLaunch(cwd, process.env);
   const hudRuntimeEnv = launchOwnedControlPlane
     ? Object.fromEntries(Object.entries(launchOwnedControlPlaneEnv))

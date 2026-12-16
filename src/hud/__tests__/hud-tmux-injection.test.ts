@@ -278,4 +278,18 @@ describe('buildHudWatchCommand', () => {
     const cmd = buildHudWatchCommand('/usr/bin/omx.js');
     assert.equal(cmd, `exec env OMX_TMUX_HUD_OWNER='' OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/usr/bin/omx.js' hud --watch`);
   });
+
+  it('forwards every configured root override verbatim', () => {
+    const cmd = buildHudWatchCommand(
+      '/usr/bin/omx.js',
+      'focused',
+      'sess-a',
+      '/boxed-root',
+      '%42',
+      { omxStateRoot: '/state-root', omxTeamStateRoot: '/team-root' },
+    );
+    assert.match(cmd, /OMX_ROOT='\/boxed-root'/);
+    assert.match(cmd, /OMX_STATE_ROOT='\/state-root'/);
+    assert.match(cmd, /OMX_TEAM_STATE_ROOT='\/team-root'/);
+  });
 });
