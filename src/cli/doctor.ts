@@ -104,10 +104,10 @@ import {
 	resolvePackagedOmxMarketplace,
 } from "./plugin-marketplace.js";
 import {
+	type AgentsGuidanceRecordStatus,
 	hasOmxAgentsContract,
-	managedAgentsDelimiterError,
+	planGuidanceChange,
 	readAgentsGuidanceRecord,
-	userPolicyBoundaryError,
 } from "../utils/agents-md.js";
 import {
 	OMX_DEFAULT_SPARK_MODEL_ENV,
@@ -4320,17 +4320,51 @@ async function checkSkills(
 	}
 }
 
-function checkGuidanceBoundaries(content: string, path: string): Check | undefined {
-	const managedError = managedAgentsDelimiterError(content);
-	if (managedError) {
+function checkGuidanceBoundaries(
+	content: string,
+	path: string,
+	record: AgentsGuidanceRecordStatus,
+	scope: DoctorSetupScope,
+): Check | undefined {
+	const plan = planGuidanceChange({
+		operation: "refresh",
+		existing: content,
+		record,
+		scope,
+	});
+	const classification = plan.classification;
+	const delimiterError = classification.delimiterError;
+	if (delimiterError) {
+		const userReason = /^Malformed USER:OMX:POLICY \(([^)]+)\)/.exec(delimiterError)?.[1];
+		if (userReason) return policyWarning(path, userReason);
+		if (!delimiterError.startsWith("Malformed ")) {
+			return {
+				name: "AGENTS.md",
+				status: "warn",
+				message: `Malformed OMX:AGENTS managed block in ${path}. ${delimiterError}`,
+			};
+		}
 		return {
 			name: "AGENTS.md",
 			status: "warn",
-			message: `Malformed OMX:AGENTS managed block in ${path}. ${managedError}`,
+			message: `Malformed AGENTS.md guidance in ${path}. ${delimiterError}`,
 		};
 	}
-	const reason = userPolicyBoundaryError(content);
-	if (reason) return policyWarning(path, reason);
+	const issue = classification.issues[0];
+	if (issue) {
+		return {
+			name: "AGENTS.md",
+			status: "warn",
+			message: `Ambiguous AGENTS.md guidance in ${path}. ${issue.nextStep}`,
+		};
+	}
+	if (plan.action === "conflict") {
+		return {
+			name: "AGENTS.md",
+			status: "warn",
+			message: `${plan.message} Path: ${path}. Back up local edits, then reconcile or remove the AGENTS.md ownership baseline before refreshing.`,
+		};
+	}
 }
 
 function policyWarning(path: string, reason: string): Check {
@@ -4360,7 +4394,7 @@ async function checkAgentsMd(
 		if (existsSync(userAgentsMd)) {
 			const content = readFileSync(userAgentsMd, "utf-8");
 			const record = await readAgentsGuidanceRecord(userAgentsMd, "user");
-			const warning = checkGuidanceBoundaries(content, userAgentsMd);
+			const warning = checkGuidanceBoundaries(content, userAgentsMd, record, "user");
 			if (warning) return warning;
 			if (installMode === "plugin") {
 				if (!hasOmxAgentsContract(content, record)) {
@@ -4407,7 +4441,7 @@ async function checkAgentsMd(
 	if (existsSync(projectAgentsMd)) {
 		const content = readFileSync(projectAgentsMd, "utf-8");
 		const record = await readAgentsGuidanceRecord(projectAgentsMd, "project");
-		const warning = checkGuidanceBoundaries(content, projectAgentsMd);
+		const warning = checkGuidanceBoundaries(content, projectAgentsMd, record, "project");
 		if (warning) return warning;
 		if (installMode === "plugin") {
 			if (!hasOmxAgentsContract(content, record)) {
