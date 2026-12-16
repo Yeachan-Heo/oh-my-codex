@@ -1237,7 +1237,7 @@ export function buildHudLayoutReconcileHookCommand(
     OMX_HUD_WATCH_REPAIR: '1',
     OMX_HUD_WATCH_LEADER_PID: context.leaderPanePid,
     OMX_ENTRY_PATH: omxBin,
-    OMX_SESSION_ID: env.OMX_SESSION_ID,
+    OMX_SESSION_ID: context.ownerId?.trim() || env.OMX_SESSION_ID,
     OMX_ROOT: env.OMX_ROOT,
     OMX_STATE_ROOT: env.OMX_STATE_ROOT,
     OMX_TEAM_STATE_ROOT: env.OMX_TEAM_STATE_ROOT,
