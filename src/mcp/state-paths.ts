@@ -1136,8 +1136,25 @@ export async function resolveRuntimeStateScope(
   explicitSessionId?: string,
 ): Promise<ResolvedRuntimeStateScope> {
   const cwd = resolveWorkingDirectoryForState(workingDirectory);
-  const { baseStateDir, rootSource } = getBaseStateDirWithSource(cwd);
-  const metadata = await readSessionMetadataFromBaseStateDir(cwd, baseStateDir);
+  // Reuse one binding snapshot for both root discovery and session metadata.
+  // Calling getBaseStateDirWithSource() and readSessionMetadataFromBaseStateDir()
+  // separately repeats session-authority discovery and pointer reads on every HUD tick.
+  const snapshot = await readCanonicalSessionBindingSnapshot(cwd);
+  let baseStateDir: string;
+  let rootSource: StateRootSource;
+  if (snapshot.status === 'resolution-error' || !snapshot.baseStateDir || !snapshot.rootSource) {
+    const resolved = getBaseStateDirWithSource(cwd);
+    baseStateDir = resolved.baseStateDir;
+    rootSource = resolved.rootSource;
+  } else {
+    baseStateDir = snapshot.baseStateDir;
+    rootSource = snapshot.rootSource;
+  }
+  const authoritative = await readAuthoritativeSessionSnapshotFromBaseStateDir(cwd, baseStateDir, snapshot);
+  const metadata = normalizeSessionMetadata(
+    authoritative && isSessionStateUsable(authoritative.state, authoritative.recordedCwd) ? authoritative.state : null,
+    join(baseStateDir, 'session.json'),
+  );
   const validatedExplicit = validateSessionId(explicitSessionId);
   const envSessionId = readSessionIdFromEnvironment();
   let sessionId: string | undefined;

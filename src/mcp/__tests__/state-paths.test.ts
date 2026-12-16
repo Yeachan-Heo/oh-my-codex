@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'fs/promises';
 
-import { existsSync } from 'fs';
+import fs, { existsSync } from 'fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'os';
 import { join, resolve as resolvePath } from 'path';
 import {
@@ -323,6 +324,37 @@ describe('state paths', () => {
       });
       const writable = await resolveWritableStateScope(nested);
       assert.equal(writable.stateDir, join(parentState, 'sessions', 'sess-parent'));
+    } finally {
+      await rm(parent, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the runtime scope from one session-pointer read', async (t) => {
+    const parent = await mkRealTemp('omx-state-scope-once-');
+    const nested = join(parent, 'nested');
+    const stateDir = join(parent, '.omx', 'state');
+    try {
+      await mkdir(nested, { recursive: true });
+      await mkdir(stateDir, { recursive: true });
+      const pointerPath = join(stateDir, 'session.json');
+      await writeFile(pointerPath, JSON.stringify({ session_id: 'sess-once', cwd: parent, state_root: stateDir }));
+      process.env.OMX_SESSION_ID = 'sess-once';
+      const probe = t.mock.method(fs, 'readFileSync');
+      syncBuiltinESMExports();
+      try {
+        const scope = await resolveRuntimeStateScope(nested);
+        assert.equal(scope.sessionId, 'sess-once');
+        assert.equal(scope.baseStateDir, stateDir);
+        assert.equal(scope.rootSource, 'session-authority');
+        assert.equal(
+          probe.mock.calls.filter((call) => call.arguments[0] === pointerPath).length,
+          1,
+          'runtime scope resolution must not discover and read the same session pointer twice',
+        );
+      } finally {
+        probe.mock.restore();
+        syncBuiltinESMExports();
+      }
     } finally {
       await rm(parent, { recursive: true, force: true });
     }

@@ -2938,6 +2938,11 @@ function teamPhasePath(teamName: string, cwd: string): string {
   return join(teamDir(teamName, cwd), 'phase.json');
 }
 
+function teamPhasePathInRoot(teamName: string, stateRoot: string): string {
+  assertSafeTeamName(teamName);
+  return join(stateRoot, 'team', teamName, 'phase.json');
+}
+
 function monitorSnapshotPath(teamName: string, cwd: string): string {
   return join(teamDir(teamName, cwd), 'monitor-snapshot.json');
 }
@@ -3017,8 +3022,13 @@ export async function writeMonitorSnapshot(
 export async function readTeamPhase(
   teamName: string,
   cwd: string,
+  stateRoot?: string,
 ): Promise<TeamPhaseState | null> {
-  const phase = await readTeamPhaseImpl(teamName, cwd, teamPhasePath);
+  const phase = await readTeamPhaseImpl(
+    teamName,
+    cwd,
+    stateRoot === undefined ? teamPhasePath : (name) => teamPhasePathInRoot(name, stateRoot),
+  );
   return phase as TeamPhaseState | null;
 }
 
