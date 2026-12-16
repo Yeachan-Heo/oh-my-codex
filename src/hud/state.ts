@@ -796,10 +796,14 @@ function mergePhase<T extends { active?: boolean; current_phase?: string }>(
   return { active: true, current_phase: normalizedCanonicalPhase } as T;
 }
 
-async function readCanonicalTeamPhase(cwd: string, teamDetail: TeamStateForHud | null): Promise<string | undefined> {
+async function readCanonicalTeamPhase(
+  cwd: string,
+  stateDir: string,
+  teamDetail: TeamStateForHud | null,
+): Promise<string | undefined> {
   const teamName = sanitizeOptionalString(teamDetail?.team_name);
   if (!teamName) return undefined;
-  const phaseState = await readTeamPhase(teamName, cwd).catch(() => null);
+  const phaseState = await readTeamPhase(teamName, cwd, stateDir).catch(() => null);
   return sanitizeOptionalString(phaseState?.current_phase);
 }
 
@@ -1110,7 +1114,7 @@ export async function readAllState(cwd: string, config: ResolvedHudConfig = DEFA
     })()
     : supervisedAutopilotStage<UltraqaStateForHud>(autopilot, 'ultraqa');
   const canonicalTeamPhase = shouldSurfaceCanonicalSkill(canonicalSkills, 'team', teamDetail)
-    ? await readCanonicalTeamPhase(cwd, teamDetail)
+    ? await readCanonicalTeamPhase(cwd, stateDir, teamDetail)
     : undefined;
   const team = resolveTeamForHud(canonicalSkills, teamDetail, canonicalTeamPhase);
   const autoresearch = shouldSurfaceCanonicalSkill(canonicalSkills, 'autoresearch', autoresearchDetail)

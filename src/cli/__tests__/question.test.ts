@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { questionCommand } from '../question.js';
 import { AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV } from '../../question/autopilot-wait.js';
+import { readQuestionEvents } from '../../question/events.js';
 import { markQuestionAnswered, readQuestionRecord } from '../../question/state.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1025,7 +1026,7 @@ exit 0
     assert.doesNotMatch(record.error?.message || '', /no attached client/i);
   });
 
-  it('uses an explicit return pane to launch from a container-like shell without TMUX', async () => {
+  it('does not send an answer to a shared Main/Side return pane', async () => {
     const cwd = await makeRepo();
     const fakeBinDir = join(cwd, 'fake-bin');
     const tmuxLogPath = join(cwd, 'tmux.log');
@@ -1084,29 +1085,43 @@ esac
     assert.equal(record?.renderer?.target, '%45');
     assert.equal(record?.renderer?.return_target, '%44');
 
-    const injectedAnswers: Array<{ paneId: string; answer: string | string[] | undefined }> = [];
-    await markQuestionAnswered(recordPath, {
-      kind: 'option',
-      value: 'a',
-      selected_labels: ['A'],
-      selected_values: ['a'],
-    }, {
-      injectAnswersToPane: (paneId, answers) => {
-        injectedAnswers.push({ paneId, answer: answers[0]?.answer.value ?? '' });
-        return true;
-      },
-    });
-    assert.deepEqual(injectedAnswers, [{ paneId: '%44', answer: 'a' }]);
+    // Main and Side composers share this pane ID, so it cannot identify which
+    // conversation would receive a send-keys submission.
+    const tmuxLogBeforeAnswer = await readFile(tmuxLogPath, 'utf-8');
+    const answer = spawnSync(process.execPath, [
+      omxBin,
+      'question',
+      '--answer-question-id',
+      record.question_id,
+      '--session-id',
+      'sess-q',
+      '--answer',
+      JSON.stringify({ answer: { kind: 'option', value: 'a', selected_labels: ['A'], selected_values: ['a'] } }),
+      '--json',
+    ], { cwd, env: childEnv, encoding: 'utf-8' });
+    assert.equal(answer.status, 0, answer.stderr || answer.stdout);
+    const answerPayload = JSON.parse(answer.stdout);
+    assert.equal(answerPayload.ok, true);
+    assert.equal(answerPayload.answers.length, 1);
+    assert.equal(answerPayload.answers[0].answer.value, 'a');
 
     const exitCode = await closePromise;
     assert.equal(exitCode, 0, stderr || stdout);
     const payload = JSON.parse(stdout);
     assert.equal(payload.ok, true);
     assert.equal(payload.answer.value, 'a');
+    assert.equal(payload.answers.length, 1);
+    assert.equal(payload.answers[0].answer.value, 'a');
+    const persisted = await readQuestionRecord(recordPath);
+    assert.deepEqual(persisted?.answers, payload.answers);
+    const events = await readQuestionEvents(cwd);
+    assert.equal(events.filter((event) => event.type === 'question-answered').length, 1);
 
     const tmuxLog = await readFile(tmuxLogPath, 'utf-8');
     assert.match(tmuxLog, /split-window -v -l 24 -t %44 -P -F #\{pane_id\}/);
     assert.doesNotMatch(tmuxLog, /new-session/);
+    const answerCommands = tmuxLog.slice(tmuxLogBeforeAnswer.length);
+    assert.doesNotMatch(answerCommands, /send-keys.*%44|Enter|\[omx question answered\]/);
   });
 
   it('runs inline in interactive Windows non-attached sessions instead of hard-failing on missing TMUX', async () => {

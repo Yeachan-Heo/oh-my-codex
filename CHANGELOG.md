@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.22.72] - 2026-12-16
+
+### Changed
+
+- Uninstall clears the stored AGENTS.md guidance baseline whenever it removes or rewrites managed AGENTS.md content, so a later setup does not treat preserved user guidance as a local managed edit (#4606).
+- Uninstall skips rewriting edited OMX-managed AGENTS.md content when its digest no longer matches the recorded baseline (#4608).
+- AGENTS.md discovery wording and inline Team clauses render from template inputs and plugin-scope option fragments (#4607).
+
+### Fixed
+
+- Question composer avoids injecting answers into the shared composer, preventing shared composer answer collisions (#4605).
+- HUD reads canonical team phase from the selected state root instead of the default cwd/env root, so descendant shadow phase files cannot override roster/status state (#4609).
+
+### Contributors
+
+Thanks to @iqdoctor and @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.71...v0.22.72
+
 ## [0.22.71] - 2026-12-16
 
 ### Changed
