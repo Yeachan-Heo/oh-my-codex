@@ -59,9 +59,11 @@ import {
   agentsGuidanceRecordPath,
   extractUserOmxPolicyBlocks,
   isOmxGeneratedAgentsMd,
+  managedAgentsDigest,
   managedAgentsDelimiterError,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
+  readAgentsGuidanceRecord,
   userPolicyDelimiterError,
 } from "../utils/agents-md.js";
 import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
@@ -842,7 +844,20 @@ async function removeAgentsMd(
     }
     const startIndex = content.indexOf(OMX_MANAGED_AGENTS_START_MARKER);
     const endIndex = content.indexOf(OMX_MANAGED_AGENTS_END_MARKER);
-    if (startIndex >= 0 && endIndex > startIndex) {
+    const hasManagedSection = startIndex >= 0 && endIndex > startIndex;
+    if (hasManagedSection || isOmxGeneratedAgentsMd(content)) {
+      const digest = managedAgentsDigest(content);
+      const record = await readAgentsGuidanceRecord(agentsMdPath);
+      if (digest !== undefined && record !== "missing" && (record === "invalid" || digest !== record.sha256)) {
+        const recordPath = agentsGuidanceRecordPath(agentsMdPath);
+        console.log(
+          `  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md at ${agentsMdPath}: OMX-generated content differs from its recorded baseline. ` +
+          `Back up local edits, then restore the generated region or remove ${recordPath} to allow uninstall.`,
+        );
+        return "none";
+      }
+    }
+    if (hasManagedSection) {
       const bodyStart = startIndex + OMX_MANAGED_AGENTS_START_MARKER.length;
       const blockEnd = endIndex + OMX_MANAGED_AGENTS_END_MARKER.length;
       const managed = content.slice(bodyStart, endIndex);
