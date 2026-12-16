@@ -823,16 +823,33 @@ async function removeAgentConfigs(
   return removed;
 }
 
+async function ensureAgentsMdSnapshotCurrent(
+  snapshot: FileSnapshot,
+  agentsMdPath: string,
+): Promise<boolean> {
+  try {
+    await assertSnapshotCurrent(snapshot);
+    return true;
+  } catch {
+    console.log(
+      `  Skipped AGENTS.md at ${agentsMdPath}: file changed during uninstall; preserving newer content.`,
+    );
+    return false;
+  }
+}
+
 async function removeAgentsMd(
   agentsMdPath: string,
   scope: SetupScope,
   options: Pick<UninstallOptions, "dryRun" | "verbose">,
 ): Promise<UninstallSummary["agentsMdAction"]> {
   if (!existsSync(agentsMdPath)) return "none";
+  let snapshot: FileSnapshot | undefined;
 
   try {
     // A policy rewrite must not modify guidance shared through a link.
-    const { content } = await readFileSnapshot(agentsMdPath);
+    snapshot = await readFileSnapshot(agentsMdPath);
+    const content = snapshot.content;
     if (content === null) return "none";
     const record = await readAgentsGuidanceRecord(agentsMdPath, scope);
     const classification = classifyAgentsFile(content);
@@ -897,7 +914,10 @@ async function removeAgentsMd(
       if (tail) pieces.push(tail);
       const preserved = pieces.join("\n").trim();
       if (preserved) {
-        if (!options.dryRun) await atomicWriteFile(agentsMdPath, `${preserved}\n`, "utf-8");
+        if (!options.dryRun) {
+          if (!(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) return "none";
+          await atomicWriteFile(agentsMdPath, `${preserved}\n`, "utf-8");
+        }
         return "preserve-guidance";
       }
     }
@@ -909,6 +929,7 @@ async function removeAgentsMd(
     const policies = extractUserOmxPolicyBlocks(content);
     if (policies.length > 0) {
       if (!options.dryRun) {
+        if (!(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) return "none";
         await atomicWriteFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
       }
       return "preserve-policy";
@@ -918,6 +939,7 @@ async function removeAgentsMd(
   }
 
   if (!options.dryRun) {
+    if (!snapshot || !(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) return "none";
     await rm(agentsMdPath, { force: true });
   }
   return "remove";
