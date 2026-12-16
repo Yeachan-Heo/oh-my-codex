@@ -272,6 +272,7 @@ export interface AgentsFileClassification {
   policyRegionCount: number | null
   policyBlocks: string[]
   managedRegions: AgentsManagedRegion[]
+  modelRegions: AgentsManagedRegion[]
   modelsAmbiguous: boolean
   policyAmbiguous: boolean
   sections: SectionRecord[]
@@ -475,6 +476,7 @@ export function classifyAgentsFile(
     policyRegionCount: policy === null ? null : policy.length,
     policyBlocks: policy === null ? extractUserOmxPolicyBlocks(masked) : policy,
     managedRegions,
+    modelRegions,
     modelsAmbiguous: ambiguousModels,
     policyAmbiguous: ambiguousPolicy,
     sections,
@@ -716,8 +718,7 @@ export function planGuidanceChange(
     return { ...base, action: 'write', reason: 'refresh' }
   }
 
-  const hasOwnedContent =
-    classification.hasManagedBlock || classification.hasGeneratedMarker
+  const hasOwnedContent = classification.sections.length > 0
   if (!hasOwnedContent) {
     return { ...base, action: 'noop', reason: 'user-owned' }
   }

@@ -450,6 +450,31 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('plans uninstall removal when the only owned section is a model table', () => {
+    const content = [
+      '# User guidance',
+      '',
+      OMX_MODELS_START_MARKER,
+      '| Model | table |',
+      OMX_MODELS_END_MARKER,
+      '',
+    ].join('\n');
+    const serialized = serializeAgentsGuidanceRecord(content, 'project');
+    assert.ok(serialized);
+    const record = parseAgentsGuidanceRecord(serialized, 'project');
+    assert.notEqual(record, 'invalid');
+    if (record === 'invalid') return;
+
+    const plan = planGuidanceChange({
+      operation: 'uninstall',
+      existing: content,
+      record,
+      scope: 'project',
+    });
+    assert.equal(plan.classification.modelRegionCount, 1);
+    assert.equal(plan.action, 'remove');
+  });
+
   it('excludes standalone user-owned OMX policy block separators from the managed digest', () => {
     const generated = [
       OMX_MANAGED_AGENTS_START_MARKER,
