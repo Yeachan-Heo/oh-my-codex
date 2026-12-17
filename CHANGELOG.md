@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.3] - 2026-12-17
+
+### Fixed
+
+- Inside-tmux HUD launches reap stale-session HUD panes on the current leader pane before choosing a keeper, matching the explicit `omx hud --tmux` launch path so a HUD left by a previous session no longer survives beside a new split (#4650).
+- Setup refresh strips a stale `OMX:USER-POLICY:PROJECTION` block from the refresh base before applying merges or model-table updates when `$CODEX_HOME/omx/user-policy.md` is removed, so the external source stays the single policy source (#4651).
+- Setup treats local edits in an OMX-managed legacy AGENTS.md file without an ownership baseline as a conflict (`unverified-legacy`) instead of overwriting them, preserving the edited file and producing a conflict backup (#4652).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.2...v0.24.3
+
 ## [0.24.2] - 2026-12-16
 
 ### Fixed
