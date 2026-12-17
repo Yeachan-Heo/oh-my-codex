@@ -41,8 +41,10 @@ import {
 import { syncRegularFile } from "../../utils/file-durability.js";
 import {
 	agentsGuidanceRecordPath,
+	agentsUserPolicySourcePath,
 	OMX_MANAGED_AGENTS_END_MARKER,
 	OMX_MANAGED_AGENTS_START_MARKER,
+	OMX_USER_POLICY_PROJECTION_END_MARKER,
 	OMX_USER_POLICY_PROJECTION_START_MARKER,
 	serializeAgentsGuidanceRecord,
 } from "../../utils/agents-md.js";
@@ -703,6 +705,81 @@ command = "node"
 			}
 		});
 	}
+
+	it("warns when a projected external policy copy has no baseline and differs from its source", async () => {
+		const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-projection-unverified-")));
+		try {
+			const home = join(wd, "home");
+			const codexDir = join(home, ".codex");
+			await mkdir(codexDir, { recursive: true });
+			await mkdir(join(wd, ".omx"));
+			await writeFile(join(wd, ".omx", "setup-scope.json"), JSON.stringify({ scope: "user", installMode: "legacy" }));
+			const sourcePath = agentsUserPolicySourcePath(codexDir);
+			await mkdir(dirname(sourcePath), { recursive: true });
+			await writeFile(sourcePath, "Source policy rule 4523.\n");
+			const path = join(codexDir, "AGENTS.md");
+			const content = [
+				"<!-- omx:generated:agents-md -->",
+				"# oh-my-codex - Intelligent Multi-Agent Orchestration",
+				"AGENTS.md is the top-level operating contract for the workspace.",
+				"<!-- OMX:GUIDANCE:OPERATING:START -->",
+				"operating guidance",
+				"<!-- OMX:GUIDANCE:OPERATING:END -->",
+				"<!-- OMX:GUIDANCE:VERIFYSEQ:START -->",
+				"verification guidance",
+				"<!-- OMX:GUIDANCE:VERIFYSEQ:END -->",
+				OMX_MODELS_START_MARKER,
+				"| model | table |",
+				OMX_MODELS_END_MARKER,
+				OMX_USER_POLICY_PROJECTION_START_MARKER,
+				"Edited projected rule 4523",
+				OMX_USER_POLICY_PROJECTION_END_MARKER,
+			].join("\n");
+			await writeFile(path, content);
+			const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			assert.equal(res.status, 0, res.stderr || res.stdout);
+			assert.match(res.stdout, /\[!!\] AGENTS\.md: External user policy projection has no recorded ownership baseline/);
+			assert.match(res.stdout, /Path: /);
+			assert.match(res.stdout, /Back up local edits/);
+			assert.doesNotMatch(res.stdout + res.stderr, /Edited projected rule 4523|Source policy rule 4523/);
+			assert.equal(await readFile(path, "utf8"), content);
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("warns when the external user policy source is not a verifiable regular file", async () => {
+		const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-policy-source-symlink-")));
+		try {
+			const home = join(wd, "home");
+			const codexDir = join(home, ".codex");
+			await mkdir(codexDir, { recursive: true });
+			await mkdir(join(wd, ".omx"));
+			await writeFile(join(wd, ".omx", "setup-scope.json"), JSON.stringify({ scope: "user", installMode: "legacy" }));
+			const target = join(wd, "outside-policy.md");
+			const secret = "Private source rule 4523.\n";
+			await writeFile(target, secret);
+			const sourcePath = agentsUserPolicySourcePath(codexDir);
+			await mkdir(dirname(sourcePath), { recursive: true });
+			await symlink(target, sourcePath);
+			const path = join(codexDir, "AGENTS.md");
+			const content = [
+				"<!-- omx:generated:agents-md -->",
+				"# oh-my-codex - Intelligent Multi-Agent Orchestration",
+				"AGENTS.md is the top-level operating contract for the workspace.",
+			].join("\n");
+			await writeFile(path, content);
+			const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			assert.equal(res.status, 0, res.stderr || res.stdout);
+			assert.match(res.stdout, /\[!!\] AGENTS\.md: External user policy source must be a regular file/);
+			assert.match(res.stdout, /Fix the source path, then rerun setup/);
+			assert.doesNotMatch(res.stdout + res.stderr, /Private source rule 4523/);
+			assert.equal(await readFile(path, "utf8"), content);
+			assert.equal(await readFile(target, "utf8"), secret);
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
 
 	it("warns when AGENTS.md managed content differs from its recorded baseline", async () => {
 		const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-agents-record-")));

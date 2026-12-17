@@ -105,9 +105,12 @@ import {
 } from "./plugin-marketplace.js";
 import {
 	type AgentsGuidanceRecordStatus,
+	externalPolicyProjectionMatchesSource,
+	externalPolicySourceMarkerError,
 	hasOmxAgentsContract,
 	planGuidanceChange,
 	readAgentsGuidanceRecord,
+	readExternalUserPolicySource,
 } from "../utils/agents-md.js";
 import {
 	OMX_DEFAULT_SPARK_MODEL_ENV,
@@ -4325,12 +4328,14 @@ function checkGuidanceBoundaries(
 	path: string,
 	record: AgentsGuidanceRecordStatus,
 	scope: DoctorSetupScope,
+	externalPolicyProjectionVerified?: boolean,
 ): Check | undefined {
 	const plan = planGuidanceChange({
 		operation: "refresh",
 		existing: content,
 		record,
 		scope,
+		externalPolicyProjectionVerified,
 	});
 	const classification = plan.classification;
 	const delimiterError = classification.delimiterError;
@@ -4375,6 +4380,38 @@ function policyWarning(path: string, reason: string): Check {
 	};
 }
 
+async function inspectExternalUserPolicySource(
+	content: string,
+	scope: DoctorSetupScope,
+	codexHomeDir: string,
+): Promise<{ projectionVerified: boolean; warning?: Check }> {
+	if (scope !== "user") return { projectionVerified: false };
+	let source: string | undefined;
+	try {
+		source = await readExternalUserPolicySource(codexHomeDir);
+	} catch (error) {
+		return {
+			projectionVerified: false,
+			warning: {
+				name: "AGENTS.md",
+				status: "warn",
+				message: `${error instanceof Error ? error.message : "Cannot verify external user policy source."} Fix the source path, then rerun setup.`,
+			},
+		};
+	}
+	if (source === undefined) return { projectionVerified: false };
+	const markerError = externalPolicySourceMarkerError(source);
+	if (markerError) {
+		return {
+			projectionVerified: false,
+			warning: { name: "AGENTS.md", status: "warn", message: markerError },
+		};
+	}
+	return {
+		projectionVerified: externalPolicyProjectionMatchesSource(content, source),
+	};
+}
+
 async function checkAgentsMd(
 	scope: DoctorSetupScope,
 	codexHomeDir: string,
@@ -4394,8 +4431,20 @@ async function checkAgentsMd(
 		if (existsSync(userAgentsMd)) {
 			const content = readFileSync(userAgentsMd, "utf-8");
 			const record = await readAgentsGuidanceRecord(userAgentsMd, "user");
-			const warning = checkGuidanceBoundaries(content, userAgentsMd, record, "user");
+			const externalSource = await inspectExternalUserPolicySource(
+				content,
+				"user",
+				codexHomeDir,
+			);
+			const warning = checkGuidanceBoundaries(
+				content,
+				userAgentsMd,
+				record,
+				"user",
+				externalSource.projectionVerified,
+			);
 			if (warning) return warning;
+			if (externalSource.warning) return externalSource.warning;
 			if (installMode === "plugin") {
 				if (!hasOmxAgentsContract(content, record)) {
 					return {
@@ -4441,7 +4490,13 @@ async function checkAgentsMd(
 	if (existsSync(projectAgentsMd)) {
 		const content = readFileSync(projectAgentsMd, "utf-8");
 		const record = await readAgentsGuidanceRecord(projectAgentsMd, "project");
-		const warning = checkGuidanceBoundaries(content, projectAgentsMd, record, "project");
+		const warning = checkGuidanceBoundaries(
+			content,
+			projectAgentsMd,
+			record,
+			"project",
+			false,
+		);
 		if (warning) return warning;
 		if (installMode === "plugin") {
 			if (!hasOmxAgentsContract(content, record)) {
