@@ -429,6 +429,23 @@ function withoutManagedModelAndProjectionSections(content: string): string {
   return result + content.slice(cursor)
 }
 
+function managedGuidanceContentForBaseline(content: string): string | undefined {
+  const classification = classifyAgentsFile(content)
+  if (classification.managedRegions.length === 1) {
+    const region = classification.managedRegions[0]
+    return withoutManagedModelAndProjectionSections(
+      content.slice(
+        region.start + OMX_MANAGED_AGENTS_START_MARKER.length,
+        region.end - OMX_MANAGED_AGENTS_END_MARKER.length,
+      ),
+    ).trim()
+  }
+  if (classification.hasGeneratedMarker && classification.managedRegions.length === 0) {
+    return withoutManagedModelAndProjectionSections(content).trim()
+  }
+  return undefined
+}
+
 function digestPolicyProjection(region: string): string {
   return createHash('sha256').update(region.trim()).digest('hex')
 }
@@ -862,19 +879,20 @@ export function planGuidanceChange(
     if (input.incoming !== undefined && input.incoming === input.existing) {
       return { ...base, action: 'unchanged', reason: 'content-current' }
     }
-    if (
-      input.record === 'missing' &&
-      input.incoming !== undefined &&
-      classification.hasGeneratedMarker &&
-      classification.managedRegions.length === 0 &&
-      withoutManagedModelAndProjectionSections(input.existing) !==
-        withoutManagedModelAndProjectionSections(input.incoming)
-    ) {
-      return {
-        ...base,
-        action: 'conflict',
-        reason: 'unverified-legacy',
-        message: 'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline.',
+    if (input.record === 'missing' && input.incoming !== undefined) {
+      const existingManaged = managedGuidanceContentForBaseline(input.existing)
+      const incomingManaged = managedGuidanceContentForBaseline(input.incoming)
+      if (
+        existingManaged !== undefined &&
+        incomingManaged !== undefined &&
+        existingManaged !== incomingManaged
+      ) {
+        return {
+          ...base,
+          action: 'conflict',
+          reason: 'unverified-legacy',
+          message: 'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline.',
+        };
       }
     }
     return { ...base, action: 'write', reason: 'refresh' }
