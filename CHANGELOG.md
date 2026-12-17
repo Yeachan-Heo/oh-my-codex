@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.8] - 2026-12-17
+
+### Fixed
+
+- Setup refresh preserves an edited or moved external policy projection when no ownership baseline exists instead of stripping it from the comparison and overwriting the local edits (#4675).
+- Merging AGENTS guidance removes detached OMX-owned model tables before wrapping generated guidance, preventing a second `OMX:MODELS` block from being created (#4677).
+- HUD owner liveness checks stay active when the watch loop observes live leader and HUD panes: the observed snapshot only skips the whole-server tmux probe, so orphaned HUD watchers with a stale session owner are still reaped (#4676).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.7...v0.24.8
+
 ## [0.24.7] - 2026-12-17
 
 ### Fixed
