@@ -814,6 +814,20 @@ describe('agents-md helpers', () => {
     assert.doesNotMatch(refreshed, /Rule alpha/);
   });
 
+  it('normalizes multi-line external policy source line endings to the target AGENTS.md file', () => {
+    const crlfTarget = '# Personal wrapper\r\n\r\nKeep trailing spaces.  \r\n';
+    const projectedCrlf = upsertExternalPolicyProjection(crlfTarget, 'Rule alpha\nRule beta\n');
+    assert.ok(projectedCrlf.startsWith(crlfTarget));
+    assert.equal(/(^|[^\r])\n/.test(projectedCrlf), false);
+    assert.match(projectedCrlf, /Rule alpha\r\nRule beta/);
+
+    const lfTarget = '# Personal wrapper\n\nKeep trailing spaces.  \n';
+    const projectedLf = upsertExternalPolicyProjection(lfTarget, 'Rule alpha\r\nRule beta\r\n');
+    assert.ok(projectedLf.startsWith(lfTarget));
+    assert.equal(projectedLf.includes('\r'), false);
+    assert.match(projectedLf, /Rule alpha\nRule beta/);
+  });
+
   it('preserves CRLF delimiters when updating an existing managed block', () => {
     const original = [
       '# Wrapper',
