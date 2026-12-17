@@ -420,11 +420,18 @@ function normalizeTmuxPaneStartCommand(command: string): string {
   return command;
 }
 
+function stripTmuxPaneShellRcPreamble(command: string): string {
+  // OMX_TMUX_SOURCE_SHELL_RC=1 prepends this exact rc-source wrapper before
+  // the `exec env` ownership prefix; strip only that generated preamble.
+  const preamble = /^\s*if \[ -f ~\/(\.bashrc|\.zshrc) \]; then source ~\/\1; fi;\s+/;
+  return command.replace(preamble, '');
+}
+
 function parsePosixHudEnvAssignments(command: string): PosixHudEnvAssignments {
   const values = new Map<string, string[]>();
   const normalizedCommand = normalizeTmuxPaneStartCommand(command);
   const attempted = HUD_OWNER_ENV_KEYS.some((key) => normalizedCommand.includes(key));
-  const words = lexPosixWords(normalizedCommand);
+  const words = lexPosixWords(stripTmuxPaneShellRcPreamble(normalizedCommand));
   if (!words) return { attempted, valid: false, values };
 
   const inspect = (tokens: string[]): boolean => {
@@ -442,7 +449,7 @@ function parsePosixHudEnvAssignments(command: string): PosixHudEnvAssignments {
       }
       if (assignment && (!commandStarted || acceptsEnvAssignments)) continue;
       if (token === '-c' && index + 1 < tokens.length) {
-        const nested = lexPosixWords(tokens[index + 1]!);
+        const nested = lexPosixWords(stripTmuxPaneShellRcPreamble(tokens[index + 1]!));
         if (!nested || !inspect(nested)) return false;
         commandStarted = true;
         continue;

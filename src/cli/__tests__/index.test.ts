@@ -6782,6 +6782,34 @@ describe("buildTmuxPaneCommand", () => {
 });
 
 describe("buildDetachedHudWatchCommand", () => {
+  it("preserves POSIX watcher ownership when opt-in shell rc sourcing prefixes the command", () => {
+    const previousShell = process.env.SHELL;
+    const previousSourceRc = process.env.OMX_TMUX_SOURCE_SHELL_RC;
+    try {
+      for (const shell of ["/bin/bash", "/usr/bin/zsh"]) {
+        process.env.SHELL = shell;
+        process.env.OMX_TMUX_SOURCE_SHELL_RC = "1";
+        const owner = { sessionId: "sess-a", leaderPaneId: "%42" };
+        const launch = buildDetachedHudWatchCommand(
+          { OMX_SESSION_ID: owner.sessionId, OMX_TMUX_HUD_OWNER: "1" },
+          "/tmp/omx.js",
+          owner.leaderPaneId,
+        );
+        assert.ok(launch.includes("source ~/."), launch);
+        const [pane] = parseTmuxPaneSnapshot(`%43\tnode\t${launch}`);
+        assert.ok(pane);
+        assert.ok(hasValidHudOwnerMarker(pane), launch);
+        assert.ok(hudPaneMatchesOwner(pane, owner), launch);
+        assert.deepEqual(findHudWatchPaneIds([pane], "%42", owner), ["%43"], launch);
+      }
+    } finally {
+      if (previousShell === undefined) delete process.env.SHELL;
+      else process.env.SHELL = previousShell;
+      if (previousSourceRc === undefined) delete process.env.OMX_TMUX_SOURCE_SHELL_RC;
+      else process.env.OMX_TMUX_SOURCE_SHELL_RC = previousSourceRc;
+    }
+  });
+
   it("clears an absent session instead of launching with a literal undefined owner", () => {
     const command = buildDetachedHudWatchCommand(
       { OMX_SESSION_ID: undefined, OMX_TMUX_HUD_OWNER: "1" }, "/tmp/omx.js", "%42",
