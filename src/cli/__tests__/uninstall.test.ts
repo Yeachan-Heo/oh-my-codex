@@ -3321,6 +3321,32 @@ describe('omx uninstall', () => {
         await rm(wd, { recursive: true, force: true });
       }
     });
+
+    it(`preserves CRLF line endings when uninstalling standalone ${scope}-scope policy blocks`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-crlf-policy-'));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        await mkdir(codexHome, { recursive: true });
+        const path = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+        const first = '<!-- USER:OMX:POLICY:START -->\r\nKeep this.\r\n<!-- USER:OMX:POLICY:END -->';
+        const second = '<!-- USER:OMX:POLICY:START -->\r\nKeep this too.\r\n<!-- USER:OMX:POLICY:END -->';
+        const original = `<!-- omx:generated:agents-md -->\r\n# OMX\r\n${first}\r\n\r\nGenerated guidance\r\n${second}\r\n`;
+        await writeFile(path, original);
+
+        const args = ['uninstall', '--scope', scope, '--keep-config'];
+        for (let pass = 0; pass < 2; pass++) {
+          const result = runOmx(wd, args, { HOME: home });
+          if (shouldSkipForSpawnPermissions(result.error)) return;
+          assert.equal(result.status, 0, result.stderr || result.stdout);
+          const preserved = await readFile(path, 'utf-8');
+          assert.equal(preserved, `${first}\r\n\r\n${second}\r\n`);
+          assert.equal(/(^|[^\r])\n/.test(preserved), false);
+        }
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
   }
 
   it('leaves a linked AGENTS.md and its policy-bearing target untouched', async () => {
