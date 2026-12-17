@@ -173,7 +173,10 @@ export function reapStaleCurrentLeaderHudPanes(
     const owner = readHudPaneOwner(pane);
     if (owner.leaderPaneId !== currentPaneId) continue;
     if (!hasValidHudOwnerMarker(pane)) continue;
-    if (!owner.sessionId || currentSessionIds.has(owner.sessionId)) continue;
+    // A session-less owned HUD on this leader cannot be adopted by the current
+    // session (hudPaneMatchesOwner requires both tags), so leaving it behind
+    // would duplicate the HUD after recreate.
+    if (owner.sessionId && currentSessionIds.has(owner.sessionId)) continue;
     if (killPane(pane.paneId)) reaped.push(pane.paneId);
   }
   return reaped;

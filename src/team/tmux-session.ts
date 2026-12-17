@@ -35,6 +35,7 @@ import {
 } from './model-contract.js';
 
 import { sleep, sleepSync } from '../utils/sleep.js';
+import { buildTmuxLiteralSendKeysArgv } from '../utils/tmux-literal.js';
 import {
   buildPlatformCommandSpec,
   resolveCommandPathForPlatform,
@@ -3497,7 +3498,7 @@ export function shouldAttemptAdaptiveRetry(
 
 async function sendLiteralTextOrThrow(resolveTarget: AsyncPaneTargetResolver, text: string): Promise<void> {
   const target = await requireAsyncPaneTarget(resolveTarget);
-  const send = await runTmuxAsync(['send-keys', '-t', target, '-l', '--', text]);
+  const send = await runTmuxAsync(buildTmuxLiteralSendKeysArgv(target, text));
   if (!send.ok) {
     throw new Error(`sendToWorker: failed to send text: ${send.stderr}`);
   }

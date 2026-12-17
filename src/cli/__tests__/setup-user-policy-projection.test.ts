@@ -7,6 +7,7 @@ import {
   readFile,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -304,6 +305,106 @@ describe("external user policy source projection", () => {
         }
         assert.equal(remaining.includes("Merged external rule."), false);
         assert.equal(await readFile(sourcePath, "utf8"), source);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the projected copy when the external source is a symlink", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-symlink-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Keep the projected rule.\n");
+
+        await runSetup(wd);
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const projected = await readFile(agentsPath, "utf8");
+        assert.match(projected, /Keep the projected rule\./);
+
+        const target = join(wd, "outside-policy.md");
+        const replacement = "Replacement rule that must not be projected.\n";
+        await writeFile(target, replacement);
+        await rm(sourcePath);
+        await symlink(target, sourcePath);
+
+        const previousLog = console.log;
+        const previousWarn = console.warn;
+        const logs: string[] = [];
+        console.log = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        console.warn = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        try {
+          await runSetup(wd);
+        } finally {
+          console.log = previousLog;
+          console.warn = previousWarn;
+        }
+
+        assert.equal(await readFile(agentsPath, "utf8"), projected);
+        assert.match(logs.join("\n"), /must be a regular file/i);
+        assert.doesNotMatch(logs.join("\n"), /Replacement rule/);
+        assert.equal(await readFile(target, "utf8"), replacement);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to project an external policy source containing live OMX delimiters", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-marker-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const invalidSource = [
+          "Secret policy text that must not be echoed.",
+          "<!-- OMX:USER-POLICY:PROJECTION:END -->",
+        ].join("\n");
+        await writeFile(sourcePath, invalidSource);
+
+        const previousLog = console.log;
+        const previousWarn = console.warn;
+        const logs: string[] = [];
+        console.log = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        console.warn = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        try {
+          await runSetup(wd);
+        } finally {
+          console.log = previousLog;
+          console.warn = previousWarn;
+        }
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        assert.equal(existsSync(agentsPath), false);
+        assert.match(logs.join("\n"), /reserved OMX marker/);
+        assert.match(logs.join("\n"), /Remove or fence/);
+        assert.doesNotMatch(logs.join("\n"), /Secret policy text/);
+        assert.equal(await readFile(sourcePath, "utf8"), invalidSource);
+
+        const safeSource = [
+          "Safe external rule.",
+          "",
+          "```md",
+          "<!-- OMX:USER-POLICY:PROJECTION:END -->",
+          "```",
+          "",
+        ].join("\n");
+        await writeFile(sourcePath, safeSource);
+        await runSetup(wd);
+        const agents = await readFile(agentsPath, "utf8");
+        assert.match(agents, /Safe external rule\./);
+        assert.ok(agents.includes(OMX_USER_POLICY_PROJECTION_START_MARKER));
+        assert.ok(agents.includes(OMX_USER_POLICY_PROJECTION_END_MARKER));
       });
     } finally {
       await rm(wd, { recursive: true, force: true });

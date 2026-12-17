@@ -137,6 +137,7 @@ import {
 import {
 	addGeneratedAgentsMarker,
 	agentsGuidanceRecordPath,
+	agentsUserPolicySourcePath,
 	classifyAgentsFile,
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
@@ -149,6 +150,7 @@ import {
 	type GuidanceChangePlan,
 	readAgentsGuidanceRecord,
 	readExternalUserPolicySource,
+	externalPolicySourceMarkerError,
 	removeExternalPolicyProjection,
 	serializeAgentsGuidanceRecord,
 	upsertExternalPolicyProjection,
@@ -5382,11 +5384,28 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 	const sessionIsActive =
 		activeSession !== null &&
 		classifySessionStateLiveness(activeSession) !== "stale-dead";
-	const externalUserPolicySource =
-		resolvedScope.scope === "user"
-			? await readExternalUserPolicySource(scopeDirs.codexHomeDir)
-			: undefined;
-	if (isPluginInstallMode) {
+	let externalUserPolicySource: string | undefined;
+	let externalUserPolicySourceError: string | undefined;
+	if (resolvedScope.scope === "user") {
+		try {
+			externalUserPolicySource = await readExternalUserPolicySource(scopeDirs.codexHomeDir);
+		} catch (error) {
+			externalUserPolicySourceError =
+				error instanceof Error
+					? error.message
+					: "Cannot read external user policy source.";
+		}
+	}
+	externalUserPolicySourceError ??=
+		externalUserPolicySource === undefined
+			? undefined
+			: externalPolicySourceMarkerError(externalUserPolicySource);
+	if (externalUserPolicySourceError) {
+		summary.agentsMd.skipped += 1;
+		console.warn(
+			`  Skipping AGENTS.md update: ${externalUserPolicySourceError} Source: ${agentsUserPolicySourcePath(scopeDirs.codexHomeDir)}.`,
+		);
+	} else if (isPluginInstallMode) {
 		const agentsMdSrc = join(pkgRoot, "templates", "AGENTS.md");
 		const pluginAgentsMdExists = pluginAgentsMdPathExists;
 		if (existsSync(agentsMdSrc)) {
@@ -5434,6 +5453,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						const plan = planGuidanceChange({
 							operation: "refresh",
 							existing,
+							incoming: mergedAgentsContent,
 							record: await readAgentsGuidanceRecord(pluginAgentsMdDst, resolvedScope.scope),
 							scope: resolvedScope.scope,
 						});
@@ -5763,7 +5783,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						operation: "refresh",
 						existing,
 						incoming: effectiveMergeAgents
-							? undefined
+							? mergedAgentsContent
 							: canApplyManagedModelRefresh
 								? managedRefreshContent
 								: rewritten,
