@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.10] - 2026-12-17
+
+### Fixed
+
+- Managed AGENTS section digests now strip only the structural line ending at each marker boundary, so whitespace and formatting edits made by users inside a managed section remain part of the digest and are detected instead of being trimmed away (#4684).
+- Guidance baseline normalization now rebases legacy model table regions onto the sliced managed section body before normalizing, preventing legacy model cell normalization from shifting or mismatching the managed body digest (#4685).
+- HUD launch now expands verified session aliases from the canonical session binding, reusing a healthy same-leader HUD tagged with a verified native Codex alias instead of reaping and recreating it (#4683).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.9...v0.24.10
+
 ## [0.24.9] - 2026-12-17
 
 ### Fixed
