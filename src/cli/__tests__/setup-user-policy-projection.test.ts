@@ -23,6 +23,7 @@ import {
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_PROJECTION_END_MARKER,
   OMX_USER_POLICY_PROJECTION_START_MARKER,
+  serializeAgentsGuidanceRecord,
 } from "../../utils/agents-md.js";
 import {
   OMX_MODELS_END_MARKER,
@@ -502,6 +503,36 @@ describe("external user policy source projection", () => {
         assert.match(agents, /Safe external rule\./);
         assert.ok(agents.includes(OMX_USER_POLICY_PROJECTION_START_MARKER));
         assert.ok(agents.includes(OMX_USER_POLICY_PROJECTION_END_MARKER));
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("normalizes a multi-line external source to CRLF when refreshing a CRLF AGENTS.md", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-crlf-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Rule alpha\n");
+
+        await runSetup(wd);
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const generated =
+          (await readFile(agentsPath, "utf8")).replace(/\r?\n/g, "\r\n");
+        await writeFile(agentsPath, generated);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        const record = serializeAgentsGuidanceRecord(generated, "user");
+        assert.ok(record);
+        await writeFile(recordPath, record);
+
+        await writeFile(sourcePath, "Rule alpha\nRule beta\n");
+        await runSetup(wd);
+        const refreshed = await readFile(agentsPath, "utf8");
+        assert.equal(/(^|[^\r])\n/.test(refreshed), false);
+        assert.match(refreshed, /Rule alpha\r\nRule beta\r\n/);
+        assert.equal(await readFile(sourcePath, "utf8"), "Rule alpha\nRule beta\n");
       });
     } finally {
       await rm(wd, { recursive: true, force: true });

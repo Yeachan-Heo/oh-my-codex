@@ -1103,7 +1103,8 @@ export function renderExternalPolicyProjection(
   source: string,
   eol = '\n',
 ): string {
-  const body = source.endsWith('\n') ? source : `${source}${eol}`
+  const normalizedSource = normalizeLineEndings(source, eol)
+  const body = normalizedSource.endsWith(eol) ? normalizedSource : `${normalizedSource}${eol}`
   return [
     OMX_USER_POLICY_PROJECTION_START_MARKER,
     body.trimEnd(),
