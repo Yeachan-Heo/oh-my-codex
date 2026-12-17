@@ -149,6 +149,7 @@ import {
 	type GuidanceChangePlan,
 	readAgentsGuidanceRecord,
 	readExternalUserPolicySource,
+	removeExternalPolicyProjection,
 	serializeAgentsGuidanceRecord,
 	upsertExternalPolicyProjection,
 	upsertManagedAgentsBlock,
@@ -5422,7 +5423,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						classification.delimiterError ??
 						managedAgentsDelimiterError(existing) ??
 						userPolicyDelimiterError(existing);
-					const mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
+					const mergedAgentsContent = upsertManagedAgentsBlock(
+						removeExternalPolicyProjection(existing),
+						rewritten,
+					);
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 					let guidanceBoundaryError: string | undefined;
 					let localEditsConflict = false;
@@ -5526,6 +5530,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					const plan = planGuidanceChange({
 						operation: "refresh",
 						existing: existingPluginAgentsMd,
+						incoming: pluginAgentsMdContent,
 						record: await readAgentsGuidanceRecord(pluginAgentsMdDst, resolvedScope.scope),
 						scope: resolvedScope.scope,
 					});
@@ -5710,8 +5715,9 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						`  Repair safely with "omx setup ${scopeFlag} --merge-agents" to preserve local guidance, or "omx setup ${scopeFlag} --force" to replace it after backup.`,
 					);
 				}
+				const refreshBase = removeExternalPolicyProjection(existing);
 				if (effectiveMergeAgents) {
-					mergedAgentsContent = upsertManagedAgentsBlock(existing, rewritten);
+					mergedAgentsContent = upsertManagedAgentsBlock(refreshBase, rewritten);
 					canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 				} else {
 					if (hasOmxManagedAgentsSections(existing)) {
@@ -5724,12 +5730,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							(!existingIsGeneratedAgentsMd && !hasManagedAgentsBoundary);
 						managedRefreshContent = refreshModelTableOnly
 							? upsertAgentsModelTable(
-								existing,
+								refreshBase,
 								modelTableContext,
 								modelTableDefinitions,
 								{ codexHomeOverride: scopeDirs.codexHomeDir },
 							)
-							: upsertManagedAgentsBlock(existing, rewritten);
+							: upsertManagedAgentsBlock(refreshBase, rewritten);
 						if (externalUserPolicySource !== undefined) {
 							managedRefreshContent = upsertExternalPolicyProjection(
 								managedRefreshContent,
@@ -5756,6 +5762,11 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					const plan = planGuidanceChange({
 						operation: "refresh",
 						existing,
+						incoming: effectiveMergeAgents
+							? undefined
+							: canApplyManagedModelRefresh
+								? managedRefreshContent
+								: rewritten,
 						record,
 						scope: resolvedScope.scope,
 					});
@@ -6501,10 +6512,6 @@ async function syncNativeAgentToml(
 }
 
 
-function shellQuote(value: string): string {
-	return `'${value.replaceAll("'", "'\\''")}'`;
-}
-
 type PlannedFileSnapshot = string | null;
 
 async function matchesPlannedFileSnapshot(
@@ -6552,15 +6559,16 @@ async function reportAgentsGuidanceConflict(
 ): Promise<void> {
 	summary.skipped += 1;
 	console.log(
-		conflict?.reason === "invalid-record" || conflict?.reason === "scope-mismatch"
+		conflict?.reason === "invalid-record" ||
+			conflict?.reason === "scope-mismatch" ||
+			conflict?.reason === "unverified-legacy"
 			? `  WARNING: ${conflict.message} (${agentsMdDst}).`
 			: `  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
 	);
 	const backupPath = await writeAgentsGuidanceConflictBackup(agentsMdDst, options);
-	const recordPath = agentsGuidanceRecordPath(agentsMdDst);
 	if (!backupPath) {
 		console.log(
-			`  Skipping AGENTS.md refresh to preserve them. Restore the managed region or remove ${recordPath} to establish a new baseline.`,
+			`  Skipping AGENTS.md refresh to preserve them. Restore the managed region or reconcile local edits before refreshing.`,
 		);
 		return;
 	}
@@ -6569,10 +6577,7 @@ async function reportAgentsGuidanceConflict(
 	);
 	const scopeFlag = options.scope === "project" ? "--scope project" : "--scope user";
 	console.log(
-		`  Skipping AGENTS.md refresh to preserve them. Recovery: rm ${shellQuote(recordPath)} && omx setup ${scopeFlag}`,
-	);
-	console.log(
-		`  Re-run with --force to refresh after backing up local edits.`,
+		`  Skipping AGENTS.md refresh to preserve them. Recovery: omx setup ${scopeFlag} --force`,
 	);
 }
 
