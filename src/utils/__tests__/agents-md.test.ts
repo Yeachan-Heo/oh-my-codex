@@ -981,4 +981,42 @@ describe('agents-md helpers', () => {
     assert.equal(ambiguous.action, 'skip')
     assert.equal(ambiguous.reason, 'ambiguous')
   })
+
+  it('detects whitespace-only local edits inside a managed section record', () => {
+    const managed = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n')
+    const record = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(managed, 'project') ?? '',
+      'project',
+    )
+    assert.notEqual(record, 'invalid')
+    if (record === 'invalid') return
+
+    const edited = managed.replace(
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration\n',
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration  \n',
+    )
+    assert.notEqual(edited, managed)
+    assert.equal(guidanceSectionsMatch(classifyAgentsFile(edited), record), false)
+    const refresh = planGuidanceChange({
+      operation: 'refresh',
+      existing: edited,
+      record,
+      scope: 'project',
+    })
+    assert.equal(refresh.action, 'conflict')
+    assert.equal(refresh.reason, 'record-mismatch')
+    const uninstall = planGuidanceChange({
+      operation: 'uninstall',
+      existing: edited,
+      record,
+      scope: 'project',
+    })
+    assert.equal(uninstall.action, 'skip')
+    assert.equal(uninstall.reason, 'record-mismatch')
+  })
 });

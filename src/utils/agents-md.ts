@@ -406,10 +406,24 @@ function offsetBoundaryRegions(
   return regions
 }
 
+// Strip only the structural line ending that separates each marker from its
+// section body so formatting added by users inside the section stays part of
+// the digest.
+function canonicalSectionBytes(content: string): string {
+  let result = content
+  if (result.startsWith('\r\n')) result = result.slice(2)
+  else if (result.startsWith('\n')) result = result.slice(1)
+  if (result.endsWith('\r\n')) result = result.slice(0, -2)
+  else if (result.endsWith('\n')) result = result.slice(0, -1)
+  return result
+}
+
 function digestManagedRegion(region: string): string {
   return createHash('sha256')
     .update(
-      stripUserOmxPolicyBlocks(stripExternalPolicyProjections(region)).trim(),
+      canonicalSectionBytes(
+        stripUserOmxPolicyBlocks(stripExternalPolicyProjections(region)),
+      ),
     )
     .digest('hex')
 }
@@ -442,7 +456,7 @@ function managedGuidanceContentForBaseline(content: string): string | undefined 
   // Without a baseline, treat a locally edited or moved external policy
   // projection conservatively instead of stripping it from the comparison.
   const generated = (text: string): string =>
-    stripUserOmxPolicyBlocks(text).trim()
+    canonicalSectionBytes(stripUserOmxPolicyBlocks(text))
   if (classification.managedRegions.length === 1) {
     const region = classification.managedRegions[0]
     return generated(
@@ -459,7 +473,7 @@ function managedGuidanceContentForBaseline(content: string): string | undefined 
 }
 
 function digestPolicyProjection(region: string): string {
-  return createHash('sha256').update(region.trim()).digest('hex')
+  return createHash('sha256').update(canonicalSectionBytes(region)).digest('hex')
 }
 
 export function classifyAgentsFile(
@@ -970,7 +984,9 @@ export function managedAgentsDigest(content: string): string | undefined {
   if (region === undefined) return undefined
   return createHash('sha256')
     .update(
-      stripUserOmxPolicyBlocks(stripExternalPolicyProjections(region)).trim(),
+      canonicalSectionBytes(
+        stripUserOmxPolicyBlocks(stripExternalPolicyProjections(region)),
+      ),
     )
     .digest('hex')
 }
