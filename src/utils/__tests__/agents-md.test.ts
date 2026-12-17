@@ -769,6 +769,41 @@ describe('agents-md helpers', () => {
     assert.equal(editedPlan.reason, 'record-mismatch')
   })
 
+  it('preserves CRLF user text when adding and refreshing the external policy projection', () => {
+    const original = '# Personal wrapper\r\n\r\nKeep trailing spaces.  \r\n';
+    const projected = upsertExternalPolicyProjection(original, 'Rule alpha\n');
+    assert.ok(projected.startsWith(original));
+    assert.equal(/(^|[^\r])\n/.test(projected), false);
+    assert.match(projected, /Rule alpha/);
+
+    const refreshed = upsertExternalPolicyProjection(projected, 'Rule beta\n');
+    assert.ok(refreshed.startsWith(original));
+    assert.equal(/(^|[^\r])\n/.test(refreshed), false);
+    assert.match(refreshed, /Rule beta/);
+    assert.doesNotMatch(refreshed, /Rule alpha/);
+  });
+
+  it('preserves CRLF delimiters when updating an existing managed block', () => {
+    const original = [
+      '# Wrapper',
+      OMX_MANAGED_AGENTS_START_MARKER,
+      'OLD_GUIDANCE',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\r\n');
+    const updated = upsertManagedAgentsBlock(original, 'NEW_GUIDANCE\n');
+    assert.equal(
+      updated,
+      [
+        '# Wrapper',
+        OMX_MANAGED_AGENTS_START_MARKER,
+        'NEW_GUIDANCE',
+        OMX_MANAGED_AGENTS_END_MARKER,
+        '',
+      ].join('\r\n'),
+    );
+  });
+
   it('ignores inline user policy position when verifying legacy generated baselines', () => {
     const generated = [
       OMX_GENERATED_AGENTS_MARKER,

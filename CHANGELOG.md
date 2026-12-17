@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.5] - 2026-12-17
+
+### Fixed
+
+- Uninstall preserves the AGENTS.md ownership baseline (`agents-guidance.json`) when purging an existing `.omx/` cache directory, keeping the baseline intact across uninstall (#4660).
+- Merging AGENTS guidance preserves CRLF user text in existing AGENTS.md content instead of normalizing it to LF (#4662).
+- HUD pane owner parsing strips the exact generated bash/zsh rc-source wrapper emitted when `OMX_TMUX_SOURCE_SHELL_RC=1`, including nested shell `-c` arguments, so owned HUD panes remain matched by reconcile and reaping (#4663).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.4...v0.24.5
+
 ## [0.24.4] - 2026-12-17
 
 ### Fixed

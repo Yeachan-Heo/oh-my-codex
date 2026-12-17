@@ -1112,6 +1112,33 @@ describe('omx setup AGENTS refresh behavior', () => {
       await rm(wd, { recursive: true, force: true });
     }
   });
+  it('preserves CRLF user guidance byte-for-byte when merging managed sections', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-agents-crlf-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const existing = '# Team Instructions\r\n\r\nKeep this custom guidance.  \r\n';
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await writeFile(join(wd, 'AGENTS.md'), existing);
+
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled', mergeAgents: true } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const merged = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+
+      assert.ok(merged.startsWith(existing));
+      assert.ok(merged.includes(`\r\n${OMX_MANAGED_AGENTS_START_MARKER}\r\n`));
+      assert.equal(/(^|[^\r])\n/.test(merged), false, 'inserted guidance should keep CRLF line endings');
+
+      await runSetupWithCapturedLogs(wd, options);
+      assert.equal(await readFile(join(wd, 'AGENTS.md'), 'utf-8'), merged);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('refreshes stale Conductor denial prose through the owner path and stays idempotent (#3635)', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-agents-'));
     const restoreTty = setMockTty(false);
