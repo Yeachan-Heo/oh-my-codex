@@ -798,6 +798,24 @@ describe('agents-md helpers', () => {
     })
     assert.equal(editedPlan.action, 'conflict')
     assert.equal(editedPlan.reason, 'record-mismatch')
+
+    const unverifiedUninstall = planGuidanceChange({
+      operation: 'uninstall',
+      existing: projected,
+      record: 'missing',
+      scope: 'user',
+    })
+    assert.equal(unverifiedUninstall.action, 'skip')
+    assert.equal(unverifiedUninstall.reason, 'unverified-projection')
+
+    const verifiedUninstall = planGuidanceChange({
+      operation: 'uninstall',
+      existing: projected,
+      record: 'missing',
+      scope: 'user',
+      externalPolicyProjectionVerified: true,
+    })
+    assert.equal(verifiedUninstall.action, 'remove')
   })
 
   it('preserves CRLF user text when adding and refreshing the external policy projection', () => {
