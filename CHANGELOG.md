@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.9] - 2026-12-17
+
+### Fixed
+
+- Setup rechecks AGENTS.md file identity (device, inode, size, mode, mtime, ctime, and link count) before backup or replacement, and treats a missing planned AGENTS.md as a snapshot so a file created after planning is preserved instead of overwritten (#4679).
+- Repeated Team-enabled legacy setup refresh preserves inline `USER:OMX:POLICY` blocks: a managed AGENTS.md that is already current apart from preserved policy is treated as unchanged, forced rewrites still preserve inline policy blocks, and the recorded baseline hash matches the written content (#4680).
+- HUD reconciliation expands verified session aliases from the canonical session binding when an owned HUD session tag is not in the supplied set, preserving same-leader HUD panes tagged with a verified native Codex alias during watcher self-repair instead of reaping and recreating them (#4681).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.8...v0.24.9
+
 ## [0.24.8] - 2026-12-17
 
 ### Fixed
