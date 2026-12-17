@@ -23,6 +23,7 @@ import {
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_PROJECTION_END_MARKER,
   OMX_USER_POLICY_PROJECTION_START_MARKER,
+  serializeAgentsGuidanceRecord,
 } from "../../utils/agents-md.js";
 import {
   OMX_MODELS_END_MARKER,
@@ -245,6 +246,68 @@ describe("external user policy source projection", () => {
     }
   });
 
+  it("preserves an edited projected copy on uninstall when the ownership baseline is missing", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-uninstall-edit-no-baseline-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const source = "Rule from external source.\n";
+        await writeFile(sourcePath, source);
+
+        await runSetup(wd);
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const original = await readFile(agentsPath, "utf8");
+        const edited = original.replace("Rule from external source.", "Local edit to the projection.");
+        assert.notEqual(edited, original);
+        await writeFile(agentsPath, edited);
+        await rm(agentsGuidanceRecordPath(agentsPath));
+
+        for (const dryRun of [true, false]) {
+          const previousLog = console.log;
+          const logs: string[] = [];
+          console.log = (...args: unknown[]) => {
+            logs.push(args.map(String).join(" "));
+          };
+          try {
+            await uninstall({ scope: "user", keepConfig: true, dryRun });
+          } finally {
+            console.log = previousLog;
+          }
+          assert.equal(await readFile(agentsPath, "utf8"), edited);
+          assert.equal(await readFile(sourcePath, "utf8"), source);
+          assert.match(logs.join("\n"), /(?:Would skip|Skipped) AGENTS\.md.*ownership baseline/i);
+          assert.doesNotMatch(logs.join("\n"), /Local edit to the projection/);
+        }
+        assert.match(await readFile(agentsPath, "utf8"), /Local edit to the projection/);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("removes an unmodified projected copy on uninstall when the ownership baseline is missing", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-uninstall-clean-no-baseline-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const source = "Rule from external source.\n";
+        await writeFile(sourcePath, source);
+
+        await runSetup(wd);
+        const agentsPath = join(codexHome, "AGENTS.md");
+        await rm(agentsGuidanceRecordPath(agentsPath));
+
+        await uninstall({ scope: "user", keepConfig: true });
+        assert.equal(existsSync(agentsPath), false);
+        assert.equal(await readFile(sourcePath, "utf8"), source);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it("removes a projected section outside managed regions on uninstall while preserving wrapper guidance", async () => {
     const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-wrapper-uninstall-"));
     try {
@@ -440,6 +503,36 @@ describe("external user policy source projection", () => {
         assert.match(agents, /Safe external rule\./);
         assert.ok(agents.includes(OMX_USER_POLICY_PROJECTION_START_MARKER));
         assert.ok(agents.includes(OMX_USER_POLICY_PROJECTION_END_MARKER));
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("normalizes a multi-line external source to CRLF when refreshing a CRLF AGENTS.md", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-crlf-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Rule alpha\n");
+
+        await runSetup(wd);
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const generated =
+          (await readFile(agentsPath, "utf8")).replace(/\r?\n/g, "\r\n");
+        await writeFile(agentsPath, generated);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        const record = serializeAgentsGuidanceRecord(generated, "user");
+        assert.ok(record);
+        await writeFile(recordPath, record);
+
+        await writeFile(sourcePath, "Rule alpha\nRule beta\n");
+        await runSetup(wd);
+        const refreshed = await readFile(agentsPath, "utf8");
+        assert.equal(/(^|[^\r])\n/.test(refreshed), false);
+        assert.match(refreshed, /Rule alpha\r\nRule beta\r\n/);
+        assert.equal(await readFile(sourcePath, "utf8"), "Rule alpha\nRule beta\n");
       });
     } finally {
       await rm(wd, { recursive: true, force: true });

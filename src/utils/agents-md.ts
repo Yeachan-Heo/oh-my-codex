@@ -837,6 +837,7 @@ export interface PlanGuidanceChangeInput {
   scope: 'user' | 'project'
   allowMultipleManagedRegions?: boolean
   allowMultipleModelTables?: boolean
+  externalPolicyProjectionVerified?: boolean
 }
 
 export interface GuidanceChangePlan {
@@ -941,6 +942,19 @@ export function planGuidanceChange(
       reason: 'invalid-record',
       message:
         'OMX-generated content differs from its recorded baseline or the record schema version is unsupported.',
+    }
+  }
+  if (
+    input.record === 'missing' &&
+    classification.externalPolicyRegions.length > 0 &&
+    input.externalPolicyProjectionVerified !== true
+  ) {
+    return {
+      ...base,
+      action: 'skip',
+      reason: 'unverified-projection',
+      message:
+        'External user policy projection has no recorded ownership baseline and does not match its current source. Re-run setup to reconcile it or restore the ownership baseline before uninstalling.',
     }
   }
   if (input.record !== 'missing') {
@@ -1089,12 +1103,33 @@ export function renderExternalPolicyProjection(
   source: string,
   eol = '\n',
 ): string {
-  const body = source.endsWith('\n') ? source : `${source}${eol}`
+  const normalizedSource = normalizeLineEndings(source, eol)
+  const body = normalizedSource.endsWith(eol) ? normalizedSource : `${normalizedSource}${eol}`
   return [
     OMX_USER_POLICY_PROJECTION_START_MARKER,
     body.trimEnd(),
     OMX_USER_POLICY_PROJECTION_END_MARKER,
   ].join(eol) + eol
+}
+
+export function externalPolicyProjectionMatchesSource(
+  content: string,
+  source: string | undefined,
+): boolean {
+  if (source === undefined || externalPolicySourceMarkerError(source)) return false
+  const classification = classifyAgentsFile(content)
+  if (
+    classification.ownership === 'malformed' ||
+    classification.ownership === 'ambiguous' ||
+    classification.externalPolicyRegions.length !== 1
+  ) return false
+  const region = classification.externalPolicyRegions[0]
+  const eol = detectLineEnding(content)
+  const rendered = renderExternalPolicyProjection(source, eol)
+  const expected = rendered.endsWith(eol)
+    ? rendered.slice(0, -eol.length)
+    : rendered
+  return content.slice(region.start, region.end) === expected
 }
 
 export function upsertExternalPolicyProjection(

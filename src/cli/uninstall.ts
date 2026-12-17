@@ -59,9 +59,11 @@ import { readPersistedSetupScope } from "./index.js";
 import {
   agentsGuidanceRecordPath,
   classifyAgentsFile,
+  externalPolicyProjectionMatchesSource,
   extractUserOmxPolicyBlocks,
   planGuidanceChange,
   readAgentsGuidanceRecord,
+  readExternalUserPolicySource,
 } from "../utils/agents-md.js";
 import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
 import TOML from "@iarna/toml";
@@ -854,6 +856,7 @@ function agentsMdRemoval(
 async function removeAgentsMd(
   agentsMdPath: string,
   scope: SetupScope,
+  codexHomeDir: string,
   options: Pick<UninstallOptions, "dryRun" | "verbose">,
 ): Promise<AgentsMdRemoval> {
   if (!existsSync(agentsMdPath)) return agentsMdRemoval("none");
@@ -866,16 +869,37 @@ async function removeAgentsMd(
     if (content === null) return agentsMdRemoval("none", true);
     const record = await readAgentsGuidanceRecord(agentsMdPath, scope);
     const classification = classifyAgentsFile(content);
+    let externalPolicyProjectionVerified: boolean | undefined;
+    if (
+      record === "missing" &&
+      classification.externalPolicyRegions.length > 0
+    ) {
+      externalPolicyProjectionVerified = false;
+      if (scope === "user") {
+        try {
+          const source = await readExternalUserPolicySource(codexHomeDir);
+          externalPolicyProjectionVerified = externalPolicyProjectionMatchesSource(
+            content,
+            source,
+          );
+        } catch {
+          externalPolicyProjectionVerified = false;
+        }
+      }
+    }
     const plan = planGuidanceChange({
       operation: "uninstall",
       existing: content,
       record,
       scope,
+      externalPolicyProjectionVerified,
     });
     if (plan.action === "skip") {
       const recordPath = agentsGuidanceRecordPath(agentsMdPath);
       const detail =
-        plan.reason === "malformed" || plan.reason === "ambiguous"
+        plan.reason === "malformed" ||
+        plan.reason === "ambiguous" ||
+        plan.reason === "unverified-projection"
           ? plan.message
           : `${plan.message ?? "OMX-generated content differs from its recorded baseline."} ` +
             `Back up local edits, then restore the generated region or remove ${recordPath} to allow uninstall.`;
@@ -2241,10 +2265,12 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     scope === "project"
       ? join(projectRoot, "AGENTS.md")
       : join(scopeDirs.codexHomeDir, "AGENTS.md");
-  const removal = await removeAgentsMd(agentsMdPath, scope, {
-    dryRun,
-    verbose,
-  });
+  const removal = await removeAgentsMd(
+    agentsMdPath,
+    scope,
+    scopeDirs.codexHomeDir,
+    { dryRun, verbose },
+  );
   summary.agentsMdAction = removal.action;
   const guidanceRecordPath = agentsGuidanceRecordPath(agentsMdPath);
   if (!removal.preserveGuidanceRecord && existsSync(guidanceRecordPath)) {
