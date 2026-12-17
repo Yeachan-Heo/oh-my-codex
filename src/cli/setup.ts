@@ -5434,6 +5434,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						const plan = planGuidanceChange({
 							operation: "refresh",
 							existing,
+							incoming: mergedAgentsContent,
 							record: await readAgentsGuidanceRecord(pluginAgentsMdDst, resolvedScope.scope),
 							scope: resolvedScope.scope,
 						});
@@ -5763,7 +5764,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						operation: "refresh",
 						existing,
 						incoming: effectiveMergeAgents
-							? undefined
+							? mergedAgentsContent
 							: canApplyManagedModelRefresh
 								? managedRefreshContent
 								: rewritten,
