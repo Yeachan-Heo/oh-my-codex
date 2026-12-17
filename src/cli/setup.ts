@@ -5384,11 +5384,19 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 	const sessionIsActive =
 		activeSession !== null &&
 		classifySessionStateLiveness(activeSession) !== "stale-dead";
-	const externalUserPolicySource =
-		resolvedScope.scope === "user"
-			? await readExternalUserPolicySource(scopeDirs.codexHomeDir)
-			: undefined;
-	const externalUserPolicySourceError =
+	let externalUserPolicySource: string | undefined;
+	let externalUserPolicySourceError: string | undefined;
+	if (resolvedScope.scope === "user") {
+		try {
+			externalUserPolicySource = await readExternalUserPolicySource(scopeDirs.codexHomeDir);
+		} catch (error) {
+			externalUserPolicySourceError =
+				error instanceof Error
+					? error.message
+					: "Cannot read external user policy source.";
+		}
+	}
+	externalUserPolicySourceError ??=
 		externalUserPolicySource === undefined
 			? undefined
 			: externalPolicySourceMarkerError(externalUserPolicySource);

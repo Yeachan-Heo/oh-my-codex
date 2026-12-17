@@ -1088,13 +1088,26 @@ export async function readExternalUserPolicySource(
   codexHomeDir: string,
 ): Promise<string | undefined> {
   const sourcePath = agentsUserPolicySourcePath(codexHomeDir)
+  let info
   try {
-    const info = await lstat(sourcePath)
-    if (!info.isFile()) return undefined
-    return await readFile(sourcePath, 'utf-8')
+    info = await lstat(sourcePath)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    return undefined
+    throw new Error(
+      `Cannot verify external user policy source. Ensure it is a readable regular file. Source: ${sourcePath}`,
+    )
+  }
+  if (!info.isFile()) {
+    throw new Error(
+      `External user policy source must be a regular file (not a symlink or directory). Source: ${sourcePath}`,
+    )
+  }
+  try {
+    return await readFile(sourcePath, 'utf-8')
+  } catch {
+    throw new Error(
+      `Cannot read external user policy source. Check permissions. Source: ${sourcePath}`,
+    )
   }
 }
 

@@ -7,6 +7,7 @@ import {
   readFile,
   realpath,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -304,6 +305,51 @@ describe("external user policy source projection", () => {
         }
         assert.equal(remaining.includes("Merged external rule."), false);
         assert.equal(await readFile(sourcePath, "utf8"), source);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the projected copy when the external source is a symlink", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-symlink-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Keep the projected rule.\n");
+
+        await runSetup(wd);
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const projected = await readFile(agentsPath, "utf8");
+        assert.match(projected, /Keep the projected rule\./);
+
+        const target = join(wd, "outside-policy.md");
+        const replacement = "Replacement rule that must not be projected.\n";
+        await writeFile(target, replacement);
+        await rm(sourcePath);
+        await symlink(target, sourcePath);
+
+        const previousLog = console.log;
+        const previousWarn = console.warn;
+        const logs: string[] = [];
+        console.log = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        console.warn = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        try {
+          await runSetup(wd);
+        } finally {
+          console.log = previousLog;
+          console.warn = previousWarn;
+        }
+
+        assert.equal(await readFile(agentsPath, "utf8"), projected);
+        assert.match(logs.join("\n"), /must be a regular file/i);
+        assert.doesNotMatch(logs.join("\n"), /Replacement rule/);
+        assert.equal(await readFile(target, "utf8"), replacement);
       });
     } finally {
       await rm(wd, { recursive: true, force: true });
