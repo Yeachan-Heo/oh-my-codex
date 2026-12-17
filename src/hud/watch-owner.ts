@@ -6,7 +6,15 @@ import {
   resolveSessionPointerContext,
   type SessionState,
 } from '../hooks/session.js';
+import { VERIFIED_SESSION_BINDING_FIELDS } from '../mcp/state-paths.js';
 import { killTmuxPaneIfCurrent, parseCanonicalTmuxPaneId, type TmuxPaneSnapshot } from './tmux.js';
+
+function sessionStateMatchesOwnerId(state: SessionState, sessionId: string): boolean {
+  return VERIFIED_SESSION_BINDING_FIELDS.some((field) => {
+    const candidate = state[field];
+    return typeof candidate === 'string' && candidate.trim() === sessionId;
+  });
+}
 
 /** Unknown/replaced state is not proof that this watcher's owner has exited. */
 export function createHudOwnerAliveProbe(
@@ -51,7 +59,7 @@ export function createHudOwnerAliveProbe(
       const state = pointer.state;
       if (state && ['usable', 'stale-dead', 'identity-indeterminate'].includes(pointer.status)
         && Number.isSafeInteger(state.pid) && state.pid > 0
-        && [state.session_id, state.owner_omx_session_id].includes(sessionId)
+        && sessionStateMatchesOwnerId(state, sessionId)
         && (!state.tmux_pane_id || state.tmux_pane_id === leader)) {
         owner = state;
         // Only a reported death needs confirmation before reaping the HUD.
