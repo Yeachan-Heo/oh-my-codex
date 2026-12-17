@@ -414,51 +414,44 @@ function digestManagedRegion(region: string): string {
     .digest('hex')
 }
 
-function withoutManagedModelAndProjectionSections(content: string): string {
-  const visible = maskMarkdownFencedLines(content)
-  const ranges: Array<[number, number]> = []
-  for (const [startMarker, endMarker] of [
-    [OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER],
-    [OMX_USER_POLICY_PROJECTION_START_MARKER, OMX_USER_POLICY_PROJECTION_END_MARKER],
-  ] as const) {
-    let cursor = 0
-    while (cursor < visible.length) {
-      const start = visible.indexOf(startMarker, cursor)
-      if (start === -1) break
-      const end = visible.indexOf(endMarker, start)
-      if (end === -1) break
-      const blockEnd = end + endMarker.length
-      ranges.push([start, blockEnd])
-      cursor = blockEnd
-    }
+// Model and reasoning cells depend on local config and env; normalize only those
+// cells so stale generated rows still refresh while any other table edit conflicts.
+function normalizeModelTableVariables(
+  content: string,
+  regions: AgentsManagedRegion[],
+): string {
+  let result = content
+  for (const region of [...regions].sort((left, right) => right.start - left.start)) {
+    const block = result.slice(region.start, region.end)
+    const normalized = block.replace(
+      /^(\|[^|\r\n]+\|[^|\r\n]+\|)([^|\r\n]+)(\|)([^|\r\n]+)(\|[^\r\n]*?)(\r?)$/gm,
+      (line, prefix: string, _model: string, separator: string, _effort: string, suffix: string, carriageReturn: string) => {
+        const head = prefix.trim()
+        if (head === '| Role | Tier |' || head === '| --- | --- |') return line
+        return `${prefix}*${separator}*${suffix}${carriageReturn}`
+      },
+    )
+    result = `${result.slice(0, region.start)}${normalized}${result.slice(region.end)}`
   }
-  if (ranges.length === 0) return content
-  ranges.sort((left, right) => left[0] - right[0])
-  let result = ''
-  let cursor = 0
-  for (const [start, end] of ranges) {
-    if (start < cursor) continue
-    result += content.slice(cursor, start)
-    cursor = end
-  }
-  return result + content.slice(cursor)
+  return result
 }
 
 function managedGuidanceContentForBaseline(content: string): string | undefined {
   const classification = classifyAgentsFile(content)
+  const normalized = normalizeModelTableVariables(content, classification.modelRegions)
   const generated = (text: string): string =>
-    stripUserOmxPolicyBlocks(withoutManagedModelAndProjectionSections(text)).trim()
+    stripUserOmxPolicyBlocks(stripExternalPolicyProjections(text)).trim()
   if (classification.managedRegions.length === 1) {
     const region = classification.managedRegions[0]
     return generated(
-      content.slice(
+      normalized.slice(
         region.start + OMX_MANAGED_AGENTS_START_MARKER.length,
         region.end - OMX_MANAGED_AGENTS_END_MARKER.length,
       ),
     )
   }
   if (classification.hasGeneratedMarker && classification.managedRegions.length === 0) {
-    return generated(content)
+    return generated(normalized)
   }
   return undefined
 }
