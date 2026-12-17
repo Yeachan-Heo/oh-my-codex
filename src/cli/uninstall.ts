@@ -863,7 +863,7 @@ async function removeAgentsMd(
     // A policy rewrite must not modify guidance shared through a link.
     snapshot = await readFileSnapshot(agentsMdPath);
     const content = snapshot.content;
-    if (content === null) return agentsMdRemoval("none");
+    if (content === null) return agentsMdRemoval("none", true);
     const record = await readAgentsGuidanceRecord(agentsMdPath, scope);
     const classification = classifyAgentsFile(content);
     const plan = planGuidanceChange({
@@ -2247,14 +2247,12 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
   });
   summary.agentsMdAction = removal.action;
   const guidanceRecordPath = agentsGuidanceRecordPath(agentsMdPath);
-  if (summary.agentsMdAction !== "none") {
-    if (existsSync(guidanceRecordPath)) {
-      if (!dryRun) await rm(guidanceRecordPath, { force: true });
-      if (verbose) {
-        console.log(
-          `  ${dryRun ? "Would remove" : "Removed"} ${basename(guidanceRecordPath)}`,
-        );
-      }
+  if (!removal.preserveGuidanceRecord && existsSync(guidanceRecordPath)) {
+    if (!dryRun) await rm(guidanceRecordPath, { force: true });
+    if (verbose) {
+      console.log(
+        `  ${dryRun ? "Would remove" : "Removed"} ${basename(guidanceRecordPath)}`,
+      );
     }
   }
   if (purge) {
