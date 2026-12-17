@@ -413,11 +413,7 @@ function writeOversizedToolHookOutput(eventName) {
         permissionDecisionReason: systemMessage,
       },
     }
-    : {
-      continue: false,
-      stopReason: 'native_hook_stdin_oversized',
-      systemMessage,
-    };
+    : {};
   process.stdout.write(`${JSON.stringify(output)}\n`);
   process.exitCode = 0;
 }

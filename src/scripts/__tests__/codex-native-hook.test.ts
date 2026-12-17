@@ -1606,7 +1606,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
 		}
 	});
 
-	it("accepts exact UTF-8 byte-limit PreToolUse and PostToolUse payloads and rejects only larger input", () => {
+	it("accepts tool hooks through the UTF-8 byte limit, then denies PreToolUse and skips PostToolUse", () => {
 		for (const eventName of ["PreToolUse", "PostToolUse"] as const) {
 			for (const byteLength of [MAX_NATIVE_STDIN_JSON_BYTES - 1, MAX_NATIVE_STDIN_JSON_BYTES]) {
 				const result = runNativeHookCliResult(buildExactByteHookPayload(eventName, byteLength));
@@ -1625,16 +1625,27 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
 						permissionDecisionReason: OVERSIZED_STDIN_SYSTEM_MESSAGE,
 					},
 				}
-				: {
-					continue: false,
-					stopReason: "native_hook_stdin_oversized",
-					systemMessage: OVERSIZED_STDIN_SYSTEM_MESSAGE,
-				};
+				: {};
 			assert.deepEqual(parseSingleJsonStdout(result.stdout), expected);
 		}
 	});
 
-	it("fails closed for oversized non-Stop stdin before parsing", async () => {
+	it("does not treat a nested PostToolUse name as the oversized hook event", () => {
+		const result = runNativeHookCliResult({
+			tool_response: {
+				hook_event_name: "PostToolUse",
+				output: "x".repeat(MAX_NATIVE_STDIN_JSON_BYTES),
+			},
+		});
+		assert.equal(result.status, 0, result.stderr || result.stdout);
+		assert.deepEqual(parseSingleJsonStdout(result.stdout), {
+			continue: false,
+			stopReason: "native_hook_stdin_oversized",
+			systemMessage: OVERSIZED_STDIN_SYSTEM_MESSAGE,
+		});
+	});
+
+	it("fails closed for oversized UserPromptSubmit stdin before parsing", async () => {
 		const cwd = await mkdtemp(
 			join(tmpdir(), "omx-native-hook-cli-nonstop-oversized-"),
 		);

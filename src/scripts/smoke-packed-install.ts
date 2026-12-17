@@ -2642,7 +2642,7 @@ function runPackedTransportRegressions(hookScript: string, smokeCwd: string): vo
       const systemMessage = 'OMX native hook rejected oversized stdin JSON before parsing; maxBytes=1048576.';
       const expected = eventName === 'PreToolUse'
         ? { systemMessage, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: systemMessage } }
-        : { continue: false, stopReason: 'native_hook_stdin_oversized', systemMessage };
+        : {};
       if (result.status !== 0 || String(result.stderr) !== '' || String(result.stdout) !== `${JSON.stringify(expected)}\n` || existsSync(sentinel)) {
         throw new Error(`packed plugin ${eventName} oversized stdin did not return the native-equivalent local response without delegation`);
       }
