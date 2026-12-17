@@ -41,7 +41,11 @@ Project-scoped resume and search discovery include generated runtime homes under
 
 The native hook CLI retains at most 1 MiB of stdin for parsing. It still drains
 the complete stream when that limit is exceeded so Codex can finish writing the
-event payload without receiving `EPIPE`.
+event payload without receiving `EPIPE`. For oversized tool events identified
+from the retained prefix, both the native CLI and the routed plugin wrapper
+deny `PreToolUse` but return `{}` for `PostToolUse`. The tool has already run,
+so OMX skips post-tool processing (including result diagnostics) without
+asking Codex to stop. This does not indicate that the tool succeeded.
 
 ### Standalone Codex Desktop
 

@@ -22,7 +22,7 @@ export function createHudOwnerAliveProbe(
   const leader = parseCanonicalTmuxPaneId(env.OMX_TMUX_HUD_LEADER_PANE);
   const hud = parseCanonicalTmuxPaneId(env.TMUX_PANE);
   return async (cwd, observedPanes) => {
-    if (!env.TMUX || env.OMX_TMUX_HUD_OWNER !== '1' || !sessionId || !leader || !hud || leader === hud) return true;
+    if (!env.TMUX || env.OMX_TMUX_HUD_OWNER !== '1' || !leader || !hud || leader === hud) return true;
     // The watch loop already validated this tick's current window snapshot.
     // If both panes are live in it, no whole-server probe is needed.
     if (observedPanes) {
@@ -45,6 +45,7 @@ export function createHudOwnerAliveProbe(
     } catch {
       // A failed tmux query is not evidence of a closed pane; try owner state.
     }
+    if (!sessionId) return true;
     try {
       const pointer = await (deps.readPointer ?? readSessionPointer)(resolveSessionPointerContext(cwd, env));
       const state = pointer.state;
