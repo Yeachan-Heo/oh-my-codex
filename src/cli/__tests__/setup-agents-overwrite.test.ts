@@ -2036,6 +2036,47 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('refreshes a legacy AGENTS.md that has an inline policy block without a baseline', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-policy-no-baseline-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'disabled',
+      } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const generated = await readFile(agentsPath, 'utf-8');
+      await rm(recordPath);
+      const policy = [
+        OMX_USER_POLICY_START_MARKER,
+        'Keep this personal rule.',
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\n');
+      const withPolicy = generated.replace(
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        `${policy}\n\n# oh-my-codex - Intelligent Multi-Agent Orchestration`,
+      );
+      await writeFile(agentsPath, withPolicy);
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=\d+, skipped=0, removed=0/);
+      assert.equal(countOccurrences(refreshed, policy), 1);
+      assert.equal(existsSync(recordPath), true);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('preserves an edited legacy AGENTS.md that has no ownership baseline', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-no-baseline-edit-')));
     const restoreTty = setMockTty(false);
