@@ -799,6 +799,26 @@ describe('agents-md helpers', () => {
     assert.equal(editedPlan.action, 'conflict')
     assert.equal(editedPlan.reason, 'record-mismatch')
 
+    const unverifiedRefresh = planGuidanceChange({
+      operation: 'refresh',
+      existing: editedCopy,
+      record: 'missing',
+      scope: 'user',
+      externalPolicyProjectionVerified: false,
+    })
+    assert.equal(unverifiedRefresh.action, 'conflict')
+    assert.equal(unverifiedRefresh.reason, 'unverified-projection')
+
+    const verifiedRefresh = planGuidanceChange({
+      operation: 'refresh',
+      existing: projected,
+      record: 'missing',
+      scope: 'user',
+      externalPolicyProjectionVerified: true,
+    })
+    assert.equal(verifiedRefresh.action, 'write')
+    assert.equal(verifiedRefresh.reason, 'refresh')
+
     const unverifiedUninstall = planGuidanceChange({
       operation: 'uninstall',
       existing: projected,
