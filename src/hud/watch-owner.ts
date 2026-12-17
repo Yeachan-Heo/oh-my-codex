@@ -32,26 +32,31 @@ export function createHudOwnerAliveProbe(
   return async (cwd, observedPanes) => {
     if (!env.TMUX || env.OMX_TMUX_HUD_OWNER !== '1' || !leader || !hud || leader === hud) return true;
     // The watch loop already validated this tick's current window snapshot.
-    // If both panes are live in it, no whole-server probe is needed.
-    if (observedPanes) {
-      const livePaneIds = new Set(
-        observedPanes.filter(pane => pane.paneDead !== true).map(pane => pane.paneId),
-      );
-      if (livePaneIds.has(leader) && livePaneIds.has(hud)) return true;
-    }
-    try {
-      const exec = deps.execTmuxSync ?? ((args: string[]) => execFileSync(
-        resolveTmuxBinaryForPlatform() || 'tmux', args,
-        { env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000, windowsHide: true },
-      ));
-      // Query the whole server: moving a leader to another window is not exit.
-      // Require a complete, valid snapshot containing this HUD before reaping.
-      const rows = exec(['list-panes', '-a', '-F', '#{pane_id}\t#{pane_dead}']).trim().split('\n');
-      if (rows.every(row => /^%\d+\t[01]$/.test(row)) && rows.includes(`${hud}\t0`)) {
-        if (!rows.includes(`${leader}\t0`)) return false;
+    // If both panes are live in it, no whole-server probe is needed. Owner
+    // state still decides whether the session itself has died.
+    const observedLivePanes = observedPanes
+      ? (() => {
+          const livePaneIds = new Set(
+            observedPanes.filter(pane => pane.paneDead !== true).map(pane => pane.paneId),
+          );
+          return livePaneIds.has(leader) && livePaneIds.has(hud);
+        })()
+      : false;
+    if (!observedLivePanes) {
+      try {
+        const exec = deps.execTmuxSync ?? ((args: string[]) => execFileSync(
+          resolveTmuxBinaryForPlatform() || 'tmux', args,
+          { env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000, windowsHide: true },
+        ));
+        // Query the whole server: moving a leader to another window is not exit.
+        // Require a complete, valid snapshot containing this HUD before reaping.
+        const rows = exec(['list-panes', '-a', '-F', '#{pane_id}\t#{pane_dead}']).trim().split('\n');
+        if (rows.every(row => /^%\d+\t[01]$/.test(row)) && rows.includes(`${hud}\t0`)) {
+          if (!rows.includes(`${leader}\t0`)) return false;
+        }
+      } catch {
+        // A failed tmux query is not evidence of a closed pane; try owner state.
       }
-    } catch {
-      // A failed tmux query is not evidence of a closed pane; try owner state.
     }
     if (!sessionId) return true;
     try {
