@@ -46,7 +46,7 @@ import {
   type ReadHudHookHealthInput,
   type HudHookHealth,
 } from './tmux.js';
-import { OMX_TMUX_HUD_OWNER_ENV, assessOwnedHudLayout, needsHudTopologyRecreate, reapStaleCurrentLeaderHudPanes, reconcileHudForPromptSubmit } from './reconcile.js';
+import { OMX_TMUX_HUD_OWNER_ENV, assessOwnedHudLayout, expandHudSessionAliases, needsHudTopologyRecreate, reapStaleCurrentLeaderHudPanes, reconcileHudForPromptSubmit } from './reconcile.js';
 import { buildHudRuntimeEnv, parseCanonicalTmuxPaneId } from './tmux.js';
 
 export const HUD_USAGE = [
@@ -875,6 +875,14 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
   const currentPaneId = envPaneId || readActiveTmuxPaneId() || undefined;
   const leaderPaneId = currentPaneId;
   const sessionId = process.env.OMX_SESSION_ID?.trim() || undefined;
+  const sessionIds = sessionId ? [sessionId] : [];
+  if (sessionId) {
+    const knownSessionIds = new Set(sessionIds);
+    for (const alias of await expandHudSessionAliases(cwd, process.env, knownSessionIds)) {
+      knownSessionIds.add(alias);
+      sessionIds.push(alias);
+    }
+  }
   const panelSnapshot = listCurrentWindowPanes(undefined, leaderPaneId);
   const { reaped: reapedHudPaneIds } = reapDeadHudPanes(panelSnapshot, {
     killPane: paneId => killTmuxPane(paneId),
@@ -883,7 +891,7 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
     ? panelSnapshot.filter(pane => !reapedHudPaneIds.includes(pane.paneId))
     : panelSnapshot;
   const staleHudPaneIds = reapStaleCurrentLeaderHudPanes(livePanes, {
-    sessionIds: sessionId ? [sessionId] : [],
+    sessionIds,
     currentPaneId: leaderPaneId,
     killPane: paneId => killTmuxPane(paneId),
   });
@@ -892,7 +900,7 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
     : livePanes;
   const existingHudPaneIds = leaderPaneId || sessionId
     ? findHudWatchPaneIds(panes, leaderPaneId, {
-        ...(sessionId ? { sessionId } : {}),
+        ...(sessionId ? { sessionId, sessionIds } : {}),
         ...(leaderPaneId ? { leaderPaneId } : {}),
       })
     : [];
