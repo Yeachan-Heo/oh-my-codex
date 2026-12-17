@@ -69,6 +69,24 @@ it('keeps LF and CRLF out of guarded and direct notification drafts without subm
   assert.equal(bytes, 'guarded one two|direct one twoEND');
 });
 
+it('preserves trailing semicolons in direct and guarded notification drafts', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const expectedIdentity = readReplyPaneIdentity(pane, 'probe');
+    assert.ok(expectedIdentity);
+    assert.equal(sendToPane(pane, '<draft;', false), true);
+    assert.equal(sendToPane(pane, '>', false), true);
+    assert.equal(sendToPane(pane, '<guarded;', false, { expectedIdentity }), true);
+    assert.equal(sendToPane(pane, '>', false, { expectedIdentity }), true);
+    for (const text of ['select 1;', ';', 'end\\;', 'end\\\\;']) {
+      assert.equal(sendToPane(pane, text), true);
+    }
+  });
+  assert.equal(
+    bytes,
+    '<draft;><guarded;>select 1;\r\r;\r\rend\\;\r\rend\\\\;\r\rEND',
+  );
+});
+
 it('idle worker sends a literal bullet with one Claude submit vs two Codex submits', requiresTmux, async (t) => {
   const previous = process.env.OMX_TEAM_SEND_STRATEGY;
   t.after(() => {
@@ -81,8 +99,9 @@ it('idle worker sends a literal bullet with one Claude submit vs two Codex submi
     const pid = Number(execFileSync('tmux', ['display-message', '-p', '-t', pane, '#{pane_pid}']));
     await sendToWorker('probe', 1, '- review; now', pane, 'claude', pid, 'probe');
     await sendToWorker('probe', 1, '- review; now', pane, 'codex', pid, 'probe');
+    await sendToWorker('probe', 1, 'a;', pane, 'claude', pid, 'probe');
   });
-  assert.equal(bytes, '- review; now\r- review; now\r\rEND');
+  assert.equal(bytes, '- review; now\r- review; now\r\ra;\rEND');
 });
 
 it('hook SDK marks each insertion but submits only the second payload', requiresTmux, async () => {
@@ -100,7 +119,6 @@ it('hook SDK marks each insertion but submits only the second payload', requires
 });
 
 it('hook SDK never submits a pending draft alone when inserting a Markdown bullet', requiresTmux, async () => {
-  let inserted = false;
   const bytes = await recordInput(async (paneId, cwd) => {
     const sdk = createHookPluginTmuxApi({
       cwd, pluginName: 'composer-probe', sideEffectsEnabled: true,
@@ -108,15 +126,10 @@ it('hook SDK never submits a pending draft alone when inserting a Markdown bulle
     });
     const draft = await sdk.sendKeys({ paneId, text: 'pending', submit: false, cooldownMs: 0 });
     assert.ok(draft.ok, draft.error ?? draft.reason);
-    // tmux 3.2a rejects the leading dash as an option (#4330). Check the
-    // failure boundary without requiring future transports to reject it.
     const bullet = await sdk.sendKeys({ paneId, text: '- review this', cooldownMs: 0 });
-    if (!bullet.ok) assert.equal(bullet.reason, 'tmux_failed', bullet.error);
-    inserted = bullet.ok;
+    assert.ok(bullet.ok, bullet.error ?? bullet.reason);
   });
-  assert.equal(bytes, inserted
-    ? 'pending [OMX_TMUX_INJECT]- review this [OMX_TMUX_INJECT]\r\rEND'
-    : 'pending [OMX_TMUX_INJECT]END');
+  assert.equal(bytes, 'pending [OMX_TMUX_INJECT]- review this [OMX_TMUX_INJECT]\r\rEND');
 });
 
 it('Team keeps a multiline draft inside paste brackets without submitting', requiresTmux, async () => {
