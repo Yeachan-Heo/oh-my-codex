@@ -911,10 +911,20 @@ async function removeAgentsMd(
       }
       segments.push(content.slice(cursor));
       const outside = segments.join("\n");
+      const outsideText = segments.join("");
+      const newlineIndex = outsideText.indexOf("\n");
+      const eol =
+        newlineIndex > 0 && outsideText[newlineIndex - 1] === "\r" ? "\r\n" : "\n";
+      const stripTrailingLineEndings = (value: string): string =>
+        value.replace(/(?:\r?\n)+$/, "");
+      const stripLeadingLineEndings = (value: string): string =>
+        value.replace(/^(?:\r?\n)+/, "");
       const pieces: string[] = [];
       for (let index = 0; index < ownedRegions.length; index += 1) {
         const segment = segments[index] ?? "";
-        const trimmed = index === 0 ? segment.trimEnd() : segment.trim();
+        const trimmed = index === 0
+          ? stripTrailingLineEndings(segment)
+          : stripTrailingLineEndings(stripLeadingLineEndings(segment));
         if (trimmed) pieces.push(trimmed);
         const region = ownedRegions[index];
         if (region.managed) {
@@ -923,15 +933,18 @@ async function removeAgentsMd(
           }
         }
       }
-      const tail = segments[segments.length - 1]?.trimStart() ?? "";
+      const tail = stripLeadingLineEndings(segments[segments.length - 1] ?? "");
       if (tail) pieces.push(tail);
-      const preserved = pieces.join("\n").trim();
-      if (preserved) {
+      const preserved = pieces.join(eol);
+      if (preserved.trim()) {
+        const preservedContent = /(?:\r?\n)$/.test(preserved)
+          ? preserved
+          : `${preserved}${eol}`;
         if (!options.dryRun) {
           if (!(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) {
             return agentsMdRemoval("none", true);
           }
-          await atomicWriteFile(agentsMdPath, `${preserved}\n`, "utf-8");
+          await atomicWriteFile(agentsMdPath, preservedContent, "utf-8");
         }
         return agentsMdRemoval("preserve-guidance");
       }

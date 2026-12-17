@@ -2777,6 +2777,36 @@ describe('omx uninstall', () => {
     }
   });
 
+  it('preserves CRLF user guidance byte-for-byte when removing managed AGENTS sections', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-crlf-managed-agents-'));
+    try {
+      const home = join(wd, 'home');
+      await mkdir(home, { recursive: true });
+      const userGuidance = '# Team Instructions\r\n\r\nKeep this custom guidance.  \r\n';
+      const agentsPath = join(wd, 'AGENTS.md');
+      await writeFile(agentsPath, userGuidance);
+
+      const setup = runOmx(wd, [
+        'setup', '--scope', 'project', '--install-mode', 'legacy',
+        '--team-mode', 'disabled', '--merge-agents',
+      ], { HOME: home });
+      if (shouldSkipForSpawnPermissions(setup.error)) return;
+      assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+      const merged = await readFile(agentsPath, 'utf-8');
+      assert.ok(merged.startsWith(userGuidance));
+      assert.ok(merged.includes(start));
+
+      const args = ['uninstall', '--scope', 'project', '--keep-config'];
+      for (let pass = 0; pass < 2; pass += 1) {
+        const result = runOmx(wd, args, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.equal(await readFile(agentsPath, 'utf-8'), userGuidance);
+      }
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   for (const scope of ['user', 'project'] as const) {
     it(`removes a verified standalone model table from ${scope}-scope AGENTS.md while preserving user guidance`, async () => {
       const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-model-table-`));
