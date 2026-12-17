@@ -210,6 +210,41 @@ describe("external user policy source projection", () => {
     }
   });
 
+  it("preserves an edited projected copy when the ownership baseline is missing", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-edit-no-baseline-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Rule from external source.\n");
+
+        await runSetup(wd);
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const original = await readFile(agentsPath, "utf8");
+        const edited = original.replace("Rule from external source.", "Local edit to the projection.");
+        assert.notEqual(edited, original);
+        await writeFile(agentsPath, edited);
+        await rm(agentsGuidanceRecordPath(agentsPath));
+
+        const previousLog = console.log;
+        const logs: string[] = [];
+        console.log = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        try {
+          await runSetup(wd);
+        } finally {
+          console.log = previousLog;
+        }
+        assert.equal(await readFile(agentsPath, "utf8"), edited);
+        assert.match(logs.join("\n"), /Local edits detected/);
+        assert.equal(existsSync(agentsGuidanceRecordPath(agentsPath)), false);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it("removes a projected section outside managed regions on uninstall while preserving wrapper guidance", async () => {
     const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-wrapper-uninstall-"));
     try {

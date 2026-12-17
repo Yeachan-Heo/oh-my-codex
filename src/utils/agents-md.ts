@@ -439,8 +439,10 @@ function normalizeModelTableVariables(
 function managedGuidanceContentForBaseline(content: string): string | undefined {
   const classification = classifyAgentsFile(content)
   const normalized = normalizeModelTableVariables(content, classification.modelRegions)
+  // Without a baseline, treat a locally edited or moved external policy
+  // projection conservatively instead of stripping it from the comparison.
   const generated = (text: string): string =>
-    stripUserOmxPolicyBlocks(stripExternalPolicyProjections(text)).trim()
+    stripUserOmxPolicyBlocks(text).trim()
   if (classification.managedRegions.length === 1) {
     const region = classification.managedRegions[0]
     return generated(
