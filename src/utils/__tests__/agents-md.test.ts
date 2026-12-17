@@ -865,6 +865,48 @@ describe('agents-md helpers', () => {
     assert.equal(plan.reason, 'refresh');
   })
 
+  it('normalizes legacy model cells without shifting managed-region offsets', () => {
+    const managed = (model: string, footer: string) => [
+      '# Wrapper',
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      'AGENTS.md is the top-level operating contract for the workspace.',
+      OMX_MODELS_START_MARKER,
+      '| Role | Tier | Model | Reasoning Effort | Use Case |',
+      '| --- | --- | --- | --- | --- |',
+      `| planner | frontier | ${model} | medium | Task sequencing |`,
+      `| architect | frontier | ${model} | xhigh | System design |`,
+      OMX_MODELS_END_MARKER,
+      'Managed prose.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      footer,
+    ].join('\n');
+    const existing = managed('old', 'footer text');
+    const incoming = managed('custom-longer-model-name', 'footer text');
+
+    const refresh = planGuidanceChange({
+      operation: 'refresh',
+      existing,
+      incoming,
+      record: 'missing',
+      scope: 'project',
+    });
+    assert.equal(refresh.action, 'write');
+    assert.equal(refresh.reason, 'refresh');
+
+    const edited = existing.replace('Managed prose.', 'Local managed edit.');
+    const conflict = planGuidanceChange({
+      operation: 'refresh',
+      existing: edited,
+      incoming,
+      record: 'missing',
+      scope: 'project',
+    });
+    assert.equal(conflict.action, 'conflict');
+    assert.equal(conflict.reason, 'unverified-legacy');
+  });
+
   it('classifies ownership and records per-section digests with versioned metadata', () => {
     const managed = [
       '# Shared AGENTS',
@@ -980,5 +1022,43 @@ describe('agents-md helpers', () => {
     })
     assert.equal(ambiguous.action, 'skip')
     assert.equal(ambiguous.reason, 'ambiguous')
+  })
+
+  it('detects whitespace-only local edits inside a managed section record', () => {
+    const managed = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      OMX_MANAGED_AGENTS_END_MARKER,
+    ].join('\n')
+    const record = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(managed, 'project') ?? '',
+      'project',
+    )
+    assert.notEqual(record, 'invalid')
+    if (record === 'invalid') return
+
+    const edited = managed.replace(
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration\n',
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration  \n',
+    )
+    assert.notEqual(edited, managed)
+    assert.equal(guidanceSectionsMatch(classifyAgentsFile(edited), record), false)
+    const refresh = planGuidanceChange({
+      operation: 'refresh',
+      existing: edited,
+      record,
+      scope: 'project',
+    })
+    assert.equal(refresh.action, 'conflict')
+    assert.equal(refresh.reason, 'record-mismatch')
+    const uninstall = planGuidanceChange({
+      operation: 'uninstall',
+      existing: edited,
+      record,
+      scope: 'project',
+    })
+    assert.equal(uninstall.action, 'skip')
+    assert.equal(uninstall.reason, 'record-mismatch')
   })
 });
