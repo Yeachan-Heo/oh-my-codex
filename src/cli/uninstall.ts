@@ -156,6 +156,7 @@ interface UninstallSummary {
   agentConfigsRemoved: number;
   agentsMdAction: "none" | "remove" | "preserve-policy" | "preserve-guidance";
   cacheDirectoryRemoved: boolean;
+  cacheDirectoryPreservedGuidanceRecord: boolean;
   legacySkillRootWarning: string | null;
 }
 
@@ -838,19 +839,31 @@ async function ensureAgentsMdSnapshotCurrent(
   }
 }
 
+interface AgentsMdRemoval {
+  action: UninstallSummary["agentsMdAction"];
+  preserveGuidanceRecord: boolean;
+}
+
+function agentsMdRemoval(
+  action: UninstallSummary["agentsMdAction"],
+  preserveGuidanceRecord = false,
+): AgentsMdRemoval {
+  return { action, preserveGuidanceRecord };
+}
+
 async function removeAgentsMd(
   agentsMdPath: string,
   scope: SetupScope,
   options: Pick<UninstallOptions, "dryRun" | "verbose">,
-): Promise<UninstallSummary["agentsMdAction"]> {
-  if (!existsSync(agentsMdPath)) return "none";
+): Promise<AgentsMdRemoval> {
+  if (!existsSync(agentsMdPath)) return agentsMdRemoval("none");
   let snapshot: FileSnapshot | undefined;
 
   try {
     // A policy rewrite must not modify guidance shared through a link.
     snapshot = await readFileSnapshot(agentsMdPath);
     const content = snapshot.content;
-    if (content === null) return "none";
+    if (content === null) return agentsMdRemoval("none");
     const record = await readAgentsGuidanceRecord(agentsMdPath, scope);
     const classification = classifyAgentsFile(content);
     const plan = planGuidanceChange({
@@ -869,12 +882,12 @@ async function removeAgentsMd(
       console.log(
         `  ${options.dryRun ? "Would skip" : "Skipped"} AGENTS.md at ${agentsMdPath}: ${detail}`,
       );
-      return "none";
+      return agentsMdRemoval("none", true);
     }
     if (plan.action === "noop") {
       if (options.verbose)
         console.log("  AGENTS.md is not OMX-generated, skipping.");
-      return "none";
+      return agentsMdRemoval("none");
     }
     const ownedRegions: Array<{ start: number; end: number; managed: boolean }> = [];
     let ownedEnd = -1;
@@ -915,34 +928,40 @@ async function removeAgentsMd(
       const preserved = pieces.join("\n").trim();
       if (preserved) {
         if (!options.dryRun) {
-          if (!(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) return "none";
+          if (!(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) {
+            return agentsMdRemoval("none", true);
+          }
           await atomicWriteFile(agentsMdPath, `${preserved}\n`, "utf-8");
         }
-        return "preserve-guidance";
+        return agentsMdRemoval("preserve-guidance");
       }
     }
     if (!classification.hasGeneratedMarker && ownedRegions.length === 0) {
       if (options.verbose)
         console.log("  AGENTS.md is not OMX-generated, skipping.");
-      return "none";
+      return agentsMdRemoval("none");
     }
     const policies = extractUserOmxPolicyBlocks(content);
     if (policies.length > 0) {
       if (!options.dryRun) {
-        if (!(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) return "none";
+        if (!(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) {
+          return agentsMdRemoval("none", true);
+        }
         await atomicWriteFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
       }
-      return "preserve-policy";
+      return agentsMdRemoval("preserve-policy");
     }
   } catch {
-    return "none";
+    return agentsMdRemoval("none", true);
   }
 
   if (!options.dryRun) {
-    if (!snapshot || !(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) return "none";
+    if (!snapshot || !(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) {
+      return agentsMdRemoval("none", true);
+    }
     await rm(agentsMdPath, { force: true });
   }
-  return "remove";
+  return agentsMdRemoval("remove");
 }
 
 type UninstallArtifactKind = "hooks" | "shim" | "config";
@@ -1811,15 +1830,29 @@ async function commitUninstallArtifactTransaction(
 async function removeCacheDirectory(
   projectRoot: string,
   options: Pick<UninstallOptions, "dryRun" | "verbose">,
+  preservePaths: string[] = [],
 ): Promise<boolean> {
   const omxDir = join(projectRoot, ".omx");
   if (!existsSync(omxDir)) return false;
+  const preserved = new Set(preservePaths);
 
   if (!options.dryRun) {
-    await rm(omxDir, { recursive: true, force: true });
+    if (preserved.size === 0) {
+      await rm(omxDir, { recursive: true, force: true });
+    } else {
+      for (const entry of await readdir(omxDir)) {
+        const entryPath = join(omxDir, entry);
+        if (preserved.has(entryPath)) continue;
+        await rm(entryPath, { recursive: true, force: true });
+      }
+    }
   }
-  if (options.verbose)
-    console.log(`  ${options.dryRun ? "Would remove" : "Removed"} ${omxDir}`);
+  if (options.verbose) {
+    console.log(
+      `  ${options.dryRun ? "Would remove" : "Removed"} ${omxDir}` +
+        (preserved.size > 0 ? " (preserved AGENTS.md ownership record)" : ""),
+    );
+  }
   return true;
 }
 
@@ -1906,7 +1939,11 @@ function printSummary(summary: UninstallSummary, dryRun: boolean): void {
     console.log(`  ${prefix} OMX-managed AGENTS.md sections and ${dryRun ? "preserve" : "preserved"} user guidance.`);
   }
   if (summary.cacheDirectoryRemoved) {
-    console.log(`  ${prefix} .omx/ cache directory`);
+    console.log(
+      summary.cacheDirectoryPreservedGuidanceRecord
+        ? `  ${prefix} .omx/ cache contents (preserved agents-guidance.json ownership record)`
+        : `  ${prefix} .omx/ cache directory`,
+    );
   }
   if (summary.legacySkillRootWarning) {
     console.log(`  Warning: ${summary.legacySkillRootWarning}`);
@@ -2090,6 +2127,7 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     agentConfigsRemoved: 0,
     agentsMdAction: "none",
     cacheDirectoryRemoved: false,
+    cacheDirectoryPreservedGuidanceRecord: false,
     legacySkillRootWarning: null,
   };
 
@@ -2190,12 +2228,13 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     scope === "project"
       ? join(projectRoot, "AGENTS.md")
       : join(scopeDirs.codexHomeDir, "AGENTS.md");
-  summary.agentsMdAction = await removeAgentsMd(agentsMdPath, scope, {
+  const removal = await removeAgentsMd(agentsMdPath, scope, {
     dryRun,
     verbose,
   });
+  summary.agentsMdAction = removal.action;
+  const guidanceRecordPath = agentsGuidanceRecordPath(agentsMdPath);
   if (summary.agentsMdAction !== "none") {
-    const guidanceRecordPath = agentsGuidanceRecordPath(agentsMdPath);
     if (existsSync(guidanceRecordPath)) {
       if (!dryRun) await rm(guidanceRecordPath, { force: true });
       if (verbose) {
@@ -2206,10 +2245,14 @@ export async function uninstall(options: UninstallOptions = {}): Promise<void> {
     }
   }
   if (purge) {
-    summary.cacheDirectoryRemoved = await removeCacheDirectory(projectRoot, {
-      dryRun,
-      verbose,
-    });
+    const preserveGuidanceRecord =
+      removal.preserveGuidanceRecord && existsSync(guidanceRecordPath);
+    summary.cacheDirectoryPreservedGuidanceRecord = preserveGuidanceRecord;
+    summary.cacheDirectoryRemoved = await removeCacheDirectory(
+      projectRoot,
+      { dryRun, verbose },
+      preserveGuidanceRecord ? [guidanceRecordPath] : [],
+    );
   } else {
     // Always clean up setup-scope.json and hud-config.json
     const scopeFile = join(projectRoot, ".omx", "setup-scope.json");
