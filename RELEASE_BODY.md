@@ -1,16 +1,17 @@
-# oh-my-codex v0.24.5
+# oh-my-codex v0.24.6
 
 Original target date: 2026-12-17
 
 ## Highlights
 
-- Uninstall preserves the `agents-guidance.json` AGENTS.md ownership baseline when purging the `.omx/` cache directory, so the baseline survives uninstall (#4660).
-- Merging AGENTS guidance preserves CRLF user text in existing AGENTS.md content instead of normalizing it to LF (#4662).
-- HUD pane owner parsing strips the exact generated bash/zsh rc-source wrapper emitted when `OMX_TMUX_SOURCE_SHELL_RC=1`, including nested shell `-c` arguments, so owned HUD panes remain matched by reconcile and reaping (#4663).
+- **Uninstall preserves CRLF user guidance:** removing OMX-managed AGENTS.md sections keeps CRLF line endings in surviving user content instead of normalizing it to LF (#4665).
+- **Setup dry-run predicts forced AGENTS.md refresh:** `omx setup --dry-run --force` reports the local-edit backup warning and target path it would write rather than stopping at the conflict (#4667).
+- **Sessionless HUD watchers close with their leader:** owned HUD watchers without a session id now close when the leader pane exits instead of staying alive indefinitely (#4669).
+- **Oversized PostToolUse results skip without stopping the session:** payloads above the 1 MiB retained stdin cap return `{}` in both the native CLI and routed plugin wrapper; `PreToolUse` denial and unknown-event handling are unchanged (#4668).
 
 ## Versioning
 
-Patch bump from `0.24.4` to `0.24.5` per owner directive 2026-12-16. Included PRs: #4660, #4662, #4663. All are user-facing fixes without a new capability surface, so this is a patch release.
+Patch bump from `0.24.5` to `0.24.6` per owner directive 2026-12-16. Included PRs: #4665, #4667, #4669, #4668. All are fixes to existing guidance, HUD, and hook surfaces without a new configuration or CLI surface, so this is a patch release.
 
 ## Compatibility
 
@@ -18,10 +19,10 @@ No migration steps. Run `omx update` to upgrade.
 
 ## Verification
 
-Dev CI passed for candidate `c45f2f6a8c6c12761a50e1c4902e0d3c6fc425f7` (3 merged fixes: #4660, #4662, #4663); `release/0.24.5` carries that dev candidate via two-parent merge on top of `main` `956dc5577` (v0.24.4). Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.24.5.md`.
+Dev CI passed for candidate `1433d7b5d5e2031be8d04ebcb5f9aaa91048674f` (4 merged fixes: #4665, #4667, #4669, #4668); `release/0.24.6` carries that dev candidate via two-parent merge on top of `main` `d12ebbd16` (v0.24.5). Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.24.6.md`.
 
 ## Contributors
 
-Thanks to @Yeachan-Heo.
+Thanks to @Yeachan-Heo, @wangxingzhen.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.4...v0.24.5
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.5...v0.24.6

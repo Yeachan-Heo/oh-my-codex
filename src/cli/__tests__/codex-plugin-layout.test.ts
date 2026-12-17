@@ -366,7 +366,7 @@ function buildExactBytePluginHookPayload(eventName: 'PreToolUse' | 'PostToolUse'
 function oversizedToolHookOutput(eventName: 'PreToolUse' | 'PostToolUse'): Record<string, unknown> {
   return eventName === 'PreToolUse'
     ? { systemMessage: OVERSIZED_STDIN_SYSTEM_MESSAGE, hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: OVERSIZED_STDIN_SYSTEM_MESSAGE } }
-    : { continue: false, stopReason: 'native_hook_stdin_oversized', systemMessage: OVERSIZED_STDIN_SYSTEM_MESSAGE };
+    : {};
 }
 async function withPluginCacheCopy<T>(run: (cachePluginRoot: string, cacheRoot: string) => Promise<T>): Promise<T> {
   const cacheRoot = await mkdtemp(join(tmpdir(), 'omx-plugin-hook-cache-'));
@@ -1855,7 +1855,7 @@ head -c 1100000 /dev/zero | tr '\0' x
     });
   });
 
-  it('delegates exact UTF-8 under-limit plugin tool-hook input and locally rejects only oversized owned input', async () => {
+  it('delegates plugin tool hooks through the UTF-8 byte limit, then locally denies PreToolUse and skips PostToolUse', async () => {
     await withPluginCacheCopy(async (cachePluginRoot, cacheRoot) => {
       const capturePath = join(cacheRoot, 'captured-stdin.json');
       const sentinelPath = join(cacheRoot, 'delegated.txt');

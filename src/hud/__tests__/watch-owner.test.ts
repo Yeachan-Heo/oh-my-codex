@@ -79,6 +79,36 @@ describe('HUD owner liveness', () => {
     });
   }
 
+  it('closes an owned watcher without a session id when the tmux leader pane exits', async () => {
+    const alive = createHudOwnerAliveProbe(
+      { TMUX: 'test', TMUX_PANE: '%2', OMX_TMUX_HUD_OWNER: '1', OMX_TMUX_HUD_LEADER_PANE: '%1' },
+      {
+        execTmuxSync: args => {
+          assert.deepEqual(args, ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_dead}']);
+          return '%2\t0\n';
+        },
+        readPointer: async () => { throw new Error('session pointer should not be needed without a session id'); },
+      },
+    );
+    assert.equal(await alive('/tmp'), false);
+  });
+
+  it('keeps an owned watcher without a session id while its tmux leader pane is live', async () => {
+    const alive = createHudOwnerAliveProbe(
+      { TMUX: 'test', TMUX_PANE: '%2', OMX_TMUX_HUD_OWNER: '1', OMX_TMUX_HUD_LEADER_PANE: '%1' },
+      { execTmuxSync: () => '%1\t0\n%2\t0' },
+    );
+    assert.equal(await alive('/tmp'), true);
+  });
+
+  it('preserves an owned watcher without a session id when tmux observation fails', async () => {
+    const alive = createHudOwnerAliveProbe(
+      { TMUX: 'test', TMUX_PANE: '%2', OMX_TMUX_HUD_OWNER: '1', OMX_TMUX_HUD_LEADER_PANE: '%1' },
+      { execTmuxSync: () => { throw new Error('tmux unavailable'); } },
+    );
+    assert.equal(await alive('/tmp'), true);
+  });
+
   it('reuses usable and indeterminate owner observations only for the current tick', async () => {
     const statuses = ['usable', 'identity-indeterminate', 'identity-indeterminate', 'stale-dead'] as const;
     let reads = 0;

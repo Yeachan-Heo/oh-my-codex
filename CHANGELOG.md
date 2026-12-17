@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.6] - 2026-12-17
+
+### Fixed
+
+- Uninstall preserves CRLF line endings in surviving user AGENTS.md content when removing OMX-managed sections (#4665).
+- Setup dry-run with `--force` predicts the forced AGENTS.md conflict refresh and reports the backup path and warning it would write instead of stopping at the local-edit conflict (#4667).
+- Owned HUD watchers without a session id now close when their leader pane exits instead of remaining alive indefinitely (#4669).
+- Oversized `PostToolUse` hook payloads above the 1 MiB retained stdin cap return an empty hook response in both the native CLI and routed plugin wrapper instead of requesting a stop, while `PreToolUse` denial and unknown-event handling stay unchanged (#4668).
+
+### Contributors
+
+Thanks to @Yeachan-Heo, @wangxingzhen.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.5...v0.24.6
+
 ## [0.24.5] - 2026-12-17
 
 ### Fixed
