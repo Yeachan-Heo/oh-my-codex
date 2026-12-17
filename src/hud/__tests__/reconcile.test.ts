@@ -735,6 +735,60 @@ describe('reconcileHudForPromptSubmit', () => {
   });
 
 
+  it('keeps a same-leader HUD tagged with a verified native session alias during watcher self-repair', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-hud-reconcile-alias-'));
+    const rootStateDir = join(cwd, '.omx', 'state');
+    const canonicalSessionId = 'omx-canonical-session';
+    const nativeSessionId = 'codex-native-alias';
+    try {
+      await mkdir(rootStateDir, { recursive: true });
+      await writeFile(join(rootStateDir, 'session.json'), JSON.stringify({
+        session_id: canonicalSessionId,
+        native_session_id: nativeSessionId,
+        cwd,
+        state_root: rootStateDir,
+      }));
+
+      const killed: string[] = [];
+      const created: string[] = [];
+      const result = await reconcileHudForPromptSubmit(cwd, {
+        env: {
+          TMUX: '1',
+          TMUX_PANE: '%1',
+          OMX_SESSION_ID: canonicalSessionId,
+          [OMX_TMUX_HUD_OWNER_ENV]: '1',
+        },
+        listCurrentWindowPanes: () => [
+          { paneId: '%1', currentCommand: 'codex', startCommand: 'codex' },
+          {
+            paneId: '%2',
+            currentCommand: 'node',
+            startCommand: `exec env OMX_SESSION_ID='${nativeSessionId}' OMX_TMUX_HUD_OWNER='1' ${OMX_TMUX_HUD_LEADER_PANE_ENV}='%1' node omx hud --watch`,
+          },
+        ],
+        killTmuxPane: (paneId) => {
+          killed.push(paneId);
+          return true;
+        },
+        resizeTmuxPane: () => true,
+        registerHudResizeHook: noOpRegisterHudResizeHook,
+        unregisterHudResizeHook: noOpUnregisterHudResizeHook,
+        createHudWatchPane: () => {
+          created.push('create');
+          return '%9';
+        },
+        resolveOmxCliEntryPath: () => '/repo/dist/cli/omx.js',
+      });
+
+      assert.deepEqual(killed, []);
+      assert.deepEqual(created, []);
+      assert.equal(result.status, 'resized');
+      assert.equal(result.paneId, '%2');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('reaps only the stale Windows watcher bound to the resumed leader', async () => {
     const killed: string[] = [];
     const watcher = (paneId: string, leader: string) => ({
