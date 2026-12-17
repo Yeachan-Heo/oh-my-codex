@@ -1987,6 +1987,44 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('preserves inline policy across repeated Team-enabled legacy refreshes', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-team-enabled-policy-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'enabled' } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const heading = '# oh-my-codex - Intelligent Multi-Agent Orchestration';
+      const policyBlock = [
+        OMX_USER_POLICY_START_MARKER,
+        'Keep durable operator guidance.',
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\n');
+      const withPolicy = generated.replace(
+        `${heading}\n\n`,
+        `${heading}\n\n${policyBlock}\n\n`,
+      );
+      assert.notEqual(withPolicy, generated);
+      await writeFile(agentsPath, withPolicy);
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+      assert.equal(await readFile(agentsPath, 'utf-8'), withPolicy);
+      assert.match(output, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
+
+      const forced = await runSetupWithCapturedLogs(wd, { ...options, force: true });
+      assert.equal(await readFile(agentsPath, 'utf-8'), withPolicy);
+      assert.match(forced, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   for (const scope of ['project', 'user'] as const) {
     for (const installMode of ['legacy', 'plugin'] as const) {
       it(`records an AGENTS.md baseline on an unchanged ${installMode} refresh for ${scope} scope`, async () => {

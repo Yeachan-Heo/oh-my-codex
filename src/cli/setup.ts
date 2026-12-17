@@ -143,6 +143,7 @@ import {
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
 	managedAgentsDelimiterError,
+	managedAgentsDigest,
 	OMX_MANAGED_AGENTS_END_MARKER,
 	OMX_MANAGED_AGENTS_START_MARKER,
 	planGuidanceChange,
@@ -5710,10 +5711,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let localEditsConflict = false;
 			let plannedExisting: PlannedFileSnapshot | undefined;
 			let existingAgentsContent = "";
+			let fullRewriteContent = rewritten;
 			if (agentsMdExists) {
 				const existing = await readFile(agentsMdDst, "utf-8");
 				existingAgentsContent = existing;
 				plannedExisting = existing;
+				fullRewriteContent = preserveUserOmxPolicyBlocks(existing, rewritten);
 				changed = existing !== rewritten;
 				const classification = classifyAgentsFile(existing);
 				delimiterError =
@@ -5772,8 +5775,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						canApplyManagedModelRefresh = managedRefreshContent !== existing;
 						// A preserved policy or wrapper differs from the bare template even
 						// when current. Don't fall through to a forced full-file overwrite.
+						const existingManagedDigest = managedAgentsDigest(existing);
+						const generatedGuidanceCurrent =
+							existingManagedDigest !== undefined &&
+							existingManagedDigest === managedAgentsDigest(rewritten);
 						managedTeamRefreshUnchanged =
-							!teamModeEnabled(resolvedTeamMode) && !canApplyManagedModelRefresh;
+							!canApplyManagedModelRefresh &&
+							(!teamModeEnabled(resolvedTeamMode) || generatedGuidanceCurrent);
 						canApplyManagedRefreshDuringActiveSession =
 							canApplyManagedModelRefresh &&
 							!teamModeEnabled(resolvedTeamMode) &&
@@ -5793,7 +5801,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							? mergedAgentsContent
 							: canApplyManagedModelRefresh
 								? managedRefreshContent
-								: rewritten,
+								: fullRewriteContent,
 						record,
 						scope: resolvedScope.scope,
 					});
@@ -5902,7 +5910,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
 				}
 				const result = await syncManagedAgentsContent(
-					rewritten,
+					fullRewriteContent,
 					agentsMdDst,
 					summary.agentsMd,
 					backupContext,
@@ -5916,7 +5924,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				);
 
 				if (result === "updated") {
-					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
+					await writeAgentsGuidanceRecord(agentsMdDst, fullRewriteContent, {
 						dryRun,
 						scope: resolvedScope.scope,
 					});
@@ -5926,7 +5934,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							: `  Generated AGENTS.md in ${scopeDirs.codexHomeDir}.`,
 					);
 				} else if (result === "unchanged") {
-					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
+					await writeAgentsGuidanceRecord(agentsMdDst, fullRewriteContent, {
 						dryRun,
 						scope: resolvedScope.scope,
 					});
