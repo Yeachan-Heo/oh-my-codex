@@ -23309,6 +23309,8 @@ async function buildOversizedStdinHookOutput(
 ): Promise<Record<string, unknown>> {
   const systemMessage =
     `OMX native hook rejected oversized stdin JSON before parsing; maxBytes=${MAX_NATIVE_STDIN_JSON_BYTES}.`;
+  // The tool already ran. Skip the oversized result rather than stopping the session.
+  if (rawHookEventName === "PostToolUse") return {};
   if (rawHookEventName === "SubagentStart" || rawHookEventName === "SubagentStop") return {};
   if (rawHookEventName === "PreToolUse") {
     return buildUnparseablePreToolUseDenyOutput(systemMessage, systemMessage);
