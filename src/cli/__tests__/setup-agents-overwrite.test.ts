@@ -2134,6 +2134,55 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('preserves an AGENTS.md replaced by a different file with the same content', async (t) => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-concurrent-identity-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'enabled',
+      });
+      const agentsPath = join(wd, 'AGENTS.md');
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const before = await readFile(agentsPath, 'utf-8');
+      const originalRecord = await readFile(recordPath, 'utf-8');
+      let injected = false;
+      const originalCopyFile = fs.copyFile;
+      t.mock.method(fs, 'copyFile', async (...args: unknown[]) => {
+        const result = await Reflect.apply(originalCopyFile, fs, args);
+        if (!injected && args[0] === agentsPath) {
+          injected = true;
+          const replacement = join(wd, 'AGENTS.replacement.md');
+          await writeFile(replacement, before);
+          await fs.rename(replacement, agentsPath);
+        }
+        return result;
+      });
+      syncBuiltinESMExports();
+
+      const output = await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'disabled',
+      });
+
+      assert.equal(injected, true);
+      assert.equal(await readFile(agentsPath, 'utf-8'), before);
+      assert.match(output, /changed during setup; skipping AGENTS model table/);
+      assert.equal(await readFile(recordPath, 'utf-8'), originalRecord);
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('keeps AGENTS.md and its ownership baseline when a content write fails partway', async (t) => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-partial-content-write-')));
     const restoreTty = setMockTty(false);
