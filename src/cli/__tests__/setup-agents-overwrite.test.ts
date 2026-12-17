@@ -1713,6 +1713,12 @@ describe('omx setup AGENTS refresh behavior', () => {
         assert.equal(existsSync(backupPath), false);
         assert.match(dryRunOutput, /Would save conflicted AGENTS\.md backup/);
 
+        const dryRunForceOutput = await runSetupWithCapturedLogs(wd, { ...options, force: true, dryRun: true });
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+        assert.equal(existsSync(backupPath), false);
+        assert.match(dryRunForceOutput, /Would back up local AGENTS\.md edits to /);
+        assert.match(dryRunForceOutput, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
+
         const conflictOutput = await runSetupWithCapturedLogs(wd, options);
         assert.equal(await readFile(agentsPath, 'utf-8'), edited);
         assert.equal(existsSync(backupPath), true);
@@ -1936,6 +1942,11 @@ describe('omx setup AGENTS refresh behavior', () => {
       await writeFile(agentsPath, edited);
 
       const backupPath = `${agentsPath}.bak`;
+      const dryRunForceOutput = await runSetupWithCapturedLogs(wd, { ...options, dryRun: true });
+      assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+      assert.equal(existsSync(backupPath), false);
+      assert.match(dryRunForceOutput, /Would back up local AGENTS\.md edits to /);
+      assert.match(dryRunForceOutput, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
       const output = await runSetupWithCapturedLogs(wd, options);
       assert.match(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
       assert.match(output, /Backed up local AGENTS\.md edits to /);
@@ -2319,6 +2330,15 @@ describe('omx setup AGENTS refresh behavior', () => {
         assert.equal(await readFile(recordPath, 'utf-8'), unsupported);
         assert.match(output, /unsupported schema version|ownership baseline is invalid/i);
         assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+
+        const backupPath = `${agentsPath}.bak`;
+        assert.equal(existsSync(backupPath), true);
+        const dryRunForceOutput = await runSetupWithCapturedLogs(wd, { ...options, force: true, dryRun: true });
+        assert.equal(await readFile(agentsPath, 'utf-8'), generated);
+        assert.equal(await readFile(recordPath, 'utf-8'), unsupported);
+        assert.equal(existsSync(`${backupPath}.1`), false);
+        assert.match(dryRunForceOutput, /Would back up local AGENTS\.md edits to /);
+        assert.match(dryRunForceOutput, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
       } finally {
         restoreHome();
         restoreTty();
