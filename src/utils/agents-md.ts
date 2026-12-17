@@ -438,22 +438,28 @@ function normalizeModelTableVariables(
 
 function managedGuidanceContentForBaseline(content: string): string | undefined {
   const classification = classifyAgentsFile(content)
-  const normalized = normalizeModelTableVariables(content, classification.modelRegions)
   // Without a baseline, treat a locally edited or moved external policy
   // projection conservatively instead of stripping it from the comparison.
   const generated = (text: string): string =>
     stripUserOmxPolicyBlocks(text).trim()
   if (classification.managedRegions.length === 1) {
     const region = classification.managedRegions[0]
-    return generated(
-      normalized.slice(
-        region.start + OMX_MANAGED_AGENTS_START_MARKER.length,
-        region.end - OMX_MANAGED_AGENTS_END_MARKER.length,
-      ),
-    )
+    const bodyStart = region.start + OMX_MANAGED_AGENTS_START_MARKER.length
+    const bodyEnd = region.end - OMX_MANAGED_AGENTS_END_MARKER.length
+    const body = content.slice(bodyStart, bodyEnd)
+    const modelRegions = classification.modelRegions
+      .filter((model) => model.start >= bodyStart && model.end <= bodyEnd)
+      .map((model) => ({
+        ...model,
+        start: model.start - bodyStart,
+        end: model.end - bodyStart,
+      }))
+    return generated(normalizeModelTableVariables(body, modelRegions))
   }
   if (classification.hasGeneratedMarker && classification.managedRegions.length === 0) {
-    return generated(normalized)
+    return generated(
+      normalizeModelTableVariables(content, classification.modelRegions),
+    )
   }
   return undefined
 }
