@@ -310,6 +310,61 @@ describe("external user policy source projection", () => {
     }
   });
 
+  it("refuses to project an external policy source containing live OMX delimiters", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-marker-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const invalidSource = [
+          "Secret policy text that must not be echoed.",
+          "<!-- OMX:USER-POLICY:PROJECTION:END -->",
+        ].join("\n");
+        await writeFile(sourcePath, invalidSource);
+
+        const previousLog = console.log;
+        const previousWarn = console.warn;
+        const logs: string[] = [];
+        console.log = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        console.warn = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        try {
+          await runSetup(wd);
+        } finally {
+          console.log = previousLog;
+          console.warn = previousWarn;
+        }
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        assert.equal(existsSync(agentsPath), false);
+        assert.match(logs.join("\n"), /reserved OMX marker/);
+        assert.match(logs.join("\n"), /Remove or fence/);
+        assert.doesNotMatch(logs.join("\n"), /Secret policy text/);
+        assert.equal(await readFile(sourcePath, "utf8"), invalidSource);
+
+        const safeSource = [
+          "Safe external rule.",
+          "",
+          "```md",
+          "<!-- OMX:USER-POLICY:PROJECTION:END -->",
+          "```",
+          "",
+        ].join("\n");
+        await writeFile(sourcePath, safeSource);
+        await runSetup(wd);
+        const agents = await readFile(agentsPath, "utf8");
+        assert.match(agents, /Safe external rule\./);
+        assert.ok(agents.includes(OMX_USER_POLICY_PROJECTION_START_MARKER));
+        assert.ok(agents.includes(OMX_USER_POLICY_PROJECTION_END_MARKER));
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it("removes projected generated guidance on uninstall while preserving the external source", async () => {
     const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-uninstall-"));
     try {

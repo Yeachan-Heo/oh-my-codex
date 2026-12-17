@@ -137,6 +137,7 @@ import {
 import {
 	addGeneratedAgentsMarker,
 	agentsGuidanceRecordPath,
+	agentsUserPolicySourcePath,
 	classifyAgentsFile,
 	hasOmxAgentsContract,
 	hasOmxManagedAgentsSections,
@@ -149,6 +150,7 @@ import {
 	type GuidanceChangePlan,
 	readAgentsGuidanceRecord,
 	readExternalUserPolicySource,
+	externalPolicySourceMarkerError,
 	removeExternalPolicyProjection,
 	serializeAgentsGuidanceRecord,
 	upsertExternalPolicyProjection,
@@ -5386,7 +5388,16 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 		resolvedScope.scope === "user"
 			? await readExternalUserPolicySource(scopeDirs.codexHomeDir)
 			: undefined;
-	if (isPluginInstallMode) {
+	const externalUserPolicySourceError =
+		externalUserPolicySource === undefined
+			? undefined
+			: externalPolicySourceMarkerError(externalUserPolicySource);
+	if (externalUserPolicySourceError) {
+		summary.agentsMd.skipped += 1;
+		console.warn(
+			`  Skipping AGENTS.md update: ${externalUserPolicySourceError} Source: ${agentsUserPolicySourcePath(scopeDirs.codexHomeDir)}.`,
+		);
+	} else if (isPluginInstallMode) {
 		const agentsMdSrc = join(pkgRoot, "templates", "AGENTS.md");
 		const pluginAgentsMdExists = pluginAgentsMdPathExists;
 		if (existsSync(agentsMdSrc)) {
