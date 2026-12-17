@@ -25,6 +25,7 @@ import {
   planGuidanceChange,
   type OwnershipRecord,
   preserveUserOmxPolicyBlocks,
+  removeDetachedModelTableSections,
   serializeAgentsGuidanceRecord,
   upsertExternalPolicyProjection,
   upsertManagedAgentsBlock,
@@ -697,6 +698,36 @@ describe('agents-md helpers', () => {
     });
     assert.equal(plan.action, 'conflict');
     assert.equal(plan.reason, 'record-mismatch');
+  });
+
+  it('removes only detached model tables and preserves surrounding CRLF guidance', () => {
+    const detached = [
+      '# Personal rules',
+      '',
+      OMX_MODELS_START_MARKER,
+      '| Role | Tier | Model | Reasoning Effort | Use Case |',
+      OMX_MODELS_END_MARKER,
+      '',
+      'Footer rule.',
+      '',
+    ].join('\r\n');
+    assert.equal(
+      removeDetachedModelTableSections(detached),
+      ['# Personal rules', '', 'Footer rule.', ''].join('\r\n'),
+    );
+
+    const nested = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_MODELS_START_MARKER,
+      '| Role | Tier | Model | Reasoning Effort | Use Case |',
+      OMX_MODELS_END_MARKER,
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    assert.equal(removeDetachedModelTableSections(nested), nested);
+
+    const ambiguous = `${detached}\n${detached}`;
+    assert.equal(removeDetachedModelTableSections(ambiguous), ambiguous);
   });
 
   it('classifies multiple complete managed regions as valid only when the channel allows them', () => {

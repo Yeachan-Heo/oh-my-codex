@@ -439,8 +439,10 @@ function normalizeModelTableVariables(
 function managedGuidanceContentForBaseline(content: string): string | undefined {
   const classification = classifyAgentsFile(content)
   const normalized = normalizeModelTableVariables(content, classification.modelRegions)
+  // Without a baseline, treat a locally edited or moved external policy
+  // projection conservatively instead of stripping it from the comparison.
   const generated = (text: string): string =>
-    stripUserOmxPolicyBlocks(stripExternalPolicyProjections(text)).trim()
+    stripUserOmxPolicyBlocks(text).trim()
   if (classification.managedRegions.length === 1) {
     const region = classification.managedRegions[0]
     return generated(
@@ -1115,6 +1117,49 @@ export function removeExternalPolicyProjection(content: string): string {
     before = before.replace(/(?:\r?\n)+$/, '') + lineEnding
   }
   return before + after
+}
+
+// Removing detached OMX-owned model tables before wrapping generated guidance
+// prevents a merge from creating a second OMX:MODELS block inside OMX:AGENTS.
+export function removeDetachedModelTableSections(content: string): string {
+  const classification = classifyAgentsFile(content)
+  if (
+    classification.delimiterError ||
+    classification.issues.length > 0 ||
+    classification.modelsAmbiguous ||
+    classification.modelRegions.length !== 1
+  ) return content
+  const region = classification.modelRegions[0]
+  const nested = classification.managedRegions.some(
+    (managed) => region.start >= managed.start && region.end <= managed.end,
+  )
+  if (nested) return content
+  const startsLine = region.start === 0 || content[region.start - 1] === '\n'
+  const endsLine =
+    region.end === content.length ||
+    content[region.end] === '\n' ||
+    (content[region.end] === '\r' && content[region.end + 1] === '\n')
+  if (!startsLine || !endsLine) return content
+
+  const before = content.slice(0, region.start)
+  const after = content.slice(region.end)
+  const eol = content.includes('\r\n') ? '\r\n' : '\n'
+  const trimmedBefore = before.replace(/(?:\r?\n)+$/, '')
+  const trimmedAfter = after.replace(/^(?:\r?\n)+/, '')
+  if (trimmedBefore === '') {
+    return trimmedAfter === '' ? '' : trimmedAfter
+  }
+  if (trimmedAfter === '') {
+    return /(?:\r?\n)$/.test(content) ? `${trimmedBefore}${eol}` : trimmedBefore
+  }
+  const lineEndingCount = (value: string): number =>
+    value.match(/\r\n|\n/g)?.length ?? 0
+  const beforeLineEndings = lineEndingCount(/(?:\r?\n)+$/.exec(before)?.[0] ?? '')
+  const afterLineEndings = lineEndingCount(/^(?:\r?\n)+/.exec(after)?.[0] ?? '')
+  const separator = eol.repeat(
+    Math.max(1, Math.min(2, Math.max(beforeLineEndings, afterLineEndings))),
+  )
+  return `${trimmedBefore}${separator}${trimmedAfter}`
 }
 
 export async function readExternalUserPolicySource(

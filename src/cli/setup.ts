@@ -151,6 +151,7 @@ import {
 	readAgentsGuidanceRecord,
 	readExternalUserPolicySource,
 	externalPolicySourceMarkerError,
+	removeDetachedModelTableSections,
 	removeExternalPolicyProjection,
 	serializeAgentsGuidanceRecord,
 	upsertExternalPolicyProjection,
@@ -5443,7 +5444,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						managedAgentsDelimiterError(existing) ??
 						userPolicyDelimiterError(existing);
 					const mergedAgentsContent = upsertManagedAgentsBlock(
-						removeExternalPolicyProjection(existing),
+						removeDetachedModelTableSections(removeExternalPolicyProjection(existing)),
 						rewritten,
 					);
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
@@ -5737,7 +5738,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				}
 				const refreshBase = removeExternalPolicyProjection(existing);
 				if (effectiveMergeAgents) {
-					mergedAgentsContent = upsertManagedAgentsBlock(refreshBase, rewritten);
+					mergedAgentsContent = upsertManagedAgentsBlock(
+						removeDetachedModelTableSections(refreshBase),
+						rewritten,
+					);
 					canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 				} else {
 					if (hasOmxManagedAgentsSections(existing)) {
@@ -5755,7 +5759,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								modelTableDefinitions,
 								{ codexHomeOverride: scopeDirs.codexHomeDir },
 							)
-							: upsertManagedAgentsBlock(refreshBase, rewritten);
+							: upsertManagedAgentsBlock(
+								removeDetachedModelTableSections(refreshBase),
+								rewritten,
+							);
 						if (externalUserPolicySource !== undefined) {
 							managedRefreshContent = upsertExternalPolicyProjection(
 								managedRefreshContent,
