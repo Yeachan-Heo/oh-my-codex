@@ -14,6 +14,17 @@ export const OMX_USER_POLICY_START_MARKER = '<!-- USER:OMX:POLICY:START -->'
 export const OMX_USER_POLICY_END_MARKER = '<!-- USER:OMX:POLICY:END -->'
 export const OMX_USER_POLICY_PROJECTION_START_MARKER = '<!-- OMX:USER-POLICY:PROJECTION:START -->'
 export const OMX_USER_POLICY_PROJECTION_END_MARKER = '<!-- OMX:USER-POLICY:PROJECTION:END -->'
+const EXTERNAL_POLICY_RESERVED_MARKERS = [
+  OMX_GENERATED_AGENTS_MARKER,
+  OMX_MANAGED_AGENTS_START_MARKER,
+  OMX_MANAGED_AGENTS_END_MARKER,
+  OMX_MODELS_START_MARKER,
+  OMX_MODELS_END_MARKER,
+  OMX_USER_POLICY_START_MARKER,
+  OMX_USER_POLICY_END_MARKER,
+  OMX_USER_POLICY_PROJECTION_START_MARKER,
+  OMX_USER_POLICY_PROJECTION_END_MARKER,
+] as const
 
 export const OMX_AGENTS_OWNERSHIP_VERSION = 1
 const OMX_AGENTS_OWNERSHIP_V1_REQUIRED_TEXT = [
@@ -995,6 +1006,15 @@ export function upsertManagedAgentsBlock(
   return `${existingContent.trimEnd()}\n\n${block}\n`
 }
 
+export function externalPolicySourceMarkerError(source: string): string | undefined {
+  const visible = maskMarkdownFencedLines(source)
+  const marker = EXTERNAL_POLICY_RESERVED_MARKERS.find((candidate) =>
+    visible.includes(candidate),
+  )
+  if (marker === undefined) return undefined
+  return `External user policy source contains reserved OMX marker ${marker}. Remove or fence the marker, then run setup again.`
+}
+
 export function renderExternalPolicyProjection(source: string): string {
   const body = source.endsWith('\n') ? source : `${source}\n`
   return [
@@ -1009,6 +1029,7 @@ export function upsertExternalPolicyProjection(
   source: string,
 ): string {
   if (externalPolicyProjectionDelimiterError(content)) return content
+  if (externalPolicySourceMarkerError(source)) return content
   const block = renderExternalPolicyProjection(source)
   const visible = maskMarkdownFencedLines(content)
   const start = visible.indexOf(OMX_USER_POLICY_PROJECTION_START_MARKER)
