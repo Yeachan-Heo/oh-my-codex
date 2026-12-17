@@ -1,16 +1,16 @@
-# oh-my-codex v0.24.8
+# oh-my-codex v0.24.9
 
 Original target date: 2026-12-17
 
 ## Highlights
 
-- **Guidance refresh preserves edited external policy projection without baseline:** setup refresh keeps a locally edited or moved external policy projection instead of stripping it from the comparison when no ownership baseline exists (#4675).
-- **Guidance merge avoids duplicate model tables:** merging AGENTS guidance removes detached OMX-owned model tables before wrapping generated guidance, preventing a second `OMX:MODELS` block (#4677).
-- **HUD owner liveness checks stay active with observed live panes:** observed live leader and HUD panes now only skip the whole-server tmux probe; session owner liveness is still consulted so orphaned HUD watchers are reaped (#4676).
+- **Setup rechecks AGENTS.md identity before refresh:** setup verifies the AGENTS.md file identity (device, inode, size, mode, mtime, ctime, and link count) in addition to content before backing up or replacing it, and preserves a file created after planning instead of overwriting it (#4679).
+- **Team-enabled AGENTS refresh preserves inline policy:** repeated legacy setup refresh with Team mode enabled keeps inline `USER:OMX:POLICY` blocks intact, including on forced rewrites, and records the matching ownership baseline hash (#4680).
+- **HUD reconcile repair preserves verified session aliases:** reconciliation now expands verified aliases from the canonical session binding before orphan/stale reaping and owner matching, keeping same-leader HUD panes tagged with a verified native Codex alias during watcher self-repair (#4681).
 
 ## Versioning
 
-Patch bump from `0.24.7` to `0.24.8` per owner directive 2026-12-16. Included PRs: #4675, #4676, #4677. All are fixes to existing guidance, setup, and HUD surfaces without a new configuration or CLI surface, so this is a patch release.
+Patch bump from `0.24.8` to `0.24.9` per owner directive 2026-12-16. Included PRs: #4679, #4680, #4681. All are fixes to existing setup, AGENTS guidance, and HUD reconciliation surfaces without a new configuration or CLI surface, so this is a patch release.
 
 ## Compatibility
 
@@ -18,10 +18,10 @@ No migration steps. Run `omx update` to upgrade.
 
 ## Verification
 
-Dev CI passed for candidate `06152e3f214e7e7321a26fc95ef66cff7ccecb83` (3 merged fixes: #4675, #4676, #4677); `release/0.24.8` carries that dev candidate via two-parent merge on top of `main` `bfbb794d753e229e9eee8eae60cd79e896a66939` (v0.24.7). Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.24.8.md`.
+Dev CI passed for candidate `1f734d77078b0dfbbc69070ea60e6e4856819497` (3 merged fixes: #4679, #4680, #4681); `release/0.24.9` carries that dev candidate via two-parent merge on top of `main` `fed9341cb3c6ab9ab759cb063e8c2207c0707822` (v0.24.8). Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.24.9.md`.
 
 ## Contributors
 
 Thanks to @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.7...v0.24.8
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.8...v0.24.9
