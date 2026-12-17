@@ -980,6 +980,29 @@ export function managedAgentsDigest(content: string): string | undefined {
     .digest('hex')
 }
 
+function detectLineEnding(content: string): string {
+  return content.includes('\r\n') ? '\r\n' : '\n'
+}
+
+function firstLineEnding(content: string, fallback: string): string {
+  const index = content.indexOf('\n')
+  if (index === -1) return fallback
+  return index > 0 && content[index - 1] === '\r' ? '\r\n' : '\n'
+}
+
+function normalizeLineEndings(content: string, eol: string): string {
+  return eol === '\n'
+    ? content.replace(/\r\n/g, '\n')
+    : content.replace(/\r?\n/g, eol)
+}
+
+function appendLineBlock(content: string, block: string, eol: string): string {
+  if (content === '') return block
+  if (!content.endsWith('\n')) return `${content}${eol}${eol}${block}`
+  const endsWithBlankLine = /(?:\r?\n)(?:\r?\n)$/.test(content)
+  return `${content}${endsWithBlankLine ? '' : eol}${block}`
+}
+
 export function preserveUserOmxPolicyBlocks(
   existingContent: string,
   nextContent: string,
@@ -990,8 +1013,9 @@ export function preserveUserOmxPolicyBlocks(
   )
   if (missingBlocks.length === 0) return nextContent
 
-  const normalizedNext = nextContent.endsWith('\n') ? nextContent : `${nextContent}\n`
-  return `${normalizedNext.trimEnd()}\n\n${missingBlocks.join('\n\n')}\n`
+  const eol = detectLineEnding(nextContent)
+  const normalizedNext = nextContent.endsWith('\n') ? nextContent : `${nextContent}${eol}`
+  return `${normalizedNext.trimEnd()}${eol}${eol}${missingBlocks.join(`${eol}${eol}`)}${eol}`
 }
 export function upsertManagedAgentsBlock(
   existingContent: string,
@@ -1002,32 +1026,37 @@ export function upsertManagedAgentsBlock(
     userPolicyDelimiterError(existingContent)
   ) return existingContent
 
-  const normalizedManaged = managedContent.endsWith('\n')
-    ? managedContent
-    : `${managedContent}\n`
+  const normalizedManaged = (eol: string): string => {
+    const normalized = normalizeLineEndings(managedContent, eol)
+    return normalized.endsWith(eol) ? normalized : `${normalized}${eol}`
+  }
   const visible = maskMarkdownFencedLines(existingContent)
   const startIndex = visible.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
   const endIndex = visible.indexOf(OMX_MANAGED_AGENTS_END_MARKER)
   if (startIndex >= 0 && endIndex > startIndex) {
     const bodyStart = startIndex + OMX_MANAGED_AGENTS_START_MARKER.length
+    const existingBody = existingContent.slice(bodyStart, endIndex)
+    const eol = firstLineEnding(existingBody, detectLineEnding(existingContent))
     const body = preserveUserOmxPolicyBlocks(
-      existingContent.slice(bodyStart, endIndex),
-      normalizedManaged,
+      existingBody,
+      normalizedManaged(eol),
     )
-    return `${existingContent.slice(0, bodyStart)}\n${body.trimEnd()}\n${existingContent.slice(endIndex)}`
+    return `${existingContent.slice(0, bodyStart)}${eol}${body.replace(/(?:\r?\n)+$/, '')}${eol}${existingContent.slice(endIndex)}`
   }
 
   if (isOmxGeneratedAgentsMd(existingContent)) {
-    return preserveUserOmxPolicyBlocks(existingContent, normalizedManaged)
+    const eol = detectLineEnding(existingContent)
+    return preserveUserOmxPolicyBlocks(existingContent, normalizedManaged(eol))
   }
 
+  const eol = detectLineEnding(existingContent)
   const block = [
     OMX_MANAGED_AGENTS_START_MARKER,
-    normalizedManaged.trimEnd(),
+    normalizedManaged(eol).trimEnd(),
     OMX_MANAGED_AGENTS_END_MARKER,
-  ].join('\n')
+  ].join(eol) + eol
 
-  return `${existingContent.trimEnd()}\n\n${block}\n`
+  return appendLineBlock(existingContent, block, eol)
 }
 
 export function externalPolicySourceMarkerError(source: string): string | undefined {
@@ -1039,13 +1068,16 @@ export function externalPolicySourceMarkerError(source: string): string | undefi
   return `External user policy source contains reserved OMX marker ${marker}. Remove or fence the marker, then run setup again.`
 }
 
-export function renderExternalPolicyProjection(source: string): string {
-  const body = source.endsWith('\n') ? source : `${source}\n`
+export function renderExternalPolicyProjection(
+  source: string,
+  eol = '\n',
+): string {
+  const body = source.endsWith('\n') ? source : `${source}${eol}`
   return [
     OMX_USER_POLICY_PROJECTION_START_MARKER,
     body.trimEnd(),
     OMX_USER_POLICY_PROJECTION_END_MARKER,
-  ].join('\n') + '\n'
+  ].join(eol) + eol
 }
 
 export function upsertExternalPolicyProjection(
@@ -1054,7 +1086,8 @@ export function upsertExternalPolicyProjection(
 ): string {
   if (externalPolicyProjectionDelimiterError(content)) return content
   if (externalPolicySourceMarkerError(source)) return content
-  const block = renderExternalPolicyProjection(source)
+  const eol = detectLineEnding(content)
+  const block = renderExternalPolicyProjection(source, eol)
   const visible = maskMarkdownFencedLines(content)
   const start = visible.indexOf(OMX_USER_POLICY_PROJECTION_START_MARKER)
   const end = visible.indexOf(OMX_USER_POLICY_PROJECTION_END_MARKER)
@@ -1064,10 +1097,11 @@ export function upsertExternalPolicyProjection(
     end === visible.lastIndexOf(OMX_USER_POLICY_PROJECTION_END_MARKER)
   ) {
     let replaceEnd = end + OMX_USER_POLICY_PROJECTION_END_MARKER.length
-    if (content.startsWith('\n', replaceEnd)) replaceEnd += 1
+    if (content.startsWith('\r\n', replaceEnd)) replaceEnd += 2
+    else if (content.startsWith('\n', replaceEnd)) replaceEnd += 1
     return content.slice(0, start) + block + content.slice(replaceEnd)
   }
-  return `${content.trimEnd()}\n\n${block}`
+  return appendLineBlock(content, block, eol)
 }
 
 export function removeExternalPolicyProjection(content: string): string {
