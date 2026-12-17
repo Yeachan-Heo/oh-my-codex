@@ -17,7 +17,7 @@ import {
   OMX_USER_POLICY_START_MARKER,
   serializeAgentsGuidanceRecord,
 } from '../../utils/agents-md.js';
-import { resolveAgentsModelTableContext, upsertAgentsModelTable } from '../../utils/agents-model-table.js';
+import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER, resolveAgentsModelTableContext, upsertAgentsModelTable } from '../../utils/agents-model-table.js';
 
 function setMockTty(value: boolean): () => void {
   Object.defineProperty(process.stdin, 'isTTY', {
@@ -364,6 +364,128 @@ describe('omx setup AGENTS refresh behavior', () => {
       );
       assert.doesNotMatch(agentsContent, /legacy-frontier/);
       assert.doesNotMatch(agentsContent, /<!-- omx:generated:agents-md -->/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  for (const installMode of ['legacy', 'plugin'] as const) {
+    it(`does not duplicate an explicit model table when merging ${installMode}-mode AGENTS guidance`, async () => {
+      const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-agents-merge-model-')));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const agentsPath = join(wd, 'AGENTS.md');
+        const existing = [
+          '# Team Instructions',
+          '',
+          'Keep this custom guidance.',
+          '',
+          OMX_MODELS_START_MARKER,
+          '## Model Capability Table',
+          '',
+          '| Role | Tier | Model | Reasoning Effort | Use Case |',
+          '| --- | --- | --- | --- | --- |',
+          '| Leader/main session | config.toml root | `legacy-frontier` | high | stale |',
+          OMX_MODELS_END_MARKER,
+          '',
+          'Footer guidance stays user-owned.',
+          '',
+        ].join('\n');
+        await writeFile(agentsPath, existing);
+        const options = {
+          scope: 'project',
+          installMode,
+          teamMode: 'enabled',
+          mergeAgents: true,
+        } as const;
+
+        const output = await runSetupWithCapturedLogs(wd, options);
+        const agentsContent = await readFile(agentsPath, 'utf-8');
+        const expectedContext = resolveAgentsModelTableContext(
+          await readFile(join(wd, '.codex', 'config.toml'), 'utf-8'),
+          { codexHomeOverride: join(wd, '.codex') },
+        );
+
+        assert.match(output, /Merged/);
+        assert.equal(countOccurrences(agentsContent, OMX_MODELS_START_MARKER), 1);
+        assert.equal(countOccurrences(agentsContent, OMX_MODELS_END_MARKER), 1);
+        assert.equal(countOccurrences(agentsContent, OMX_MANAGED_AGENTS_START_MARKER), 1);
+        assert.equal(countOccurrences(agentsContent, OMX_MANAGED_AGENTS_END_MARKER), 1);
+        assert.match(agentsContent, /Keep this custom guidance\./);
+        assert.match(agentsContent, /Footer guidance stays user-owned\./);
+        assert.match(
+          agentsContent,
+          new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\|`),
+        );
+        assert.doesNotMatch(agentsContent, /legacy-frontier/);
+        const recordPath = join(wd, '.omx', 'agents-guidance.json');
+        assert.equal(existsSync(recordPath), true);
+
+        const secondOutput = await runSetupWithCapturedLogs(wd, options);
+        assert.equal(await readFile(agentsPath, 'utf-8'), agentsContent);
+        assert.match(secondOutput, /already up to date/);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
+  it('does not duplicate a detached model table when refreshing a managed AGENTS block', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-agents-refresh-model-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const agentsPath = join(wd, 'AGENTS.md');
+      const existing = [
+        '# Team Instructions',
+        '',
+        'Keep this custom guidance.',
+        '',
+        OMX_MODELS_START_MARKER,
+        '## Model Capability Table',
+        '',
+        '| Role | Tier | Model | Reasoning Effort | Use Case |',
+        '| --- | --- | --- | --- | --- |',
+        '| Leader/main session | config.toml root | `legacy-frontier` | high | stale |',
+        OMX_MODELS_END_MARKER,
+        '',
+        OMX_MANAGED_AGENTS_START_MARKER,
+        'OLD_GUIDANCE',
+        OMX_MANAGED_AGENTS_END_MARKER,
+        '',
+        'Footer guidance stays user-owned.',
+        '',
+      ].join('\n');
+      await writeFile(agentsPath, existing);
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const baseline = serializeAgentsGuidanceRecord(existing, 'project');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
+
+      await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'disabled',
+      });
+      const agentsContent = await readFile(agentsPath, 'utf-8');
+
+      assert.equal(countOccurrences(agentsContent, OMX_MODELS_START_MARKER), 1);
+      assert.equal(countOccurrences(agentsContent, OMX_MODELS_END_MARKER), 1);
+      assert.equal(countOccurrences(agentsContent, OMX_MANAGED_AGENTS_START_MARKER), 1);
+      assert.equal(countOccurrences(agentsContent, OMX_MANAGED_AGENTS_END_MARKER), 1);
+      assert.match(agentsContent, /Keep this custom guidance\./);
+      assert.match(agentsContent, /Footer guidance stays user-owned\./);
+      assert.doesNotMatch(agentsContent, /legacy-frontier/);
+      assert.doesNotMatch(agentsContent, /OLD_GUIDANCE/);
     } finally {
       restoreHome();
       restoreTty();
