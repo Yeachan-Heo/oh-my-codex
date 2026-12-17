@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.7] - 2026-12-17
+
+### Fixed
+
+- Uninstall removes the stale AGENTS guidance ownership baseline after an interrupted rewrite, preventing stale baseline state from surviving the uninstall (#4670).
+- Guidance refresh preserves edited legacy AGENTS model tables when no ownership baseline exists instead of overwriting the local edits (#4671).
+- HUD owner liveness checks match verified session aliases from session binding fields, keeping owned HUD watchers tied correctly to their session (#4672).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.6...v0.24.7
+
 ## [0.24.6] - 2026-12-17
 
 ### Fixed

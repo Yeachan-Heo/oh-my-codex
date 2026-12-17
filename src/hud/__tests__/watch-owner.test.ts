@@ -141,6 +141,25 @@ describe('HUD owner liveness', () => {
     assert.equal(await alive('/tmp'), false);
   });
 
+  it('recognizes native and owner session aliases when the owner is stale-dead', async () => {
+    for (const aliasState of [
+      { ...state, session_id: 'omx-canonical', native_session_id: 'codex-native', tmux_pane_id: '%1' },
+      { ...state, session_id: 'omx-canonical', codex_session_id: 'codex-native', tmux_pane_id: '%1' },
+      { ...state, session_id: 'omx-canonical', previous_native_session_id: 'codex-native', tmux_pane_id: '%1' },
+      { ...state, session_id: 'omx-canonical', owner_codex_session_id: 'codex-native', tmux_pane_id: '%1' },
+    ]) {
+      const alive = createHudOwnerAliveProbe(
+        { TMUX: 'test', TMUX_PANE: '%2', OMX_TMUX_HUD_OWNER: '1', OMX_TMUX_HUD_LEADER_PANE: '%1', OMX_SESSION_ID: 'codex-native' },
+        {
+          execTmuxSync: () => '%1\t0\n%2\t0',
+          readPointer: async () => ({ status: 'stale-dead', state: aliasState }),
+          classify: () => 'stale-dead',
+        },
+      );
+      assert.equal(await alive('/tmp'), false);
+    }
+  });
+
   it('recognizes native session aliases but not foreign leaders or malformed pids', async () => {
     for (const candidate of [
       { ...state, tmux_pane_id: '%3' },

@@ -2194,6 +2194,45 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  for (const mode of [
+    { name: 'generated file', options: { installMode: 'legacy', teamMode: 'disabled' } },
+    { name: 'managed block', options: { installMode: 'legacy', teamMode: 'disabled', mergeAgents: true } },
+  ] as const) {
+    it(`preserves local edits in a legacy model table without an ownership baseline (${mode.name})`, async () => {
+      const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-model-edit-')));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        if (mode.name === 'managed block') {
+          await writeFile(join(wd, 'AGENTS.md'), '# Existing local guidance\n');
+        }
+        const options = { scope: 'project', ...mode.options } as const;
+        await runSetupWithCapturedLogs(wd, options);
+        const agentsPath = join(wd, 'AGENTS.md');
+        const recordPath = join(wd, '.omx', 'agents-guidance.json');
+        const generated = await readFile(agentsPath, 'utf-8');
+        await rm(recordPath);
+        const edited = generated.replace('| Leader/main session |', '| Leader/main session | LOCALLY EDITED |');
+        assert.notEqual(edited, generated);
+        await writeFile(agentsPath, edited);
+
+        const output = await runSetupWithCapturedLogs(wd, options);
+
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+        assert.match(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+        assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+        assert.equal(await readFile(`${agentsPath}.bak`, 'utf-8'), edited);
+        assert.equal(existsSync(recordPath), false);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('refreshes and migrates legacy single-digest AGENTS.md ownership records without a conflict', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-record-')));
     const restoreTty = setMockTty(false);

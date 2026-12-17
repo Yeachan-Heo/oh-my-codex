@@ -2936,6 +2936,54 @@ describe('omx uninstall', () => {
     });
     }
 
+    it('removes a stale AGENTS.md ownership baseline after an interrupted uninstall rewrite', async (t) => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-interrupted-baseline-'));
+      try {
+        const home = join(wd, 'home');
+        await mkdir(home, { recursive: true });
+        const agentsPath = join(wd, 'AGENTS.md');
+        const userGuidance = '# User project instructions\n\nPreserve this guidance.\n';
+        const original = `${userGuidance}\n${start}\n${OMX_GENERATED_AGENTS_MARKER}\n`
+          + `# oh-my-codex - Intelligent Multi-Agent Orchestration\n${end}\n`;
+        await writeFile(agentsPath, original);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(original, 'project');
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
+
+        const originalRm = fs.rm;
+        let interrupted = false;
+        t.mock.method(fs, 'rm', async (...args: unknown[]) => {
+          if (!interrupted && String(args[0]) === recordPath) {
+            interrupted = true;
+            throw new Error('simulated interrupted baseline cleanup');
+          }
+          return Reflect.apply(originalRm, fs, args);
+        });
+        syncBuiltinESMExports();
+
+        await assert.rejects(
+          () => withCwd(wd, () => uninstall({ scope: 'project', keepConfig: true })),
+          /simulated interrupted baseline cleanup/,
+        );
+        assert.equal(interrupted, true);
+        assert.equal(await readFile(agentsPath, 'utf-8'), userGuidance);
+        assert.equal(existsSync(recordPath), true);
+
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await withCwd(wd, () => uninstall({ scope: 'project', keepConfig: true }));
+
+        assert.equal(await readFile(agentsPath, 'utf-8'), userGuidance);
+        assert.equal(existsSync(recordPath), false);
+      } finally {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
     it('skips a locally edited managed AGENTS.md section and still cleans the unedited baseline', async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-edited-managed-agents-'));
       try {
