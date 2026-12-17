@@ -980,11 +980,18 @@ async function removeAgentsMd(
     }
     const policies = extractUserOmxPolicyBlocks(content);
     if (policies.length > 0) {
+      const newlineIndex = content.indexOf("\n");
+      const eol =
+        newlineIndex > 0 && content[newlineIndex - 1] === "\r" ? "\r\n" : "\n";
       if (!options.dryRun) {
         if (!(await ensureAgentsMdSnapshotCurrent(snapshot, agentsMdPath))) {
           return agentsMdRemoval("none", true);
         }
-        await atomicWriteFile(agentsMdPath, `${policies.join("\n\n")}\n`, "utf-8");
+        await atomicWriteFile(
+          agentsMdPath,
+          `${policies.join(`${eol}${eol}`)}${eol}`,
+          "utf-8",
+        );
       }
       return agentsMdRemoval("preserve-policy");
     }
