@@ -608,6 +608,10 @@ function hasAmbiguousHudOwnerMetadata(command: string): boolean {
   });
 }
 
+export function hasHudLeaderPaneAssignment(pane: TmuxPaneSnapshot): boolean {
+  return parseHudEnvAssignment(hudPaneCommand(pane), OMX_TMUX_HUD_LEADER_PANE_ENV) !== undefined;
+}
+
 export function readHudPaneOwner(pane: TmuxPaneSnapshot): HudPaneOwner {
   const command = hudPaneCommand(pane);
   const rawLeaderPaneId = parseHudEnvAssignment(command, OMX_TMUX_HUD_LEADER_PANE_ENV);

@@ -11,6 +11,7 @@ import {
   createHudWatchPane,
   findLegacyFocusedHudWatchPaneIds,
   findHudWatchPaneIds,
+  hasHudLeaderPaneAssignment,
   hasValidHudOwnerMarker,
   isHudWatchPane,
   killTmuxPane,
@@ -164,8 +165,14 @@ function reapOrphanedSessionHudPanes(
   for (const pane of panes) {
     if (!isHudWatchPane(pane)) continue;
     const owner = readHudPaneOwner(pane);
-    // Only reclaim HUDs that explicitly belong to this session.
-    if (!owner.sessionId || !sameSessionIds.has(owner.sessionId)) continue;
+    // Reclaim HUDs that belong to this session, plus explicitly owned HUDs
+    // whose session and leader identities are both missing: no session can
+    // match or reconcile them, so leaving them behind duplicates the HUD.
+    const ownerMatchesSession = Boolean(owner.sessionId && sameSessionIds.has(owner.sessionId));
+    const sessionlessOwnedWithoutLeader = !owner.sessionId
+      && !hasHudLeaderPaneAssignment(pane)
+      && hasValidHudOwnerMarker(pane);
+    if (!ownerMatchesSession && !sessionlessOwnedWithoutLeader) continue;
     // A watcher that exited while remain-on-exit retained its pane is not live.
     if (pane.paneDead === true) {
       if (killPane(pane.paneId)) reaped.push(pane.paneId);

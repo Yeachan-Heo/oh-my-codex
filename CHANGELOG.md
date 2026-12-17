@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.11] - 2026-12-17
+
+### Fixed
+
+- Uninstall now verifies an `OMX:USER-POLICY:PROJECTION` block against its external source when the AGENTS.md ownership baseline is missing, skipping removal when the source is unreadable or the projection differs, while still removing pristine verified projections (#4687).
+- External policy projection now normalizes the source line endings to the target AGENTS.md file's detected line ending before rendering the projection block, preventing mixed line endings while preserving the external source byte-for-byte (#4688).
+- HUD reconcile now reaps sessionless, leaderless owned HUD panes before HUD selection, matching launch-time cleanup and preventing duplicate HUD panes from accumulating (#4689).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.10...v0.24.11
+
 ## [0.24.10] - 2026-12-17
 
 ### Fixed
