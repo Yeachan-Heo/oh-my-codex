@@ -769,6 +769,36 @@ describe('agents-md helpers', () => {
     assert.equal(editedPlan.reason, 'record-mismatch')
   })
 
+  it('ignores inline user policy position when verifying legacy generated baselines', () => {
+    const generated = [
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      'AGENTS.md is the top-level operating contract for the workspace.',
+      '',
+    ].join('\n');
+    const policy = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep this personal rule.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const legacyWithPolicyAtTop = generated.replace(
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      `${policy}\n\n# oh-my-codex - Intelligent Multi-Agent Orchestration`,
+    );
+    const incoming = upsertManagedAgentsBlock(legacyWithPolicyAtTop, generated);
+
+    assert.notEqual(legacyWithPolicyAtTop, incoming);
+    const plan = planGuidanceChange({
+      operation: 'refresh',
+      existing: legacyWithPolicyAtTop,
+      incoming,
+      record: 'missing',
+      scope: 'project',
+    });
+    assert.equal(plan.action, 'write');
+    assert.equal(plan.reason, 'refresh');
+  })
+
   it('classifies ownership and records per-section digests with versioned metadata', () => {
     const managed = [
       '# Shared AGENTS',

@@ -968,6 +968,36 @@ describe('notify-fallback watcher', () => {
     }
   });
 
+  it('reads HUD state from the selected OMX_TEAM_STATE_ROOT during authority-only ticks', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-team-state-root-'));
+    const teamStateRoot = await mkdtemp(join(tmpdir(), 'omx-fallback-team-root-'));
+    try {
+      await mkdir(join(wd, '.omx', 'logs'), { recursive: true });
+      await writeFile(join(teamStateRoot, 'hud-state.json'), JSON.stringify({
+        last_turn_at: new Date().toISOString(),
+        last_progress_at: new Date().toISOString(),
+        turn_count: 2,
+        last_agent_output: 'fresh output',
+      }, null, 2));
+
+      const watcherScript = new URL('../../../dist/scripts/notify-fallback-watcher.js', import.meta.url).pathname;
+      const notifyHook = new URL('../../../dist/scripts/notify-hook.js', import.meta.url).pathname;
+      const result = spawnSync(
+        process.execPath,
+        [watcherScript, '--once', '--authority-only', '--cwd', wd, '--notify-script', notifyHook, '--poll-ms', '50'],
+        { encoding: 'utf-8', env: buildCleanNotifyEnv({ OMX_TEAM_STATE_ROOT: teamStateRoot }) },
+      );
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+
+      const watcherState = JSON.parse(await readFile(join(teamStateRoot, 'notify-fallback-state.json'), 'utf-8'));
+      assert.equal(watcherState.fallback_auto_nudge?.last_reason, 'recent_turn_activity');
+      assert.equal(watcherState.fallback_auto_nudge?.last_turn_count, 2);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+      await rm(teamStateRoot, { recursive: true, force: true });
+    }
+  });
+
   it('suppresses authority-only control-plane ticks when only skill-active-state carries the deep-interview input lock', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-authority-skill-lock-'));
     try {
