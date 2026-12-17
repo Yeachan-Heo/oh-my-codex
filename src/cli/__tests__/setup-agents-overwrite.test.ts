@@ -2442,6 +2442,62 @@ describe('omx setup AGENTS refresh behavior', () => {
     });
   }
 
+  it('refreshes local-config model cells in a legacy managed AGENTS.md without a baseline', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-model-config-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const savedEnv = {
+      frontier: process.env.OMX_DEFAULT_FRONTIER_MODEL,
+      standard: process.env.OMX_DEFAULT_STANDARD_MODEL,
+      spark: process.env.OMX_DEFAULT_SPARK_MODEL,
+    };
+    const restoreEnv = () => {
+      for (const [key, value] of [
+        ['OMX_DEFAULT_FRONTIER_MODEL', savedEnv.frontier],
+        ['OMX_DEFAULT_STANDARD_MODEL', savedEnv.standard],
+        ['OMX_DEFAULT_SPARK_MODEL', savedEnv.spark],
+      ] as const) {
+        if (typeof value === 'string') process.env[key] = value;
+        else delete process.env[key];
+      }
+    };
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      delete process.env.OMX_DEFAULT_FRONTIER_MODEL;
+      delete process.env.OMX_DEFAULT_STANDARD_MODEL;
+      delete process.env.OMX_DEFAULT_SPARK_MODEL;
+      const options = {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'disabled',
+        mergeAgents: true,
+      } as const;
+      await writeFile(join(wd, 'AGENTS.md'), '# Existing local guidance\n');
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const generated = await readFile(agentsPath, 'utf-8');
+      await writeFile(agentsPath, `${generated}\n${'user footer '.repeat(300)}\n`);
+      await rm(recordPath);
+      process.env.OMX_DEFAULT_FRONTIER_MODEL = 'custom-long-frontier-model-name';
+      process.env.OMX_DEFAULT_STANDARD_MODEL = 'custom-long-standard-model-name';
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      assert.match(output, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
+      assert.match(refreshed, /custom-long-frontier-model-name/);
+      assert.match(refreshed, /# Existing local guidance/);
+      assert.equal(existsSync(recordPath), true);
+    } finally {
+      restoreEnv();
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('refreshes and migrates legacy single-digest AGENTS.md ownership records without a conflict', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-record-')));
     const restoreTty = setMockTty(false);
