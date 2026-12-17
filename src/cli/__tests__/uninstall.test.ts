@@ -3053,6 +3053,55 @@ describe('omx uninstall', () => {
       }
     });
 
+    it('keeps a skipped AGENTS.md baseline across --purge so a second uninstall still preserves local edits', async () => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-purge-agents-baseline-'));
+      try {
+        const home = join(wd, 'home');
+        await mkdir(home, { recursive: true });
+        const agentsPath = join(wd, 'AGENTS.md');
+        const original = [
+          '# Project guidance',
+          '',
+          start,
+          OMX_GENERATED_AGENTS_MARKER,
+          '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+          'AGENTS.md is the top-level operating contract for the workspace.',
+          end,
+          '',
+          'Keep this local rule too.',
+          '',
+        ].join('\n');
+        await writeFile(agentsPath, original);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await mkdir(dirname(recordPath), { recursive: true });
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        await writeFile(join(wd, '.omx', 'state', 'cache.json'), '{}');
+        const baseline = serializeAgentsGuidanceRecord(original, 'project');
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
+        const edited = original.replace(
+          'AGENTS.md is the top-level operating contract for the workspace.',
+          'AGENTS.md is the top-level operating contract for the workspace.\nLOCAL EDIT INSIDE',
+        );
+        assert.notEqual(edited, original);
+        await writeFile(agentsPath, edited);
+
+        const args = ['uninstall', '--scope', 'project', '--keep-config', '--purge'];
+        for (let pass = 0; pass < 2; pass++) {
+          const result = runOmx(wd, args, { HOME: home });
+          if (shouldSkipForSpawnPermissions(result.error)) return;
+          assert.equal(result.status, 0, result.stderr || result.stdout);
+          assert.match(result.stdout, /Skipped AGENTS\.md.*recorded baseline/i);
+          assert.doesNotMatch(result.stdout, /LOCAL EDIT INSIDE/);
+          assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+          assert.equal(existsSync(recordPath), true);
+        }
+        assert.equal(existsSync(join(wd, '.omx', 'state')), false);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
     for (const scope of ['user', 'project']) {
       it(`preserves explicit policy inside ${scope}-scope managed AGENTS.md sections`, async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-merged-policy-'));
