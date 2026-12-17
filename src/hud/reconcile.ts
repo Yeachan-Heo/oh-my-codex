@@ -28,7 +28,7 @@ import {
   type HudPaneOwner,
   type TmuxPaneSnapshot,
 } from './tmux.js';
-import { getBaseStateDir } from '../mcp/state-paths.js';
+import { getBaseStateDir, readCanonicalSessionBindingSnapshot } from '../mcp/state-paths.js';
 import { resolveOmxCliEntryPath } from '../utils/paths.js';
 
 export const OMX_TMUX_HUD_OWNER_ENV = 'OMX_TMUX_HUD_OWNER';
@@ -616,6 +616,35 @@ export async function reconcileHudForPromptSubmit(
   }
   if (!watchRepairAuthorized()) {
     return { status: 'skipped_stale_leader_pane', paneId: null, desiredHeight: null, duplicateCount: 0 };
+  }
+
+  // Watcher self-repair passes only OMX_SESSION_ID, not the verified alias list
+  // from the session binding. Resolve aliases before reaping or matching so a
+  // HUD tagged with a native Codex alias is neither reaped as stale nor duplicated.
+  const knownSessionIds = new Set(equivalentSessionIds);
+  const hasUnmatchedOwnedHudSession = panes.some((pane) => {
+    if (!isHudWatchPane(pane) || !hasValidHudOwnerMarker(pane)) return false;
+    const paneOwner = readHudPaneOwner(pane);
+    return Boolean(paneOwner.sessionId) && !knownSessionIds.has(paneOwner.sessionId!);
+  });
+  if (hasUnmatchedOwnedHudSession) {
+    const binding = await readCanonicalSessionBindingSnapshot(cwd, stateRootEnv).catch(() => null);
+    const bindingAliases = binding?.state
+      ? Object.values(binding.verifiedAliases).filter((alias): alias is string => Boolean(alias))
+      : [];
+    const bindsKnownSession = bindingAliases.some((alias) => knownSessionIds.has(alias));
+    if (
+      binding
+      && bindsKnownSession
+      && (binding.status === 'usable' || binding.status === 'stale-dead' || binding.status === 'identity-indeterminate')
+    ) {
+      for (const alias of bindingAliases) {
+        if (alias && !knownSessionIds.has(alias)) {
+          knownSessionIds.add(alias);
+          equivalentSessionIds.push(alias);
+        }
+      }
+    }
   }
 
   // Reclaim orphaned HUD panes left behind by a destroyed leader before deciding

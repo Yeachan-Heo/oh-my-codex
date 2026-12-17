@@ -143,6 +143,7 @@ import {
 	hasOmxManagedAgentsSections,
 	isOmxGeneratedAgentsMd,
 	managedAgentsDelimiterError,
+	managedAgentsDigest,
 	OMX_MANAGED_AGENTS_END_MARKER,
 	OMX_MANAGED_AGENTS_START_MARKER,
 	planGuidanceChange,
@@ -5437,7 +5438,8 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						`  Skipped plugin-mode AGENTS.md merge for symlinked ${pluginAgentsMdDst}; existing AGENTS.md left untouched.`,
 					);
 				} else {
-					const existing = await readFile(pluginAgentsMdDst, "utf-8");
+					const { content: existing, snapshot: plannedPluginMergeExisting } =
+						await readPlannedFileContent(pluginAgentsMdDst);
 					const classification = classifyAgentsFile(existing);
 					const delimiterError =
 						classification.delimiterError ??
@@ -5512,7 +5514,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							backupContext,
 							{ dryRun, verbose },
 							`plugin AGENTS merge ${pluginAgentsMdDst}`,
-							existing,
+							plannedPluginMergeExisting,
 						);
 						if (result !== "skipped") {
 							await writeAgentsGuidanceRecord(pluginAgentsMdDst, mergedAgentsContent, {
@@ -5528,9 +5530,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					}
 				}
 			} else if (usePluginAgentsMdDefault) {
-				const existingPluginAgentsMd = pluginAgentsMdExists
-					? await readFile(pluginAgentsMdDst, "utf-8")
-					: "";
+				let existingPluginAgentsMd = "";
+				let plannedPluginAgentsMd = MISSING_PLANNED_FILE_SNAPSHOT;
+				if (pluginAgentsMdExists) {
+					const captured = await readPlannedFileContent(pluginAgentsMdDst);
+					existingPluginAgentsMd = captured.content;
+					plannedPluginAgentsMd = captured.snapshot;
+				}
 				const pluginClassification = pluginAgentsMdExists
 					? classifyAgentsFile(existingPluginAgentsMd)
 					: undefined;
@@ -5630,7 +5636,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								force,
 								verbose,
 							},
-							pluginAgentsMdExists ? existingPluginAgentsMd : null,
+							plannedPluginAgentsMd,
 						);
 						if (result === "updated") {
 							await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
@@ -5708,12 +5714,15 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let delimiterError: string | undefined;
 			let guidanceBoundaryError: string | undefined;
 			let localEditsConflict = false;
-			let plannedExisting: PlannedFileSnapshot | undefined;
+			let plannedExisting = MISSING_PLANNED_FILE_SNAPSHOT;
 			let existingAgentsContent = "";
+			let fullRewriteContent = rewritten;
 			if (agentsMdExists) {
-				const existing = await readFile(agentsMdDst, "utf-8");
+				const captured = await readPlannedFileContent(agentsMdDst);
+				const existing = captured.content;
 				existingAgentsContent = existing;
-				plannedExisting = existing;
+				plannedExisting = captured.snapshot;
+				fullRewriteContent = preserveUserOmxPolicyBlocks(existing, rewritten);
 				changed = existing !== rewritten;
 				const classification = classifyAgentsFile(existing);
 				delimiterError =
@@ -5772,8 +5781,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						canApplyManagedModelRefresh = managedRefreshContent !== existing;
 						// A preserved policy or wrapper differs from the bare template even
 						// when current. Don't fall through to a forced full-file overwrite.
+						const existingManagedDigest = managedAgentsDigest(existing);
+						const generatedGuidanceCurrent =
+							existingManagedDigest !== undefined &&
+							existingManagedDigest === managedAgentsDigest(rewritten);
 						managedTeamRefreshUnchanged =
-							!teamModeEnabled(resolvedTeamMode) && !canApplyManagedModelRefresh;
+							!canApplyManagedModelRefresh &&
+							(!teamModeEnabled(resolvedTeamMode) || generatedGuidanceCurrent);
 						canApplyManagedRefreshDuringActiveSession =
 							canApplyManagedModelRefresh &&
 							!teamModeEnabled(resolvedTeamMode) &&
@@ -5793,7 +5807,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							? mergedAgentsContent
 							: canApplyManagedModelRefresh
 								? managedRefreshContent
-								: rewritten,
+								: fullRewriteContent,
 						record,
 						scope: resolvedScope.scope,
 					});
@@ -5902,7 +5916,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					await backupAgentsEditsBeforeForcedRefresh(agentsMdDst, { dryRun });
 				}
 				const result = await syncManagedAgentsContent(
-					rewritten,
+					fullRewriteContent,
 					agentsMdDst,
 					summary.agentsMd,
 					backupContext,
@@ -5916,7 +5930,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				);
 
 				if (result === "updated") {
-					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
+					await writeAgentsGuidanceRecord(agentsMdDst, fullRewriteContent, {
 						dryRun,
 						scope: resolvedScope.scope,
 					});
@@ -5926,7 +5940,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							: `  Generated AGENTS.md in ${scopeDirs.codexHomeDir}.`,
 					);
 				} else if (result === "unchanged") {
-					await writeAgentsGuidanceRecord(agentsMdDst, rewritten, {
+					await writeAgentsGuidanceRecord(agentsMdDst, fullRewriteContent, {
 						dryRun,
 						scope: resolvedScope.scope,
 					});
@@ -6539,16 +6553,79 @@ async function syncNativeAgentToml(
 }
 
 
-type PlannedFileSnapshot = string | null;
+interface PlannedFileIdentity {
+	dev: number;
+	ino: number;
+	size: number;
+	mode: number;
+	mtimeMs: number;
+	ctimeMs: number;
+	nlink: number;
+}
+
+interface PlannedFileSnapshot {
+	content: string | null;
+	identity: PlannedFileIdentity | null;
+}
+
+const MISSING_PLANNED_FILE_SNAPSHOT: PlannedFileSnapshot = {
+	content: null,
+	identity: null,
+};
+
+function plannedFileIdentity(info: Stats): PlannedFileIdentity {
+	return {
+		dev: info.dev,
+		ino: info.ino,
+		size: info.size,
+		mode: info.mode,
+		mtimeMs: info.mtimeMs,
+		ctimeMs: info.ctimeMs,
+		nlink: info.nlink,
+	};
+}
+
+function hasSamePlannedFileIdentity(
+	info: Stats,
+	expected: PlannedFileIdentity,
+): boolean {
+	return info.dev === expected.dev &&
+		info.ino === expected.ino &&
+		info.size === expected.size &&
+		info.mode === expected.mode &&
+		info.mtimeMs === expected.mtimeMs &&
+		info.ctimeMs === expected.ctimeMs &&
+		info.nlink === expected.nlink;
+}
+
+async function readPlannedFileContent(
+	path: string,
+): Promise<{ content: string; snapshot: PlannedFileSnapshot }> {
+	const before = await lstat(path);
+	const content = await readFile(path, "utf-8");
+	return {
+		content,
+		snapshot: { content, identity: plannedFileIdentity(before) },
+	};
+}
 
 async function matchesPlannedFileSnapshot(
 	path: string,
 	expected: PlannedFileSnapshot,
 ): Promise<boolean> {
-	if (expected === null) return !existsSync(path);
-	if (!existsSync(path)) return false;
+	let current: Stats;
 	try {
-		return (await readFile(path, "utf-8")) === expected;
+		current = await lstat(path);
+	} catch (error) {
+		return expected.content === null &&
+			(error as NodeJS.ErrnoException).code === "ENOENT";
+	}
+	if (expected.content === null || expected.identity === null) return false;
+	if (!current.isFile() || !hasSamePlannedFileIdentity(current, expected.identity)) {
+		return false;
+	}
+	try {
+		return (await readFile(path, "utf-8")) === expected.content;
 	} catch {
 		return false;
 	}
@@ -6773,7 +6850,9 @@ async function syncManagedAgentsContent(
 	}
 
 	if (!options.dryRun) {
-		const expectedBeforeWrite = movedExisting ? null : expectedContent;
+		const expectedBeforeWrite = movedExisting
+			? MISSING_PLANNED_FILE_SNAPSHOT
+			: expectedContent;
 		if (
 			expectedBeforeWrite !== undefined &&
 			!(await matchesPlannedFileSnapshot(dstPath, expectedBeforeWrite))
