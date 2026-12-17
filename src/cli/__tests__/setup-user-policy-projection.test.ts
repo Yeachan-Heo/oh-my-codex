@@ -106,6 +106,53 @@ describe("external user policy source projection", () => {
     }
   });
 
+  it("removes the projected section when the external source is deleted", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-delete-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Rule that should not leak after deletion.\n");
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        await writeFile(agentsPath, [
+          "# User wrapper",
+          "",
+          OMX_MODELS_START_MARKER,
+          "| Old model table |",
+          OMX_MODELS_END_MARKER,
+          "",
+          "Keep this footer.",
+          "",
+        ].join("\n"));
+
+        await runSetup(wd);
+        const projected = await readFile(agentsPath, "utf8");
+        assert.match(projected, /Rule that should not leak after deletion\./);
+
+        await rm(sourcePath);
+        await runSetup(wd);
+        const refreshed = await readFile(agentsPath, "utf8");
+        assert.equal(refreshed.includes(OMX_USER_POLICY_PROJECTION_START_MARKER), false);
+        assert.equal(refreshed.includes(OMX_USER_POLICY_PROJECTION_END_MARKER), false);
+        assert.equal(refreshed.includes("Rule that should not leak after deletion."), false);
+        assert.match(refreshed, /# User wrapper/);
+        assert.match(refreshed, /Keep this footer\./);
+        assert.match(refreshed, new RegExp(OMX_MODELS_START_MARKER));
+
+        const record = JSON.parse(
+          await readFile(agentsGuidanceRecordPath(agentsPath), "utf8"),
+        ) as { managedSections: Array<{ id: string }> };
+        assert.equal(
+          record.managedSections.some((section) => section.id === "external-policy-projection"),
+          false,
+        );
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it("preserves an edited projected copy and flags it in read-only inspection", async () => {
     const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-edit-"));
     try {

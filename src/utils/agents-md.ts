@@ -399,6 +399,36 @@ function digestManagedRegion(region: string): string {
     .digest('hex')
 }
 
+function withoutManagedModelAndProjectionSections(content: string): string {
+  const visible = maskMarkdownFencedLines(content)
+  const ranges: Array<[number, number]> = []
+  for (const [startMarker, endMarker] of [
+    [OMX_MODELS_START_MARKER, OMX_MODELS_END_MARKER],
+    [OMX_USER_POLICY_PROJECTION_START_MARKER, OMX_USER_POLICY_PROJECTION_END_MARKER],
+  ] as const) {
+    let cursor = 0
+    while (cursor < visible.length) {
+      const start = visible.indexOf(startMarker, cursor)
+      if (start === -1) break
+      const end = visible.indexOf(endMarker, start)
+      if (end === -1) break
+      const blockEnd = end + endMarker.length
+      ranges.push([start, blockEnd])
+      cursor = blockEnd
+    }
+  }
+  if (ranges.length === 0) return content
+  ranges.sort((left, right) => left[0] - right[0])
+  let result = ''
+  let cursor = 0
+  for (const [start, end] of ranges) {
+    if (start < cursor) continue
+    result += content.slice(cursor, start)
+    cursor = end
+  }
+  return result + content.slice(cursor)
+}
+
 function digestPolicyProjection(region: string): string {
   return createHash('sha256').update(region.trim()).digest('hex')
 }
@@ -832,6 +862,21 @@ export function planGuidanceChange(
     if (input.incoming !== undefined && input.incoming === input.existing) {
       return { ...base, action: 'unchanged', reason: 'content-current' }
     }
+    if (
+      input.record === 'missing' &&
+      input.incoming !== undefined &&
+      classification.hasGeneratedMarker &&
+      classification.managedRegions.length === 0 &&
+      withoutManagedModelAndProjectionSections(input.existing) !==
+        withoutManagedModelAndProjectionSections(input.incoming)
+    ) {
+      return {
+        ...base,
+        action: 'conflict',
+        reason: 'unverified-legacy',
+        message: 'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline.',
+      }
+    }
     return { ...base, action: 'write', reason: 'refresh' }
   }
 
@@ -978,6 +1023,26 @@ export function upsertExternalPolicyProjection(
     return content.slice(0, start) + block + content.slice(replaceEnd)
   }
   return `${content.trimEnd()}\n\n${block}`
+}
+
+export function removeExternalPolicyProjection(content: string): string {
+  if (externalPolicyProjectionDelimiterError(content)) return content
+  const visible = maskMarkdownFencedLines(content)
+  const start = visible.indexOf(OMX_USER_POLICY_PROJECTION_START_MARKER)
+  if (start === -1) return content
+  const end = visible.indexOf(OMX_USER_POLICY_PROJECTION_END_MARKER, start)
+  if (end === -1) return content
+  let removeEnd = end + OMX_USER_POLICY_PROJECTION_END_MARKER.length
+  if (content.startsWith('\r\n', removeEnd)) removeEnd += 2
+  else if (content.startsWith('\n', removeEnd)) removeEnd += 1
+  const after = content.slice(removeEnd)
+  let before = content.slice(0, start)
+  if (after.length === 0) {
+    if (before.trim() === '') return ''
+    const lineEnding = before.includes('\r\n') ? '\r\n' : '\n'
+    before = before.replace(/(?:\r?\n)+$/, '') + lineEnding
+  }
+  return before + after
 }
 
 export async function readExternalUserPolicySource(
