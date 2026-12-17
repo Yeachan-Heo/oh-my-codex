@@ -5464,7 +5464,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					if (blockingGuidanceError) {
 						summary.agentsMd.skipped += 1;
 						console.warn(`  Skipping ${pluginAgentsMdDst}: ${blockingGuidanceError}`);
-					} else if (localEditsConflict && (!force || dryRun)) {
+					} else if (localEditsConflict && !force) {
 						await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 							dryRun,
 							scope: resolvedScope.scope,
@@ -5561,7 +5561,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				if (blockingGuidanceError) {
 					summary.agentsMd.skipped += 1;
 					console.warn(`  Skipping ${pluginAgentsMdDst}: ${blockingGuidanceError}`);
-				} else if (localEditsConflict && (!force || dryRun)) {
+				} else if (localEditsConflict && !force) {
 					await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 						dryRun,
 						scope: resolvedScope.scope,
@@ -5802,7 +5802,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			if (blockingGuidanceError) {
 				summary.agentsMd.skipped += 1;
 				console.warn(`  Skipping ${agentsMdDst}: ${blockingGuidanceError}`);
-			} else if (localEditsConflict && (!force || dryRun)) {
+			} else if (localEditsConflict && !force) {
 				await reportAgentsGuidanceConflict(agentsMdDst, summary.agentsMd, {
 					dryRun,
 					scope: resolvedScope.scope,
@@ -6605,10 +6605,18 @@ async function backupAgentsEditsBeforeForcedRefresh(
 	agentsMdDst: string,
 	options: Pick<SetupOptions, "dryRun">,
 ): Promise<void> {
-	if (options.dryRun) return;
+	const backupPath = agentsConflictBackupPath(agentsMdDst);
+	if (options.dryRun) {
+		console.log(
+			`  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
+		);
+		console.log(
+			`  Would back up local AGENTS.md edits to ${backupPath} before refreshing with --force.`,
+		);
+		return;
+	}
 	const scopeRoot = await getValidationScopeRoot(agentsMdDst);
 	await assertManagedDestination(agentsMdDst, scopeRoot);
-	const backupPath = agentsConflictBackupPath(agentsMdDst);
 	await assertManagedDestination(backupPath, scopeRoot);
 	await copyFile(agentsMdDst, backupPath);
 	console.log(
@@ -6639,7 +6647,7 @@ async function adoptUnchangedAgentsGuidanceBaseline(
 		return false;
 	}
 	if (plan.action === "conflict") {
-		if (!options.force || options.dryRun) {
+		if (!options.force) {
 			await reportAgentsGuidanceConflict(agentsMdDst, summary, options, plan);
 			return false;
 		}
