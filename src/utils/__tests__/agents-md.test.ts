@@ -865,6 +865,48 @@ describe('agents-md helpers', () => {
     assert.equal(plan.reason, 'refresh');
   })
 
+  it('normalizes legacy model cells without shifting managed-region offsets', () => {
+    const managed = (model: string, footer: string) => [
+      '# Wrapper',
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_GENERATED_AGENTS_MARKER,
+      '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+      'AGENTS.md is the top-level operating contract for the workspace.',
+      OMX_MODELS_START_MARKER,
+      '| Role | Tier | Model | Reasoning Effort | Use Case |',
+      '| --- | --- | --- | --- | --- |',
+      `| planner | frontier | ${model} | medium | Task sequencing |`,
+      `| architect | frontier | ${model} | xhigh | System design |`,
+      OMX_MODELS_END_MARKER,
+      'Managed prose.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      footer,
+    ].join('\n');
+    const existing = managed('old', 'footer text');
+    const incoming = managed('custom-longer-model-name', 'footer text');
+
+    const refresh = planGuidanceChange({
+      operation: 'refresh',
+      existing,
+      incoming,
+      record: 'missing',
+      scope: 'project',
+    });
+    assert.equal(refresh.action, 'write');
+    assert.equal(refresh.reason, 'refresh');
+
+    const edited = existing.replace('Managed prose.', 'Local managed edit.');
+    const conflict = planGuidanceChange({
+      operation: 'refresh',
+      existing: edited,
+      incoming,
+      record: 'missing',
+      scope: 'project',
+    });
+    assert.equal(conflict.action, 'conflict');
+    assert.equal(conflict.reason, 'unverified-legacy');
+  });
+
   it('classifies ownership and records per-section digests with versioned metadata', () => {
     const managed = [
       '# Shared AGENTS',
