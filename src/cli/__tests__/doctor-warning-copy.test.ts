@@ -854,6 +854,19 @@ command = "node"
 					assert.equal(pristineRes.status, 0, pristineRes.stderr || pristineRes.stdout);
 					assert.match(pristineRes.stdout, /\[OK\] AGENTS\.md: found OMX contract/);
 
+					const modelEdited = generated.replace(
+						"## Model Capability Table",
+						"## Locally edited model table heading",
+					);
+					assert.notEqual(modelEdited, generated);
+					await writeFile(path, modelEdited);
+					const modelRes = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+					assert.equal(modelRes.status, 0, modelRes.stderr || modelRes.stdout);
+					assert.match(
+						modelRes.stdout,
+						/\[!!\] AGENTS\.md: Local edits detected inside an OMX-managed AGENTS\.md file that has no ownership baseline\. Path: /,
+					);
+
 					const secret = "PRIVATE_LOCAL_LEGACY_EDIT_4523";
 					const edited = generated.replace(
 						"AGENTS.md is the top-level operating contract for the workspace.",

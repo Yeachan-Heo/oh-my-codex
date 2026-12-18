@@ -3208,6 +3208,41 @@ describe('omx uninstall', () => {
           await rm(wd, { recursive: true, force: true });
         }
       });
+
+      it(`skips a legacy ${scope}-scope AGENTS.md with a locally edited model table and no baseline`, async () => {
+        const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-legacy-model-edit-`));
+        try {
+          const home = join(wd, 'home');
+          const codexHome = join(home, '.codex');
+          const agentsPath = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+          const setup = runOmx(wd, [
+            'setup', '--scope', scope, '--install-mode', 'legacy', '--team-mode', 'disabled',
+          ], { HOME: home });
+          if (shouldSkipForSpawnPermissions(setup.error)) return;
+          assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+          const generated = await readFile(agentsPath, 'utf-8');
+          await rm(agentsGuidanceRecordPath(agentsPath));
+          const edited = generated.replace(
+            '## Model Capability Table',
+            '## Locally edited model table heading',
+          );
+          assert.notEqual(edited, generated);
+          await writeFile(agentsPath, edited);
+
+          const args = ['uninstall', '--scope', scope, '--keep-config'];
+          const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+          assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+          assert.match(preview.stdout, /Would skip AGENTS\.md.*ownership baseline/i);
+          assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+
+          const result = runOmx(wd, args, { HOME: home });
+          assert.equal(result.status, 0, result.stderr || result.stdout);
+          assert.match(result.stdout, /Skipped AGENTS\.md.*ownership baseline/i);
+          assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+        } finally {
+          await rm(wd, { recursive: true, force: true });
+        }
+      });
     }
 
     it('keeps a skipped AGENTS.md baseline across --purge so a second uninstall still preserves local edits', async () => {

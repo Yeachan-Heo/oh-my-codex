@@ -617,13 +617,10 @@ export function hasHudLeaderPaneAssignment(pane: TmuxPaneSnapshot): boolean {
 
 export function readHudPaneOwner(pane: TmuxPaneSnapshot): HudPaneOwner {
   const command = hudPaneCommand(pane);
-  const rawLeaderPaneId = parseHudEnvAssignment(command, OMX_TMUX_HUD_LEADER_PANE_ENV);
-  if (
-    hasAmbiguousHudOwnerMetadata(command)
-    || (rawLeaderPaneId !== undefined && !parseCanonicalTmuxPaneId(rawLeaderPaneId))
-  ) {
+  if (hasAmbiguousHudOwnerMetadata(command)) {
     return { sessionId: undefined, leaderPaneId: undefined };
   }
+  const rawLeaderPaneId = parseHudEnvAssignment(command, OMX_TMUX_HUD_LEADER_PANE_ENV);
   return {
     sessionId: parseHudEnvAssignment(command, 'OMX_SESSION_ID'),
     leaderPaneId: rawLeaderPaneId ? parseCanonicalTmuxPaneId(rawLeaderPaneId) ?? undefined : undefined,

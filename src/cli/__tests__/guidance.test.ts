@@ -1055,6 +1055,24 @@ describe('omx guidance inspect CLI', () => {
           !pristineReport.findings.some((finding) => finding.code === 'legacy-guidance-unverified'),
         );
 
+        const modelEdited = generated.replace(
+          '## Model Capability Table',
+          '## Locally edited model table heading',
+        );
+        assert.notEqual(modelEdited, generated);
+        await writeFile(agentsPath, modelEdited);
+        const modelResult = inspect(root, ['--scope', scope, '--json']);
+        assert.equal(modelResult.status, 0, modelResult.stderr);
+        const modelReport = JSON.parse(modelResult.stdout) as {
+          findings: Array<{ code: string; severity: string; sourceIds: string[] }>;
+        };
+        const modelWarning = modelReport.findings.find(
+          (finding) => finding.code === 'legacy-guidance-unverified',
+        );
+        assert.ok(modelWarning);
+        assert.equal(modelWarning.severity, 'warning');
+        assert.deepEqual(modelWarning.sourceIds, [scope]);
+
         const secret = 'PRIVATE_LEGACY_AGENTS_EDIT_4523';
         const edited = generated.replace(
           'AGENTS.md is the top-level operating contract for the workspace.',

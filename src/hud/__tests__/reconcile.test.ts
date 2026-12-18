@@ -1107,6 +1107,42 @@ describe('reconcileHudForPromptSubmit', () => {
     assert.equal(created.length, 1);
   });
 
+  it('reaps owned HUD panes with malformed leader metadata before recreating', async () => {
+    const killed: string[] = [];
+    const created: string[] = [];
+    const malformedLeaderHud = (paneId: string, sessionEnv: string, leader: string) => ({
+      paneId,
+      currentCommand: 'node',
+      startCommand: `exec env ${sessionEnv}${OMX_TMUX_HUD_OWNER_ENV}='1' ${OMX_TMUX_HUD_LEADER_PANE_ENV}='${leader}' node omx hud --watch`,
+    });
+
+    const result = await reconcileHudForPromptSubmit('/repo', {
+      env: { TMUX: '1', TMUX_PANE: '%1', OMX_SESSION_ID: 'sess-a', [OMX_TMUX_HUD_OWNER_ENV]: '1' },
+      listCurrentWindowPanes: () => [
+        { paneId: '%1', currentCommand: 'codex', startCommand: 'codex' },
+        malformedLeaderHud('%2', "OMX_SESSION_ID='sess-a' ", 'not-a-pane'),
+        malformedLeaderHud('%3', '', '%01'),
+      ],
+      killTmuxPane: (paneId) => {
+        killed.push(paneId);
+        return true;
+      },
+      resizeTmuxPane: () => true,
+      createHudWatchPane: () => {
+        created.push('create');
+        return '%9';
+      },
+      unregisterHudResizeHook: noOpUnregisterHudResizeHook,
+      registerHudResizeHook: noOpRegisterHudResizeHook,
+      resolveOmxCliEntryPath: () => '/repo/dist/cli/omx.js',
+    });
+
+    assert.deepEqual(killed, ['%2', '%3']);
+    assert.equal(result.status, 'recreated');
+    assert.equal(result.paneId, '%9');
+    assert.equal(created.length, 1);
+  });
+
   it('reaps a sessionless owned HUD pane whose recorded leader pane is gone', async () => {
     const killed: string[] = [];
     const created: string[] = [];

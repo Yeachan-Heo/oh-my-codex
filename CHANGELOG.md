@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.18] - 2026-12-18
+
+### Fixed
+
+- Recordless legacy `AGENTS.md` model-table edits are now detected by `omx guidance inspect`, `omx doctor`, and `omx uninstall`, so edited legacy model tables are flagged and skipped during uninstall instead of being treated as pristine baseline-less files (#4716).
+- Setup now reports an `unverified-projection` conflict instead of silently overwriting a locally edited external policy projection in a recordless `AGENTS.md`, preserving the file, keeping the `.bak` backup, and printing the recovery command across plugin-merge, plugin-default, and legacy paths (#4715).
+- Prompt-submit HUD reconciliation now reaps explicitly owned HUD panes with malformed leader metadata while preserving another session's HUD panes, preventing duplicate HUD strips beside stale panes (#4717).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.17...v0.24.18
+
 ## [0.24.17] - 2026-12-18
 
 ### Fixed
