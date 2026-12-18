@@ -910,6 +910,55 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('reports ownership record and legacy edit diagnostics for Team worker inputs', async () => {
+    const root = await fixture();
+    try {
+      const agentsPath = join(root, 'project', 'AGENTS.md');
+      const generated = addGeneratedAgentsMarker([
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        '',
+      ].join('\n'));
+      const content = upsertManagedAgentsBlock('# User wrapper\n', generated);
+      await writeFile(agentsPath, content);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(content, 'project');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
+      const edited = content.replace(
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        '# locally edited worker input',
+      );
+      await writeFile(agentsPath, edited);
+
+      const beforeMismatch = await snapshot(root);
+      const mismatch = inspect(root, workerArgs);
+      assert.equal(mismatch.status, 0, mismatch.stderr);
+      const mismatchReport = JSON.parse(mismatch.stdout);
+      const mismatchSource = mismatchReport.sources.find((source: { id: string }) => source.id === 'project');
+      assert.equal(mismatchSource.ownershipRecord, 'mismatch');
+      assert.ok(mismatchReport.findings.some((finding: { code: string; sourceIds: string[] }) =>
+        finding.code === 'ownership-record-mismatch' && finding.sourceIds.includes('project')));
+      assertPrivate(mismatch.stdout + mismatch.stderr, [root, 'locally edited worker input']);
+      assert.deepEqual(await snapshot(root), beforeMismatch);
+
+      await rm(recordPath, { force: true });
+      const beforeLegacy = await snapshot(root);
+      const legacy = inspect(root, workerArgs);
+      assert.equal(legacy.status, 0, legacy.stderr);
+      const legacyReport = JSON.parse(legacy.stdout);
+      const legacySource = legacyReport.sources.find((source: { id: string }) => source.id === 'project');
+      assert.equal(legacySource.ownershipRecord, 'missing');
+      assert.ok(legacyReport.findings.some((finding: { code: string; sourceIds: string[] }) =>
+        finding.code === 'legacy-guidance-unverified' && finding.sourceIds.includes('project')));
+      assertPrivate(legacy.stdout + legacy.stderr, [root, 'locally edited worker input']);
+      assert.deepEqual(await snapshot(root), beforeLegacy);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('warns when a baseline-less external policy projection does not match its source', async () => {
     const root = await fixture();
     try {
