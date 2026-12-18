@@ -428,7 +428,10 @@ describe('omx guidance inspect CLI', () => {
         OMX_MANAGED_AGENTS_START_MARKER, table('PRIVATE_MODEL_A'), OMX_MANAGED_AGENTS_END_MARKER,
       ].join('\n'));
       const single = JSON.parse(inspect(root, ['--scope', 'project', '--json']).stdout);
-      assert.deepEqual(single.findings, []);
+      assert.deepEqual(
+        single.findings.map((finding: { code: string }) => finding.code),
+        ['legacy-guidance-unverified'],
+      );
       assert.equal(single.sources.find((s: { id: string }) => s.id === 'project').managedCopies, 1);
       const team = join(root, 'project', '.omx', 'state', 'team', 'example');
       await mkdir(team, { recursive: true });
@@ -910,6 +913,55 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('reports ownership record and legacy edit diagnostics for Team worker inputs', async () => {
+    const root = await fixture();
+    try {
+      const agentsPath = join(root, 'project', 'AGENTS.md');
+      const generated = addGeneratedAgentsMarker([
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        '',
+      ].join('\n'));
+      const content = upsertManagedAgentsBlock('# User wrapper\n', generated);
+      await writeFile(agentsPath, content);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(content, 'project');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
+      const edited = content.replace(
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        '# locally edited worker input',
+      );
+      await writeFile(agentsPath, edited);
+
+      const beforeMismatch = await snapshot(root);
+      const mismatch = inspect(root, workerArgs);
+      assert.equal(mismatch.status, 0, mismatch.stderr);
+      const mismatchReport = JSON.parse(mismatch.stdout);
+      const mismatchSource = mismatchReport.sources.find((source: { id: string }) => source.id === 'project');
+      assert.equal(mismatchSource.ownershipRecord, 'mismatch');
+      assert.ok(mismatchReport.findings.some((finding: { code: string; sourceIds: string[] }) =>
+        finding.code === 'ownership-record-mismatch' && finding.sourceIds.includes('project')));
+      assertPrivate(mismatch.stdout + mismatch.stderr, [root, 'locally edited worker input']);
+      assert.deepEqual(await snapshot(root), beforeMismatch);
+
+      await rm(recordPath, { force: true });
+      const beforeLegacy = await snapshot(root);
+      const legacy = inspect(root, workerArgs);
+      assert.equal(legacy.status, 0, legacy.stderr);
+      const legacyReport = JSON.parse(legacy.stdout);
+      const legacySource = legacyReport.sources.find((source: { id: string }) => source.id === 'project');
+      assert.equal(legacySource.ownershipRecord, 'missing');
+      assert.ok(legacyReport.findings.some((finding: { code: string; sourceIds: string[] }) =>
+        finding.code === 'legacy-guidance-unverified' && finding.sourceIds.includes('project')));
+      assertPrivate(legacy.stdout + legacy.stderr, [root, 'locally edited worker input']);
+      assert.deepEqual(await snapshot(root), beforeLegacy);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('warns when a baseline-less external policy projection does not match its source', async () => {
     const root = await fixture();
     try {
@@ -991,6 +1043,35 @@ describe('omx guidance inspect CLI', () => {
         '| --- | --- | --- | --- | --- |',
         '| leader | frontier | `local-model` | high | Coordinating |',
         OMX_MODELS_END_MARKER,
+      ].join('\n'));
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout) as {
+        findings: Array<{ code: string; severity: string; sourceIds: string[] }>;
+      };
+      const warning = report.findings.find(
+        (finding) => finding.code === 'legacy-guidance-unverified',
+      );
+      assert.ok(warning);
+      assert.equal(warning.severity, 'warning');
+      assert.deepEqual(warning.sourceIds, ['project']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('warns about unverified managed guidance in an AGENTS.md without a generated marker or baseline', async () => {
+    const root = await fixture();
+    try {
+      await writeFile(join(root, 'project', 'AGENTS.md'), [
+        '# User wrapper',
+        OMX_MANAGED_AGENTS_START_MARKER,
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        'Local edit inside a baseline-less managed block.',
+        OMX_MANAGED_AGENTS_END_MARKER,
       ].join('\n'));
       const before = await snapshot(root);
       const result = inspect(root, ['--scope', 'project', '--json']);

@@ -2757,6 +2757,94 @@ process.exit(0);
     }
   });
 
+  it('sizes the launch-time HUD split for active ultragoal state', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-inside-tmux-ultragoal-height-'));
+    try {
+      const home = join(wd, 'home');
+      const fakeBin = join(wd, 'bin');
+      const tmuxLogPath = join(wd, 'tmux.log');
+      const proofPath = join(wd, 'tmux-proof');
+      await mkdir(home, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeExecutable(join(fakeBin, 'codex'), '#!/bin/sh\nprintf \'fake-codex:%s\\n\' "$*"\n');
+      await writeExecutable(join(fakeBin, 'ps'), '#!/bin/sh\nexit 0\n');
+      await writeExecutable(
+        join(fakeBin, 'tmux'),
+        `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(tmuxLogPath)}, 'tmux:' + args.join(' ') + '\\n');
+const cwd = ${JSON.stringify(wd)};
+const proofPath = ${JSON.stringify(proofPath)};
+const leaderRow = ['%1', 'codex', '0', '0', '80', '30', '29', '160', '50', '$7', '@1', '0', '1001', 'codex', cwd];
+if (args[0] === 'list-panes') {
+  const fmt = args[args.length - 1];
+  if (fmt === '#{pane_id}') console.log('%1');
+  else console.log(leaderRow.join('\\x1f'));
+  process.exit(0);
+}
+if (args[0] === 'display-message') {
+  const fmt = args[args.length - 1];
+  if (fmt === '#{pane_id}|#{pane_dead}|#{pane_pid}|#{session_id}|#{window_id}') console.log('%1|0|1001|$7|@1');
+  else if (fmt === '#{window_width}|#{window_height}') console.log('160|50');
+  else if (fmt === '#{socket_path}') console.log('/tmp/tmux-test.sock');
+  else if (fmt === '#S') console.log('managed-session');
+  else if (fmt === '#{pane_id}') console.log('%1');
+  else if (fmt === '#{session_id}|#{window_id}') console.log('$7|@1');
+  else console.log('0');
+  process.exit(0);
+}
+if (args[0] === 'set-option' && args.includes('-g')) {
+  fs.writeFileSync(proofPath, args.at(-1) || '');
+  process.exit(0);
+}
+if (args[0] === 'show-options') {
+  if (fs.existsSync(proofPath)) console.log(fs.readFileSync(proofPath, 'utf8'));
+  process.exit(0);
+}
+if (args[0] === '-V') {
+  console.log('tmux 3.6a');
+  process.exit(0);
+}
+process.exit(0);
+`,
+      );
+      await mkdir(join(wd, '.omx', 'ultragoal'), { recursive: true });
+      await writeFile(
+        join(wd, '.omx', 'ultragoal', 'goals.json'),
+        JSON.stringify({
+          activeGoalId: 'G001',
+          goals: [{ id: 'G001', title: 'Keep HUD visible', objective: 'launch sizing', status: 'in_progress' }],
+        }),
+      );
+      const env: Record<string, string> = {
+        HOME: home,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_HOOK_DERIVED_SIGNALS: '0',
+        OMX_ROOT: '',
+        OMX_STATE_ROOT: '',
+        OMXBOX_ACTIVE: '',
+        OMX_SOURCE_CWD: '',
+        OMX_MADMAX_DETACHED_CONTEXT: '',
+      };
+
+      const result = runOmx(wd, ['--madmax'], {
+        ...env,
+        TMUX: '/tmp/tmux-1000/default,123,0',
+        TMUX_PANE: '%1',
+      });
+
+      if (shouldSkipForSpawnPermissions(result.error)) return;
+      const tmuxLog = await readFile(tmuxLogPath, 'utf-8');
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      assert.match(tmuxLog, /split-window -v -l 3 -d -t %1/);
+    } finally {
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+
   it('does not probe an existing tmux server before detached tmux startup', async () => {
 
     const wd = await mkdtemp(join(tmpdir(), 'omx-launch-tmux-missing-socket-'));
