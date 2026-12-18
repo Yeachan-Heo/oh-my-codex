@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.13] - 2026-12-18
+
+### Fixed
+
+- Setup refresh now preserves the bytes and placement of inline `USER:OMX:POLICY` blocks in an otherwise unchanged managed `AGENTS.md` instead of relocating them to the end of the file (#4695).
+- Model table refresh now ignores fenced, indented, and inline `OMX:MODELS` / `OMX:AGENTS` marker examples in user-authored `AGENTS.md` content, updating only live managed markers and choosing model-table-only refresh from the live managed block (#4696).
+- HUD metrics reading and notify-hook metrics writing now resolve `metrics.json` through the selected OMX root (`OMX_ROOT` / `OMX_STATE_ROOT`), matching session metric resets for root-isolated sessions (#4697).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.12...v0.24.13
+
 ## [0.24.12] - 2026-12-18
 
 ### Fixed
