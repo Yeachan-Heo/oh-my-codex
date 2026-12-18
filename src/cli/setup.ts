@@ -145,11 +145,13 @@ import {
 	managedAgentsDelimiterError,
 	managedAgentsDigest,
 	isKnownPristineLegacyAgentsGuidance,
+	modelTableSectionsMatch,
 	planGuidanceChange,
 	preserveUserOmxPolicyBlocks,
 	type GuidanceChangePlan,
 	readAgentsGuidanceRecord,
 	readExternalUserPolicySource,
+	externalPolicyProjectionMatchesSource,
 	externalPolicySourceMarkerError,
 	removeDetachedModelTableSections,
 	removeExternalPolicyProjection,
@@ -210,6 +212,7 @@ async function resolveStatusLinePresetForSetup(
 }
 import {
 	resolveAgentsModelTableContext,
+	renderAgentsModelTableBlock,
 	upsertAgentsModelTable,
 } from "../utils/agents-model-table.js";
 
@@ -529,6 +532,36 @@ export function renderAgentsTemplate(
 	const rendered = team ? tokenized : tokenized.replace(/(?:\r?\n){3,}/g, newline.repeat(2));
 	validateAgentsTemplateReferences(rendered, scope, installMode, teamMode);
 	return { markdown: rendered, included };
+}
+
+async function legacyAgentsGuidancePristine(
+	content: string,
+	scope: SetupScope,
+	pkgRoot: string,
+	modelTableContext: ReturnType<typeof resolveAgentsModelTableContext>,
+	codexHomeOverride: string,
+	externalPolicyProjectionVerified: boolean,
+): Promise<true | undefined> {
+	const classification = classifyAgentsFile(content);
+	if (classification.sections.length === 0) return undefined;
+	if (
+		classification.externalPolicyRegions.length > 0 &&
+		!externalPolicyProjectionVerified
+	) return undefined;
+	if (!(await matchesKnownPristineLegacyAgentsGuidance(content, scope, pkgRoot))) {
+		return undefined;
+	}
+	const modelTablePristine = (["enabled", "disabled"] as const).some((teamMode) =>
+		modelTableSectionsMatch(
+			content,
+			renderAgentsModelTableBlock(
+				modelTableContext,
+				getAgentsModelTableDefinitionsForTeamMode(teamMode),
+				{ codexHomeOverride },
+			),
+		),
+	);
+	return modelTablePristine ? true : undefined;
 }
 
 export async function matchesKnownPristineLegacyAgentsGuidance(
@@ -5487,6 +5520,19 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							incoming: mergedAgentsContent,
 							record: await readAgentsGuidanceRecord(pluginAgentsMdDst, resolvedScope.scope),
 							scope: resolvedScope.scope,
+							legacyPristine: await legacyAgentsGuidancePristine(
+								existing,
+								resolvedScope.scope,
+								pkgRoot,
+								modelTableContext,
+								scopeDirs.codexHomeDir,
+								resolvedScope.scope === "user" &&
+									externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
+							),
+							externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
+								externalPolicyProjectionMatchesSource(existing, externalUserPolicySource)
+								? true
+								: undefined,
 						});
 						if (plan.action === "skip") guidanceBoundaryError = plan.message;
 						else if (plan.action === "conflict") {
@@ -5592,6 +5638,19 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						incoming: pluginAgentsMdContent,
 						record: await readAgentsGuidanceRecord(pluginAgentsMdDst, resolvedScope.scope),
 						scope: resolvedScope.scope,
+						legacyPristine: await legacyAgentsGuidancePristine(
+							existingPluginAgentsMd,
+							resolvedScope.scope,
+							pkgRoot,
+							modelTableContext,
+							scopeDirs.codexHomeDir,
+							resolvedScope.scope === "user" &&
+								externalPolicyProjectionMatchesSource(existingPluginAgentsMd, externalUserPolicySource),
+						),
+						externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
+							externalPolicyProjectionMatchesSource(existingPluginAgentsMd, externalUserPolicySource)
+							? true
+							: undefined,
 					});
 					if (plan.action === "skip") guidanceBoundaryError = plan.message;
 					else if (plan.action === "conflict") {
@@ -5844,6 +5903,19 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								: fullRewriteContent,
 						record,
 						scope: resolvedScope.scope,
+						legacyPristine: await legacyAgentsGuidancePristine(
+							existing,
+							resolvedScope.scope,
+							pkgRoot,
+							modelTableContext,
+							scopeDirs.codexHomeDir,
+							resolvedScope.scope === "user" &&
+								externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
+						),
+						externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
+							externalPolicyProjectionMatchesSource(existing, externalUserPolicySource)
+							? true
+							: undefined,
 					});
 					if (plan.action === "skip") {
 						guidanceBoundaryError = plan.message;

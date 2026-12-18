@@ -981,6 +981,35 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('warns about unverified legacy guidance in a model-table-only AGENTS.md without a baseline', async () => {
+    const root = await fixture();
+    try {
+      await writeFile(join(root, 'project', 'AGENTS.md'), [
+        '# User wrapper',
+        OMX_MODELS_START_MARKER,
+        '| Role | Tier | Model | Reasoning Effort | Use Case |',
+        '| --- | --- | --- | --- | --- |',
+        '| leader | frontier | `local-model` | high | Coordinating |',
+        OMX_MODELS_END_MARKER,
+      ].join('\n'));
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout) as {
+        findings: Array<{ code: string; severity: string; sourceIds: string[] }>;
+      };
+      const warning = report.findings.find(
+        (finding) => finding.code === 'legacy-guidance-unverified',
+      );
+      assert.ok(warning);
+      assert.equal(warning.severity, 'warning');
+      assert.deepEqual(warning.sourceIds, ['project']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   for (const scope of ['user', 'project'] as const) {
     it(`warns when a baseline-less legacy ${scope}-scope AGENTS.md has local edits`, async () => {
       const root = await fixture();
