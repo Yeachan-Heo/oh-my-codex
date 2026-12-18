@@ -315,6 +315,87 @@ describe('agents model table', () => {
     assert.equal(upsertAgentsModelTable(inserted, context, {}, options), inserted);
   });
 
+  it('updates only live model marker blocks and ignores fenced, indented, and inline marker examples', () => {
+    const options = { codexHomeOverride: isolatedCodexHome };
+    const context = resolveAgentsModelTableContext('model = "root-model"\n', options);
+    const fencedManaged = [
+      '```md',
+      '<!-- OMX:AGENTS:START -->',
+      'FENCED_MANAGED_EXAMPLE',
+      '<!-- OMX:AGENTS:END -->',
+      '```',
+    ].join('\n');
+    const fencedModel = [
+      '```md',
+      OMX_MODELS_START_MARKER,
+      'FENCED_MODEL_EXAMPLE',
+      OMX_MODELS_END_MARKER,
+      '```',
+    ].join('\n');
+    const indentedModel = [
+      `    ${OMX_MODELS_START_MARKER}`,
+      '    INDENTED_MODEL_EXAMPLE',
+      `    ${OMX_MODELS_END_MARKER}`,
+    ].join('\n');
+    const inlineModel = `Example: \`${OMX_MODELS_START_MARKER}\` ... \`${OMX_MODELS_END_MARKER}\``;
+    const live = [
+      OMX_MODELS_START_MARKER,
+      'LIVE_STALE_TABLE',
+      OMX_MODELS_END_MARKER,
+    ].join('\n');
+    const content = [
+      '# Wrapper',
+      '',
+      fencedManaged,
+      '',
+      fencedModel,
+      '',
+      indentedModel,
+      '',
+      inlineModel,
+      '',
+      live,
+      '',
+      'Footer guidance.',
+    ].join('\n');
+
+    const updated = upsertAgentsModelTable(content, context, undefined, options);
+
+    assert.ok(updated.includes(fencedManaged));
+    assert.ok(updated.includes(fencedModel));
+    assert.ok(updated.includes(indentedModel));
+    assert.ok(updated.includes(inlineModel));
+    assert.doesNotMatch(updated, /LIVE_STALE_TABLE/);
+    assert.match(updated, /\| Leader\/main session \| config\.toml root \| `root-model` \|/);
+    assert.equal(updated.split(OMX_MODELS_START_MARKER).length - 1, 4);
+    assert.equal(upsertAgentsModelTable(updated, context, undefined, options), updated);
+
+    const fencedAnchor = [
+      '```md',
+      '<team_model_resolution>',
+      '</team_model_resolution>',
+      '',
+      '---',
+      '```',
+    ].join('\n');
+    const withoutLive = [
+      '# Notes',
+      '',
+      fencedAnchor,
+      '',
+      '<team_model_resolution>',
+      'content',
+      '</team_model_resolution>',
+      '',
+      '---',
+      '',
+      '<verification>',
+    ].join('\n');
+    const inserted = upsertAgentsModelTable(withoutLive, context, undefined, options);
+    assert.ok(inserted.includes(fencedAnchor));
+    assert.ok(inserted.indexOf(OMX_MODELS_START_MARKER) > inserted.indexOf(fencedAnchor));
+  });
+
   it('replaces existing marker-bounded content and inserts the block after team_model_resolution when missing', () => {
     const context = {
       frontierModel: 'gpt-frontier',

@@ -37,6 +37,7 @@ import {
   type ResolvedPromptTurnContext,
 } from '../hooks/prompt-session-provenance.js';
 import { readTeamModeConfig } from '../config/team-mode.js';
+import { omxRoot } from '../utils/paths.js';
 
 import { safeString, asNumber } from './notify-hook/utils.js';
 import {
@@ -659,7 +660,6 @@ async function main() {
   if (isTeamWorker && !workerStateRootResolved) return;
   const stateDir = resolvedWorkerStateDir || getBaseStateDir(cwd);
   const logsDir = join(cwd, '.omx', 'logs');
-  const omxDir = join(cwd, '.omx');
   const leaderWriteDecision = isTeamWorker
     ? null
     : await resolveLeaderNotifyWriteDecision(cwd, stateDir, rawPayloadSessionId);
@@ -837,7 +837,7 @@ async function main() {
 
   // 3. Track subagent metrics (lead session only)
   if (!isTeamWorker) {
-    const metricsPath = join(omxDir, 'metrics.json');
+    const metricsPath = join(omxRoot(cwd), 'metrics.json');
     try {
       let metrics = {
         total_turns: 0,

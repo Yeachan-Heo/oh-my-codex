@@ -1,16 +1,16 @@
-# oh-my-codex v0.24.12
+# oh-my-codex v0.24.13
 
 Original target date: 2026-12-18
 
 ## Highlights
 
-- **Uninstall preserves CRLF in retained policy blocks:** standalone `AGENTS.md` uninstall now detects the file's line ending from its first line break and uses it for separators and the trailing newline when retaining inline `USER:OMX:POLICY` blocks, preventing mixed line endings in CRLF files while keeping existing LF behavior (#4691).
-- **HUD reconcile reaps dead-leader orphan panes:** reconciliation now treats an explicitly owned sessionless HUD as an orphan when its recorded leader pane is absent from the current window's live non-HUD panes, preventing a dead-leader HUD strip from stacking alongside a fresh HUD (#4693).
-- **Doctor warns on unverified external policy projections:** `omx doctor` now validates the user external policy source and compares an unbaselined projected copy against it, reporting an `unverified-projection` warning without echoing policy text instead of `[OK]` when the projection differs or the source is invalid (#4692).
+- **AGENTS.md refresh preserves policy block placement:** setup refresh now compares policy-free managed bytes so an otherwise unchanged `AGENTS.md` keeps inline `USER:OMX:POLICY` blocks byte-for-byte in their existing position, including CRLF line endings, instead of relocating them to the end (#4695).
+- **Model table refresh ignores fenced marker examples:** `upsertAgentsModelTable` and setup's model-table-only refresh now mask fenced, indented, and inline `OMX:MODELS` / `OMX:AGENTS` marker examples in user-authored content, updating only live managed markers and classifying the live managed block (#4696).
+- **HUD metrics follow the selected OMX root:** the HUD reader and notify-hook writer now resolve `metrics.json` through `omxRoot(cwd)`, matching session metric resets when `OMX_ROOT` or `OMX_STATE_ROOT` is set instead of reading and writing under the project cwd (#4697).
 
 ## Versioning
 
-Patch bump from `0.24.11` to `0.24.12` per owner directive 2026-12-16. Included PRs: #4691, #4692, #4693. All are fixes to existing uninstall, doctor, and HUD reconcile surfaces without a new configuration or CLI surface, so this is a patch release.
+Patch bump from `0.24.12` to `0.24.13` per owner directive 2026-12-16. Included PRs: #4695, #4696, #4697. All are fixes to existing AGENTS.md guidance refresh and HUD metrics surfaces without a new configuration or CLI surface, so this is a patch release.
 
 ## Compatibility
 
@@ -18,10 +18,10 @@ No migration steps. Run `omx update` to upgrade.
 
 ## Verification
 
-Dev CI passed for candidate `6627500725592a9a35cea6fdf78d9749cbd1760b` (3 merged fixes: #4691, #4692, #4693); `release/0.24.12` carries that dev candidate via two-parent merge on top of `main` `c1ada94ed844e7da6de6281939f9789e2c0b7bc1` (v0.24.11). Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.24.12.md`.
+Dev CI passed for candidate `229247bc868f2de7fdf06f80df6679b0533e19b0` (3 merged fixes: #4695, #4696, #4697); `release/0.24.13` carries that dev candidate via two-parent merge on top of `main` `dfa7bcdfcea7ebd38064c3452c8aa85ee727f7d9` (v0.24.12). Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.24.13.md`.
 
 ## Contributors
 
 Thanks to @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.11...v0.24.12
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.12...v0.24.13

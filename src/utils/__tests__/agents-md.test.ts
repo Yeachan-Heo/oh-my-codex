@@ -903,9 +903,13 @@ describe('agents-md helpers', () => {
       '# oh-my-codex - Intelligent Multi-Agent Orchestration',
       `${policy}\n\n# oh-my-codex - Intelligent Multi-Agent Orchestration`,
     );
+    assert.equal(
+      managedAgentsDigest(legacyWithPolicyAtTop),
+      managedAgentsDigest(generated),
+    );
     const incoming = upsertManagedAgentsBlock(legacyWithPolicyAtTop, generated);
 
-    assert.notEqual(legacyWithPolicyAtTop, incoming);
+    assert.equal(legacyWithPolicyAtTop, incoming);
     const plan = planGuidanceChange({
       operation: 'refresh',
       existing: legacyWithPolicyAtTop,
@@ -913,8 +917,8 @@ describe('agents-md helpers', () => {
       record: 'missing',
       scope: 'project',
     });
-    assert.equal(plan.action, 'write');
-    assert.equal(plan.reason, 'refresh');
+    assert.equal(plan.action, 'unchanged');
+    assert.equal(plan.reason, 'content-current');
   })
 
   it('normalizes legacy model cells without shifting managed-region offsets', () => {

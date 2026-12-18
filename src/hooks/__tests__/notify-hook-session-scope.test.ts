@@ -581,4 +581,41 @@ esac
       await rm(wd, { recursive: true, force: true });
     }
   });
+
+  it('writes HUD metrics under OMX_ROOT instead of the project cwd', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-metrics-root-'));
+    try {
+      const runtimeRoot = join(wd, 'runtime-root');
+      const stateDir = join(runtimeRoot, '.omx', 'state');
+      await mkdir(join(wd, '.omx'), { recursive: true });
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(join(wd, '.omx', 'setup-scope.json'), '{}');
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: 'sess-metrics-root',
+        cwd: wd,
+        state_root: stateDir,
+      }));
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        thread_id: 'th-metrics-root',
+        turn_id: 'tu-metrics-root',
+        input_messages: [],
+        last_assistant_message: 'ok',
+      }, {
+        OMX_ROOT: runtimeRoot,
+        OMX_STATE_ROOT: '',
+        OMX_TEAM_STATE_ROOT: '',
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+
+      const rootMetrics = JSON.parse(await readFile(join(runtimeRoot, '.omx', 'metrics.json'), 'utf-8'));
+      assert.equal(rootMetrics.total_turns, 1);
+      assert.equal(rootMetrics.session_turns, 1);
+      assert.equal(existsSync(join(wd, '.omx', 'metrics.json')), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
 });
