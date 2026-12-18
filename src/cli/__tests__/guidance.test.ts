@@ -428,7 +428,10 @@ describe('omx guidance inspect CLI', () => {
         OMX_MANAGED_AGENTS_START_MARKER, table('PRIVATE_MODEL_A'), OMX_MANAGED_AGENTS_END_MARKER,
       ].join('\n'));
       const single = JSON.parse(inspect(root, ['--scope', 'project', '--json']).stdout);
-      assert.deepEqual(single.findings, []);
+      assert.deepEqual(
+        single.findings.map((finding: { code: string }) => finding.code),
+        ['legacy-guidance-unverified'],
+      );
       assert.equal(single.sources.find((s: { id: string }) => s.id === 'project').managedCopies, 1);
       const team = join(root, 'project', '.omx', 'state', 'team', 'example');
       await mkdir(team, { recursive: true });
@@ -1040,6 +1043,35 @@ describe('omx guidance inspect CLI', () => {
         '| --- | --- | --- | --- | --- |',
         '| leader | frontier | `local-model` | high | Coordinating |',
         OMX_MODELS_END_MARKER,
+      ].join('\n'));
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout) as {
+        findings: Array<{ code: string; severity: string; sourceIds: string[] }>;
+      };
+      const warning = report.findings.find(
+        (finding) => finding.code === 'legacy-guidance-unverified',
+      );
+      assert.ok(warning);
+      assert.equal(warning.severity, 'warning');
+      assert.deepEqual(warning.sourceIds, ['project']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('warns about unverified managed guidance in an AGENTS.md without a generated marker or baseline', async () => {
+    const root = await fixture();
+    try {
+      await writeFile(join(root, 'project', 'AGENTS.md'), [
+        '# User wrapper',
+        OMX_MANAGED_AGENTS_START_MARKER,
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        'Local edit inside a baseline-less managed block.',
+        OMX_MANAGED_AGENTS_END_MARKER,
       ].join('\n'));
       const before = await snapshot(root);
       const result = inspect(root, ['--scope', 'project', '--json']);
