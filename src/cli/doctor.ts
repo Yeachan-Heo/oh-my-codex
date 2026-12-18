@@ -82,6 +82,7 @@ import {
 	isLoreCommitGuardEnabled,
 } from "../config/commit-lore-guard.js";
 import { isLeaderRuntimeStale } from "../team/leader-activity.js";
+import { matchesKnownPristineLegacyAgentsGuidance } from "./setup.js";
 import { triagePrompt } from "../hooks/triage-heuristic.js";
 import { readTriageConfig } from "../hooks/triage-config.js";
 import {
@@ -105,6 +106,7 @@ import {
 } from "./plugin-marketplace.js";
 import {
 	type AgentsGuidanceRecordStatus,
+	classifyAgentsFile,
 	externalPolicyProjectionMatchesSource,
 	externalPolicySourceMarkerError,
 	hasOmxAgentsContract,
@@ -4329,6 +4331,7 @@ function checkGuidanceBoundaries(
 	record: AgentsGuidanceRecordStatus,
 	scope: DoctorSetupScope,
 	externalPolicyProjectionVerified?: boolean,
+	legacyPristine?: boolean,
 ): Check | undefined {
 	const plan = planGuidanceChange({
 		operation: "refresh",
@@ -4336,6 +4339,7 @@ function checkGuidanceBoundaries(
 		record,
 		scope,
 		externalPolicyProjectionVerified,
+		legacyPristine,
 	});
 	const classification = plan.classification;
 	const delimiterError = classification.delimiterError;
@@ -4364,10 +4368,13 @@ function checkGuidanceBoundaries(
 		};
 	}
 	if (plan.action === "conflict") {
+		const recovery = plan.reason === "unverified-legacy"
+			? `Back up local edits, then run "omx setup --scope ${scope} --force" to regenerate the managed content or restore the generated content before refreshing.`
+			: "Back up local edits, then reconcile or remove the AGENTS.md ownership baseline before refreshing.";
 		return {
 			name: "AGENTS.md",
 			status: "warn",
-			message: `${plan.message} Path: ${path}. Back up local edits, then reconcile or remove the AGENTS.md ownership baseline before refreshing.`,
+			message: `${plan.message} Path: ${path}. ${recovery}`,
 		};
 	}
 }
@@ -4378,6 +4385,16 @@ function policyWarning(path: string, reason: string): Check {
 		status: "warn",
 		message: `Malformed USER:OMX:POLICY (${reason}) in ${path}. Back up the file and pair each START with one END without nesting before setup, update or uninstall.`,
 	};
+}
+
+async function legacyAgentsGuidancePristine(
+	content: string,
+	record: AgentsGuidanceRecordStatus,
+	scope: DoctorSetupScope,
+): Promise<boolean | undefined> {
+	if (record !== "missing") return undefined;
+	if (classifyAgentsFile(content).sections.length === 0) return undefined;
+	return matchesKnownPristineLegacyAgentsGuidance(content, scope, getPackageRoot());
 }
 
 async function inspectExternalUserPolicySource(
@@ -4436,15 +4453,16 @@ async function checkAgentsMd(
 				"user",
 				codexHomeDir,
 			);
+			if (externalSource.warning) return externalSource.warning;
 			const warning = checkGuidanceBoundaries(
 				content,
 				userAgentsMd,
 				record,
 				"user",
 				externalSource.projectionVerified,
+				await legacyAgentsGuidancePristine(content, record, "user"),
 			);
 			if (warning) return warning;
-			if (externalSource.warning) return externalSource.warning;
 			if (installMode === "plugin") {
 				if (!hasOmxAgentsContract(content, record)) {
 					return {
@@ -4496,6 +4514,7 @@ async function checkAgentsMd(
 			record,
 			"project",
 			false,
+			await legacyAgentsGuidancePristine(content, record, "project"),
 		);
 		if (warning) return warning;
 		if (installMode === "plugin") {

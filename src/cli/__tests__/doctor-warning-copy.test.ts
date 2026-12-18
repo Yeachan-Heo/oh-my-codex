@@ -827,25 +827,81 @@ command = "node"
 		}
 	});
 
+	for (const scope of ["user", "project"] as const) {
+		for (const mode of ["standalone", "managed"] as const) {
+			it(`warns when ${scope}-scope ${mode} legacy AGENTS.md has edits without an ownership baseline`, async () => {
+				const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-agents-legacy-edit-")));
+				try {
+					const home = join(wd, "home");
+					const codexDir = join(home, ".codex");
+					await mkdir(codexDir, { recursive: true });
+					await mkdir(join(wd, ".omx", "state"), { recursive: true });
+					if (mode === "managed") {
+						await writeFile(join(wd, "AGENTS.md"), "# Local guidance\n");
+					}
+					const setupRes = runOmx(wd, [
+						"setup", "--scope", scope, "--install-mode", "legacy", "--team-mode", "disabled",
+						...(mode === "managed" ? ["--merge-agents"] : []),
+					], { HOME: home, CODEX_HOME: codexDir });
+					if (shouldSkipForSpawnPermissions(setupRes.error)) return;
+					assert.equal(setupRes.status, 0, setupRes.stderr || setupRes.stdout);
+					const path = join(scope === "user" ? codexDir : wd, "AGENTS.md");
+					const recordPath = agentsGuidanceRecordPath(path);
+					const generated = await readFile(path, "utf8");
+					await rm(recordPath);
+
+					const pristineRes = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+					assert.equal(pristineRes.status, 0, pristineRes.stderr || pristineRes.stdout);
+					assert.match(pristineRes.stdout, /\[OK\] AGENTS\.md: found OMX contract/);
+
+					const secret = "PRIVATE_LOCAL_LEGACY_EDIT_4523";
+					const edited = generated.replace(
+						"AGENTS.md is the top-level operating contract for the workspace.",
+						`AGENTS.md is the top-level operating contract for the workspace.\n${secret}`,
+					);
+					assert.notEqual(edited, generated);
+					await writeFile(path, edited);
+
+					const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+					assert.equal(res.status, 0, res.stderr || res.stdout);
+					assert.match(
+						res.stdout,
+						/\[!!\] AGENTS\.md: Local edits detected inside an OMX-managed AGENTS\.md file that has no ownership baseline\. Path: /,
+					);
+					assert.match(res.stdout, new RegExp(`omx setup --scope ${scope} --force`));
+					assert.doesNotMatch(res.stdout + res.stderr, new RegExp(secret));
+					assert.equal(await readFile(path, "utf8"), edited);
+					assert.equal(existsSync(recordPath), false);
+				} finally {
+					await rm(wd, { recursive: true, force: true });
+				}
+			});
+		}
+	}
+
 	it("passes when user AGENTS.md contains the generated OMX contract marker", async () => {
 		const wd = await mkdtemp(join(tmpdir(), "omx-doctor-agents-contract-ok-"));
 		try {
 			const home = join(wd, "home");
 			const codexDir = join(home, ".codex");
 			await mkdir(codexDir, { recursive: true });
-			await writeFile(
-				join(codexDir, "AGENTS.md"),
-				[
-					"<!-- AUTONOMY DIRECTIVE — DO NOT REMOVE -->",
-					"<!-- END AUTONOMY DIRECTIVE -->",
-					"<!-- omx:generated:agents-md -->",
-					"# oh-my-codex - Intelligent Multi-Agent Orchestration",
-					"AGENTS.md is the top-level operating contract for the workspace.",
-					start, "first rule", end,
-					start, "second rule", end,
-					"",
-				].join("\n"),
-			);
+			const content = [
+				"<!-- AUTONOMY DIRECTIVE — DO NOT REMOVE -->",
+				"<!-- END AUTONOMY DIRECTIVE -->",
+				"<!-- omx:generated:agents-md -->",
+				"# oh-my-codex - Intelligent Multi-Agent Orchestration",
+				"AGENTS.md is the top-level operating contract for the workspace.",
+				start, "first rule", end,
+				start, "second rule", end,
+				"",
+			].join("\n");
+			const path = join(codexDir, "AGENTS.md");
+			await writeFile(path, content);
+			const baseline = serializeAgentsGuidanceRecord(content, "user");
+			assert.ok(baseline);
+			const recordPath = agentsGuidanceRecordPath(path);
+			await mkdir(dirname(recordPath), { recursive: true });
+			await writeFile(recordPath, baseline);
 
 			const res = runOmx(wd, ["doctor"], {
 				HOME: home,
