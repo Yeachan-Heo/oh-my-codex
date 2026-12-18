@@ -50,7 +50,7 @@ import { detectLegacySkillRootOverlap } from "../utils/paths.js";
 import { atomicWriteFile } from "../utils/atomic-file.js";
 import {
   decideWindowsNativeHookShimReference,
-  renderAgentsTemplate,
+  matchesKnownPristineLegacyAgentsGuidance,
   resolveScopeDirectories,
   type SetupScope,
 } from "./setup.js";
@@ -58,12 +58,10 @@ import {
 import { resolveCodexHookFeatureFlagForCli } from "./codex-feature-probe.js";
 import { readPersistedSetupScope } from "./index.js";
 import {
-  addGeneratedAgentsMarker,
   agentsGuidanceRecordPath,
   classifyAgentsFile,
   externalPolicyProjectionMatchesSource,
   extractUserOmxPolicyBlocks,
-  isKnownPristineLegacyAgentsGuidance,
   planGuidanceChange,
   readAgentsGuidanceRecord,
   readExternalUserPolicySource,
@@ -854,34 +852,6 @@ function agentsMdRemoval(
   preserveGuidanceRecord = false,
 ): AgentsMdRemoval {
   return { action, preserveGuidanceRecord };
-}
-
-async function matchesKnownPristineLegacyAgentsGuidance(
-  content: string,
-  scope: SetupScope,
-  pkgRoot: string,
-): Promise<boolean> {
-  let template: string;
-  try {
-    template = await readFile(join(pkgRoot, "templates", "AGENTS.md"), "utf-8");
-  } catch {
-    return false;
-  }
-  const candidates: string[] = [];
-  for (const installMode of ["legacy", "plugin"] as const) {
-    for (const teamMode of ["enabled", "disabled"] as const) {
-      try {
-        candidates.push(
-          addGeneratedAgentsMarker(
-            renderAgentsTemplate(template, scope, installMode, teamMode).markdown,
-          ),
-        );
-      } catch {
-        // A template rendering error for one mode cannot establish pristine ownership.
-      }
-    }
-  }
-  return isKnownPristineLegacyAgentsGuidance(content, candidates);
 }
 
 async function removeAgentsMd(

@@ -1173,4 +1173,30 @@ describe('agents-md helpers', () => {
     assert.equal(uninstall.action, 'skip')
     assert.equal(uninstall.reason, 'record-mismatch')
   })
+
+  it('reports legacy refresh conflicts when a recordless file is not pristine', () => {
+    const generated = [
+      OMX_GENERATED_AGENTS_MARKER,
+      OMX_AGENTS_CONTRACT_HEADING,
+      'AGENTS.md is the top-level operating contract for the workspace.',
+    ].join('\n')
+    const conflict = planGuidanceChange({
+      operation: 'refresh',
+      existing: generated,
+      record: 'missing',
+      scope: 'project',
+      legacyPristine: false,
+    })
+    assert.equal(conflict.action, 'conflict')
+    assert.equal(conflict.reason, 'unverified-legacy')
+    const pristine = planGuidanceChange({
+      operation: 'refresh',
+      existing: generated,
+      record: 'missing',
+      scope: 'project',
+      legacyPristine: true,
+    })
+    assert.equal(pristine.action, 'write')
+    assert.equal(pristine.reason, 'refresh')
+  })
 });
