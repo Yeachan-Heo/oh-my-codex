@@ -8353,7 +8353,10 @@ async function runCodex(
     return { postLaunchHandledExternally: false };
   }
 
-  const resolveLaunchHudHeight = async (hudPane?: string | null): Promise<number> => {
+  const resolveLaunchHudHeight = async (
+    hudPane?: string | null,
+    leaderPaneId: string | undefined = currentPaneId,
+  ): Promise<number> => {
     const layout = await readHudLayoutProjection(cwd).catch(() => ({
       ultragoalActive: false,
       teamWorkerCount: 0,
@@ -8362,8 +8365,25 @@ async function runCodex(
     const requestedHeight = (layout.ultragoalActive ? HUD_TMUX_ULTRAGOAL_HEIGHT_LINES : HUD_TMUX_HEIGHT_LINES)
       + layout.teamWorkerCount
       + (layout.nativeAgentCount ?? 0);
-    const panes = currentPaneId ? listCurrentWindowPanes(undefined, currentPaneId) : [];
-    return boundHudHeight(requestedHeight, panes, currentPaneId, hudPane ?? undefined);
+    let panes = leaderPaneId ? listCurrentWindowPanes(undefined, leaderPaneId) : [];
+    const observedLeader = leaderPaneId ? panes.find((pane) => pane.paneId === leaderPaneId) : undefined;
+    // Detached launch resolves height before the session exists, then again from
+    // the created leader pane. Fall back to a direct size probe when the pane
+    // snapshot cannot provide geometry, so active rosters are not clamped to 3.
+    if (leaderPaneId && (!observedLeader || observedLeader.windowHeight === undefined)) {
+      const windowSize = readCurrentWindowSize(undefined, leaderPaneId);
+      if (windowSize.height !== null) {
+        const fallbackLeader = {
+          ...(observedLeader ?? {}),
+          paneId: leaderPaneId,
+          currentCommand: observedLeader?.currentCommand ?? "",
+          startCommand: observedLeader?.startCommand ?? "",
+          windowHeight: windowSize.height,
+        };
+        panes = [...panes.filter((pane) => pane.paneId !== leaderPaneId), fallbackLeader];
+      }
+    }
+    return boundHudHeight(requestedHeight, panes, leaderPaneId, hudPane ?? undefined);
   };
 
   if (launchPolicy === "inside-tmux") {
@@ -8538,7 +8558,7 @@ async function runCodex(
       let detachedLeaderOwnerTagInstalled = false;
       const bootstrapLeader = async (): Promise<void> => {
         if (!nativeWindows) detachedParentEnvFilePath = writeDetachedSessionParentEnvFile(cwd, sessionId, codexEnvWithNotify);
-        const hudHeightLines = await resolveLaunchHudHeight();
+        let hudHeightLines = await resolveLaunchHudHeight();
         const bootstrapSteps = buildDetachedSessionBootstrapSteps(
           sessionName, cwd, nativeWindows && detachedWindowsCodexCmd ? detachedWindowsCodexCmd : codexCmd,
           hudCmd, workerLaunchArgs, codexHomeOverride, notifyTempContractRaw, nativeWindows, sessionId,
@@ -8596,7 +8616,9 @@ async function runCodex(
             const updatedHudCmd = buildDetachedHudWatchCommand(
               hudRuntimeEnv, omxBin, detachedLeaderPaneId, nativeWindows,
             );
+            hudHeightLines = await resolveLaunchHudHeight(undefined, detachedLeaderPaneId);
             const updatedSplitArgs = [...step.args.slice(0, -1), updatedHudCmd];
+            updatedSplitArgs[3] = String(hudHeightLines);
             detachedHudAuthority = runDetachedLeaderSplit(authority, updatedSplitArgs);
             tagDetachedHudPane(authority, detachedHudAuthority, sessionId);
             for (const finalizeStep of buildDetachedSessionFinalizeSteps(
