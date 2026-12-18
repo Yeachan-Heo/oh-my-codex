@@ -196,9 +196,9 @@ import {
   repairProjectScopeTrustStateForLaunch,
 } from "../config/generator.js";
 import { isCodexConfigSidecar, readCodexConfig, updateCodexConfig } from "../config/config-file.js";
-import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_MIN_LAUNCH_WINDOW_HEIGHT_LINES, isTmuxWindowTooCrampedForHudSplit } from "../hud/constants.js";
+import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_MIN_LAUNCH_WINDOW_HEIGHT_LINES, HUD_TMUX_ULTRAGOAL_HEIGHT_LINES, isTmuxWindowTooCrampedForHudSplit } from "../hud/constants.js";
 import { OMX_TMUX_HUD_OWNER_ENV, reapStaleCurrentLeaderHudPanes } from "../hud/reconcile.js";
-import { readUltragoalState } from "../hud/state.js";
+import { readHudLayoutProjection, readUltragoalState } from "../hud/state.js";
 import {
   createHudWatchPane as createSharedHudWatchPane,
   killTmuxPane as killSharedTmuxPane,
@@ -209,6 +209,7 @@ import {
   parseCanonicalTmuxPaneId,
   detachedHudNeedsBootstrapResize,
   parsePaneIdFromTmuxOutput,
+  boundHudHeight,
   reapDeadHudPanes,
   registerHudResizeHook,
   OMX_TMUX_HUD_LEADER_PANE_ENV,
@@ -3254,14 +3255,18 @@ export function registerInsideTmuxHudResizeHook(options: {
   sessionId: string;
   omxRootOverride?: string;
   baseEnv?: NodeJS.ProcessEnv;
+  heightLines?: number;
   register?: HudResizeHookRegistrar;
 }): boolean {
   const { hudPaneId, currentPaneId } = options;
   if (!hudPaneId || !currentPaneId) return false;
+  const heightLines = Number.isFinite(options.heightLines) && (options.heightLines ?? 0) > 0
+    ? Math.floor(options.heightLines ?? HUD_TMUX_HEIGHT_LINES)
+    : HUD_TMUX_HEIGHT_LINES;
   return (options.register ?? registerHudResizeHook)(
     hudPaneId,
     currentPaneId,
-    HUD_TMUX_HEIGHT_LINES,
+    heightLines,
     {
       cwd: options.cwd,
       env: buildInsideTmuxHudHookEnv(
@@ -8375,10 +8380,23 @@ async function runCodex(
       killTmuxPane(paneId);
     }
 
+    const resolveLaunchHudHeight = async (hudPane?: string | null): Promise<number> => {
+      const layout = await readHudLayoutProjection(cwd).catch(() => ({
+        ultragoalActive: false,
+        teamWorkerCount: 0,
+        nativeAgentCount: 0,
+      }));
+      const requestedHeight = (layout.ultragoalActive ? HUD_TMUX_ULTRAGOAL_HEIGHT_LINES : HUD_TMUX_HEIGHT_LINES)
+        + layout.teamWorkerCount
+        + (layout.nativeAgentCount ?? 0);
+      const panes = currentPaneId ? listCurrentWindowPanes(undefined, currentPaneId) : [];
+      return boundHudHeight(requestedHeight, panes, currentPaneId, hudPane ?? undefined);
+    };
     if (keeperHudPaneId) {
       hudPaneId = keeperHudPaneId;
       try {
-        resizeTmuxPane(hudPaneId, HUD_TMUX_HEIGHT_LINES);
+        const desiredHeight = await resolveLaunchHudHeight(hudPaneId);
+        resizeTmuxPane(hudPaneId, desiredHeight);
         registerInsideTmuxHudResizeHook({
           hudPaneId,
           currentPaneId,
@@ -8386,6 +8404,7 @@ async function runCodex(
           sessionId,
           omxRootOverride: selectedOmxRootOverride,
           baseEnv: runtimeHookEnv,
+          heightLines: desiredHeight,
         });
       } catch (err) {
         logCliOperationFailure(err);
@@ -8403,8 +8422,9 @@ async function runCodex(
       hudPaneId = null;
     } else {
       try {
+        const desiredHeight = await resolveLaunchHudHeight();
         hudPaneId = createHudWatchPane(cwd, hudCmd, {
-          heightLines: HUD_TMUX_HEIGHT_LINES,
+          heightLines: desiredHeight,
           targetPaneId: currentPaneId,
         });
         registerInsideTmuxHudResizeHook({
@@ -8414,6 +8434,7 @@ async function runCodex(
           sessionId,
           omxRootOverride: selectedOmxRootOverride,
           baseEnv: runtimeHookEnv,
+          heightLines: desiredHeight,
         });
       } catch (err) {
         logCliOperationFailure(err);

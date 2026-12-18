@@ -5748,7 +5748,7 @@ exit 0
     const source = await readFile(join(repoRoot, 'src', 'cli', 'index.ts'), 'utf-8');
     assert.match(
       source,
-      /registerInsideTmuxHudResizeHook\(\{\s*hudPaneId,\s*currentPaneId,\s*cwd,\s*sessionId,\s*omxRootOverride: selectedOmxRootOverride,\s*baseEnv: runtimeHookEnv,\s*\}\)/,
+      /registerInsideTmuxHudResizeHook\(\{\s*hudPaneId,\s*currentPaneId,\s*cwd,\s*sessionId,\s*omxRootOverride: selectedOmxRootOverride,\s*baseEnv: runtimeHookEnv,\s*heightLines: desiredHeight,\s*\}\)/,
     );
     assert.match(
       source,
@@ -5807,6 +5807,27 @@ exit 0
         OMX_ROOT: "/repo",
       },
     }]);
+    const explicitHeightCalls: Array<{
+      hudPaneId: string;
+      leaderPaneId: string | undefined;
+      heightLines: number;
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+    }> = [];
+    const explicitHeightResult = registerInsideTmuxHudResizeHook({
+      hudPaneId: "%hud",
+      currentPaneId: "%leader",
+      cwd: "/repo",
+      sessionId: "sess-a",
+      baseEnv: { PATH: "/bin" },
+      heightLines: 3,
+      register: (hudPaneId, leaderPaneId, heightLines, options) => {
+        explicitHeightCalls.push({ hudPaneId, leaderPaneId, heightLines, cwd: options?.cwd, env: options?.env });
+        return true;
+      },
+    });
+    assert.equal(explicitHeightResult, true);
+    assert.deepEqual(explicitHeightCalls.map((call) => call.heightLines), [3]);
     assert.equal(registerInsideTmuxHudResizeHook({
       hudPaneId: null,
       currentPaneId: "%leader",
