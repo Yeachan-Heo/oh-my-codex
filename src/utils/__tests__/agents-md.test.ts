@@ -1174,6 +1174,63 @@ describe('agents-md helpers', () => {
     assert.equal(uninstall.reason, 'record-mismatch')
   })
 
+  it('conflicts on local edits in a model-table-only AGENTS.md without a baseline', () => {
+    const modelOnly = (heading: string, model: string) => [
+      '# Team Instructions',
+      '',
+      OMX_MODELS_START_MARKER,
+      heading,
+      '',
+      '| Role | Tier | Model | Reasoning Effort | Use Case |',
+      '| --- | --- | --- | --- | --- |',
+      `| leader | frontier | ${model} | high | Coordinator |`,
+      OMX_MODELS_END_MARKER,
+    ].join('\n')
+    const existing = modelOnly('## Model Capability Table', 'old-model')
+    const refreshed = modelOnly('## Model Capability Table', 'new-model')
+
+    const refresh = planGuidanceChange({
+      operation: 'refresh',
+      existing,
+      incoming: refreshed,
+      record: 'missing',
+      scope: 'project',
+    })
+    assert.equal(refresh.action, 'write')
+    assert.equal(refresh.reason, 'refresh')
+
+    const conflict = planGuidanceChange({
+      operation: 'refresh',
+      existing: modelOnly('## Locally edited heading', 'old-model'),
+      incoming: refreshed,
+      record: 'missing',
+      scope: 'project',
+    })
+    assert.equal(conflict.action, 'conflict')
+    assert.equal(conflict.reason, 'unverified-legacy')
+
+    const legacy = [
+      '# Team Instructions',
+      '',
+      OMX_MODELS_START_MARKER,
+      '## Model Capability Table',
+      '',
+      '| Role | Model | Reasoning Effort | Use Case |',
+      '| --- | --- | --- | --- |',
+      '| leader | `old-model` | high | stale |',
+      OMX_MODELS_END_MARKER,
+    ].join('\n')
+    const migrated = planGuidanceChange({
+      operation: 'refresh',
+      existing: legacy,
+      incoming: refreshed,
+      record: 'missing',
+      scope: 'project',
+    })
+    assert.equal(migrated.action, 'write')
+    assert.equal(migrated.reason, 'refresh')
+  })
+
   it('reports legacy refresh conflicts when a recordless file is not pristine', () => {
     const generated = [
       OMX_GENERATED_AGENTS_MARKER,

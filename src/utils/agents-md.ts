@@ -462,6 +462,22 @@ function normalizeModelTableVariables(
   return result
 }
 
+// Older or hand-migrated model tables may not use the current five-column
+// header. Treat those as stale generated content for recordless refresh so
+// setup can migrate them; current-schema tables are compared for local edits.
+function hasCurrentModelTableHeader(
+  content: string,
+  region: AgentsManagedRegion,
+): boolean {
+  const body = content.slice(
+    region.start + OMX_MODELS_START_MARKER.length,
+    region.end - OMX_MODELS_END_MARKER.length,
+  )
+  return body
+    .split(/\r?\n/)
+    .some((line) => line.trim() === '| Role | Tier | Model | Reasoning Effort | Use Case |')
+}
+
 export function modelTableSectionsMatch(
   existing: string,
   incoming: string,
@@ -518,6 +534,25 @@ function managedGuidanceContentForBaseline(content: string): string | undefined 
     )
   }
   return undefined
+}
+
+function modelOnlyGuidanceContentForBaseline(
+  content: string,
+  classification: AgentsFileClassification,
+): string | undefined {
+  if (
+    classification.managedRegions.length !== 0 ||
+    classification.hasGeneratedMarker ||
+    classification.modelRegions.length !== 1
+  ) return undefined
+  if (!hasCurrentModelTableHeader(content, classification.modelRegions[0])) {
+    return undefined
+  }
+  return canonicalSectionBytes(
+    stripUserOmxPolicyBlocks(
+      normalizeModelTableVariables(content, classification.modelRegions),
+    ),
+  )
 }
 
 const PRISTINE_MODEL_BLOCK_PATTERN = new RegExp(
@@ -1033,10 +1068,31 @@ export function planGuidanceChange(
     ) {
       const existingManaged = managedGuidanceContentForBaseline(input.existing)
       const incomingManaged = managedGuidanceContentForBaseline(input.incoming)
+      const incomingClassification = classifyAgentsFile(input.incoming)
+      const existingModelOnly = modelOnlyGuidanceContentForBaseline(
+        input.existing,
+        classification,
+      )
+      const incomingModelOnly = modelOnlyGuidanceContentForBaseline(
+        input.incoming,
+        incomingClassification,
+      )
       if (
         existingManaged !== undefined &&
         incomingManaged !== undefined &&
         existingManaged !== incomingManaged
+      ) {
+        return {
+          ...base,
+          action: 'conflict',
+          reason: 'unverified-legacy',
+          message: 'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline.',
+        };
+      }
+      if (
+        existingModelOnly !== undefined &&
+        incomingModelOnly !== undefined &&
+        existingModelOnly !== incomingModelOnly
       ) {
         return {
           ...base,
