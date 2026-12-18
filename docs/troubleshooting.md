@@ -136,7 +136,7 @@ If an active-session or plugin-symlink safeguard skips the current AGENTS write 
 
 ## Recover from an AGENTS.md managed-region conflict
 
-Setup refreshes generated AGENTS guidance only when the managed region still matches its recorded baseline and the `USER:OMX:POLICY` boundaries are well formed. Preview any decision without writing with `omx setup --scope <user|project> --dry-run`; inspect what Codex can discover with `omx guidance inspect --scope <user|project> --json`.
+Setup refreshes generated AGENTS guidance only when the managed region still matches its recorded baseline and the `USER:OMX:POLICY` boundaries are well formed. Preview any decision without writing with `omx setup --scope <user|project> --dry-run`; inspect what Codex can discover with `omx guidance inspect --scope <user|project> --json`. `omx doctor` also warns when a legacy generated `AGENTS.md` has no ownership baseline and no longer matches a known pristine rendering; back up local edits and follow the recovery path below before refreshing.
 
 Edit durable personal rules inside `<!-- USER:OMX:POLICY:START --> ... <!-- USER:OMX:POLICY:END -->` in standalone generated `AGENTS.md`, or outside `<!-- OMX:AGENTS:START --> ... <!-- OMX:AGENTS:END -->` in a merged file. Do not edit generated content inside the managed region. Existing projects can keep using inline policy blocks; no external policy file is required.
 

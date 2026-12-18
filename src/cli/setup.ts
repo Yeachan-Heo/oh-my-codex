@@ -144,6 +144,7 @@ import {
 	isOmxGeneratedAgentsMd,
 	managedAgentsDelimiterError,
 	managedAgentsDigest,
+	isKnownPristineLegacyAgentsGuidance,
 	planGuidanceChange,
 	preserveUserOmxPolicyBlocks,
 	type GuidanceChangePlan,
@@ -528,6 +529,34 @@ export function renderAgentsTemplate(
 	const rendered = team ? tokenized : tokenized.replace(/(?:\r?\n){3,}/g, newline.repeat(2));
 	validateAgentsTemplateReferences(rendered, scope, installMode, teamMode);
 	return { markdown: rendered, included };
+}
+
+export async function matchesKnownPristineLegacyAgentsGuidance(
+	content: string,
+	scope: SetupScope,
+	pkgRoot: string,
+): Promise<boolean> {
+	let template: string;
+	try {
+		template = await readFile(join(pkgRoot, "templates", "AGENTS.md"), "utf-8");
+	} catch {
+		return false;
+	}
+	const candidates: string[] = [];
+	for (const installMode of ["legacy", "plugin"] as const) {
+		for (const teamMode of ["enabled", "disabled"] as const) {
+			try {
+				candidates.push(
+					addGeneratedAgentsMarker(
+						renderAgentsTemplate(template, scope, installMode, teamMode).markdown,
+					),
+				);
+			} catch {
+				// A template rendering error for one mode cannot establish pristine ownership.
+			}
+		}
+	}
+	return isKnownPristineLegacyAgentsGuidance(content, candidates);
 }
 
 export function getAgentsModelTableDefinitionsForTeamMode(teamMode: SetupTeamMode) {
