@@ -1047,15 +1047,86 @@ function appendLineBlock(content: string, block: string, eol: string): string {
   return `${content}${endsWithBlankLine ? '' : eol}${block}`
 }
 
+interface UserPolicyPlacement {
+  block: string
+  before?: string
+  after?: string
+}
+
+function userPolicyBlockPlacements(content: string): UserPolicyPlacement[] {
+  const visible = maskMarkdownFencedLines(content)
+  const projections = projectionRanges(content)
+  const ranges: Array<[number, number]> = []
+  let searchFrom = 0
+  while (searchFrom < visible.length) {
+    const startIndex = visible.indexOf(OMX_USER_POLICY_START_MARKER, searchFrom)
+    if (startIndex === -1) break
+    const endIndex = visible.indexOf(OMX_USER_POLICY_END_MARKER, startIndex)
+    if (endIndex === -1) break
+    const blockEnd = endIndex + OMX_USER_POLICY_END_MARKER.length
+    if (!projections.some(([start, end]) => startIndex >= start && startIndex < end)) {
+      ranges.push([startIndex, blockEnd])
+    }
+    searchFrom = blockEnd
+  }
+  if (ranges.length === 0) return []
+
+  const lines = [...visible.matchAll(/[^\n]*\n|[^\n]+$/g)].map((match) => ({
+    start: match.index ?? 0,
+    end: (match.index ?? 0) + match[0].length,
+    text: match[0],
+  }))
+  const overlapsPolicy = (line: { start: number; end: number }): boolean =>
+    ranges.some(([start, end]) => line.end > start && line.start < end)
+  const anchorText = (line: { text: string }): string =>
+    stripLineEnding(line.text).trim()
+
+  return ranges.map(([start, end]) => {
+    const startLine = lines.findIndex((line) => start >= line.start && start < line.end)
+    const endLine = lines.findIndex((line) => end - 1 >= line.start && end - 1 < line.end)
+    let before: string | undefined
+    for (let index = startLine - 1; index >= 0; index -= 1) {
+      if (overlapsPolicy(lines[index])) continue
+      const candidate = anchorText(lines[index])
+      if (candidate) {
+        before = candidate
+        break
+      }
+    }
+    let after: string | undefined
+    for (let index = endLine + 1; index < lines.length; index += 1) {
+      if (overlapsPolicy(lines[index])) continue
+      const candidate = anchorText(lines[index])
+      if (candidate) {
+        after = candidate
+        break
+      }
+    }
+    return { block: content.slice(start, end), before, after }
+  })
+}
+
+function findAnchorLine(
+  visible: string,
+  anchor: string,
+): { start: number; end: number } | undefined {
+  for (const match of visible.matchAll(/[^\n]*\n|[^\n]+$/g)) {
+    if (stripLineEnding(match[0]).trim() !== anchor) continue
+    const start = match.index ?? 0
+    return { start, end: start + match[0].replace(/\r?\n$/, '').length }
+  }
+  return undefined
+}
+
 export function preserveUserOmxPolicyBlocks(
   existingContent: string,
   nextContent: string,
 ): string {
   const visibleNext = maskMarkdownFencedLines(nextContent)
-  const missingBlocks = extractUserOmxPolicyBlocks(existingContent).filter(
-    (block) => !visibleNext.includes(block),
+  const missingPlacements = userPolicyBlockPlacements(existingContent).filter(
+    ({ block }) => !visibleNext.includes(block),
   )
-  if (missingBlocks.length === 0) return nextContent
+  if (missingPlacements.length === 0) return nextContent
 
   const generatedBytes = (content: string): string =>
     canonicalSectionBytes(stripUserOmxPolicyBlocks(content)).replace(/\r\n/g, '\n')
@@ -1065,7 +1136,49 @@ export function preserveUserOmxPolicyBlocks(
 
   const eol = detectLineEnding(nextContent)
   const normalizedNext = nextContent.endsWith('\n') ? nextContent : `${nextContent}${eol}`
-  return `${normalizedNext.trimEnd()}${eol}${eol}${missingBlocks.join(`${eol}${eol}`)}${eol}`
+  if (missingPlacements.every(({ before, after }) => before === undefined && after === undefined)) {
+    return `${normalizedNext.trimEnd()}${eol}${eol}${missingPlacements.map(({ block }) => block).join(`${eol}${eol}`)}${eol}`
+  }
+
+  const visibleNormalizedNext = maskMarkdownFencedLines(normalizedNext)
+  const insertions = new Map<string, {
+    offset: number
+    mode: 'after' | 'before'
+    blocks: string[]
+  }>()
+  const unplaced: string[] = []
+  for (const placement of missingPlacements) {
+    let anchor = placement.before === undefined
+      ? undefined
+      : findAnchorLine(visibleNormalizedNext, placement.before)
+    let mode: 'after' | 'before' = 'after'
+    if (!anchor && placement.after !== undefined) {
+      anchor = findAnchorLine(visibleNormalizedNext, placement.after)
+      mode = 'before'
+    }
+    if (!anchor) {
+      unplaced.push(placement.block)
+      continue
+    }
+    const offset = mode === 'after' ? anchor.end : anchor.start
+    const key = `${mode}:${offset}`
+    const existing = insertions.get(key)
+    if (existing) existing.blocks.push(placement.block)
+    else insertions.set(key, { offset, mode, blocks: [placement.block] })
+  }
+
+  let result = normalizedNext
+  const operations = [...insertions.values()].sort((left, right) => right.offset - left.offset)
+  for (const operation of operations) {
+    const blocks = operation.blocks.join(`${eol}${eol}`)
+    result = operation.mode === 'after'
+      ? `${result.slice(0, operation.offset)}${eol}${eol}${blocks}${result.slice(operation.offset)}`
+      : `${result.slice(0, operation.offset)}${blocks}${eol}${eol}${result.slice(operation.offset)}`
+  }
+  if (unplaced.length > 0) {
+    result = `${result.trimEnd()}${eol}${eol}${unplaced.join(`${eol}${eol}`)}${eol}`
+  }
+  return result
 }
 export function upsertManagedAgentsBlock(
   existingContent: string,
