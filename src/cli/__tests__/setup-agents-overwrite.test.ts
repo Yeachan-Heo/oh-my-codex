@@ -2527,6 +2527,43 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  for (const installMode of ['legacy', 'plugin'] as const) {
+    it(`refreshes a pristine legacy ${installMode} AGENTS.md after a Team mode change without an ownership baseline`, async () => {
+      const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-legacy-pristine-${installMode}-`)));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const options = {
+          scope: 'project',
+          installMode,
+          teamMode: 'disabled',
+          pluginAgentsMdPrompt: async () => true,
+          pluginDeveloperInstructionsPrompt: async () => false,
+        } as const;
+        await runSetupWithCapturedLogs(wd, options);
+        const agentsPath = join(wd, 'AGENTS.md');
+        const recordPath = join(wd, '.omx', 'agents-guidance.json');
+        const generated = await readFile(agentsPath, 'utf-8');
+        await rm(recordPath);
+
+        const output = await runSetupWithCapturedLogs(wd, { ...options, teamMode: 'enabled' });
+
+        const refreshed = await readFile(agentsPath, 'utf-8');
+        assert.notEqual(refreshed, generated);
+        assert.doesNotMatch(output, /Local edits detected inside/);
+        assert.match(output, /agents_md: updated=1/);
+        assert.equal(existsSync(`${agentsPath}.bak`), false);
+        assert.equal(existsSync(recordPath), true);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('preserves an edited legacy managed AGENTS.md block that has no ownership baseline', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-merged-no-baseline-edit-')));
     const restoreTty = setMockTty(false);

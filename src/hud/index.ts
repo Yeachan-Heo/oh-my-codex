@@ -11,7 +11,9 @@
  */
 
 import { execFileSync } from 'child_process';
-import { readlinkSync, realpathSync } from 'node:fs';
+import { existsSync, readlinkSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { getBaseStateDir } from '../mcp/state-paths.js';
 import { enableReadOnlyProcessObservationCache } from '../hooks/session.js';
 import { readAllState, readHudConfig, readHudLayoutProjection } from './state.js';
 import { getHudRenderMaxLines, renderHud } from './render.js';
@@ -46,7 +48,7 @@ import {
   type ReadHudHookHealthInput,
   type HudHookHealth,
 } from './tmux.js';
-import { OMX_TMUX_HUD_OWNER_ENV, assessOwnedHudLayout, expandHudSessionAliases, needsHudTopologyRecreate, reapStaleCurrentLeaderHudPanes, reconcileHudForPromptSubmit } from './reconcile.js';
+import { OMX_TMUX_HUD_OWNER_ENV, assessOwnedHudLayout, expandHudSessionAliases, needsHudTopologyRecreate, reapStaleCurrentLeaderHudPanes, reconcileHudForPromptSubmit, resolveHudStateRootEnv } from './reconcile.js';
 import { buildHudRuntimeEnv, parseCanonicalTmuxPaneId } from './tmux.js';
 
 export const HUD_USAGE = [
@@ -289,6 +291,8 @@ export async function runWatchMode(
     isOwnerAliveFn: deps.isOwnerAliveFn ?? createHudOwnerAliveProbe(deps.env ?? process.env),
     closeOwnedPaneFn: deps.closeOwnedPaneFn ?? (() => closeOwnedHudPane(dependencies.env)),
   };
+  dependencies.env = { ...dependencies.env };
+  const paneOwnerSessionId = dependencies.env.OMX_SESSION_ID?.trim();
   const useInjectedMutationFns = Boolean(deps.resizeTmuxPaneFn || deps.registerHudResizeHookFn);
 
   if (!dependencies.isTTY && !dependencies.env.CI) {
@@ -328,6 +332,49 @@ export async function runWatchMode(
     checkedAt: number;
   } | undefined;
   let cachedHookHealth: HudHookHealth | undefined;
+  let aliasOwnerResolutionAttempted = false;
+  type LeaderOwnerProbe = { status: 'current' | 'mismatch' | 'unknown'; ownerId: string | undefined };
+  const probeLeaderOwner = (
+    leaderPaneId: string | undefined,
+    expectedOwnerId: string | undefined,
+    frameCwd: string,
+  ): LeaderOwnerProbe | Promise<LeaderOwnerProbe> => {
+    if (!leaderPaneId) {
+      return {
+        status: dependencies.readHudLeaderOwnerFn('', expectedOwnerId ?? ''),
+        ownerId: expectedOwnerId,
+      };
+    }
+    const primary = dependencies.readHudLeaderOwnerFn(leaderPaneId, expectedOwnerId ?? '');
+    if (primary !== 'mismatch' || aliasOwnerResolutionAttempted || !expectedOwnerId) {
+      return { status: primary, ownerId: expectedOwnerId };
+    }
+    let sessionBindingPath = '';
+    try {
+      sessionBindingPath = join(
+        getBaseStateDir(frameCwd, resolveHudStateRootEnv(frameCwd, dependencies.env)),
+        'session.json',
+      );
+    } catch {
+      return { status: primary, ownerId: expectedOwnerId };
+    }
+    if (!existsSync(sessionBindingPath)) {
+      return { status: primary, ownerId: expectedOwnerId };
+    }
+    aliasOwnerResolutionAttempted = true;
+    return (async (): Promise<LeaderOwnerProbe> => {
+      const aliases = await expandHudSessionAliases(frameCwd, dependencies.env, new Set([expectedOwnerId]))
+        .catch(() => []);
+      for (const alias of aliases) {
+        const status = dependencies.readHudLeaderOwnerFn(leaderPaneId, alias);
+        if (status === 'current') {
+          dependencies.env.OMX_SESSION_ID = alias;
+          return { status, ownerId: alias };
+        }
+      }
+      return { status: primary, ownerId: expectedOwnerId };
+    })();
+  };
   const authorityIntervalMs = 5000;
   const retryDelaysMs = [1000, 2000, 4000, 8000, 16000, 30000];
   const scheduleRetry = () => {
@@ -361,7 +408,8 @@ export async function runWatchMode(
       // Use the same exact identity as the liveness probe; trimming a malformed
       // target would allow repairs even though that probe cannot track it.
       const leaderPaneId = parseCanonicalTmuxPaneId(dependencies.env[OMX_TMUX_HUD_LEADER_PANE_ENV]) ?? undefined;
-      const ownerId = dependencies.env.OMX_SESSION_ID?.trim();
+      const ownerId = paneOwnerSessionId;
+      let leaderOwnerId = dependencies.env.OMX_SESSION_ID?.trim();
       const hudPaneId = parseCanonicalTmuxPaneId(dependencies.env.TMUX_PANE) ?? undefined;
       const markedOwned = Boolean(dependencies.env.TMUX && dependencies.env[OMX_TMUX_HUD_OWNER_ENV] === '1');
       const ownedWatcher = markedOwned && Boolean(leaderPaneId && leaderPaneId !== hudPaneId);
@@ -398,7 +446,10 @@ export async function runWatchMode(
           // restore the HUD on the next tick.
           exactOwner = cachedLeaderOwnerProbe.owner;
         } else {
-          exactOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
+          const probed = probeLeaderOwner(leaderPaneId, leaderOwnerId, frameCwd);
+          const probe = probed instanceof Promise ? await probed : probed;
+          exactOwner = probe.status;
+          leaderOwnerId = probe.ownerId;
           ownerProbedThisTick = true;
         }
       }
@@ -467,7 +518,10 @@ export async function runWatchMode(
         && currentPaneFingerprint
         && cachedLeaderOwnerProbe?.fingerprint !== currentPaneFingerprint
       ) {
-        exactOwner = dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '');
+        const probed = probeLeaderOwner(leaderPaneId, leaderOwnerId, frameCwd);
+        const probe = probed instanceof Promise ? await probed : probed;
+        exactOwner = probe.status;
+        leaderOwnerId = probe.ownerId;
         ownerProbedThisTick = true;
         if (exactOwner === 'mismatch') {
           renderedThisTick = 'stopped';
@@ -514,9 +568,14 @@ export async function runWatchMode(
         // A dead session can still have a matching tmux owner option.
         const stillAlive = await dependencies.isOwnerAliveFn(frameCwd);
         if (stopped) return;
-        const frameOwner = stillAlive
-          ? dependencies.readHudLeaderOwnerFn(leaderPaneId ?? '', ownerId ?? '')
-          : 'mismatch';
+        let frameOwner: 'current' | 'mismatch' | 'unknown' = 'mismatch';
+        if (stillAlive) {
+          const probed = probeLeaderOwner(leaderPaneId, leaderOwnerId, frameCwd);
+          const probe = probed instanceof Promise ? await probed : probed;
+          frameOwner = probe.status;
+          leaderOwnerId = probe.ownerId;
+        }
+        if (stopped) return;
         if (frameOwner !== 'current') exactOwner = frameOwner;
         if (currentPaneFingerprint) {
           cachedLeaderOwnerProbe = {
@@ -616,7 +675,7 @@ export async function runWatchMode(
                 if (useInjectedMutationFns) dependencies.clearTmuxPaneHistoryFn(hudPaneId);
                 else if (leaderPane?.panePid && currentHudPane?.panePid && ownerId && leaderPaneId) {
                   clearTmuxPaneHistoryIfCurrent(hudPaneId, currentHudPane.panePid,
-                    { leaderPaneId, leaderPanePid: leaderPane.panePid, ownerId });
+                    { leaderPaneId, leaderPanePid: leaderPane.panePid, ownerId: leaderOwnerId ?? '' });
                 }
               }
             } else {
