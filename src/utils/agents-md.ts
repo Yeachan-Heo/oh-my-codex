@@ -462,6 +462,36 @@ function normalizeModelTableVariables(
   return result
 }
 
+export function modelTableSectionsMatch(
+  existing: string,
+  incoming: string,
+): boolean {
+  const sections = (content: string): string[] | undefined => {
+    const classification = classifyAgentsFile(content)
+    if (classification.delimiterError || classification.issues.length > 0) {
+      return undefined
+    }
+    return classification.modelRegions.map((region) => {
+      const block = content.slice(region.start, region.end)
+      return canonicalSectionBytes(
+        normalizeModelTableVariables(block, [{
+          start: 0,
+          end: block.length,
+          maskedBlock: block,
+        }]),
+      ).replace(/\r\n/g, '\n')
+    })
+  }
+  const existingSections = sections(existing)
+  const incomingSections = sections(incoming)
+  if (existingSections === undefined || incomingSections === undefined) {
+    return false
+  }
+  if (existingSections.length === 0) return true
+  return existingSections.length === incomingSections.length &&
+    existingSections.every((section, index) => section === incomingSections[index])
+}
+
 function managedGuidanceContentForBaseline(content: string): string | undefined {
   const classification = classifyAgentsFile(content)
   // Without a baseline, treat a locally edited or moved external policy
@@ -996,7 +1026,11 @@ export function planGuidanceChange(
           'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline.',
       }
     }
-    if (input.record === 'missing' && input.incoming !== undefined) {
+    if (
+      input.record === 'missing' &&
+      input.legacyPristine !== true &&
+      input.incoming !== undefined
+    ) {
       const existingManaged = managedGuidanceContentForBaseline(input.existing)
       const incomingManaged = managedGuidanceContentForBaseline(input.incoming)
       if (
