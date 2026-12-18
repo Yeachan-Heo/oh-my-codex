@@ -987,6 +987,15 @@ export function planGuidanceChange(
           'External user policy projection has no recorded ownership baseline and does not match its current source. Back up local edits, reconcile the projected copy, or restore the ownership baseline before refreshing.',
       }
     }
+    if (input.record === 'missing' && input.legacyPristine === false) {
+      return {
+        ...base,
+        action: 'conflict',
+        reason: 'unverified-legacy',
+        message:
+          'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline.',
+      }
+    }
     if (input.record === 'missing' && input.incoming !== undefined) {
       const existingManaged = managedGuidanceContentForBaseline(input.existing)
       const incomingManaged = managedGuidanceContentForBaseline(input.incoming)

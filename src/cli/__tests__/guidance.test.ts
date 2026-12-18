@@ -15,9 +15,11 @@ import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER } from '../../utils/agen
 import {
   addGeneratedAgentsMarker,
   agentsGuidanceRecordPath,
+  agentsUserPolicySourcePath,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
+  OMX_USER_POLICY_PROJECTION_END_MARKER,
   OMX_USER_POLICY_PROJECTION_START_MARKER,
   OMX_USER_POLICY_START_MARKER,
   managedAgentsDigest,
@@ -903,6 +905,49 @@ describe('omx guidance inspect CLI', () => {
       assert.equal(invalidSource.ownershipRecord, 'invalid');
       assert.ok(invalid.findings.some((finding: { code: string }) => finding.code === 'ownership-record-invalid'));
       assert.deepEqual(await snapshot(root), beforeInvalid);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('warns when a baseline-less external policy projection does not match its source', async () => {
+    const root = await fixture();
+    try {
+      const codexHome = join(root, 'home', '.codex');
+      const sourcePath = agentsUserPolicySourcePath(codexHome);
+      await mkdir(dirname(sourcePath), { recursive: true });
+      const sourceRule = 'Private external rule from source.';
+      await writeFile(sourcePath, `${sourceRule}\n`);
+      const generated = addGeneratedAgentsMarker([
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        '',
+      ].join('\n'));
+      const projected = `${generated}\n${OMX_USER_POLICY_PROJECTION_START_MARKER}\n${sourceRule}\n${OMX_USER_POLICY_PROJECTION_END_MARKER}\n`;
+      const agentsPath = join(codexHome, 'AGENTS.md');
+      await writeFile(agentsPath, projected);
+
+      const matching = inspect(root, ['--scope', 'user', '--json']);
+      assert.equal(matching.status, 0, matching.stderr);
+      const matchingReport = JSON.parse(matching.stdout) as {
+        findings: Array<{ code: string }>;
+      };
+      assert.ok(!matchingReport.findings.some((finding) => finding.code === 'policy-projection-unverified'));
+
+      const localEdit = 'Private local edit to projection.';
+      await writeFile(agentsPath, projected.replace(sourceRule, localEdit));
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'user', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout) as {
+        findings: Array<{ code: string; severity: string; sourceIds: string[] }>;
+      };
+      const warning = report.findings.find((finding) => finding.code === 'policy-projection-unverified');
+      assert.ok(warning);
+      assert.equal(warning.severity, 'warning');
+      assert.deepEqual(warning.sourceIds, ['user']);
+      assertPrivate(result.stdout + result.stderr, [root, localEdit, sourceRule]);
+      assert.deepEqual(await snapshot(root), before);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
