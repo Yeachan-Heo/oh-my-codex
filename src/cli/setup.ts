@@ -5479,6 +5479,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 					let guidanceBoundaryError: string | undefined;
 					let localEditsConflict = false;
+					let conflictPlan: GuidanceChangePlan | undefined;
 					if (!delimiterError && canApplyManagedAgentsMerge) {
 						const plan = planGuidanceChange({
 							operation: "refresh",
@@ -5488,7 +5489,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							scope: resolvedScope.scope,
 						});
 						if (plan.action === "skip") guidanceBoundaryError = plan.message;
-						else if (plan.action === "conflict") localEditsConflict = true;
+						else if (plan.action === "conflict") {
+							localEditsConflict = true;
+							conflictPlan = plan;
+						}
 					}
 					const blockingGuidanceError = delimiterError ?? guidanceBoundaryError;
 					if (blockingGuidanceError) {
@@ -5498,7 +5502,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 							dryRun,
 							scope: resolvedScope.scope,
-						});
+						}, conflictPlan);
 					} else if (
 						resolvedScope.scope === "project" &&
 						sessionIsActive &&
@@ -5580,6 +5584,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					: true;
 				let guidanceBoundaryError: string | undefined;
 				let localEditsConflict = false;
+				let conflictPlan: GuidanceChangePlan | undefined;
 				if (!delimiterError && pluginAgentsMdExists && defaultWouldChange) {
 					const plan = planGuidanceChange({
 						operation: "refresh",
@@ -5589,7 +5594,10 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						scope: resolvedScope.scope,
 					});
 					if (plan.action === "skip") guidanceBoundaryError = plan.message;
-					else if (plan.action === "conflict") localEditsConflict = true;
+					else if (plan.action === "conflict") {
+						localEditsConflict = true;
+						conflictPlan = plan;
+					}
 				}
 				const blockingGuidanceError = delimiterError ?? guidanceBoundaryError;
 				if (blockingGuidanceError) {
@@ -5599,7 +5607,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					await reportAgentsGuidanceConflict(pluginAgentsMdDst, summary.agentsMd, {
 						dryRun,
 						scope: resolvedScope.scope,
-					});
+					}, conflictPlan);
 				} else if (
 					resolvedScope.scope === "project" &&
 					sessionIsActive &&
@@ -5741,6 +5749,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			let delimiterError: string | undefined;
 			let guidanceBoundaryError: string | undefined;
 			let localEditsConflict = false;
+			let conflictPlan: GuidanceChangePlan | undefined;
 			let plannedExisting = MISSING_PLANNED_FILE_SNAPSHOT;
 			let existingAgentsContent = "";
 			let fullRewriteContent = rewritten;
@@ -5840,6 +5849,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						guidanceBoundaryError = plan.message;
 					} else if (plan.action === "conflict") {
 						localEditsConflict = true;
+						conflictPlan = plan;
 					}
 				}
 			}
@@ -5852,7 +5862,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				await reportAgentsGuidanceConflict(agentsMdDst, summary.agentsMd, {
 					dryRun,
 					scope: resolvedScope.scope,
-				});
+				}, conflictPlan);
 			} else if (
 				resolvedScope.scope === "project" &&
 				sessionIsActive &&
@@ -6687,13 +6697,18 @@ async function reportAgentsGuidanceConflict(
 	conflict?: Pick<GuidanceChangePlan, "reason" | "message">,
 ): Promise<void> {
 	summary.skipped += 1;
-	console.log(
+	const message = conflict?.message;
+	if (
 		conflict?.reason === "invalid-record" ||
-			conflict?.reason === "scope-mismatch" ||
-			conflict?.reason === "unverified-legacy"
-			? `  WARNING: ${conflict.message} (${agentsMdDst}).`
-			: `  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
-	);
+		conflict?.reason === "scope-mismatch" ||
+		conflict?.reason === "unverified-projection"
+	) {
+		console.log(`  WARNING: ${message} (${agentsMdDst}).`);
+	} else {
+		console.log(
+			`  WARNING: Local edits detected inside the OMX-managed AGENTS.md region at ${agentsMdDst}.`,
+		);
+	}
 	const backupPath = await writeAgentsGuidanceConflictBackup(agentsMdDst, options);
 	if (!backupPath) {
 		console.log(
