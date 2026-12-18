@@ -145,7 +145,7 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
       allowMultipleModelTables: channel === 'worker-file',
     });
     source.ownership = classification.ownership;
-    if (channel === 'native-discovery' && id === origin) {
+    if ((channel === 'native-discovery' || channel === 'worker-input') && id === origin) {
       source.ownershipRecord = inspectOwnershipRecord(
         path,
         classification,
@@ -175,8 +175,8 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
           classification.ownership === 'omx-managed-block') &&
         classification.sections.length > 0 &&
         (classification.hasGeneratedMarker ||
-          (classification.managedRegions.length === 0 &&
-            classification.modelRegions.length > 0)) &&
+          classification.managedRegions.length > 0 ||
+          classification.modelRegions.length > 0) &&
         !projectionUnverified &&
         !(await matchesKnownPristineLegacyAgentsGuidance(
           text,

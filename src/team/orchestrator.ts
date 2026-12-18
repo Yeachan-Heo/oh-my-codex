@@ -130,7 +130,7 @@ export function getPhaseAgents(phase: TeamPhase): string[] {
     case 'team-exec':
       return ['executor', 'designer', 'test-engineer'];
     case 'team-verify':
-      return ['verifier', 'code-reviewer', 'quality-reviewer'];
+      return ['verifier', 'code-reviewer'];
     case 'team-fix':
       return ['executor', 'debugger', 'test-engineer'];
     default: {
@@ -152,7 +152,7 @@ export function getPhaseInstructions(phase: TeamPhase): string {
     case 'team-exec':
       return 'PHASE: Execution. Use /executor for implementation, /test-engineer for tests. Output: working code with tests.';
     case 'team-verify':
-      return 'PHASE: Verification. Use /verifier for evidence collection, /quality-reviewer for review. Output: pass/fail with evidence.';
+      return 'PHASE: Verification. Use /verifier for evidence collection, /code-reviewer for review. Output: pass/fail with evidence.';
     case 'team-fix':
       return 'PHASE: Fixing. Use /debugger for root cause, /executor for fixes. Output: fixed code, re-verify needed.';
     default: {

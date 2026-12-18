@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   canResumeTeamState,
   createTeamState,
+  getPhaseAgents,
+  getPhaseInstructions,
   isTerminalPhase,
   isValidTransition,
   transitionPhase,
@@ -14,6 +16,11 @@ function moveToVerify(initial: TeamState): TeamState {
   const exec = transitionPhase(prd, 'team-exec');
   return transitionPhase(exec, 'team-verify');
 }
+
+it('recommends the canonical reviewer during verification', () => {
+  assert.deepEqual(getPhaseAgents('team-verify'), ['verifier', 'code-reviewer']);
+  assert.match(getPhaseInstructions('team-verify'), /\/code-reviewer/);
+});
 
 describe('isValidTransition', () => {
   it('accepts canonical pipeline transitions', () => {
