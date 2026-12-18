@@ -877,6 +877,7 @@ async function removeAgentsMd(
         content,
         scope,
         pkgRoot,
+        { codexHomeDir },
       );
     }
     let externalPolicyProjectionVerified: boolean | undefined;
