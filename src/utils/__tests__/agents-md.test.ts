@@ -1198,5 +1198,26 @@ describe('agents-md helpers', () => {
     })
     assert.equal(pristine.action, 'write')
     assert.equal(pristine.reason, 'refresh')
+
+    const incoming = `${generated}\n<!-- upstream refresh -->\n`
+    const unverifiedIncoming = planGuidanceChange({
+      operation: 'refresh',
+      existing: generated,
+      incoming,
+      record: 'missing',
+      scope: 'project',
+    })
+    assert.equal(unverifiedIncoming.action, 'conflict')
+    assert.equal(unverifiedIncoming.reason, 'unverified-legacy')
+    const pristineIncoming = planGuidanceChange({
+      operation: 'refresh',
+      existing: generated,
+      incoming,
+      record: 'missing',
+      scope: 'project',
+      legacyPristine: true,
+    })
+    assert.equal(pristineIncoming.action, 'write')
+    assert.equal(pristineIncoming.reason, 'refresh')
   })
 });
