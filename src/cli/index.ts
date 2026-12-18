@@ -307,7 +307,7 @@ Usage:
                 List configured custom quality gates for a workflow stage
   omx cleanup   Kill orphaned OMX MCP server processes (preserves temporary directories)
   omx doctor --team  Check team/swarm runtime health diagnostics
-  omx ask       Ask local provider CLI (claude|gemini) and write artifact output
+  omx ask       Ask local provider CLI (claude|gemini|throng) and write artifact output
   omx auth      Manage Codex OAuth auth slots (add|list|use)
   omx question  OMX-owned blocking question UI entrypoint for agent-invoked user questions
   omx adapt     Scaffold OMX-owned adapter foundations for persistent external targets
