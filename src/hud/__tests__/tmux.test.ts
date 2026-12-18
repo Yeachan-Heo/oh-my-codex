@@ -21,6 +21,7 @@ import {
   findHudSplitOperationMarkerPaneId,
   findLegacyFocusedHudWatchPaneIds,
   findHudWatchPaneIds,
+  hasHudLeaderPaneAssignment,
   hasValidHudOwnerMarker,
   hudPaneMatchesOwner,
   killTmuxPaneIfCurrent,
@@ -977,6 +978,15 @@ describe('HUD pane ownership helpers', () => {
       leaderPaneId: undefined,
     });
     assert.equal(hasValidHudOwnerMarker(pane!), true);
+  });
+
+  it('accepts empty initial leader metadata from PowerShell watchers', () => {
+    const startCommand = `powershell.exe -NoLogo -NoExit -Command '$env:OMX_SESSION_ID = ''sess-a''; $env:OMX_TMUX_HUD_OWNER = ''1''; $env:OMX_TMUX_HUD_LEADER_PANE = ''''; & ''node'' ''C:\\omx.js'' hud --watch'`;
+    const pane = { paneId: '%9', currentCommand: 'node', startCommand };
+
+    assert.deepEqual(readHudPaneOwner(pane), { sessionId: 'sess-a', leaderPaneId: undefined });
+    assert.equal(hasValidHudOwnerMarker(pane), true);
+    assert.equal(hasHudLeaderPaneAssignment(pane), false);
   });
 
   it('rejects ambiguous repeated ownership assignments', () => {

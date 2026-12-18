@@ -582,7 +582,10 @@ function isInvalidHudOwnerValue(key: string, value: string): boolean {
 function parseHudEnvAssignment(command: string, key: string): string | undefined {
   const posix = parsePosixHudEnvAssignments(command);
   const powerShellPrefix = parsePowerShellHudEnvPrefix(command);
-  if (powerShellPrefix.present) return powerShellPrefix.valid ? (powerShellPrefix.values.get(key.toUpperCase())?.length === 1 ? powerShellPrefix.values.get(key.toUpperCase())![0] : undefined) : undefined;
+  if (powerShellPrefix.present) {
+    const values = powerShellPrefix.values.get(key.toUpperCase());
+    return powerShellPrefix.valid && values?.length === 1 && values[0] !== '' ? values[0] : undefined;
+  }
   return posix.valid ? parseShellEnvAssignment(command, key) : undefined;
 }
 
