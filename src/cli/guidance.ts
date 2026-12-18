@@ -175,8 +175,8 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
           classification.ownership === 'omx-managed-block') &&
         classification.sections.length > 0 &&
         (classification.hasGeneratedMarker ||
-          (classification.managedRegions.length === 0 &&
-            classification.modelRegions.length > 0)) &&
+          classification.managedRegions.length > 0 ||
+          classification.modelRegions.length > 0) &&
         !projectionUnverified &&
         !(await matchesKnownPristineLegacyAgentsGuidance(
           text,
