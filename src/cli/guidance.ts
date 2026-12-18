@@ -145,7 +145,7 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
       allowMultipleModelTables: channel === 'worker-file',
     });
     source.ownership = classification.ownership;
-    if (channel === 'native-discovery' && id === origin) {
+    if ((channel === 'native-discovery' || channel === 'worker-input') && id === origin) {
       source.ownershipRecord = inspectOwnershipRecord(
         path,
         classification,
