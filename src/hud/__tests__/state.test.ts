@@ -2674,3 +2674,44 @@ describe('readHudLayoutProjection', () => {
     });
   });
 });
+
+describe('readAllState metrics root', () => {
+  it('reads HUD metrics from the selected OMX_ROOT instead of the project cwd', async () => {
+    await withTempRepo('omx-hud-metrics-root-', async (cwd) => {
+      const runtimeRoot = join(cwd, 'runtime-root');
+      const lastActivity = new Date().toISOString();
+      await mkdir(join(runtimeRoot, '.omx'), { recursive: true });
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await writeFile(join(runtimeRoot, '.omx', 'metrics.json'), JSON.stringify({
+        total_turns: 7,
+        session_turns: 3,
+        last_activity: lastActivity,
+      }));
+      await writeFile(join(cwd, '.omx', 'metrics.json'), JSON.stringify({
+        total_turns: 99,
+        session_turns: 99,
+        last_activity: lastActivity,
+      }));
+
+      const previousOmxRoot = process.env.OMX_ROOT;
+      const previousOmxStateRoot = process.env.OMX_STATE_ROOT;
+      const previousTeamStateRoot = process.env.OMX_TEAM_STATE_ROOT;
+      try {
+        process.env.OMX_ROOT = runtimeRoot;
+        delete process.env.OMX_STATE_ROOT;
+        delete process.env.OMX_TEAM_STATE_ROOT;
+
+        const state = await readAllState(cwd);
+        assert.equal(state.metrics?.total_turns, 7);
+        assert.equal(state.metrics?.session_turns, 3);
+      } finally {
+        if (typeof previousOmxRoot === 'string') process.env.OMX_ROOT = previousOmxRoot;
+        else delete process.env.OMX_ROOT;
+        if (typeof previousOmxStateRoot === 'string') process.env.OMX_STATE_ROOT = previousOmxStateRoot;
+        else delete process.env.OMX_STATE_ROOT;
+        if (typeof previousTeamStateRoot === 'string') process.env.OMX_TEAM_STATE_ROOT = previousTeamStateRoot;
+        else delete process.env.OMX_TEAM_STATE_ROOT;
+      }
+    });
+  });
+});

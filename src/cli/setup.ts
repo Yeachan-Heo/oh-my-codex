@@ -144,8 +144,6 @@ import {
 	isOmxGeneratedAgentsMd,
 	managedAgentsDelimiterError,
 	managedAgentsDigest,
-	OMX_MANAGED_AGENTS_END_MARKER,
-	OMX_MANAGED_AGENTS_START_MARKER,
 	planGuidanceChange,
 	preserveUserOmxPolicyBlocks,
 	type GuidanceChangePlan,
@@ -5755,9 +5753,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				} else {
 					if (hasOmxManagedAgentsSections(existing)) {
 						const existingIsGeneratedAgentsMd = isOmxGeneratedAgentsMd(existing);
-						const hasManagedAgentsBoundary =
-							existing.includes(OMX_MANAGED_AGENTS_START_MARKER) ||
-							existing.includes(OMX_MANAGED_AGENTS_END_MARKER);
+						const hasManagedAgentsBoundary = classification.hasManagedBlock;
 						const refreshModelTableOnly =
 							teamModeEnabled(resolvedTeamMode) ||
 							(!existingIsGeneratedAgentsMd && !hasManagedAgentsBoundary);

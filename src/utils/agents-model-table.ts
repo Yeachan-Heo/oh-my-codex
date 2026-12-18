@@ -5,6 +5,7 @@ import {
 } from "../agents/definitions.js";
 import { isNativeAgentInstallableStatus } from "../agents/policy.js";
 import { tryReadCatalogManifest } from "../catalog/reader.js";
+import { maskMarkdownFencedLines } from "../planning/markdown-structure.js";
 import {
 	DEFAULT_LEADER_MODEL,
 	getAgentModelOverride,
@@ -239,8 +240,9 @@ export function upsertAgentsModelTable(
 ): string {
 	const newline = content.includes("\r\n") ? "\r\n" : "\n";
 	const block = renderAgentsModelTableBlock(context, definitions, options).replaceAll("\n", newline);
-	const startIndex = content.indexOf(OMX_MODELS_START_MARKER);
-	const endIndex = content.indexOf(OMX_MODELS_END_MARKER);
+	const visible = maskMarkdownFencedLines(content);
+	const startIndex = visible.indexOf(OMX_MODELS_START_MARKER);
+	const endIndex = visible.indexOf(OMX_MODELS_END_MARKER);
 
 	if (startIndex >= 0 && endIndex > startIndex) {
 		const replaceEnd = endIndex + OMX_MODELS_END_MARKER.length;
@@ -248,11 +250,9 @@ export function upsertAgentsModelTable(
 	}
 
 	const insertionAnchor = `${TEAM_MODEL_RESOLUTION_END}${newline}${newline}---`;
-	if (content.includes(insertionAnchor)) {
-		return content.replace(
-			insertionAnchor,
-			() => `${TEAM_MODEL_RESOLUTION_END}${newline}${newline}${block}${newline}${newline}---`,
-		);
+	const insertionIndex = visible.indexOf(insertionAnchor);
+	if (insertionIndex >= 0) {
+		return `${content.slice(0, insertionIndex)}${TEAM_MODEL_RESOLUTION_END}${newline}${newline}${block}${newline}${newline}---${content.slice(insertionIndex + insertionAnchor.length)}`;
 	}
 
 	const trailingNewline = content.endsWith("\n") ? "" : newline;
