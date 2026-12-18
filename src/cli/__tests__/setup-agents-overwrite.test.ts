@@ -2815,4 +2815,43 @@ describe('omx setup AGENTS refresh behavior', () => {
       }
     });
   }
+
+  for (const installMode of ['legacy', 'plugin'] as const) {
+    it(`reports an unsupported baseline when a conflicted ${installMode} AGENTS.md refresh has incoming changes`, async () => {
+      const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-${installMode}-changed-unknown-record-`)));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const options = {
+          scope: 'project',
+          installMode,
+          teamMode: 'disabled',
+          pluginAgentsMdPrompt: async () => true,
+          pluginDeveloperInstructionsPrompt: async () => false,
+        } as const;
+        await runSetupWithCapturedLogs(wd, options);
+        const agentsPath = join(wd, 'AGENTS.md');
+        const recordPath = join(wd, '.omx', 'agents-guidance.json');
+        const generated = await readFile(agentsPath, 'utf-8');
+        const baseline = JSON.parse(await readFile(recordPath, 'utf-8')) as Record<string, unknown>;
+        const unsupported = `${JSON.stringify({ ...baseline, schemaVersion: 2 }, null, 2)}\n`;
+        await writeFile(recordPath, unsupported);
+
+        const output = await runSetupWithCapturedLogs(wd, { ...options, teamMode: 'enabled' });
+
+        assert.equal(await readFile(agentsPath, 'utf-8'), generated);
+        assert.equal(await readFile(recordPath, 'utf-8'), unsupported);
+        assert.match(output, /recorded AGENTS\.md ownership baseline is invalid or has an unsupported schema version/i);
+        assert.doesNotMatch(output, /Local edits detected inside/);
+        assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+        assert.equal(await readFile(`${agentsPath}.bak`, 'utf-8'), generated);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
 });

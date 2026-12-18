@@ -4,6 +4,8 @@ import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
 import { getStateDir, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
+import { getPackageRoot } from '../utils/package.js';
+import { matchesKnownPristineLegacyAgentsGuidance } from './setup.js';
 import { resolveCanonicalTeamStateRoot } from '../team/state-root.js';
 import {
   agentsGuidanceRecordPath,
@@ -101,7 +103,7 @@ function externalPolicyProjectionVerified(content: string, origin: string): bool
   return externalPolicyProjectionMatchesSource(content, source ?? undefined);
 }
 
-function inspect({ profile, scope, session, team, worker }: ReturnType<typeof selectors>) {
+async function inspect({ profile, scope, session, team, worker }: ReturnType<typeof selectors>) {
   const cwd = process.cwd();
   const sources: Source[] = [];
   const findings: Finding[] = [];
@@ -124,7 +126,7 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
   }
   const setup = { scope: preferences?.scope ?? 'unknown', installMode: preferences?.installMode ?? 'unknown', teamMode: preferences?.teamMode ?? 'unknown' };
   let repeatedComponentBytes: number | null = null;
-  function observe(id: string, origin: string, channel: string, path: string) {
+  async function observe(id: string, origin: string, channel: string, path: string) {
     const source: Source = { id, scope: origin, channel, decision: 'missing', reasonCode: 'absent', inputBytes: null, contributedBytes: null, managedCopies: null, ownership: null, ownershipRecord: null };
     sources.push(source);
     let text;
@@ -156,15 +158,30 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
       } else if (source.ownershipRecord === 'mismatch') {
         note(id, 'ownership-record-mismatch', 'Back up local edits and reconcile AGENTS.md with its recorded ownership baseline.');
       }
-      if (
+      const projectionUnverified =
         source.ownershipRecord === 'missing' &&
         classification.externalPolicyRegions.length > 0 &&
-        !externalPolicyProjectionVerified(text, origin)
-      ) {
+        !externalPolicyProjectionVerified(text, origin);
+      if (projectionUnverified) {
         note(
           id,
           'policy-projection-unverified',
           'External user policy projection has no recorded ownership baseline and does not match its current source. Back up local edits, reconcile the projected copy, or restore the ownership baseline before refreshing.',
+        );
+      }
+      if (
+        source.ownershipRecord === 'missing' &&
+        classification.hasGeneratedMarker &&
+        (classification.ownership === 'omx-generated' ||
+          classification.ownership === 'omx-managed-block') &&
+        classification.sections.length > 0 &&
+        !projectionUnverified &&
+        !(await matchesKnownPristineLegacyAgentsGuidance(text, origin as 'user' | 'project', getPackageRoot()))
+      ) {
+        note(
+          id,
+          'legacy-guidance-unverified',
+          'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline. Back up local edits and reconcile the managed content or restore the ownership baseline before refreshing.',
         );
       }
     }
@@ -208,10 +225,10 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
     if (scope && origin !== scope) continue;
     const root = origin === 'user' ? codexHome() : cwd;
     if (team) {
-      observe(origin, origin, 'worker-input', join(root, 'AGENTS.md'));
+      await observe(origin, origin, 'worker-input', join(root, 'AGENTS.md'));
     } else {
-      const override = observe(`${origin}-override`, origin, 'native-discovery', join(root, 'AGENTS.override.md'));
-      const base = observe(origin, origin, 'native-discovery', join(root, 'AGENTS.md'));
+      const override = await observe(`${origin}-override`, origin, 'native-discovery', join(root, 'AGENTS.override.md'));
+      const base = await observe(origin, origin, 'native-discovery', join(root, 'AGENTS.md'));
       if (override.decision === 'observed' && override.reasonCode !== 'empty' && base.decision === 'observed') {
         base.decision = 'shadowed';
         base.reasonCode = 'override-first';
@@ -222,8 +239,8 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
   // Inspect only the explicitly addressed local artifact, never session pointers.
   if (team) {
     const root = join(resolveCanonicalTeamStateRoot(cwd), 'team', team);
-    if (worker) generated = observe('worktree', 'team', 'worker-file', join(root, 'workers', worker, 'AGENTS.md'));
-    if (!generated || generated.decision === 'missing') generated = observe('shared', 'team', 'worker-file', join(root, 'worker-agents.md'));
+    if (worker) generated = await observe('worktree', 'team', 'worker-file', join(root, 'workers', worker, 'AGENTS.md'));
+    if (!generated || generated.decision === 'missing') generated = await observe('shared', 'team', 'worker-file', join(root, 'worker-agents.md'));
   } else if (session) {
     let sessionDir: string | undefined;
     try {
@@ -232,7 +249,7 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
       sources.push({ id: 'session', scope: 'session', channel: 'session-overlay', decision: 'unknown', reasonCode: 'unreadable', inputBytes: null, contributedBytes: null, managedCopies: null, ownership: null, ownershipRecord: null });
       note('session', 'unreadable', 'Check state root selection and permissions.', 'error');
     }
-    if (sessionDir) generated = observe('session', 'session', 'session-overlay', join(sessionDir, 'AGENTS.md'));
+    if (sessionDir) generated = await observe('session', 'session', 'session-overlay', join(sessionDir, 'AGENTS.md'));
   }
   if (generated?.decision === 'missing') note(generated.id, 'artifact-absent', 'Check the selector and whether cleanup already ran.');
   if (process.env.OMX_MODEL_INSTRUCTIONS_FILE) note('environment', 'instruction-override', 'Check the explicit instruction override locally; its target was not inspected.');
@@ -244,7 +261,7 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
   };
 }
 
-function render(report: ReturnType<typeof inspect>) {
+function render(report: Awaited<ReturnType<typeof inspect>>) {
   const { profile, setup, sources, findings, totals } = report;
   return [
     `${profile} (observed-files) | setup: ${setup.scope}, ${setup.installMode}, team ${setup.teamMode}`,
@@ -262,11 +279,11 @@ function render(report: ReturnType<typeof inspect>) {
   ].join('\n');
 }
 
-export function guidanceCommand(args: string[]) {
+export async function guidanceCommand(args: string[]) {
   if (args.includes('--help') || args.includes('-h')) return console.log(usage);
   try {
     const options = selectors(args);
-    const report = inspect(options);
+    const report = await inspect(options);
     console.log(options.json ? JSON.stringify(report, null, 2) : render(report));
     if (report.findings.some(f => f.severity === 'error')) process.exitCode = 1;
   } catch {
