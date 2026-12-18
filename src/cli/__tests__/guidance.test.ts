@@ -980,4 +980,77 @@ describe('omx guidance inspect CLI', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  for (const scope of ['user', 'project'] as const) {
+    it(`warns when a baseline-less legacy ${scope}-scope AGENTS.md has local edits`, async () => {
+      const root = await fixture();
+      try {
+        const project = join(root, 'project');
+        const setupResult = spawnSync(
+          process.execPath,
+          [
+            join(repoRoot, 'dist', 'cli', 'omx.js'),
+            'setup',
+            '--scope',
+            scope,
+            '--install-mode',
+            'legacy',
+            '--team-mode',
+            'disabled',
+          ],
+          {
+            cwd: project,
+            env: isolatedEnv(root),
+            encoding: 'utf8',
+            timeout: 30_000,
+            maxBuffer: 4 * 1024 * 1024,
+          },
+        );
+        assert.ifError(setupResult.error);
+        assert.equal(setupResult.status, 0, setupResult.stderr || setupResult.stdout);
+
+        const agentsPath = join(
+          scope === 'user' ? join(root, 'home', '.codex') : project,
+          'AGENTS.md',
+        );
+        const generated = await readFile(agentsPath, 'utf8');
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await rm(recordPath);
+
+        const pristine = inspect(root, ['--scope', scope, '--json']);
+        assert.equal(pristine.status, 0, pristine.stderr);
+        const pristineReport = JSON.parse(pristine.stdout) as {
+          findings: Array<{ code: string }>;
+        };
+        assert.ok(
+          !pristineReport.findings.some((finding) => finding.code === 'legacy-guidance-unverified'),
+        );
+
+        const secret = 'PRIVATE_LEGACY_AGENTS_EDIT_4523';
+        const edited = generated.replace(
+          'AGENTS.md is the top-level operating contract for the workspace.',
+          `AGENTS.md is the top-level operating contract for the workspace.\n${secret}`,
+        );
+        assert.notEqual(edited, generated);
+        await writeFile(agentsPath, edited);
+
+        const before = await snapshot(root);
+        const result = inspect(root, ['--scope', scope, '--json']);
+        assert.equal(result.status, 0, result.stderr);
+        const report = JSON.parse(result.stdout) as {
+          findings: Array<{ code: string; severity: string; sourceIds: string[] }>;
+        };
+        const warning = report.findings.find(
+          (finding) => finding.code === 'legacy-guidance-unverified',
+        );
+        assert.ok(warning);
+        assert.equal(warning.severity, 'warning');
+        assert.deepEqual(warning.sourceIds, [scope]);
+        assertPrivate(result.stdout + result.stderr, [root, secret]);
+        assert.deepEqual(await snapshot(root), before);
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+  }
 });
