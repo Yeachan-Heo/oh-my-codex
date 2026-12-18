@@ -86,7 +86,7 @@ const ROLE_KEYWORDS: ReadonlyArray<{ role: string; keywords: readonly string[] }
   { role: 'debugger', keywords: ['build', 'compile', 'tsc', 'type error', 'typescript error', 'build error', 'compilation', '빌드', '컴파일', '타입 오류'] },
   { role: 'debugger', keywords: ['debug', 'investigate', 'root cause', 'regression', 'stack trace', 'bisect', 'diagnose', '디버그', '조사', '원인'] },
   { role: 'writer', keywords: ['doc', 'readme', 'migration guide', 'changelog', 'comment', 'documentation', 'api doc', '문서', '가이드', '변경로그'] },
-  { role: 'quality-reviewer', keywords: ['review', 'audit', 'quality', 'lint', 'anti-pattern', 'code review', '검토', '리뷰'] },
+  { role: 'code-reviewer', keywords: ['review', 'audit', 'quality', 'lint', 'anti-pattern', 'code review', '검토', '리뷰'] },
   { role: 'code-reviewer', keywords: ['security', 'owasp', 'xss', 'injection', 'cve', 'vulnerability', '보안', '취약점'] },
   { role: 'code-simplifier', keywords: ['refactor', 'simplify', 'clean up', 'reduce complexity', 'consolidate', '리팩터', '단순화'] },
 ];
@@ -267,7 +267,7 @@ export function routeTaskToRole(
 
   if (intent === 'review') {
     return {
-      role: SECURITY_DOMAIN.test(text) ? 'code-reviewer' : 'quality-reviewer',
+      role: 'code-reviewer',
       confidence: 'high',
       reason: SECURITY_DOMAIN.test(text)
         ? 'primary intent is security-focused review'

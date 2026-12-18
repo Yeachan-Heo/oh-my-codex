@@ -60,6 +60,11 @@ describe('followup-planner', () => {
     assert.equal(plan.verificationPlan.checkpoints.length, 3);
   });
 
+  it('uses code-reviewer for verification when test-engineer and verifier are unavailable', () => {
+    const plan = buildFollowupStaffingPlan('team', 'Implement pagination', ['executor', 'code-reviewer']);
+    assert.deepEqual(plan.allocations.map(({ role }) => role), ['executor', 'code-reviewer']);
+  });
+
   it('builds concrete ralph staffing guidance from the available roster', () => {
     const plan = buildFollowupStaffingPlan(
       'ralph',
