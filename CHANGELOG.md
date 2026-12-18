@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.12] - 2026-12-18
+
+### Fixed
+
+- Uninstall now preserves CRLF line endings for retained inline `USER:OMX:POLICY` blocks in standalone `AGENTS.md` files, using the target file's detected line ending for separators and the trailing newline (#4691).
+- HUD reconcile now reaps sessionless, explicitly owned HUD panes whose recorded leader pane is no longer live, preventing dead-leader HUD strips from stacking alongside a fresh HUD (#4693).
+- `omx doctor` now warns on unverified external policy projections when the AGENTS.md ownership baseline is missing or the external source is invalid, matching setup and uninstall guard behavior (#4692).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.11...v0.24.12
+
 ## [0.24.11] - 2026-12-17
 
 ### Fixed

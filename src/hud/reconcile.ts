@@ -166,13 +166,15 @@ function reapOrphanedSessionHudPanes(
     if (!isHudWatchPane(pane)) continue;
     const owner = readHudPaneOwner(pane);
     // Reclaim HUDs that belong to this session, plus explicitly owned HUDs
-    // whose session and leader identities are both missing: no session can
-    // match or reconcile them, so leaving them behind duplicates the HUD.
+    // with no session identity and no live leader: no session can match or
+    // reconcile them, so leaving them behind duplicates the HUD.
     const ownerMatchesSession = Boolean(owner.sessionId && sameSessionIds.has(owner.sessionId));
-    const sessionlessOwnedWithoutLeader = !owner.sessionId
-      && !hasHudLeaderPaneAssignment(pane)
-      && hasValidHudOwnerMarker(pane);
-    if (!ownerMatchesSession && !sessionlessOwnedWithoutLeader) continue;
+    const hasLeaderAssignment = hasHudLeaderPaneAssignment(pane);
+    const sessionlessOwnedOrphan = !owner.sessionId
+      && hasValidHudOwnerMarker(pane)
+      && (!hasLeaderAssignment
+        || (owner.leaderPaneId !== undefined && !liveNonHudPaneIds.has(owner.leaderPaneId)));
+    if (!ownerMatchesSession && !sessionlessOwnedOrphan) continue;
     // A watcher that exited while remain-on-exit retained its pane is not live.
     if (pane.paneDead === true) {
       if (killPane(pane.paneId)) reaped.push(pane.paneId);
