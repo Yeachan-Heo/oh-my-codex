@@ -2763,10 +2763,14 @@ describe('omx uninstall', () => {
       await mkdir(join(wd, '.omx'), { recursive: true });
       await writeFile(join(wd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'project' }));
       const userGuidance = '# User project instructions\n\nPreserve this guidance.\n';
-      await writeFile(
-        join(wd, 'AGENTS.md'),
-        `${userGuidance}\n<!-- OMX:AGENTS:START -->\n<!-- omx:generated:agents-md -->\n# oh-my-codex - Intelligent Multi-Agent Orchestration\n<!-- OMX:AGENTS:END -->\n`,
-      );
+      const agentsPath = join(wd, 'AGENTS.md');
+      const original = `${userGuidance}\n<!-- OMX:AGENTS:START -->\n<!-- omx:generated:agents-md -->\n# oh-my-codex - Intelligent Multi-Agent Orchestration\n<!-- OMX:AGENTS:END -->\n`;
+      await writeFile(agentsPath, original);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(original, 'project');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
 
       const res = runOmx(wd, ['uninstall', '--keep-config'], { HOME: home });
       if (shouldSkipForSpawnPermissions(res.error)) return;
@@ -3131,6 +3135,81 @@ describe('omx uninstall', () => {
       }
     });
 
+    for (const scope of ['user', 'project'] as const) {
+      for (const mode of ['standalone', 'managed'] as const) {
+        it(`skips edited legacy ${scope}-scope ${mode} AGENTS.md without an ownership baseline`, async () => {
+          const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-${mode}-legacy-edit-`));
+          try {
+            const home = join(wd, 'home');
+            const codexHome = join(home, '.codex');
+            const agentsPath = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+            if (mode === 'managed') {
+              await mkdir(dirname(agentsPath), { recursive: true });
+              await writeFile(agentsPath, '# Local guidance\n');
+            }
+            const setup = runOmx(wd, [
+              'setup', '--scope', scope, '--install-mode', 'legacy', '--team-mode', 'disabled',
+              ...(mode === 'managed' ? ['--merge-agents'] : []),
+            ], { HOME: home });
+            if (shouldSkipForSpawnPermissions(setup.error)) return;
+            assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+            const recordPath = agentsGuidanceRecordPath(agentsPath);
+            const generated = await readFile(agentsPath, 'utf-8');
+            assert.ok(generated.includes(mode === 'managed' ? start : OMX_GENERATED_AGENTS_MARKER));
+            await rm(recordPath);
+            const edited = generated.replace(
+              'AGENTS.md is the top-level operating contract for the workspace.',
+              'locally edited legacy guidance without a baseline.',
+            );
+            assert.notEqual(edited, generated);
+            await writeFile(agentsPath, edited);
+
+            const args = ['uninstall', '--scope', scope, '--keep-config'];
+            const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+            assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+            assert.match(preview.stdout, /Would skip AGENTS\.md.*ownership baseline/i);
+            assert.doesNotMatch(preview.stdout + preview.stderr, /locally edited legacy guidance/);
+            assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+
+            const result = runOmx(wd, args, { HOME: home });
+            assert.equal(result.status, 0, result.stderr || result.stdout);
+            assert.match(result.stdout, /Skipped AGENTS\.md.*ownership baseline/i);
+            assert.doesNotMatch(result.stdout + result.stderr, /locally edited legacy guidance/);
+            assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+            assert.equal(existsSync(recordPath), false);
+          } finally {
+            await rm(wd, { recursive: true, force: true });
+          }
+        });
+      }
+
+      it(`removes pristine legacy ${scope}-scope generated AGENTS.md without an ownership baseline`, async () => {
+        const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-legacy-pristine-`));
+        try {
+          const home = join(wd, 'home');
+          const codexHome = join(home, '.codex');
+          const agentsPath = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+          const setup = runOmx(wd, [
+            'setup', '--scope', scope, '--install-mode', 'legacy', '--team-mode', 'disabled',
+          ], { HOME: home });
+          if (shouldSkipForSpawnPermissions(setup.error)) return;
+          assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+          await rm(agentsGuidanceRecordPath(agentsPath));
+
+          const args = ['uninstall', '--scope', scope, '--keep-config'];
+          const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+          assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+          assert.doesNotMatch(preview.stdout, /Would skip AGENTS\.md/);
+
+          const result = runOmx(wd, args, { HOME: home });
+          assert.equal(result.status, 0, result.stderr || result.stdout);
+          assert.equal(existsSync(agentsPath), false);
+        } finally {
+          await rm(wd, { recursive: true, force: true });
+        }
+      });
+    }
+
     it('keeps a skipped AGENTS.md baseline across --purge so a second uninstall still preserves local edits', async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-purge-agents-baseline-'));
       try {
@@ -3180,7 +3259,7 @@ describe('omx uninstall', () => {
       }
     });
 
-    for (const scope of ['user', 'project']) {
+    for (const scope of ['user', 'project'] as const) {
       it(`preserves explicit policy inside ${scope}-scope managed AGENTS.md sections`, async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-merged-policy-'));
       try {
@@ -3194,6 +3273,11 @@ describe('omx uninstall', () => {
           + `${OMX_GENERATED_AGENTS_MARKER}\n# oh-my-codex - Intelligent Multi-Agent Orchestration\n`
           + `${first}\nGenerated guidance\n${second}\n${end}\n\nFooter guidance.\n`;
         await writeFile(path, original);
+        const recordPath = agentsGuidanceRecordPath(path);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(original, scope);
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
         const args = ['uninstall', '--scope', scope, '--keep-config'];
         const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
         if (shouldSkipForSpawnPermissions(preview.error)) return;
@@ -3287,7 +3371,7 @@ describe('omx uninstall', () => {
     });
   }
 
-  for (const scope of ['user', 'project']) {
+  for (const scope of ['user', 'project'] as const) {
     it(`preserves explicit policy in standalone ${scope}-scope AGENTS.md`, async () => {
       const wd = await mkdtemp(join(tmpdir(), 'omx-uninstall-'));
       try {
@@ -3299,6 +3383,11 @@ describe('omx uninstall', () => {
         const second = '<!-- USER:OMX:POLICY:START -->\nKeep this too.\n<!-- USER:OMX:POLICY:END -->';
         const original = `<!-- omx:generated:agents-md -->\n# OMX\n${first}\nGenerated guidance\n${second}\n`;
         await writeFile(path, original);
+        const recordPath = agentsGuidanceRecordPath(path);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(original, scope);
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
 
         const args = ['uninstall', '--scope', scope, '--keep-config'];
         const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
@@ -3333,6 +3422,11 @@ describe('omx uninstall', () => {
         const second = '<!-- USER:OMX:POLICY:START -->\r\nKeep this too.\r\n<!-- USER:OMX:POLICY:END -->';
         const original = `<!-- omx:generated:agents-md -->\r\n# OMX\r\n${first}\r\n\r\nGenerated guidance\r\n${second}\r\n`;
         await writeFile(path, original);
+        const recordPath = agentsGuidanceRecordPath(path);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(original, scope);
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
 
         const args = ['uninstall', '--scope', scope, '--keep-config'];
         for (let pass = 0; pass < 2; pass++) {
@@ -3413,16 +3507,20 @@ describe('omx uninstall', () => {
       await mkdir(codexHome, { recursive: true });
       await mkdir(join(wd, '.omx'), { recursive: true });
       await writeFile(join(wd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'user' }));
-      await writeFile(
-        join(codexHome, 'AGENTS.md'),
-        '<!-- AUTONOMY DIRECTIVE — DO NOT REMOVE -->\n'
-          + 'YOU ARE AN AUTONOMOUS CODING AGENT. EXECUTE TASKS TO COMPLETION WITHOUT ASKING FOR PERMISSION.\n'
-          + 'DO NOT STOP TO ASK "SHOULD I PROCEED?" — PROCEED. DO NOT WAIT FOR CONFIRMATION ON OBVIOUS NEXT STEPS.\n'
-          + 'IF BLOCKED, TRY AN ALTERNATIVE APPROACH. ONLY ASK WHEN TRULY AMBIGUOUS OR DESTRUCTIVE.\n'
-          + '<!-- END AUTONOMY DIRECTIVE -->\n'
-          + '<!-- omx:generated:agents-md -->\n'
-          + '# oh-my-codex - Intelligent Multi-Agent Orchestration\n',
-      );
+      const agentsPath = join(codexHome, 'AGENTS.md');
+      const original = '<!-- AUTONOMY DIRECTIVE — DO NOT REMOVE -->\n'
+        + 'YOU ARE AN AUTONOMOUS CODING AGENT. EXECUTE TASKS TO COMPLETION WITHOUT ASKING FOR PERMISSION.\n'
+        + 'DO NOT STOP TO ASK "SHOULD I PROCEED?" — PROCEED. DO NOT WAIT FOR CONFIRMATION ON OBVIOUS NEXT STEPS.\n'
+        + 'IF BLOCKED, TRY AN ALTERNATIVE APPROACH. ONLY ASK WHEN TRULY AMBIGUOUS OR DESTRUCTIVE.\n'
+        + '<!-- END AUTONOMY DIRECTIVE -->\n'
+        + '<!-- omx:generated:agents-md -->\n'
+        + '# oh-my-codex - Intelligent Multi-Agent Orchestration\n';
+      await writeFile(agentsPath, original);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(original, 'user');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
 
       const res = runOmx(wd, ['uninstall', '--keep-config'], { HOME: home });
       if (shouldSkipForSpawnPermissions(res.error)) return;

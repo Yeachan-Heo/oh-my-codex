@@ -2109,6 +2109,48 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('preserves inserted user policy placement when regenerated AGENTS content changes', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-policy-placement-refresh-'));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const previousModel = process.env.OMX_DEFAULT_FRONTIER_MODEL;
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled' } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const heading = '# oh-my-codex - Intelligent Multi-Agent Orchestration';
+      const policyBlock = [
+        OMX_USER_POLICY_START_MARKER,
+        'Keep durable operator rule in place.',
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\n');
+      const withPolicy = generated.replace(
+        `${heading}\n\n`,
+        `${heading}\n\n${policyBlock}\n\n`,
+      );
+      await writeFile(agentsPath, withPolicy);
+      process.env.OMX_DEFAULT_FRONTIER_MODEL = 'placement-refresh-model';
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      assert.match(output, /agents_md: updated=1/);
+      assert.match(refreshed, /placement-refresh-model/);
+      assert.equal(refreshed.split(policyBlock).length - 1, 1);
+      assert.ok(refreshed.indexOf(heading) < refreshed.indexOf(policyBlock));
+      assert.ok(refreshed.indexOf(policyBlock) < refreshed.indexOf('## Working agreements'));
+    } finally {
+      if (previousModel === undefined) delete process.env.OMX_DEFAULT_FRONTIER_MODEL;
+      else process.env.OMX_DEFAULT_FRONTIER_MODEL = previousModel;
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('preserves inline policy across repeated Team-enabled legacy refreshes', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-team-enabled-policy-')));
     const restoreTty = setMockTty(false);

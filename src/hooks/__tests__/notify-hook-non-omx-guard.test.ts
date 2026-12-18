@@ -197,6 +197,55 @@ describe("notify-hook non-OMX project guard", () => {
 		}
 	});
 
+	it("recognizes the selected OMX_ROOT as a managed state root without cwd markers", async () => {
+		const root = await mkdtemp(join(tmpdir(), "omx-notify-selected-root-guard-"));
+		const wd = join(root, "source");
+		const runtimeRoot = join(root, "box");
+		const stateDir = join(runtimeRoot, ".omx", "state");
+		const sessionId = "sess-selected-root-guard";
+		try {
+			await mkdir(wd, { recursive: true });
+			await mkdir(stateDir, { recursive: true });
+			await writeFile(join(stateDir, "session.json"), JSON.stringify({
+				session_id: sessionId,
+				cwd: wd,
+				state_root: stateDir,
+			}));
+
+			const result = spawnSync(
+				process.execPath,
+				["dist/scripts/notify-hook.js", JSON.stringify({
+					cwd: wd,
+					type: "agent-turn-complete",
+					session_id: sessionId,
+					thread_id: "thread-selected-root",
+					turn_id: "turn-selected-root",
+					input_messages: [],
+					last_assistant_message: "ok",
+				})],
+				{
+					cwd: process.cwd(),
+					encoding: "utf-8",
+					env: {
+						...process.env,
+						OMX_ROOT: runtimeRoot,
+						OMX_STATE_ROOT: "",
+						OMX_TEAM_STATE_ROOT: "",
+						OMX_TEAM_INTERNAL_WORKER: "",
+						OMX_TEAM_WORKER: "",
+					},
+				},
+			);
+			assert.equal(result.status, 0, result.stderr || result.stdout);
+			const metrics = JSON.parse(await readFile(join(runtimeRoot, ".omx", "metrics.json"), "utf-8"));
+			assert.equal(metrics.total_turns, 1);
+			assert.equal(existsSync(join(stateDir, "sessions", sessionId, "hud-state.json")), true);
+			assert.equal(existsSync(join(wd, ".omx", "state")), false);
+		} finally {
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
 	it("exits without creating .omx artifacts for unmanaged cwd", async () => {
 		const wd = await mkdtemp(join(tmpdir(), "omx-notify-unmanaged-"));
 		try {

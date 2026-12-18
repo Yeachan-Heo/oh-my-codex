@@ -407,6 +407,51 @@ describe('agents-md helpers', () => {
     assert.match(result, /# New defaults\n\n<!-- USER:OMX:POLICY:START -->\nKeep durable operator guidance\.\n<!-- USER:OMX:POLICY:END -->\n$/);
   });
 
+  it('preserves the placement of user-owned policy blocks when regenerated content changes', () => {
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const existing = [
+      OMX_GENERATED_AGENTS_MARKER,
+      '# Shared heading',
+      '',
+      policyBlock,
+      '',
+      'Old generated body',
+      '',
+      '## Tail section',
+      '',
+    ].join('\n');
+    const regenerated = [
+      OMX_GENERATED_AGENTS_MARKER,
+      '# Shared heading',
+      '',
+      'New generated body',
+      '',
+      '## Tail section',
+      '',
+    ].join('\n');
+
+    const result = preserveUserOmxPolicyBlocks(existing, regenerated);
+
+    assert.equal(
+      result,
+      [
+        OMX_GENERATED_AGENTS_MARKER,
+        '# Shared heading',
+        '',
+        policyBlock,
+        '',
+        'New generated body',
+        '',
+        '## Tail section',
+        '',
+      ].join('\n'),
+    );
+  });
+
   it('does not duplicate a user-owned OMX policy block already present', () => {
     const policyBlock = [
       OMX_USER_POLICY_START_MARKER,
@@ -828,12 +873,23 @@ describe('agents-md helpers', () => {
     assert.equal(unverifiedUninstall.action, 'skip')
     assert.equal(unverifiedUninstall.reason, 'unverified-projection')
 
+    const unverifiedLegacyUninstall = planGuidanceChange({
+      operation: 'uninstall',
+      existing: projected,
+      record: 'missing',
+      scope: 'user',
+      externalPolicyProjectionVerified: true,
+    })
+    assert.equal(unverifiedLegacyUninstall.action, 'skip')
+    assert.equal(unverifiedLegacyUninstall.reason, 'unverified-legacy')
+
     const verifiedUninstall = planGuidanceChange({
       operation: 'uninstall',
       existing: projected,
       record: 'missing',
       scope: 'user',
       externalPolicyProjectionVerified: true,
+      legacyPristine: true,
     })
     assert.equal(verifiedUninstall.action, 'remove')
   })
