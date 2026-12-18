@@ -2846,6 +2846,44 @@ describe('omx uninstall', () => {
   }
 
   for (const scope of ['user', 'project'] as const) {
+    it(`removes a pristine legacy standalone model table without an ownership baseline from ${scope}-scope AGENTS.md`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-legacy-model-table-`));
+      try {
+        const home = join(wd, 'home');
+        const codexHome = join(home, '.codex');
+        await mkdir(codexHome, { recursive: true });
+        const setup = runOmx(wd, [
+          'setup', '--scope', scope, '--install-mode', 'legacy', '--team-mode', 'disabled',
+        ], { HOME: home });
+        if (shouldSkipForSpawnPermissions(setup.error)) return;
+        assert.equal(setup.status, 0, setup.stderr || setup.stdout);
+        const path = join(scope === 'user' ? codexHome : wd, 'AGENTS.md');
+        const generated = await readFile(path, 'utf-8');
+        const modelBlock = generated.match(/<!-- OMX:MODELS:START -->[\s\S]*?<!-- OMX:MODELS:END -->/)?.[0];
+        assert.ok(modelBlock);
+        const userGuidance = '# User instructions\n\nKeep this guidance.\n';
+        const original = `${userGuidance}\n${modelBlock}\n`;
+        await writeFile(path, original);
+        const recordPath = agentsGuidanceRecordPath(path);
+        await rm(recordPath, { force: true });
+
+        const args = ['uninstall', '--scope', scope, '--keep-config'];
+        const preview = runOmx(wd, [...args, '--dry-run'], { HOME: home });
+        assert.equal(preview.status, 0, preview.stderr || preview.stdout);
+        assert.match(preview.stdout, /AGENTS\.md.*user guidance/i);
+        assert.equal(await readFile(path, 'utf-8'), original);
+
+        const result = runOmx(wd, args, { HOME: home });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+        assert.equal(await readFile(path, 'utf-8'), userGuidance);
+        assert.equal(existsSync(recordPath), false);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const scope of ['user', 'project'] as const) {
       it(`skips edited ${scope}-scope generated AGENTS.md when the recorded baseline mismatches`, async () => {
         const wd = await mkdtemp(join(tmpdir(), `omx-uninstall-${scope}-edited-agents-`));
         try {

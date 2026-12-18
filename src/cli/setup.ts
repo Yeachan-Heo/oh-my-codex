@@ -581,6 +581,30 @@ export async function matchesKnownPristineLegacyAgentsGuidance(
 	pkgRoot: string,
 	options: MatchesKnownPristineLegacyAgentsGuidanceOptions = {},
 ): Promise<boolean> {
+	const classification = classifyAgentsFile(content);
+	if (classification.delimiterError || classification.issues.length > 0) return false;
+	const codexHomeDir = options.codexHomeDir ?? codexHome();
+	const modelTableContext =
+		options.modelTableContext ??
+		(await legacyModelTableContextForCodexHome(codexHomeDir));
+	const matchesModelTable = (): boolean =>
+		(["enabled", "disabled"] as const).some((teamMode) =>
+			modelTableSectionsMatch(
+				content,
+				renderAgentsModelTableBlock(
+					modelTableContext,
+					getAgentsModelTableDefinitionsForTeamMode(teamMode),
+					{ codexHomeOverride: codexHomeDir },
+				),
+			),
+		);
+	if (
+		!classification.hasGeneratedMarker &&
+		classification.managedRegions.length === 0 &&
+		classification.modelRegions.length === 1
+	) {
+		return matchesModelTable();
+	}
 	let template: string;
 	try {
 		template = await readFile(join(pkgRoot, "templates", "AGENTS.md"), "utf-8");
@@ -602,20 +626,7 @@ export async function matchesKnownPristineLegacyAgentsGuidance(
 		}
 	}
 	if (!isKnownPristineLegacyAgentsGuidance(content, candidates)) return false;
-	const codexHomeDir = options.codexHomeDir ?? codexHome();
-	const modelTableContext =
-		options.modelTableContext ??
-		(await legacyModelTableContextForCodexHome(codexHomeDir));
-	return (["enabled", "disabled"] as const).some((teamMode) =>
-		modelTableSectionsMatch(
-			content,
-			renderAgentsModelTableBlock(
-				modelTableContext,
-				getAgentsModelTableDefinitionsForTeamMode(teamMode),
-				{ codexHomeOverride: codexHomeDir },
-			),
-		),
-	);
+	return matchesModelTable();
 }
 
 export function getAgentsModelTableDefinitionsForTeamMode(teamMode: SetupTeamMode) {
