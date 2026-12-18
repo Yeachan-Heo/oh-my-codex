@@ -618,4 +618,41 @@ esac
       await rm(wd, { recursive: true, force: true });
     }
   });
+
+  it('writes notify-hook logs under OMX_ROOT instead of the project cwd', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-logs-root-'));
+    try {
+      const runtimeRoot = join(wd, 'runtime-root');
+      const stateDir = join(runtimeRoot, '.omx', 'state');
+      await mkdir(join(wd, '.omx'), { recursive: true });
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(join(wd, '.omx', 'setup-scope.json'), '{}');
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: 'sess-logs-root',
+        cwd: wd,
+        state_root: stateDir,
+      }));
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        thread_id: 'th-logs-root',
+        turn_id: 'tu-logs-root',
+        input_messages: [],
+        last_assistant_message: '## Verification Report\n**Status**: PASS\nAll good.',
+      }, {
+        OMX_ROOT: runtimeRoot,
+        OMX_STATE_ROOT: '',
+        OMX_TEAM_STATE_ROOT: '',
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+
+      const rootLog = join(runtimeRoot, '.omx', 'logs', `notify-hook-${new Date().toISOString().split('T')[0]}.jsonl`);
+      assert.equal(existsSync(rootLog), true, `expected notify-hook log under ${rootLog}`);
+      assert.match(await readFile(rootLog, 'utf-8'), /visual_verdict_persisted/);
+      assert.equal(existsSync(join(wd, '.omx', 'logs')), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
 });

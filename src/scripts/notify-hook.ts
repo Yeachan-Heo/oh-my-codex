@@ -37,7 +37,7 @@ import {
   type ResolvedPromptTurnContext,
 } from '../hooks/prompt-session-provenance.js';
 import { readTeamModeConfig } from '../config/team-mode.js';
-import { omxRoot } from '../utils/paths.js';
+import { omxLogsDir, omxRoot } from '../utils/paths.js';
 
 import { safeString, asNumber } from './notify-hook/utils.js';
 import {
@@ -672,7 +672,7 @@ async function main() {
   const workerStateRootResolved = !isTeamWorker || !!resolvedWorkerStateDir;
   if (isTeamWorker && !workerStateRootResolved) return;
   const stateDir = resolvedWorkerStateDir || getBaseStateDir(cwd);
-  const logsDir = join(cwd, '.omx', 'logs');
+  const logsDir = omxLogsDir(cwd);
   const leaderWriteDecision = isTeamWorker
     ? null
     : await resolveLeaderNotifyWriteDecision(cwd, stateDir, rawPayloadSessionId);
@@ -1224,7 +1224,7 @@ async function logFatalNotifyHookError(err: unknown): Promise<void> {
     // Keep notification hook failures silent in Codex TUI surfaces.
   }
 
-  const logsDir = join(cwd, '.omx', 'logs');
+  const logsDir = omxLogsDir(cwd);
   await mkdir(logsDir, { recursive: true }).catch(() => {});
   const logPath = join(logsDir, `notify-hook-${new Date().toISOString().split('T')[0]}.jsonl`);
   await appendFile(logPath, JSON.stringify({

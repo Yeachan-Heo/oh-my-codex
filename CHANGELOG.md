@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.16] - 2026-12-18
+
+### Fixed
+
+- `omx guidance inspect` now reports a `legacy-guidance-unverified` warning for baseline-less legacy generated `AGENTS.md` files whose content no longer matches a known pristine rendering, mirroring doctor, setup, and uninstall while keeping pristine files warning-free, remaining read-only, and never echoing local edit bytes (#4707).
+- Setup refresh now preserves the `GuidanceChangePlan` across plugin-merge, plugin-default, and legacy `AGENTS.md` conflict paths and reports the actual conflict reason for `invalid-record`, `scope-mismatch`, and `unverified-projection` cases instead of the generic local-edits warning when incoming content also changed (#4708).
+- Notify hook structured logs now resolve through `omxLogsDir(cwd)` instead of `<cwd>/.omx/logs`, keeping logs under the selected `OMX_ROOT`/`OMX_STATE_ROOT` for isolated sessions without materializing an unselected project log directory, including the fatal-error fallback logger (#4709).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.15...v0.24.16
+
 ## [0.24.15] - 2026-12-18
 
 ### Fixed
