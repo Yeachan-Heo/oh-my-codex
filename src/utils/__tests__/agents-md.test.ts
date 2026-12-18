@@ -873,12 +873,23 @@ describe('agents-md helpers', () => {
     assert.equal(unverifiedUninstall.action, 'skip')
     assert.equal(unverifiedUninstall.reason, 'unverified-projection')
 
+    const unverifiedLegacyUninstall = planGuidanceChange({
+      operation: 'uninstall',
+      existing: projected,
+      record: 'missing',
+      scope: 'user',
+      externalPolicyProjectionVerified: true,
+    })
+    assert.equal(unverifiedLegacyUninstall.action, 'skip')
+    assert.equal(unverifiedLegacyUninstall.reason, 'unverified-legacy')
+
     const verifiedUninstall = planGuidanceChange({
       operation: 'uninstall',
       existing: projected,
       record: 'missing',
       scope: 'user',
       externalPolicyProjectionVerified: true,
+      legacyPristine: true,
     })
     assert.equal(verifiedUninstall.action, 'remove')
   })
