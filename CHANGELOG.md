@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.15] - 2026-12-18
+
+### Fixed
+
+- `omx guidance inspect` now reports a `policy-projection-unverified` warning for baseline-less external policy projections that do not match their current source, mirroring doctor, setup, and uninstall while remaining read-only and not echoing policy bytes (#4704).
+- HUD reconcile now reaps Windows (PowerShell) owned HUD panes whose `OMX_TMUX_HUD_LEADER_PANE` assignment is empty by normalizing empty ownership values to missing, matching POSIX parsing and preventing duplicate HUD panes (#4703).
+- `omx doctor` now warns on recordless legacy `AGENTS.md` files with local edits and no ownership baseline, sharing the pristine legacy classification with setup and uninstall and printing the `omx setup --scope <scope> --force` recovery path (#4705).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.14...v0.24.15
+
 ## [0.24.14] - 2026-12-18
 
 ### Fixed
