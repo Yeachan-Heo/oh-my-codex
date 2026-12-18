@@ -13,6 +13,10 @@ import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import {
+  agentsGuidanceRecordPath,
+  serializeAgentsGuidanceRecord,
+} from "../../utils/agents-md.js";
 
 function runOmx(
   cwd: string,
@@ -496,10 +500,16 @@ describe("omx setup scope behavior", () => {
         join(wd, ".omx", "setup-scope.json"),
         JSON.stringify({ scope: "user" }),
       );
-      await writeFile(
-        join(home, ".codex", "AGENTS.md"),
+      const userAgentsPath = join(home, ".codex", "AGENTS.md");
+      await writeFile(userAgentsPath, MINIMAL_OMX_AGENTS_CONTRACT);
+      const userBaseline = serializeAgentsGuidanceRecord(
         MINIMAL_OMX_AGENTS_CONTRACT,
+        "user",
       );
+      assert.ok(userBaseline);
+      const userRecordPath = agentsGuidanceRecordPath(userAgentsPath);
+      await mkdir(dirname(userRecordPath), { recursive: true });
+      await writeFile(userRecordPath, userBaseline);
       await writeFile(
         join(home, ".codex", "prompts", "executor.md"),
         "# executor\n",
