@@ -178,7 +178,12 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
           (classification.managedRegions.length === 0 &&
             classification.modelRegions.length > 0)) &&
         !projectionUnverified &&
-        !(await matchesKnownPristineLegacyAgentsGuidance(text, origin as 'user' | 'project', getPackageRoot()))
+        !(await matchesKnownPristineLegacyAgentsGuidance(
+          text,
+          origin as 'user' | 'project',
+          getPackageRoot(),
+          { codexHomeDir: origin === 'user' ? codexHome() : join(cwd, '.codex') },
+        ))
       ) {
         note(
           id,

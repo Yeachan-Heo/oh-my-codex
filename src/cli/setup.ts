@@ -548,26 +548,38 @@ async function legacyAgentsGuidancePristine(
 		classification.externalPolicyRegions.length > 0 &&
 		!externalPolicyProjectionVerified
 	) return undefined;
-	if (!(await matchesKnownPristineLegacyAgentsGuidance(content, scope, pkgRoot))) {
-		return undefined;
+	return (await matchesKnownPristineLegacyAgentsGuidance(content, scope, pkgRoot, {
+		codexHomeDir: codexHomeOverride,
+		modelTableContext,
+	}))
+		? true
+		: undefined;
+}
+
+export interface MatchesKnownPristineLegacyAgentsGuidanceOptions {
+	codexHomeDir?: string;
+	modelTableContext?: ReturnType<typeof resolveAgentsModelTableContext>;
+}
+
+async function legacyModelTableContextForCodexHome(
+	codexHomeDir: string,
+): Promise<ReturnType<typeof resolveAgentsModelTableContext>> {
+	let config = "";
+	try {
+		config = await readFile(join(codexHomeDir, "config.toml"), "utf-8");
+	} catch {
+		// Missing or unreadable config falls back to built-in model defaults.
 	}
-	const modelTablePristine = (["enabled", "disabled"] as const).some((teamMode) =>
-		modelTableSectionsMatch(
-			content,
-			renderAgentsModelTableBlock(
-				modelTableContext,
-				getAgentsModelTableDefinitionsForTeamMode(teamMode),
-				{ codexHomeOverride },
-			),
-		),
-	);
-	return modelTablePristine ? true : undefined;
+	return resolveAgentsModelTableContext(config, {
+		codexHomeOverride: codexHomeDir,
+	});
 }
 
 export async function matchesKnownPristineLegacyAgentsGuidance(
 	content: string,
 	scope: SetupScope,
 	pkgRoot: string,
+	options: MatchesKnownPristineLegacyAgentsGuidanceOptions = {},
 ): Promise<boolean> {
 	let template: string;
 	try {
@@ -589,7 +601,21 @@ export async function matchesKnownPristineLegacyAgentsGuidance(
 			}
 		}
 	}
-	return isKnownPristineLegacyAgentsGuidance(content, candidates);
+	if (!isKnownPristineLegacyAgentsGuidance(content, candidates)) return false;
+	const codexHomeDir = options.codexHomeDir ?? codexHome();
+	const modelTableContext =
+		options.modelTableContext ??
+		(await legacyModelTableContextForCodexHome(codexHomeDir));
+	return (["enabled", "disabled"] as const).some((teamMode) =>
+		modelTableSectionsMatch(
+			content,
+			renderAgentsModelTableBlock(
+				modelTableContext,
+				getAgentsModelTableDefinitionsForTeamMode(teamMode),
+				{ codexHomeOverride: codexHomeDir },
+			),
+		),
+	);
 }
 
 export function getAgentsModelTableDefinitionsForTeamMode(teamMode: SetupTeamMode) {
@@ -5530,9 +5556,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 									externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
 							),
 							externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
-								externalPolicyProjectionMatchesSource(existing, externalUserPolicySource)
-								? true
-								: undefined,
+								externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
 						});
 						if (plan.action === "skip") guidanceBoundaryError = plan.message;
 						else if (plan.action === "conflict") {
@@ -5648,9 +5672,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								externalPolicyProjectionMatchesSource(existingPluginAgentsMd, externalUserPolicySource),
 						),
 						externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
-							externalPolicyProjectionMatchesSource(existingPluginAgentsMd, externalUserPolicySource)
-							? true
-							: undefined,
+							externalPolicyProjectionMatchesSource(existingPluginAgentsMd, externalUserPolicySource),
 					});
 					if (plan.action === "skip") guidanceBoundaryError = plan.message;
 					else if (plan.action === "conflict") {
@@ -5913,9 +5935,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
 						),
 						externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
-							externalPolicyProjectionMatchesSource(existing, externalUserPolicySource)
-							? true
-							: undefined,
+							externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
 					});
 					if (plan.action === "skip") {
 						guidanceBoundaryError = plan.message;

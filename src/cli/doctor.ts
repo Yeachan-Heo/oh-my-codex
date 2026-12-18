@@ -4391,10 +4391,13 @@ async function legacyAgentsGuidancePristine(
 	content: string,
 	record: AgentsGuidanceRecordStatus,
 	scope: DoctorSetupScope,
+	codexHomeDir: string,
 ): Promise<boolean | undefined> {
 	if (record !== "missing") return undefined;
 	if (classifyAgentsFile(content).sections.length === 0) return undefined;
-	return matchesKnownPristineLegacyAgentsGuidance(content, scope, getPackageRoot());
+	return matchesKnownPristineLegacyAgentsGuidance(content, scope, getPackageRoot(), {
+		codexHomeDir,
+	});
 }
 
 async function inspectExternalUserPolicySource(
@@ -4460,7 +4463,7 @@ async function checkAgentsMd(
 				record,
 				"user",
 				externalSource.projectionVerified,
-				await legacyAgentsGuidancePristine(content, record, "user"),
+				await legacyAgentsGuidancePristine(content, record, "user", codexHomeDir),
 			);
 			if (warning) return warning;
 			if (installMode === "plugin") {
@@ -4514,7 +4517,7 @@ async function checkAgentsMd(
 			record,
 			"project",
 			false,
-			await legacyAgentsGuidancePristine(content, record, "project"),
+			await legacyAgentsGuidancePristine(content, record, "project", codexHomeDir),
 		);
 		if (warning) return warning;
 		if (installMode === "plugin") {
