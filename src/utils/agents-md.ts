@@ -1129,7 +1129,14 @@ export function planGuidanceChange(
         'External user policy projection has no recorded ownership baseline and does not match its current source. Re-run setup to reconcile it or restore the ownership baseline before uninstalling.',
     }
   }
-  if (input.record === 'missing' && input.legacyPristine !== true) {
+  const hasUnverifiedNonProjectionSections = classification.sections.some(
+    (section) => section.id !== 'external-policy-projection',
+  )
+  if (
+    input.record === 'missing' &&
+    hasUnverifiedNonProjectionSections &&
+    input.legacyPristine !== true
+  ) {
     return {
       ...base,
       action: 'skip',
