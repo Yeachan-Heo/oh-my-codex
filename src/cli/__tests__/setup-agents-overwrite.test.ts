@@ -10,6 +10,7 @@ import { setup } from '../setup.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import {
   addGeneratedAgentsMarker,
+  classifyAgentsFile,
   managedAgentsDigest,
   OMX_MANAGED_AGENTS_END_MARKER,
   OMX_MANAGED_AGENTS_START_MARKER,
@@ -1588,6 +1589,85 @@ describe('omx setup AGENTS refresh behavior', () => {
       assert.equal(countOccurrences(agentsContent, '<!-- OMX:MODELS:START -->'), 1);
       assert.equal(countOccurrences(agentsContent, OMX_MANAGED_AGENTS_START_MARKER), 0);
       assert.doesNotMatch(agentsContent, /<!-- omx:generated:agents-md -->/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('refreshes only the live model table when AGENTS.md contains fenced marker examples', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-agents-fenced-model-markers-'));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const fencedManaged = [
+        '```md',
+        OMX_MANAGED_AGENTS_START_MARKER,
+        'FENCED_MANAGED_EXAMPLE',
+        OMX_MANAGED_AGENTS_END_MARKER,
+        '```',
+      ].join('\n');
+      const fencedModel = [
+        '```md',
+        OMX_MODELS_START_MARKER,
+        'FENCED_MODEL_EXAMPLE',
+        OMX_MODELS_END_MARKER,
+        '```',
+      ].join('\n');
+      const existing = [
+        '# Team Instructions',
+        '',
+        'Keep this custom guidance.',
+        '',
+        fencedManaged,
+        '',
+        fencedModel,
+        '',
+        OMX_MODELS_START_MARKER,
+        '| Role | Model | Reasoning Effort | Use Case |',
+        '| --- | --- | --- | --- |',
+        '| Leader/main session | config.toml root | `legacy-frontier` | high | stale |',
+        OMX_MODELS_END_MARKER,
+        '',
+        'Footer guidance stays user-owned.',
+      ].join('\n');
+      await writeFile(join(wd, 'AGENTS.md'), existing);
+
+      const output = await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'disabled',
+      });
+
+      const agentsContent = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
+      const expectedContext = resolveAgentsModelTableContext(
+        await readFile(join(wd, '.codex', 'config.toml'), 'utf-8'),
+        { codexHomeOverride: join(wd, '.codex') },
+      );
+      assert.match(output, /Refreshed AGENTS\.md model capability table in project root\./);
+      assert.ok(agentsContent.includes(fencedManaged));
+      assert.ok(agentsContent.includes(fencedModel));
+      assert.match(agentsContent, /^# Team Instructions/);
+      assert.match(agentsContent, /Keep this custom guidance\./);
+      assert.match(agentsContent, /Footer guidance stays user-owned\./);
+      assert.doesNotMatch(agentsContent, /legacy-frontier/);
+      assert.match(
+        agentsContent,
+        new RegExp(`\\| Leader\\/main session \\| config\\.toml root \\| \`${expectedContext.frontierModel}\` \\|`),
+      );
+      const classification = classifyAgentsFile(agentsContent);
+      assert.equal(classification.managedRegionCount, 0);
+      assert.equal(classification.modelRegionCount, 1);
+      assert.match(
+        agentsContent.slice(
+          classification.modelRegions[0].start,
+          classification.modelRegions[0].end,
+        ),
+        /## Model Capability Table/,
+      );
     } finally {
       restoreHome();
       restoreTty();
