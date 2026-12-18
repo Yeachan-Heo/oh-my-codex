@@ -912,6 +912,19 @@ export function planGuidanceChange(
     if (input.incoming !== undefined && input.incoming === input.existing) {
       return { ...base, action: 'unchanged', reason: 'content-current' }
     }
+    if (
+      input.record === 'missing' &&
+      classification.externalPolicyRegions.length > 0 &&
+      input.externalPolicyProjectionVerified === false
+    ) {
+      return {
+        ...base,
+        action: 'conflict',
+        reason: 'unverified-projection',
+        message:
+          'External user policy projection has no recorded ownership baseline and does not match its current source. Back up local edits, reconcile the projected copy, or restore the ownership baseline before refreshing.',
+      }
+    }
     if (input.record === 'missing' && input.incoming !== undefined) {
       const existingManaged = managedGuidanceContentForBaseline(input.existing)
       const incomingManaged = managedGuidanceContentForBaseline(input.incoming)
