@@ -913,6 +913,41 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('reports an ownership baseline written for another scope as a mismatch', async () => {
+    const root = await fixture();
+    try {
+      const agentsPath = join(root, 'project', 'AGENTS.md');
+      const generated = addGeneratedAgentsMarker([
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        'AGENTS.md is the top-level operating contract for the workspace.',
+        '',
+      ].join('\n'));
+      const content = upsertManagedAgentsBlock('# User wrapper\n', generated);
+      await writeFile(agentsPath, content);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(content, 'user');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
+
+      const before = await snapshot(root);
+      const result = inspect(root, ['--scope', 'project', '--json']);
+      assert.equal(result.status, 0, result.stderr);
+      const report = JSON.parse(result.stdout) as {
+        sources: Array<{ id: string; ownershipRecord: string | null }>;
+        findings: Array<{ code: string; sourceIds: string[] }>;
+      };
+      const source = report.sources.find((entry) => entry.id === 'project');
+      assert.equal(source?.ownershipRecord, 'scope-mismatch');
+      assert.ok(report.findings.some((finding) =>
+        finding.code === 'ownership-record-scope-mismatch' && finding.sourceIds.includes('project')));
+      assertPrivate(result.stdout + result.stderr, [root, 'User wrapper']);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reports ownership record and legacy edit diagnostics for Team worker inputs', async () => {
     const root = await fixture();
     try {
