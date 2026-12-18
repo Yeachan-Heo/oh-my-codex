@@ -7,7 +7,9 @@ import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contra
 import { resolveCanonicalTeamStateRoot } from '../team/state-root.js';
 import {
   agentsGuidanceRecordPath,
+  agentsUserPolicySourcePath,
   classifyAgentsFile,
+  externalPolicyProjectionMatchesSource,
   guidanceSectionsMatch,
   OMX_USER_POLICY_START_MARKER, OMX_USER_POLICY_END_MARKER,
   parseAgentsGuidanceRecord,
@@ -88,6 +90,17 @@ function inspectOwnershipRecord(
   return guidanceSectionsMatch(classification, record) ? 'valid' : 'mismatch';
 }
 
+function externalPolicyProjectionVerified(content: string, origin: string): boolean {
+  if (origin !== 'user') return false;
+  let source: string | null;
+  try {
+    source = readCandidate(agentsUserPolicySourcePath(codexHome()));
+  } catch {
+    return false;
+  }
+  return externalPolicyProjectionMatchesSource(content, source ?? undefined);
+}
+
 function inspect({ profile, scope, session, team, worker }: ReturnType<typeof selectors>) {
   const cwd = process.cwd();
   const sources: Source[] = [];
@@ -142,6 +155,17 @@ function inspect({ profile, scope, session, team, worker }: ReturnType<typeof se
         note(id, 'ownership-record-invalid', 'Review or remove the AGENTS.md ownership record before refreshing.');
       } else if (source.ownershipRecord === 'mismatch') {
         note(id, 'ownership-record-mismatch', 'Back up local edits and reconcile AGENTS.md with its recorded ownership baseline.');
+      }
+      if (
+        source.ownershipRecord === 'missing' &&
+        classification.externalPolicyRegions.length > 0 &&
+        !externalPolicyProjectionVerified(text, origin)
+      ) {
+        note(
+          id,
+          'policy-projection-unverified',
+          'External user policy projection has no recorded ownership baseline and does not match its current source. Back up local edits, reconcile the projected copy, or restore the ownership baseline before refreshing.',
+        );
       }
     }
     for (const issue of classification.issues) {
