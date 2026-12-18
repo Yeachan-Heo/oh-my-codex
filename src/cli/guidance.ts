@@ -171,10 +171,12 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
       }
       if (
         source.ownershipRecord === 'missing' &&
-        classification.hasGeneratedMarker &&
         (classification.ownership === 'omx-generated' ||
           classification.ownership === 'omx-managed-block') &&
         classification.sections.length > 0 &&
+        (classification.hasGeneratedMarker ||
+          (classification.managedRegions.length === 0 &&
+            classification.modelRegions.length > 0)) &&
         !projectionUnverified &&
         !(await matchesKnownPristineLegacyAgentsGuidance(text, origin as 'user' | 'project', getPackageRoot()))
       ) {
