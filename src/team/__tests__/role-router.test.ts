@@ -208,6 +208,11 @@ describe('role-router', () => {
       assert.equal(changelog.confidence, 'high');
     });
 
+    it('routes both review intent and quality keywords to code-reviewer', () => {
+      assert.equal(routeTaskToRole('Review this change', '', 'team-exec', 'executor').role, 'code-reviewer');
+      assert.equal(routeTaskToRole('Lint quality', '', 'team-exec', 'executor').role, 'code-reviewer');
+    });
+
     it('routes security tasks to code-reviewer', () => {
       const result = routeTaskToRole('Security audit', 'Check for XSS and injection vulnerabilities', 'team-verify', 'executor');
       assert.equal(result.role, 'code-reviewer');

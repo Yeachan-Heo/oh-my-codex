@@ -287,7 +287,7 @@ export function buildFollowupStaffingPlan(
   const primaryRole = chooseAvailableRole(availableAgentTypes, [primaryRoute.role], fallbackRole);
   const qualityRole = chooseAvailableRole(
     availableAgentTypes,
-    ['test-engineer', 'verifier', 'quality-reviewer'],
+    ['test-engineer', 'verifier', 'code-reviewer'],
     primaryRole,
   );
   const allocations: FollowupAllocation[] = [];
