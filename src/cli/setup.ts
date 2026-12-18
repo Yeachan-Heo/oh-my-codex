@@ -5530,9 +5530,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 									externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
 							),
 							externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
-								externalPolicyProjectionMatchesSource(existing, externalUserPolicySource)
-								? true
-								: undefined,
+								externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
 						});
 						if (plan.action === "skip") guidanceBoundaryError = plan.message;
 						else if (plan.action === "conflict") {
@@ -5648,9 +5646,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								externalPolicyProjectionMatchesSource(existingPluginAgentsMd, externalUserPolicySource),
 						),
 						externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
-							externalPolicyProjectionMatchesSource(existingPluginAgentsMd, externalUserPolicySource)
-							? true
-							: undefined,
+							externalPolicyProjectionMatchesSource(existingPluginAgentsMd, externalUserPolicySource),
 					});
 					if (plan.action === "skip") guidanceBoundaryError = plan.message;
 					else if (plan.action === "conflict") {
@@ -5913,9 +5909,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
 						),
 						externalPolicyProjectionVerified: resolvedScope.scope === "user" &&
-							externalPolicyProjectionMatchesSource(existing, externalUserPolicySource)
-							? true
-							: undefined,
+							externalPolicyProjectionMatchesSource(existing, externalUserPolicySource),
 					});
 					if (plan.action === "skip") {
 						guidanceBoundaryError = plan.message;
