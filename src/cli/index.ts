@@ -7366,7 +7366,11 @@ export function buildDetachedSessionBootstrapSteps(
     shouldAttach: true,
   },
   controlPlane?: DetachedLaunchControlPlane,
+  hudHeightLines: number = HUD_TMUX_HEIGHT_LINES,
 ): DetachedSessionTmuxStep[] {
+  const hudHeight = Number.isFinite(hudHeightLines) && hudHeightLines > 0
+    ? Math.floor(hudHeightLines)
+    : HUD_TMUX_HEIGHT_LINES;
   const detachedLeaderCmd = nativeWindows
     ? buildDetachedWindowsLeaderCommand(
         cwd, sessionName, codexCmd, sessionId, codexHomeOverride,
@@ -7409,7 +7413,7 @@ export function buildDetachedSessionBootstrapSteps(
     "split-window",
     "-v",
     "-l",
-    String(HUD_TMUX_HEIGHT_LINES),
+    String(hudHeight),
     "-d",
     "-t",
     sessionName,
@@ -7469,7 +7473,11 @@ export function buildDetachedSessionFinalizeSteps(
   nativeWindows = false,
   attachSession = true,
   leaderPaneId: string | null = null,
+  hudHeightLines: number = HUD_TMUX_HEIGHT_LINES,
 ): DetachedSessionTmuxStep[] {
+  const hudHeight = Number.isFinite(hudHeightLines) && hudHeightLines > 0
+    ? Math.floor(hudHeightLines)
+    : HUD_TMUX_HEIGHT_LINES;
   const steps: DetachedSessionTmuxStep[] = [];
   if (!nativeWindows && leaderPaneId) {
     steps.push({
@@ -7504,7 +7512,7 @@ export function buildDetachedSessionFinalizeSteps(
         hookTarget,
         hookName,
         hudPaneId,
-        HUD_TMUX_HEIGHT_LINES,
+        hudHeight,
       ),
     });
     steps.push({
@@ -7513,7 +7521,7 @@ export function buildDetachedSessionFinalizeSteps(
         hookTarget,
         clientAttachedHookName,
         hudPaneId,
-        HUD_TMUX_HEIGHT_LINES,
+        hudHeight,
       ),
     });
     steps.push({
@@ -7521,12 +7529,12 @@ export function buildDetachedSessionFinalizeSteps(
       args: buildScheduleDelayedHudResizeArgs(
         hudPaneId,
         undefined,
-        HUD_TMUX_HEIGHT_LINES,
+        hudHeight,
       ),
     });
     steps.push({
       name: "reconcile-hud-resize",
-      args: buildReconcileHudResizeArgs(hudPaneId, HUD_TMUX_HEIGHT_LINES),
+      args: buildReconcileHudResizeArgs(hudPaneId, hudHeight),
     });
   }
 
@@ -8345,6 +8353,19 @@ async function runCodex(
     return { postLaunchHandledExternally: false };
   }
 
+  const resolveLaunchHudHeight = async (hudPane?: string | null): Promise<number> => {
+    const layout = await readHudLayoutProjection(cwd).catch(() => ({
+      ultragoalActive: false,
+      teamWorkerCount: 0,
+      nativeAgentCount: 0,
+    }));
+    const requestedHeight = (layout.ultragoalActive ? HUD_TMUX_ULTRAGOAL_HEIGHT_LINES : HUD_TMUX_HEIGHT_LINES)
+      + layout.teamWorkerCount
+      + (layout.nativeAgentCount ?? 0);
+    const panes = currentPaneId ? listCurrentWindowPanes(undefined, currentPaneId) : [];
+    return boundHudHeight(requestedHeight, panes, currentPaneId, hudPane ?? undefined);
+  };
+
   if (launchPolicy === "inside-tmux") {
     // Already in tmux: launch codex in current pane, HUD in bottom split
     const currentWindowPanes = currentPaneId ? listCurrentWindowPanes(undefined, currentPaneId) : [];
@@ -8380,18 +8401,6 @@ async function runCodex(
       killTmuxPane(paneId);
     }
 
-    const resolveLaunchHudHeight = async (hudPane?: string | null): Promise<number> => {
-      const layout = await readHudLayoutProjection(cwd).catch(() => ({
-        ultragoalActive: false,
-        teamWorkerCount: 0,
-        nativeAgentCount: 0,
-      }));
-      const requestedHeight = (layout.ultragoalActive ? HUD_TMUX_ULTRAGOAL_HEIGHT_LINES : HUD_TMUX_HEIGHT_LINES)
-        + layout.teamWorkerCount
-        + (layout.nativeAgentCount ?? 0);
-      const panes = currentPaneId ? listCurrentWindowPanes(undefined, currentPaneId) : [];
-      return boundHudHeight(requestedHeight, panes, currentPaneId, hudPane ?? undefined);
-    };
     if (keeperHudPaneId) {
       hudPaneId = keeperHudPaneId;
       try {
@@ -8529,6 +8538,7 @@ async function runCodex(
       let detachedLeaderOwnerTagInstalled = false;
       const bootstrapLeader = async (): Promise<void> => {
         if (!nativeWindows) detachedParentEnvFilePath = writeDetachedSessionParentEnvFile(cwd, sessionId, codexEnvWithNotify);
+        const hudHeightLines = await resolveLaunchHudHeight();
         const bootstrapSteps = buildDetachedSessionBootstrapSteps(
           sessionName, cwd, nativeWindows && detachedWindowsCodexCmd ? detachedWindowsCodexCmd : codexCmd,
           hudCmd, workerLaunchArgs, codexHomeOverride, notifyTempContractRaw, nativeWindows, sessionId,
@@ -8542,6 +8552,7 @@ async function runCodex(
             shouldAttach: detachedPreflight.shouldAttach,
           },
           detachedControlPlane,
+          hudHeightLines,
         );
         for (const step of bootstrapSteps) {
           try {
@@ -8590,7 +8601,7 @@ async function runCodex(
             tagDetachedHudPane(authority, detachedHudAuthority, sessionId);
             for (const finalizeStep of buildDetachedSessionFinalizeSteps(
               authority.sessionName, detachedHudAuthority.paneId, authority.windowIndex, process.env.OMX_MOUSE !== "0",
-              nativeWindows, detachedPreflight.shouldAttach, authority.paneId,
+              nativeWindows, detachedPreflight.shouldAttach, authority.paneId, hudHeightLines,
             )) {
               if (finalizeStep.name === "attach-session") { attachStep = finalizeStep; continue; }
               if (finalizeStep.name === "sanitize-copy-mode-style") continue;
