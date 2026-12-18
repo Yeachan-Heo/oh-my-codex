@@ -171,6 +171,7 @@ fi
 output=$(${JSON.stringify(implementationPath)} "$@")
 status=$?
 printf '%s' "$output"
+if [ -n "$output" ]; then printf '\n'; fi
 if [ "$status" -eq 0 ] && [ "$1" = "new-session" ]; then
   previous=''
   for arg in "$@"; do
@@ -2840,6 +2841,101 @@ process.exit(0);
       const tmuxLog = await readFile(tmuxLogPath, 'utf-8');
       assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
       assert.match(tmuxLog, /split-window -v -l 3 -d -t %1/);
+    } finally {
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+
+  it('sizes the detached launch-time HUD split for active team workers', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-detached-team-height-'));
+    try {
+      const home = join(wd, 'home');
+      const fakeBin = join(wd, 'bin');
+      const fakeCodexPath = join(fakeBin, 'codex');
+      const fakePsPath = join(fakeBin, 'ps');
+      const fakeTmuxPath = join(fakeBin, 'tmux');
+      const tmuxLogPath = join(wd, 'tmux.log');
+      const stateRoot = join(wd, '.omx', 'state');
+
+      await mkdir(home, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await mkdir(join(stateRoot, 'team', 'alpha'), { recursive: true });
+      await writeFile(join(stateRoot, 'skill-active-state.json'), JSON.stringify({
+        active: true,
+        skill: 'team',
+        phase: 'team-exec',
+        active_skills: [{ skill: 'team', phase: 'team-exec', active: true }],
+      }));
+      await writeFile(join(stateRoot, 'team-state.json'), JSON.stringify({
+        active: true,
+        team_name: 'alpha',
+      }));
+      await writeFile(join(stateRoot, 'team', 'alpha', 'manifest.v2.json'), JSON.stringify({
+        name: 'alpha',
+        workers: [{ name: 'worker-1' }, { name: 'worker-2' }],
+      }));
+      await writeExecutable(fakeCodexPath, '#!/bin/sh\nprintf \'fake-codex:%s\\n\' "$*"\n');
+      await writeExecutable(fakePsPath, '#!/bin/sh\nexit 0\n');
+      await writeExecutable(
+        fakeTmuxPath,
+        `#!/bin/sh
+printf 'tmux:%s\\n' "$*" >> "${tmuxLogPath}"
+case "$1" in
+  -V)
+    printf 'tmux 3.6a\\n'
+    exit 0
+    ;;
+  new-session)
+    printf '%%12\\n'
+    exit 0
+    ;;
+  split-window)
+    printf 'hud-pane\\n'
+    exit 0
+    ;;
+  display-message)
+    if [ "$2" = '-p' ] && [ "$3" = '#{socket_path}' ]; then
+      printf '/tmp/tmux-test.sock\\n'
+    elif [ "$2" = '-p' ] && [ "$3" = '-t' ] && [ "$5" = '#{window_width}|#{window_height}' ]; then
+      printf '120|50\\n'
+    else
+      printf '0\\n'
+    fi
+    exit 0
+    ;;
+  show-options)
+    printf 'off\\n'
+    exit 0
+    ;;
+  set-option|set-hook|attach-session|kill-session|run-shell|resize-pane|select-pane)
+    exit 0
+    ;;
+esac
+exit 0
+`,
+      );
+      await wrapFakeTmuxWithDetachedLeader(fakeTmuxPath);
+
+      const result = runOmx(
+        wd,
+        ['--tmux'],
+        {
+          HOME: home,
+          PATH: `${fakeBin}:/usr/bin:/bin`,
+          OMX_AUTO_UPDATE: '0',
+          OMX_NOTIFY_FALLBACK: '0',
+          OMX_HOOK_DERIVED_SIGNALS: '0',
+          TMUX: '',
+          TMUX_PANE: '',
+        },
+      );
+
+      if (shouldSkipForSpawnPermissions(result.error)) return;
+
+      const tmuxLog = await readFile(tmuxLogPath, 'utf-8');
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      assert.match(tmuxLog, /'split-window' '-v' '-l' '4' /);
+      assert.match(tmuxLog, /resize-pane -t %99 -y 4/);
     } finally {
       await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
     }
