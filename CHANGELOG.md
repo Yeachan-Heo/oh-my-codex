@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.24.14] - 2026-12-18
+
+### Fixed
+
+- Notify-hook's non-OMX project guard now also recognizes the selected state root (`OMX_ROOT` / `OMX_STATE_ROOT`) when the cwd has no local `.omx` markers, so root-isolated sessions update `hud-state.json` and `metrics.json` under the selected root while unmanaged projects remain skipped (#4699).
+- AGENTS.md refresh now preserves `USER:OMX:POLICY` block placement relative to its nearest unchanged generated line anchor when regenerated content changes, keeping exact block bytes and order instead of appending them at the end (#4700).
+- Uninstall now skips recordless legacy `AGENTS.md` content with `unverified-legacy` unless it matches a known pristine rendering after removing user policy blocks, projections, and variable model cells, preserving locally edited files without an ownership baseline (#4701).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.13...v0.24.14
+
 ## [0.24.13] - 2026-12-18
 
 ### Fixed
