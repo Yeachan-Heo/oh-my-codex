@@ -11,6 +11,7 @@ import { join, basename } from 'path';
 import { findGitLayout, readGitLayoutFile } from '../utils/git-layout.js';
 import type { GitLayout } from '../utils/git-layout.js';
 import { resolveOmxDisplayVersionSync } from '../utils/version.js';
+import { omxRoot } from '../utils/paths.js';
 import { isBridgeEnabled } from '../runtime/bridge.js';
 import type { RuntimeSnapshot } from '../runtime/bridge.js';
 import { getBaseStateDir, getStateDir, getStateDirFromBase, readCurrentSessionId, resolveRuntimeStateScope, validateStateFileName, type ResolvedRuntimeStateScope } from '../mcp/state-paths.js';
@@ -483,7 +484,7 @@ async function readTeamWorkers(cwd: string, team: TeamStateForHud | null, stateR
 }
 
 export async function readMetrics(cwd: string): Promise<HudMetrics | null> {
-  return readJsonFile<HudMetrics>(join(cwd, '.omx', 'metrics.json'));
+  return readJsonFile<HudMetrics>(join(omxRoot(cwd), 'metrics.json'));
 }
 
 export async function readHudNotifyState(cwd: string): Promise<HudNotifyState | null> {
