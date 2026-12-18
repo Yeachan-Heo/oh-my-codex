@@ -238,8 +238,56 @@ describe("external user policy source projection", () => {
           console.log = previousLog;
         }
         assert.equal(await readFile(agentsPath, "utf8"), edited);
-        assert.match(logs.join("\n"), /Local edits detected/);
+        assert.match(
+          logs.join("\n"),
+          /External user policy projection has no recorded ownership baseline/,
+        );
         assert.equal(existsSync(agentsGuidanceRecordPath(agentsPath)), false);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves an edited projected copy in a wrapper-only AGENTS.md when the ownership baseline is missing", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-projection-only-edit-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Rule from external source.\n");
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const original = [
+          "# Custom user wrapper",
+          "",
+          OMX_USER_POLICY_PROJECTION_START_MARKER,
+          "Local edit to the projection.",
+          OMX_USER_POLICY_PROJECTION_END_MARKER,
+          "",
+          "Footer guidance.",
+          "",
+        ].join("\n");
+        await writeFile(agentsPath, original);
+
+        const previousLog = console.log;
+        const logs: string[] = [];
+        console.log = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        try {
+          await runSetup(wd);
+        } finally {
+          console.log = previousLog;
+        }
+
+        assert.equal(await readFile(agentsPath, "utf8"), original);
+        assert.match(
+          logs.join("\n"),
+          /External user policy projection has no recorded ownership baseline/,
+        );
+        assert.equal(existsSync(agentsGuidanceRecordPath(agentsPath)), false);
+        assert.equal(await readFile(`${agentsPath}.bak`, "utf8"), original);
       });
     } finally {
       await rm(wd, { recursive: true, force: true });
