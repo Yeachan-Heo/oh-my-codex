@@ -1518,6 +1518,80 @@ if (args[0] === 'list-panes') {
     }
   });
 
+  it('registers the resize hook when the leader owner is a verified alias of the launch session id', async () => {
+    const tmp = await mkdtemp(join(tmpdir(), 'omx-hud-launch-alias-owner-'));
+    const logPath = join(tmp, 'tmux.log');
+    const fakeBin = join(tmp, 'bin');
+    const root = join(tmp, '.omx', 'state');
+    await Promise.all([mkdir(fakeBin), mkdir(root, { recursive: true })]);
+    await writeFile(join(root, 'session.json'), JSON.stringify({
+      session_id: 'omx-canonical',
+      native_session_id: 'codex-native-alias',
+      cwd: tmp,
+      state_root: root,
+    }));
+    const statePath = join(tmp, 'tmux-state.json');
+    const shim = join(fakeBin, 'tmux');
+    await writeFile(shim, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, args.join(' ') + '\\n');
+const statePath = ${JSON.stringify(statePath)};
+const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath, 'utf8')) : { splitCommand: null };
+const panes = () => [
+  ['%1', 'codex', '0', '0', '80', '40', '39', '160', '45', '$7', '@3', '0', '1001', 'codex', ${JSON.stringify(tmp)}],
+  ...(state.splitCommand === null ? [] : [['%2', 'node', '0', '41', '80', '3', '43', '160', '45', '$7', '@3', '0', '1002', state.splitCommand, ${JSON.stringify(tmp)}]]),
+];
+if (args[0] === 'split-window') {
+  state.splitCommand = args.at(-1);
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  console.log('%2');
+} else if (args[0] === 'list-panes' && args.includes('-a')) {
+  console.log(panes().map(pane => pane[0] + ' ' + pane[11] + ' ' + pane[12]).join('\\n'));
+} else if (args[0] === 'list-panes') {
+  const format = args.at(-1);
+  if (format === '#{pane_id}') console.log(panes().map(pane => pane[0]).join('\\n'));
+  else console.log(panes().map(pane => pane.join('\\x1f')).join('\\n'));
+} else if (args[0] === 'display-message') {
+  const format = args.at(-1);
+  if (format === '#{session_id}|#{window_id}') console.log('$7|@3');
+  else if (format === '#{pane_id}') console.log('%1');
+  else if (format === '#{window_width}|#{window_height}') console.log('160|45');
+  else if (format.includes('#{pane_id}|#{pane_dead}|')) console.log('%1|0|omx-canonical');
+  else if (format.includes('@omx_pane_instance_id')) console.log('omx-canonical');
+}
+`);
+    await chmod(shim, 0o755);
+    const keys = ['PATH', 'TMUX', 'TMUX_PANE', 'OMX_SESSION_ID', 'OMX_ROOT', 'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT'];
+    const previousEnv = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    const previousLog = console.log;
+    try {
+      process.env.PATH = `${fakeBin}${delimiter}${process.env.PATH ?? ''}`;
+      process.env.TMUX = 'private-test';
+      process.env.TMUX_PANE = '%1';
+      process.env.OMX_SESSION_ID = 'codex-native-alias';
+      process.env.OMX_STATE_ROOT = tmp;
+      delete process.env.OMX_ROOT;
+      delete process.env.OMX_TEAM_STATE_ROOT;
+      console.log = () => {};
+      await hudCommand(['--tmux'], { cwd: tmp });
+      const log = await readFile(logPath, 'utf8');
+      assert.match(log, /set-hook -t \$7 client-resized\[/, 'resize hook must be installed for the canonical leader owner');
+      await writeFile(logPath, '');
+      await hudCommand(['--tmux'], { cwd: tmp });
+      const reuseLog = await readFile(logPath, 'utf8');
+      assert.match(reuseLog, /resize-pane -t %2/);
+      assert.match(reuseLog, /set-hook -t \$7 client-resized\[/, 'reused HUD must keep the resize hook for the canonical leader owner');
+    } finally {
+      console.log = previousLog;
+      for (const [key, value] of Object.entries(previousEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('reaps an owned HUD pane without a leader identity before launching a new HUD', async () => {
     const tmp = await mkdtemp(join(tmpdir(), 'omx-hud-launch-missing-leader-'));
     const logPath = join(tmp, 'tmux.log');

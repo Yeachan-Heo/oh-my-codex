@@ -62,7 +62,11 @@ async function watcherFixture(t: TestContext) {
   await mkdir(join(codexHome, 'sessions'), { recursive: true });
   await writeFile(join(bin, 'tmux'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   // The real launch/exit cleanup must not see processes outside this fixture.
-  await writeFile(join(bin, 'ps'), '#!/bin/sh\nif [ "$1" = -p ]; then exec /bin/ps "$@"; fi\n', { mode: 0o755 });
+  await writeFile(join(bin, 'ps'), `#!/bin/sh
+if [ "$1" = -p ] || [ "$1 $2 $3" = "-o lstart= -p" ]; then
+  exec /bin/ps "$@"
+fi
+`, { mode: 0o755 });
   process.env = {
     PATH: bin + delimiter + originalEnv.PATH,
     HOME: cwd,
