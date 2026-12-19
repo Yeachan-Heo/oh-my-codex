@@ -1229,6 +1229,54 @@ describe('omx setup AGENTS refresh behavior', () => {
     });
   }
 
+  for (const scope of ['user', 'project'] as const) {
+    it(`preserves user wrapper around a detached model table during ${scope}-scope plugin refresh`, async () => {
+      const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-plugin-detached-model-${scope}-`)));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        await runSetupWithCapturedLogs(wd, {
+          scope,
+          installMode: 'legacy',
+          teamMode: 'disabled',
+        });
+        const agentsPath = scope === 'project' ? join(wd, 'AGENTS.md') : join(home, '.codex', 'AGENTS.md');
+        const generated = await readFile(agentsPath, 'utf-8');
+        const modelBlock = generated.match(/<!-- OMX:MODELS:START -->[\s\S]*?<!-- OMX:MODELS:END -->/)?.[0];
+        assert.ok(modelBlock);
+        const policyBlock = `${OMX_USER_POLICY_START_MARKER}\nKeep this durable policy.\n${OMX_USER_POLICY_END_MARKER}`;
+        const wrapper = `# Repository-local instructions\n\nKeep this user wrapper.\n\n${policyBlock}\n\n`;
+        const footer = `\n\nFooter guidance stays user-owned.\n`;
+        await writeFile(agentsPath, `${wrapper}${modelBlock}${footer}`);
+        await rm(agentsGuidanceRecordPath(agentsPath), { force: true });
+
+        const output = await runSetupWithCapturedLogs(wd, {
+          scope,
+          installMode: 'plugin',
+          teamMode: 'enabled',
+          pluginAgentsMdPrompt: async () => true,
+          pluginDeveloperInstructionsPrompt: async () => false,
+        });
+
+        const refreshed = await readFile(agentsPath, 'utf-8');
+        assert.ok(refreshed.startsWith(wrapper));
+        assert.ok(refreshed.endsWith(footer));
+        assert.equal(refreshed.split(policyBlock).length, 2);
+        assert.equal(refreshed.split(OMX_MODELS_START_MARKER).length, 2);
+        assert.equal(refreshed.split(OMX_MODELS_END_MARKER).length, 2);
+        assert.match(refreshed, /\| `team-executor` \|/);
+        assert.equal(refreshed.includes(OMX_MANAGED_AGENTS_START_MARKER), false);
+        assert.match(output, /agents_md: updated=1/);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('merges OMX-managed sections into an unmarked user-authored AGENTS.md when explicitly requested', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-agents-'));
     const restoreTty = setMockTty(false);

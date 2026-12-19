@@ -5657,18 +5657,44 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						managedAgentsDelimiterError(existingPluginAgentsMd) ??
 						userPolicyDelimiterError(existingPluginAgentsMd)
 					: undefined;
+				const refreshDetachedPluginModelTable =
+					pluginAgentsMdExists &&
+					!pluginClassification?.hasGeneratedMarker &&
+					!pluginClassification?.hasManagedBlock &&
+					(pluginClassification?.modelRegions.length ?? 0) > 0;
 				const preservesManagedPluginLayout =
-					pluginAgentsMdExists && Boolean(pluginClassification?.hasManagedBlock);
-				const pluginAgentsMdContent = pluginAgentsMdExists
-					? preservesManagedPluginLayout
-						? upsertManagedAgentsBlock(
-							removeDetachedModelTableSections(
-								removeExternalPolicyProjection(existingPluginAgentsMd),
-							),
-							rewritten,
-						)
-						: preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
-					: rewritten;
+					pluginAgentsMdExists &&
+					(Boolean(pluginClassification?.hasManagedBlock) ||
+						refreshDetachedPluginModelTable);
+				let pluginAgentsMdContent: string;
+				if (!pluginAgentsMdExists) {
+					pluginAgentsMdContent = rewritten;
+				} else if (refreshDetachedPluginModelTable) {
+					pluginAgentsMdContent = upsertAgentsModelTable(
+						removeExternalPolicyProjection(existingPluginAgentsMd),
+						modelTableContext,
+						modelTableDefinitions,
+						{ codexHomeOverride: scopeDirs.codexHomeDir },
+					);
+					if (externalUserPolicySource !== undefined) {
+						pluginAgentsMdContent = upsertExternalPolicyProjection(
+							pluginAgentsMdContent,
+							externalUserPolicySource,
+						);
+					}
+				} else if (preservesManagedPluginLayout) {
+					pluginAgentsMdContent = upsertManagedAgentsBlock(
+						removeDetachedModelTableSections(
+							removeExternalPolicyProjection(existingPluginAgentsMd),
+						),
+						rewritten,
+					);
+				} else {
+					pluginAgentsMdContent = preserveUserOmxPolicyBlocks(
+						existingPluginAgentsMd,
+						rewritten,
+					);
+				}
 				const defaultWouldChange = pluginAgentsMdExists
 					? existingPluginAgentsMd !== pluginAgentsMdContent
 					: true;
