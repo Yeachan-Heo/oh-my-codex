@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { AGENT_DEFINITIONS } from '../../agents/definitions.js';
+import { getInstallableNativeAgentNames } from '../../agents/policy.js';
+import { readCatalogManifest } from '../../catalog/reader.js';
 
 const root = process.cwd();
 
@@ -34,6 +37,21 @@ describe('public docs site contract', () => {
         assert.match(css, /(^|\n)\.grid\s*,/, `${page} uses .grid, so docs/style.css must style it`);
       }
     }
+  });
+
+  it('documents the default reasoning effort of every installable agent', () => {
+    const page = read('docs/agents.html');
+    const remaining = getInstallableNativeAgentNames(readCatalogManifest(root));
+    remaining.add('team-orchestrator'); // Coordination mode has no agent reasoning default.
+    for (const [table] of page.matchAll(/<table\b[^>]*>[\s\S]*?<\/table>/g)) {
+      if (table.includes('<th>Legacy role</th>')) continue;
+      assert.match(table, /<th>Agent<\/th>\s*<th>Default reasoning effort<\/th>/);
+      for (const [, role, effort] of table.matchAll(/<tr>\s*<td>([\w-]+)(?: \(internal\))?<\/td>\s*<td>([^<]*)<\/td>/g)) {
+        assert.ok(remaining.delete(role), `Duplicate or unexpected role: ${role}`);
+        assert.equal(effort, role === 'team-orchestrator' ? 'N/A' : AGENT_DEFINITIONS[role].reasoningEffort, role);
+      }
+    }
+    assert.deepEqual([...remaining], [], 'Missing documented roles');
   });
 
   it('documents research workflow boundaries on the public skills page', () => {

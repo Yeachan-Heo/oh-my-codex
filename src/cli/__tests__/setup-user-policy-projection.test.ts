@@ -356,6 +356,115 @@ describe("external user policy source projection", () => {
     }
   });
 
+  it("removes a verified projection from a wrapper-only AGENTS.md on uninstall without a baseline", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-wrapper-uninstall-no-baseline-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const source = "Rule from external source.\n";
+        await writeFile(sourcePath, source);
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        await writeFile(agentsPath, [
+          "# Custom user wrapper",
+          "",
+          OMX_USER_POLICY_PROJECTION_START_MARKER,
+          "Rule from external source.",
+          OMX_USER_POLICY_PROJECTION_END_MARKER,
+          "",
+          "Footer guidance.",
+          "",
+        ].join("\n"));
+
+        await uninstall({ scope: "user", keepConfig: true });
+        const remaining = await readFile(agentsPath, "utf8");
+        assert.equal(remaining.includes(OMX_USER_POLICY_PROJECTION_START_MARKER), false);
+        assert.equal(remaining.includes(OMX_USER_POLICY_PROJECTION_END_MARKER), false);
+        assert.equal(remaining.includes("Rule from external source."), false);
+        assert.match(remaining, /# Custom user wrapper/);
+        assert.match(remaining, /Footer guidance\./);
+        assert.equal(await readFile(sourcePath, "utf8"), source);
+        assert.equal(existsSync(agentsGuidanceRecordPath(agentsPath)), false);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("removes a projection-only AGENTS.md on uninstall without a baseline", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-only-uninstall-no-baseline-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const source = "Rule from external source.\n";
+        await writeFile(sourcePath, source);
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        await writeFile(agentsPath, [
+          OMX_USER_POLICY_PROJECTION_START_MARKER,
+          "Rule from external source.",
+          OMX_USER_POLICY_PROJECTION_END_MARKER,
+          "",
+        ].join("\n"));
+
+        await uninstall({ scope: "user", keepConfig: true });
+        assert.equal(existsSync(agentsPath), false);
+        assert.equal(await readFile(sourcePath, "utf8"), source);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("skips a wrapper with a verified projection and locally edited model table on uninstall without a baseline", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-wrapper-uninstall-edited-model-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        const source = "Rule from external source.\n";
+        await writeFile(sourcePath, source);
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const original = [
+          "# Custom user wrapper",
+          "",
+          OMX_USER_POLICY_PROJECTION_START_MARKER,
+          "Rule from external source.",
+          OMX_USER_POLICY_PROJECTION_END_MARKER,
+          "",
+          OMX_MODELS_START_MARKER,
+          "| Role | Tier | Model | Reasoning Effort | Use Case |",
+          "| --- | --- | --- | --- | --- |",
+          "| `planner` | frontier | `local-edit` | high | Local user edit. |",
+          OMX_MODELS_END_MARKER,
+          "",
+          "Footer guidance.",
+          "",
+        ].join("\n");
+        await writeFile(agentsPath, original);
+
+        const previousLog = console.log;
+        const logs: string[] = [];
+        console.log = (...args: unknown[]) => {
+          logs.push(args.map(String).join(" "));
+        };
+        try {
+          await uninstall({ scope: "user", keepConfig: true });
+        } finally {
+          console.log = previousLog;
+        }
+        assert.equal(await readFile(agentsPath, "utf8"), original);
+        assert.match(logs.join("\n"), /Skipped AGENTS\.md.*known pristine/i);
+        assert.equal(await readFile(sourcePath, "utf8"), source);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it("removes a projected section outside managed regions on uninstall while preserving wrapper guidance", async () => {
     const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-wrapper-uninstall-"));
     try {

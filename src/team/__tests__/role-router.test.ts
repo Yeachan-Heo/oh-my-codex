@@ -1,9 +1,11 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm, mkdir } from 'fs/promises';
+import { mkdtemp, writeFile, rm, mkdir, symlink } from 'fs/promises';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
+import { getInstallableNativeAgentNames } from '../../agents/policy.js';
+import { readCatalogManifest } from '../../catalog/reader.js';
 import {
   loadRolePrompt,
   isKnownRole,
@@ -73,15 +75,36 @@ describe('role-router', () => {
   });
 
   describe('listAvailableRoles', () => {
-    it('lists all roles from prompt files', async () => {
+    it('keeps custom roles but excludes retired roles and helper prompts from discovery', async () => {
       const dir = await mkdtemp(join(tmpdir(), 'omx-role-router-'));
       try {
         await writeFile(join(dir, 'executor.md'), '# Executor');
         await writeFile(join(dir, 'designer.md'), '# Designer');
         await writeFile(join(dir, 'test-engineer.md'), '# Test Engineer');
+        await writeFile(join(dir, 'custom-agent.md'), '# Custom Agent');
+        await writeFile(join(dir, 'quality-reviewer.md'), '# Legacy');
+        await writeFile(join(dir, 'build-fixer.md'), '# Deprecated');
+        await writeFile(join(dir, 'explore-harness.md'), '# Helper');
+        await writeFile(join(dir, 'README.md'), 'not a role');
+        await mkdir(join(dir, 'folder.md'));
         await writeFile(join(dir, 'README.txt'), 'not a prompt');
         const roles = await listAvailableRoles(dir);
-        assert.deepEqual(roles, ['designer', 'executor', 'test-engineer']);
+        assert.deepEqual(roles, ['custom-agent', 'designer', 'executor', 'test-engineer']);
+        assert.deepEqual(await listAvailableRoles(dir, null), ['custom-agent', 'executor']);
+        assert.equal(await loadRolePrompt('quality-reviewer', dir), '# Legacy');
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('follows only links to regular prompt files', { skip: process.platform === 'win32' }, async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'omx-role-router-'));
+      try {
+        await writeFile(join(dir, 'prompt.txt'), '# Linked role');
+        await symlink('prompt.txt', join(dir, 'linked.md'));
+        await symlink('missing', join(dir, 'broken.md'));
+        await symlink('.', join(dir, 'directory.md'));
+        assert.deepEqual(await listAvailableRoles(dir), ['linked']);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
@@ -92,9 +115,10 @@ describe('role-router', () => {
       assert.deepEqual(roles, []);
     });
 
-    it('does not expose command-specific AGENTS instruction files as roles from the repo prompts directory', async () => {
+    it('lists exactly the installable catalog roles from bundled prompts', async () => {
       const roles = await listAvailableRoles(join(repoRoot, 'prompts'));
-      assert.equal(roles.some((role) => role.endsWith('-AGENTS')), false);
+      assert.deepEqual(roles, [...getInstallableNativeAgentNames(readCatalogManifest(repoRoot))].sort());
+      assert.deepEqual(await listAvailableRoles(join(repoRoot, 'prompts'), null), ['executor', 'team-executor']);
     });
   });
 

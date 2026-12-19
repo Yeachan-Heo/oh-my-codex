@@ -2,6 +2,28 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.25.0] - 2026-12-19
+
+Minor release per owner directives 2026-12-16: includes user-facing capability #4733 (opt-in isolated state roots for standard launches) alongside fixes #4728, #4729, #4730, #4738 and documentation update #4737.
+
+### Added
+
+- Standard `omx` and `omx launch` sessions can opt in to isolated state roots by setting `[omx.stateIsolation] parent = "~/.omx/instances"` in project `.omx/config.toml`, `omx.toml`, or user `~/.omx/config.toml`; each new interactive conversation allocates a unique child root and prints the selected root with state path and cleanup guidance, while explicit `OMX_ROOT`/`OMX_STATE_ROOT`, resume, nested/session-scoped, worktree, and Madmax launches keep their existing routing (#4733).
+
+### Fixed
+
+- `omx uninstall` now removes a verified external `OMX:USER-POLICY:PROJECTION` section from an `AGENTS.md` without an ownership baseline, including wrapper-only and projection-only files, while unverified projections still skip (#4728).
+- Detached `--tmux` launches re-resolve HUD height after the detached leader pane is captured and apply it to the bootstrap split and finalize resize hooks, probing window geometry when the pane snapshot lacks it, so active team/native-agent rosters get the bounded taller split instead of the 3-line fallback (#4730).
+- `omx guidance inspect` now reports a persisted ownership baseline written for another scope as `scope-mismatch` with `ownership-record-scope-mismatch` recovery guidance instead of a generic invalid record, matching the shared change planner (#4729).
+- Team and Ralph automatic agent discovery now exposes only the 18 catalog-installable roles while preserving explicitly requested legacy roles and custom prompts; Team output and saved state share one staffing plan and resume honors saved worker roles (#4738).
+- The public agent reference now matches `AGENT_DEFINITIONS` default reasoning efforts for all installable agents, labels the columns "Default reasoning effort", and shows `N/A` for `team-orchestrator` (#4737).
+
+### Contributors
+
+Thanks to @Yeachan-Heo and @shenyankm.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.20...v0.25.0
+
 ## [0.24.20] - 2026-12-18
 
 ### Fixed

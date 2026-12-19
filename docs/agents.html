@@ -26,21 +26,21 @@
 
       <h2>Build & Analysis</h2>
       <table>
-        <thead><tr><th>Agent</th><th>Model</th><th>Description</th><th>Example</th></tr></thead>
+        <thead><tr><th>Agent</th><th>Default reasoning effort</th><th>Description</th><th>Example</th></tr></thead>
         <tbody>
-          <tr><td>explore</td><td>low</td><td>Codebase discovery and symbol mapping.</td><td><code>explore "map auth flow"</code></td></tr>
-          <tr><td>analyst</td><td>high</td><td>Clarifies requirements and acceptance criteria.</td><td><code>analyst "define scope"</code></td></tr>
-          <tr><td>planner</td><td>high</td><td>Builds execution plans and sequencing.</td><td><code>planner "plan migration"</code></td></tr>
-          <tr><td>architect</td><td>high</td><td>System boundaries and architecture design.</td><td><code>architect "review service boundaries"</code></td></tr>
-          <tr><td>debugger</td><td>medium</td><td>Root-cause and regression diagnosis.</td><td><code>debugger "investigate flaky test"</code></td></tr>
+          <tr><td>explore</td><td>medium</td><td>Codebase discovery and symbol mapping.</td><td><code>explore "map auth flow"</code></td></tr>
+          <tr><td>analyst</td><td>medium</td><td>Clarifies requirements and acceptance criteria.</td><td><code>analyst "define scope"</code></td></tr>
+          <tr><td>planner</td><td>medium</td><td>Builds execution plans and sequencing.</td><td><code>planner "plan migration"</code></td></tr>
+          <tr><td>architect</td><td>xhigh</td><td>System boundaries and architecture design.</td><td><code>architect "review service boundaries"</code></td></tr>
+          <tr><td>debugger</td><td>high</td><td>Root-cause and regression diagnosis.</td><td><code>debugger "investigate flaky test"</code></td></tr>
           <tr><td>executor</td><td>medium</td><td>Implementation and refactoring work.</td><td><code>executor "add validation"</code></td></tr>
-          <tr><td>verifier</td><td>medium</td><td>Evidence-backed completion checks.</td><td><code>verifier "verify release readiness"</code></td></tr>
+          <tr><td>verifier</td><td>high</td><td>Evidence-backed completion checks.</td><td><code>verifier "verify release readiness"</code></td></tr>
         </tbody>
       </table>
 
       <h2>Review</h2>
       <table>
-        <thead><tr><th>Agent</th><th>Model</th><th>Description</th><th>Example</th></tr></thead>
+        <thead><tr><th>Agent</th><th>Default reasoning effort</th><th>Description</th><th>Example</th></tr></thead>
         <tbody>
           <tr><td>code-reviewer</td><td>high</td><td>Comprehensive multi-axis code review (style, quality, API, performance).</td><td><code>code-reviewer "comprehensive review"</code></td></tr>
         </tbody>
@@ -48,26 +48,26 @@
 
       <h2>Domain Specialists</h2>
       <table>
-        <thead><tr><th>Agent</th><th>Model</th><th>Description</th><th>Example</th></tr></thead>
+        <thead><tr><th>Agent</th><th>Default reasoning effort</th><th>Description</th><th>Example</th></tr></thead>
         <tbody>
-          <tr><td>dependency-expert</td><td>medium</td><td>External SDK/API/package evaluation.</td><td><code>dependency-expert "compare SDK options"</code></td></tr>
+          <tr><td>dependency-expert</td><td>high</td><td>External SDK/API/package evaluation.</td><td><code>dependency-expert "compare SDK options"</code></td></tr>
           <tr><td>test-engineer</td><td>medium</td><td>Test strategy and coverage improvements.</td><td><code>test-engineer "write test plan"</code></td></tr>
-          <tr><td>designer</td><td>medium</td><td>UI/UX architecture and interaction design.</td><td><code>designer "improve onboarding UX"</code></td></tr>
-          <tr><td>writer</td><td>low</td><td>Documentation and user guidance.</td><td><code>writer "draft migration guide"</code></td></tr>
-          <tr><td>git-master</td><td>medium</td><td>Commit strategy and history hygiene.</td><td><code>git-master "prepare clean commit plan"</code></td></tr>
+          <tr><td>designer</td><td>high</td><td>UI/UX architecture and interaction design.</td><td><code>designer "improve onboarding UX"</code></td></tr>
+          <tr><td>writer</td><td>high</td><td>Documentation and user guidance.</td><td><code>writer "draft migration guide"</code></td></tr>
+          <tr><td>git-master</td><td>high</td><td>Commit strategy and history hygiene.</td><td><code>git-master "prepare clean commit plan"</code></td></tr>
           <tr><td>code-simplifier (internal)</td><td>high</td><td>Post-stop code simplification and cleanup automation.</td><td><code>code-simplifier "simplify touched files"</code></td></tr>
-          <tr><td>researcher</td><td>medium</td><td>Reference and external documentation research.</td><td><code>researcher "collect official API docs"</code></td></tr>
+          <tr><td>researcher</td><td>high</td><td>Reference and external documentation research.</td><td><code>researcher "collect official API docs"</code></td></tr>
         </tbody>
       </table>
 
       <h2>Coordination</h2>
       <table>
-        <thead><tr><th>Agent</th><th>Model</th><th>Description</th><th>Example</th></tr></thead>
+        <thead><tr><th>Agent</th><th>Default reasoning effort</th><th>Description</th><th>Example</th></tr></thead>
         <tbody>
           <tr><td>critic</td><td>high</td><td>Critical challenge for plans and designs.</td><td><code>critic "challenge this plan"</code></td></tr>
           <tr><td>team-executor (internal)</td><td>medium</td><td>Team execution specialist for supervised, conservative team delivery.</td><td><code>$team</code> worker lane</td></tr>
-          <tr><td>team-orchestrator (internal)</td><td>internal</td><td>Team orchestration mode for supervised, conservative coordination.</td><td><code>$team</code> leader coordination</td></tr>
-          <tr><td>vision</td><td>medium</td><td>Image/screenshot and diagram analysis.</td><td><code>vision "review this screenshot"</code></td></tr>
+          <tr><td>team-orchestrator (internal)</td><td>N/A</td><td>Team orchestration mode for supervised, conservative coordination.</td><td><code>$team</code> leader coordination</td></tr>
+          <tr><td>vision</td><td>low</td><td>Image/screenshot and diagram analysis.</td><td><code>vision "review this screenshot"</code></td></tr>
         </tbody>
       </table>
 
