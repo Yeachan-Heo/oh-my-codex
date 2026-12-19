@@ -5663,38 +5663,39 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					!pluginClassification?.hasManagedBlock &&
 					(pluginClassification?.modelRegions.length ?? 0) > 0;
 				const preservesManagedPluginLayout =
+					pluginAgentsMdExists && Boolean(pluginClassification?.hasManagedBlock);
+				const preservesStandalonePluginLayout =
 					pluginAgentsMdExists &&
-					(Boolean(pluginClassification?.hasManagedBlock) ||
-						refreshDetachedPluginModelTable);
-				let pluginAgentsMdContent: string;
-				if (!pluginAgentsMdExists) {
-					pluginAgentsMdContent = rewritten;
-				} else if (refreshDetachedPluginModelTable) {
-					pluginAgentsMdContent = upsertAgentsModelTable(
-						removeExternalPolicyProjection(existingPluginAgentsMd),
-						modelTableContext,
-						modelTableDefinitions,
-						{ codexHomeOverride: scopeDirs.codexHomeDir },
-					);
-					if (externalUserPolicySource !== undefined) {
-						pluginAgentsMdContent = upsertExternalPolicyProjection(
-							pluginAgentsMdContent,
-							externalUserPolicySource,
-						);
-					}
-				} else if (preservesManagedPluginLayout) {
-					pluginAgentsMdContent = upsertManagedAgentsBlock(
-						removeDetachedModelTableSections(
-							removeExternalPolicyProjection(existingPluginAgentsMd),
-						),
-						rewritten,
-					);
-				} else {
-					pluginAgentsMdContent = preserveUserOmxPolicyBlocks(
-						existingPluginAgentsMd,
-						rewritten,
-					);
-				}
+					!isOmxGeneratedAgentsMd(existingPluginAgentsMd) &&
+					!preservesManagedPluginLayout &&
+					(Boolean(pluginClassification?.modelRegions.length) ||
+						Boolean(pluginClassification?.externalPolicyRegions.length));
+				const pluginAgentsMdContent = pluginAgentsMdExists
+					? preservesManagedPluginLayout
+						? upsertManagedAgentsBlock(
+							removeDetachedModelTableSections(
+								removeExternalPolicyProjection(existingPluginAgentsMd),
+							),
+							rewritten,
+						)
+						: preservesStandalonePluginLayout
+							? (() => {
+								let refreshed = upsertAgentsModelTable(
+									removeExternalPolicyProjection(existingPluginAgentsMd),
+									modelTableContext,
+									modelTableDefinitions,
+									{ codexHomeOverride: scopeDirs.codexHomeDir },
+								);
+								if (externalUserPolicySource !== undefined) {
+									refreshed = upsertExternalPolicyProjection(
+										refreshed,
+										externalUserPolicySource,
+									);
+								}
+								return refreshed;
+							})()
+							: preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
+					: rewritten;
 				const defaultWouldChange = pluginAgentsMdExists
 					? existingPluginAgentsMd !== pluginAgentsMdContent
 					: true;
@@ -5764,7 +5765,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
 						);
 					}
-				} else if (preservesManagedPluginLayout) {
+				} else if (preservesManagedPluginLayout || preservesStandalonePluginLayout) {
 					if (localEditsConflict) {
 						await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
 							dryRun,

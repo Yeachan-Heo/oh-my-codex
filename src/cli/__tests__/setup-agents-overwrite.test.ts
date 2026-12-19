@@ -1276,6 +1276,57 @@ describe('omx setup AGENTS refresh behavior', () => {
       }
     });
   }
+  it('preserves a user wrapper around a standalone model table during plugin-mode defaults refresh', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-wrapper-model-'));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const agentsPath = join(wd, 'AGENTS.md');
+      const stale = upsertAgentsModelTable(
+        '# Repository-local instructions\n\nKeep this user wrapper.\n\n',
+        {
+          frontierModel: 'stale-frontier',
+          frontierAgentModel: 'stale-frontier',
+          sparkModel: 'stale-spark',
+          subagentDefaultModel: 'stale-frontier',
+        },
+      );
+      const existing = `${stale.trimEnd()}\n\nFooter guidance stays user-owned.\n`;
+      await writeFile(agentsPath, existing);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      await mkdir(dirname(recordPath), { recursive: true });
+      const baseline = serializeAgentsGuidanceRecord(existing, 'project');
+      assert.ok(baseline);
+      await writeFile(recordPath, baseline);
+
+      await runSetupWithCapturedLogs(wd, {
+        scope: 'project',
+        installMode: 'plugin',
+        teamMode: 'enabled',
+        pluginDeveloperInstructionsPrompt: async () => false,
+        pluginAgentsMdPrompt: async () => true,
+      });
+
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      const expectedContext = resolveAgentsModelTableContext(
+        await readFile(join(wd, '.codex', 'config.toml'), 'utf-8'),
+        { codexHomeOverride: join(wd, '.codex') },
+      );
+      assert.match(refreshed, /Keep this user wrapper\./);
+      assert.match(refreshed, /Footer guidance stays user-owned\./);
+      assert.ok(
+        refreshed.includes(`| Leader/main session | config.toml root | \`${expectedContext.frontierModel}\` |`),
+      );
+      assert.doesNotMatch(refreshed, /stale-frontier/);
+      assert.doesNotMatch(refreshed, /<!-- omx:generated:agents-md -->/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
 
   it('merges OMX-managed sections into an unmarked user-authored AGENTS.md when explicitly requested', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-agents-'));
