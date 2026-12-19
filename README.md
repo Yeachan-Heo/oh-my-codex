@@ -203,6 +203,15 @@ omx
 
 User-specified roots are literal: launching twice with the same explicit `OMX_ROOT` remains a fatal owner conflict. Separate checkouts have separate default roots, while `--worktree` and `--madmax` keep their existing isolation behavior.
 
+To opt in once to isolated state for new interactive conversations, configure a parent directory in `~/.omx/config.toml` (project `.omx/config.toml` or `omx.toml` takes precedence when present):
+
+```toml
+[omx.stateIsolation]
+parent = "~/.omx/instances"
+```
+
+Each new `omx` or `omx launch` conversation then creates a fresh child directory such as `~/.omx/instances/omx-AbCdEf` and prints the selected root on stderr. The state lives under that root's `.omx/state` directory; inspect it with `OMX_ROOT=<root> omx status`, and remove the child directory after every OMX process using it has exited. Explicit `OMX_ROOT`/`OMX_STATE_ROOT` values remain literal (including collisions), while `omx resume`, nested sessions, and worktree or Madmax launches are not redirected.
+
 ### Madmax and worktree launch safety
 
 `--madmax` is OMX shorthand for Codex

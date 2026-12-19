@@ -88,7 +88,7 @@ function inspectOwnershipRecord(
   if (raw === null) return 'missing';
   const record = parseAgentsGuidanceRecord(raw, scope);
   if (record === 'invalid') return 'invalid';
-  if (record.scope !== scope) return 'invalid';
+  if (record.scope !== scope) return 'scope-mismatch';
   return guidanceSectionsMatch(classification, record) ? 'valid' : 'mismatch';
 }
 
@@ -155,6 +155,8 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
         note(id, 'ownership-record-unreadable', 'Check ownership record permissions, links, file type, size and UTF-8 encoding.', 'error');
       } else if (source.ownershipRecord === 'invalid') {
         note(id, 'ownership-record-invalid', 'Review or remove the AGENTS.md ownership record before refreshing.');
+      } else if (source.ownershipRecord === 'scope-mismatch') {
+        note(id, 'ownership-record-scope-mismatch', 'The recorded AGENTS.md ownership baseline belongs to a different scope. Replace or remove the mismatched ownership record before refreshing or uninstalling.');
       } else if (source.ownershipRecord === 'mismatch') {
         note(id, 'ownership-record-mismatch', 'Back up local edits and reconcile AGENTS.md with its recorded ownership baseline.');
       }

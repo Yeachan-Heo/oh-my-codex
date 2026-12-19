@@ -672,10 +672,11 @@ describe('detached leader HUD teardown', () => {
       assert.equal(fixture.sessionExists(sessionName), true);
       fixture.run(['set-option', '-t', fixture.sessionName, '@omx_instance_id', authority.ownerId]);
       // Exercise both tmux PID formats regardless of the installed version.
-      // Only substitute the PID field; tmux evaluates the production guard.
+      // Match production: display-message treats pane IDs like %0 as time formats on macOS.
       const condition = detachedPreReportSessionCleanupCondition(authority, false, true);
       const evaluate = (pid: string) => fixture.run([
-        'display-message', '-p', '-t', paneId, condition.replaceAll('#{pane_pid}', pid),
+        'if-shell', '-F', '-t', sessionName, condition.replaceAll('#{pane_pid}', pid),
+        'display-message -p 1', 'display-message -p 0',
       ]);
       assert.equal(evaluate(''), '1', 'tmux 3.8a clears the retained PID');
       assert.equal(evaluate(panePidRaw), '1');

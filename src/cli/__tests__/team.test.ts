@@ -3732,7 +3732,7 @@ process.on('SIGTERM', () => process.exit(0));
     }
   });
 
-  it('initializes and rehydrates active team mode state on start and resume', async () => {
+  it('initializes and rehydrates active team mode state with an explicit legacy role on start and resume', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-team-mode-state-'));
     const binDir = join(wd, 'bin');
     const fakeCodexPath = join(binDir, 'codex');
@@ -3742,7 +3742,8 @@ process.on('SIGTERM', () => process.exit(0));
     const previousLaunchMode = process.env.OMX_TEAM_WORKER_LAUNCH_MODE;
     const previousWorkerCli = process.env.OMX_TEAM_WORKER_CLI;
     const teamTask = 'issue 771 rehydrate team mode state';
-    const teamName = parseTeamStartArgs(['1:executor', teamTask]).parsed.teamName;
+    const args = ['1:quality-reviewer', teamTask];
+    const teamName = parseTeamStartArgs(args).parsed.teamName;
 
     await mkdir(binDir, { recursive: true });
     await writeFile(
@@ -3763,10 +3764,13 @@ process.on('SIGTERM', () => process.exit(0));
       process.env.OMX_TEAM_WORKER_CLI = 'codex';
 
       await withMockPromptModeCodexAllowed(() =>
-        withoutTeamTestWorkerEnv(() => teamCommand(['1:executor', teamTask])));
+        withoutTeamTestWorkerEnv(() => teamCommand(args)));
 
       const startedState = await readModeState('team', wd);
       const runtimeTeamName = String(startedState?.team_name ?? teamName);
+      assert.match(String(startedState?.staffing_summary), /^quality-reviewer x1 /);
+      assert.ok(Array.isArray(startedState?.available_agent_types));
+      assert.ok(!startedState.available_agent_types.includes('quality-reviewer'));
       assert.equal(startedState?.active, true);
       assert.equal(startedState?.team_name, runtimeTeamName);
       assert.equal(startedState?.display_name, teamName);
@@ -3778,6 +3782,8 @@ process.on('SIGTERM', () => process.exit(0));
       await withoutTeamTestWorkerEnv(() => teamCommand(['resume', runtimeTeamName]));
 
       const resumedState = await readModeState('team', wd);
+      assert.equal(resumedState?.staffing_summary, startedState?.staffing_summary);
+      assert.deepEqual(resumedState?.staffing_allocations, startedState?.staffing_allocations);
       assert.equal(resumedState?.active, true);
       assert.equal(resumedState?.team_name, runtimeTeamName);
       assert.equal(resumedState?.current_phase, 'team-exec');

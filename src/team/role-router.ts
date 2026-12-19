@@ -5,9 +5,12 @@
  * Layer 2: Heuristic role routing (routeTaskToRole, computeWorkerRoleAssignments)
  */
 
-import { readdir, readFile } from 'fs/promises';
+import { readdir, readFile, stat } from 'fs/promises';
 import { join } from 'path';
 import { existsSync } from 'fs';
+import { AGENT_DEFINITIONS } from '../agents/definitions.js';
+import { getCatalogAgentStatusByName, isNativeAgentInstallableStatus, NON_NATIVE_AGENT_PROMPT_ASSETS } from '../agents/policy.js';
+import { tryReadCatalogManifest } from '../catalog/reader.js';
 import type { TeamPhase } from './orchestrator.js';
 
 // ─── Layer 1: Prompt Loading ────────────────────────────────────────────────
@@ -42,19 +45,30 @@ export function isKnownRole(role: string, promptsDir: string): boolean {
 }
 
 /**
- * List all available roles by scanning the prompts directory.
- * Returns role names (filename without .md extension).
+ * Discover installable roles and custom prompts without restricting explicit prompt loads.
  */
-export async function listAvailableRoles(promptsDir: string): Promise<string[]> {
-  try {
-    const files = await readdir(promptsDir);
-    return files
-      .filter(f => f.endsWith('.md'))
-      .map(f => f.slice(0, -3))
-      .sort();
-  } catch {
-    return [];
+export async function listAvailableRoles(promptsDir: string, manifest = tryReadCatalogManifest()): Promise<string[]> {
+  const files = await readdir(promptsDir, { withFileTypes: true }).catch(() => []);
+  const statuses = manifest && getCatalogAgentStatusByName(manifest);
+  const roles: string[] = [];
+  for (const file of files) {
+    if (!file.name.endsWith('.md')) continue;
+    const role = file.name.slice(0, -3);
+    if (!SAFE_ROLE_PATTERN.test(role) || NON_NATIVE_AGENT_PROMPT_ASSETS.has(role)) continue;
+    const status = statuses?.get(role);
+    if (status !== undefined) {
+      if (!isNativeAgentInstallableStatus(status)) continue;
+    } else if (Object.hasOwn(AGENT_DEFINITIONS, role) && role !== 'executor' && role !== 'team-executor') {
+      // Without catalog evidence, keep only the default executors and custom prompts.
+      continue;
+    }
+    if (file.isSymbolicLink()) {
+      const target = await stat(join(promptsDir, file.name)).catch(() => null);
+      if (!target?.isFile()) continue;
+    } else if (!file.isFile()) continue;
+    roles.push(role);
   }
+  return roles.sort();
 }
 
 // ─── Layer 2: Heuristic Role Routing ────────────────────────────────────────
