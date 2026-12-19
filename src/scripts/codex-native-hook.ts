@@ -246,6 +246,7 @@ const TERMINAL_MODE_PHASES = new Set(["complete", "completed", "failed", "cancel
 const SKILL_STOP_BLOCKERS = new Set(["ralplan"]);
 const TEAM_STOP_BLOCKING_TASK_STATUSES = new Set(["pending", "in_progress", "blocked"]);
 const TEAM_WORKER_TERMINAL_RUN_STATES = new Set(["done", "complete", "completed", "failed", "stopped", "cancelled"]);
+const TEAM_WORKER_LIVE_TASK_ESCALATION_STOP_THRESHOLD = 3;
 // #3497 removed unused remnant: const _LEADER_CONDUCTOR_GOLDEN_RULE = "Main-root Conductor golden rule: delegate implementation work; do not self-execute source or plan edits.";
 const NATIVE_STOP_STATE_FILE = "native-stop-state.json";
 const NATIVE_SUBAGENT_CAPACITY_BLOCKER_FILE = "native-subagent-capacity-blocker.json";
@@ -2995,7 +2996,8 @@ type TeamWorkerStopDecision =
       dedupeStateDir?: string;
       workerContext: { teamName: string; workerName: string };
       output: Record<string, unknown>;
-      allowRepeatDuringStopHook: boolean;
+      stopSignatureKind: "team-worker-stop" | "team-worker-stop-turn";
+      liveTaskState?: { taskId: string; status: string };
     }
   | {
       kind: "allowed";
@@ -3020,7 +3022,7 @@ async function resolveTeamWorkerStopDecision(
       kind: "blocked",
       stateDir: join(cwd, ".omx", "state"),
       workerContext,
-      allowRepeatDuringStopHook: false,
+      stopSignatureKind: "team-worker-stop",
       output: {
         decision: "block",
         reason:
@@ -3043,7 +3045,7 @@ async function resolveTeamWorkerStopDecision(
     stateDir: stateDir,
     ...(dedupeStateDir ? { dedupeStateDir } : {}),
     workerContext,
-    allowRepeatDuringStopHook: false,
+    stopSignatureKind: "team-worker-stop",
     output: {
       decision: "block",
       reason:
@@ -3125,12 +3127,14 @@ async function resolveTeamWorkerStopDecision(
         workerRoot,
       );
     }
+    const liveTaskReplayGuard = !workerRunStateIsTerminal && statusValue !== "blocked";
     return {
       kind: "blocked",
       stateDir: stateDir,
       dedupeStateDir: workerRoot,
       workerContext,
-      allowRepeatDuringStopHook: !workerRunStateIsTerminal && statusValue !== "blocked",
+      stopSignatureKind: liveTaskReplayGuard ? "team-worker-stop-turn" : "team-worker-stop",
+      ...(liveTaskReplayGuard ? { liveTaskState: { taskId, status: statusValue } } : {}),
       output: {
         decision: "block",
         reason:
@@ -3175,7 +3179,7 @@ async function buildDeclaredTeamWorkerStopOutput(
   if (isStopExempt(payload)) return null;
   const decision = await resolveTeamWorkerStopDecision(cwd);
   if (decision.kind === "blocked") {
-    return await returnPersistentStopBlock(payload, decision.dedupeStateDir ?? decision.stateDir, "team-worker-stop", safeString(decision.output.stopReason), decision.output, undefined, { allowRepeatDuringStopHook: decision.allowRepeatDuringStopHook });
+    return await returnBlockedTeamWorkerStopOutput(payload, decision);
   }
   if (decision.kind === "allowed") {
     try {
@@ -21354,6 +21358,89 @@ async function returnPersistentStopBlock(
   );
 }
 
+async function clearTeamWorkerLiveTaskProgress(
+  payload: CodexHookPayload,
+  stateDir: string,
+  canonicalSessionId?: string,
+): Promise<void> {
+  const statePath = join(stateDir, NATIVE_STOP_STATE_FILE);
+  const state = await readJsonIfExists(statePath);
+  if (!state) return;
+  const sessions = safeObject(state.sessions);
+  const sessionKey = readNativeStopSessionKey(payload, canonicalSessionId);
+  const sessionState = safeObject(sessions[sessionKey]);
+  if (!Object.prototype.hasOwnProperty.call(sessionState, "team_worker_live_task_progress")) return;
+  const nextSession = { ...sessionState };
+  delete nextSession.team_worker_live_task_progress;
+  sessions[sessionKey] = nextSession;
+  await writeFile(statePath, JSON.stringify({ ...state, sessions }, null, 2));
+}
+
+async function returnBlockedTeamWorkerStopOutput(
+  payload: CodexHookPayload,
+  decision: Extract<TeamWorkerStopDecision, { kind: "blocked" }>,
+  canonicalSessionId?: string,
+): Promise<Record<string, unknown> | null> {
+  const stateDir = decision.dedupeStateDir ?? decision.stateDir;
+  const stopReason = safeString(decision.output.stopReason);
+  const output = await returnPersistentStopBlock(
+    payload,
+    stateDir,
+    decision.stopSignatureKind,
+    stopReason,
+    decision.output,
+    canonicalSessionId,
+    { allowRepeatDuringStopHook: false },
+  );
+  if (!output) return output;
+  if (!decision.liveTaskState) {
+    await clearTeamWorkerLiveTaskProgress(payload, stateDir, canonicalSessionId);
+    return output;
+  }
+
+  const statePath = join(stateDir, NATIVE_STOP_STATE_FILE);
+  const state = await readJsonIfExists(statePath) ?? {};
+  const sessions = safeObject(state.sessions);
+  const sessionKey = readNativeStopSessionKey(payload, canonicalSessionId);
+  const sessionState = safeObject(sessions[sessionKey]);
+  const previousProgress = safeObject(sessionState.team_worker_live_task_progress);
+  const turnId = readPayloadTurnId(payload);
+  const attemptKey = turnId
+    || buildRepeatableStopSignature(payload, decision.stopSignatureKind, stopReason, canonicalSessionId);
+  const previousAttemptKey = safeString(previousProgress.last_attempt_key).trim();
+  const fingerprint = `${decision.liveTaskState.taskId}|${decision.liveTaskState.status}`;
+  const sameFingerprint = safeString(previousProgress.fingerprint).trim() === fingerprint;
+  const freshAttempt = Boolean(attemptKey) && attemptKey !== previousAttemptKey;
+  const repeatCount = sameFingerprint && freshAttempt
+    ? parseBoundedPositiveInteger(previousProgress.repeat_count, 1) + 1
+    : sameFingerprint
+      ? parseBoundedPositiveInteger(previousProgress.repeat_count, 1)
+      : 1;
+  sessions[sessionKey] = {
+    ...sessionState,
+    team_worker_live_task_progress: {
+      fingerprint,
+      last_attempt_key: attemptKey || null,
+      repeat_count: repeatCount,
+      updated_at: new Date().toISOString(),
+    },
+  };
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(statePath, JSON.stringify({ ...state, sessions }, null, 2));
+
+  if (repeatCount < TEAM_WORKER_LIVE_TASK_ESCALATION_STOP_THRESHOLD) return output;
+  const escalationNote =
+    `Repeated Stop hook attempts (${repeatCount}) reported unchanged task ${decision.liveTaskState.taskId} (${decision.liveTaskState.status}); ` +
+    "escalate to the team leader for reconciliation now: report a concrete blocker or missing decision instead of repeating the same Stop response.";
+  const reason = safeString(output.reason).trim();
+  const systemMessage = safeString(output.systemMessage).trim();
+  return {
+    ...output,
+    reason: reason ? `${reason} ${escalationNote}` : escalationNote,
+    systemMessage: systemMessage ? `${systemMessage} ${escalationNote}` : escalationNote,
+  };
+}
+
 async function findCanonicalActiveTeamForSession(
   cwd: string,
   sessionId: string,
@@ -21619,15 +21706,7 @@ async function buildStopHookOutput(
   if (options.teamWorkerOnly === true) {
     const teamWorkerDecision = await resolveTeamWorkerStopDecision(cwd);
     if (teamWorkerDecision.kind === "blocked") {
-      return await returnPersistentStopBlock(
-        payload,
-        teamWorkerDecision.dedupeStateDir ?? stateDir,
-        "team-worker-stop",
-        safeString(teamWorkerDecision.output.stopReason),
-        teamWorkerDecision.output,
-        undefined,
-        { allowRepeatDuringStopHook: teamWorkerDecision.allowRepeatDuringStopHook },
-      );
+      return await returnBlockedTeamWorkerStopOutput(payload, teamWorkerDecision);
     }
     if (teamWorkerDecision.kind === "allowed") {
       try {
@@ -21763,15 +21842,7 @@ async function buildStopHookOutput(
 
     const teamWorkerDecision = await resolveTeamWorkerStopDecision(cwd);
     if (teamWorkerDecision.kind === "blocked") {
-      return await returnPersistentStopBlock(
-        payload,
-        teamWorkerDecision.dedupeStateDir ?? stateDir,
-        "team-worker-stop",
-        safeString(teamWorkerDecision.output.stopReason),
-        teamWorkerDecision.output,
-        canonicalSessionId,
-        { allowRepeatDuringStopHook: teamWorkerDecision.allowRepeatDuringStopHook },
-      );
+      return await returnBlockedTeamWorkerStopOutput(payload, teamWorkerDecision, canonicalSessionId);
     }
     if (teamWorkerDecision.kind === "allowed") {
       try {
