@@ -931,6 +931,147 @@ describe('ordinary launch root collision guidance', () => {
   });
 });
 
+describe('opt-in isolated OMX state launches', () => {
+  async function writeStateIsolationConfig(home: string, parent: string): Promise<void> {
+    await mkdir(join(home, '.omx'), { recursive: true });
+    await writeFile(
+      join(home, '.omx', 'config.toml'),
+      `[omx.stateIsolation]\nparent = ${JSON.stringify(parent)}\n`,
+    );
+  }
+
+  it('allocates a child root, reports it, and leaves it available for inspection', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-isolated-state-notice-'));
+    try {
+      execFileSync('git', ['init'], { cwd: wd, stdio: 'ignore' });
+      const fixture = await createHeldCodexFixture(wd);
+      await rm(fixture.releasePath, { force: true });
+      const instances = join(wd, 'instances');
+      await writeStateIsolationConfig(fixture.env.HOME, instances);
+
+      const result = runOmx(wd, ['--direct', '--version'], fixture.env);
+      if (shouldSkipForSpawnPermissions(result.error)) return;
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      const isolatedRoot = (await readFile(fixture.rootsPath, 'utf-8')).trim();
+      assert.equal(dirname(isolatedRoot), instances);
+      assert.ok(existsSync(isolatedRoot));
+      assert.equal(existsSync(join(isolatedRoot, '.omx', 'state')), true);
+      assert.match(result.stderr, /\[omx\] isolated state root: /);
+      assert.ok(result.stderr.includes(isolatedRoot));
+      assert.match(result.stderr, /remove this directory after the session exits/);
+    } finally {
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+
+  it('gives concurrent standard launches distinct roots under the configured parent', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-isolated-state-concurrent-'));
+    let first: ReturnType<typeof spawn> | undefined;
+    let second: ReturnType<typeof spawn> | undefined;
+    try {
+      execFileSync('git', ['init'], { cwd: wd, stdio: 'ignore' });
+      const fixture = await createHeldCodexFixture(wd);
+      const instances = join(wd, 'instances');
+      await writeStateIsolationConfig(fixture.env.HOME, instances);
+
+      first = startHeldOmx(wd, fixture.env);
+      await waitForPath(fixture.rootsPath, 1);
+      second = startHeldOmx(wd, fixture.env);
+      await waitForPath(fixture.rootsPath, 2);
+
+      const roots = (await readFile(fixture.rootsPath, 'utf-8')).trim().split('\n');
+      assert.equal(new Set(roots).size, 2);
+      for (const root of roots) {
+        assert.equal(dirname(root), instances);
+        assert.equal(existsSync(join(root, '.omx', 'state', 'session.json')), true);
+      }
+
+      await stopHeldOmx(first, fixture.releasePath);
+      first = undefined;
+      if (second.exitCode === null) {
+        await new Promise<void>((resolve) => second!.once('exit', () => resolve()));
+      }
+      second = undefined;
+    } finally {
+      if (first) first.kill('SIGKILL');
+      if (second) second.kill('SIGKILL');
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+
+  it('keeps explicit OMX_ROOT literal and colliding when state isolation is configured', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-isolated-state-explicit-root-'));
+    let first: ReturnType<typeof spawn> | undefined;
+    try {
+      execFileSync('git', ['init'], { cwd: wd, stdio: 'ignore' });
+      const fixture = await createHeldCodexFixture(wd);
+      const instances = join(wd, 'instances');
+      await writeStateIsolationConfig(fixture.env.HOME, instances);
+      const explicitRoot = join(wd, 'explicit-root');
+
+      first = startHeldOmx(wd, { ...fixture.env, OMX_ROOT: explicitRoot });
+      await waitForPath(fixture.rootsPath, 1);
+      assert.equal((await readFile(fixture.rootsPath, 'utf-8')).trim(), explicitRoot);
+
+      const collision = runOmx(wd, ['--direct', '--version'], { ...fixture.env, OMX_ROOT: explicitRoot });
+      if (shouldSkipForSpawnPermissions(collision.error)) return;
+      assert.notEqual(collision.status, 0, collision.stderr || collision.stdout);
+      assert.match(collision.stderr, /session_pointer_owner_conflict/);
+      assert.doesNotMatch(collision.stderr, /isolated state root:/);
+      assert.equal(existsSync(instances), false);
+
+      await stopHeldOmx(first, fixture.releasePath);
+      first = undefined;
+    } finally {
+      if (first) first.kill('SIGKILL');
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+
+  it('does not redirect nested sessions or resume launches', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-isolated-state-skip-'));
+    let binding: LaunchSessionBinding | undefined;
+    try {
+      execFileSync('git', ['init'], { cwd: wd, stdio: 'ignore' });
+      const fixture = await createHeldCodexFixture(wd);
+      const instances = join(wd, 'instances');
+      await writeStateIsolationConfig(fixture.env.HOME, instances);
+
+      await rm(fixture.releasePath, { force: true });
+      const nested = runOmx(wd, ['--direct', '--version'], {
+        ...fixture.env,
+        OMX_SESSION_ID: 'parent-live-session',
+      });
+      if (shouldSkipForSpawnPermissions(nested.error)) return;
+      assert.equal(nested.status, 0, nested.error || nested.stderr || nested.stdout);
+      assert.doesNotMatch(nested.stderr, /isolated state root:/);
+      assert.equal((await readFile(fixture.rootsPath, 'utf-8')).trim(), '');
+      assert.equal(existsSync(instances), false);
+
+      const freeResume = runOmx(wd, ['--direct', 'resume'], fixture.env);
+      assert.equal(freeResume.status, 0, freeResume.error || freeResume.stderr || freeResume.stdout);
+      assert.doesNotMatch(freeResume.stderr, /isolated state root:/);
+      assert.equal((await readFile(fixture.rootsPath, 'utf-8')).trim(), '');
+      assert.equal(existsSync(instances), false);
+
+      const established = await establishLaunchSessionBinding(wd, 'occupied-default-root', { pid: process.pid });
+      assert.equal(established.kind, 'committed-released');
+      if (established.kind !== 'committed-released') return;
+      binding = established.binding;
+      const resume = runOmx(wd, ['--direct', 'resume'], fixture.env);
+      if (!shouldSkipForSpawnPermissions(resume.error)) {
+        assert.notEqual(resume.status, 0, resume.stderr || resume.stdout);
+        assert.match(resume.stderr, /session_pointer_owner_conflict/);
+        assert.doesNotMatch(resume.stderr, /isolated state root:/);
+        assert.equal(existsSync(instances), false);
+      }
+    } finally {
+      if (binding) await closeLaunchSessionBindingOnce(binding).catch(() => {});
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+});
+
 describe('omx --worktree disposable state root', () => {
   it('keeps launch worktree state under the worktree root by default', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-launch-worktree-state-'));
