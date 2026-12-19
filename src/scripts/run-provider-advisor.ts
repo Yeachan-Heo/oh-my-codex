@@ -8,6 +8,7 @@ import { CLAUDE_SKIP_PERMISSIONS_FLAG } from '../cli/constants.js';
 const PROVIDER_BINARIES: Record<string, string> = {
   claude: 'claude',
   gemini: 'gemini',
+  throng: 'throng',
 };
 const ASK_ORIGINAL_TASK_ENV = 'OMX_ASK_ORIGINAL_TASK';
 const ISSUE_WORK_PROMPT_PATTERNS = [
@@ -17,8 +18,8 @@ const ISSUE_WORK_PROMPT_PATTERNS = [
 ];
 
 function usage(): void {
-  console.error('Usage: omx ask <claude|gemini> "<prompt>"');
-  console.error('Legacy direct usage: node scripts/run-provider-advisor.js <claude|gemini> <prompt...>');
+  console.error('Usage: omx ask <claude|gemini|throng> "<prompt>"');
+  console.error('Legacy direct usage: node scripts/run-provider-advisor.js <claude|gemini|throng> <prompt...>');
   console.error('                 or: node scripts/run-provider-advisor.js claude --print "<prompt>"');
   console.error('                 or: node scripts/run-provider-advisor.js gemini --prompt "<prompt>"');
 }
@@ -169,19 +170,28 @@ async function writeArtifact({ provider, originalTask, finalPrompt, rawOutput, e
 }
 
 async function main(): Promise<void> {
-  const { provider, prompt } = parseArgs(process.argv.slice(2));
-  const binary = PROVIDER_BINARIES[provider];
+  const argv = process.argv.slice(2);
+  const viaMise = argv[0]?.toLowerCase() === 'throng' && argv[1] === '--via-mise';
+  if (viaMise) argv.splice(1, 1);
+  const { provider, prompt } = parseArgs(argv);
+  const binary = viaMise ? 'mise' : PROVIDER_BINARIES[provider];
   const originalTask = process.env[ASK_ORIGINAL_TASK_ENV] ?? prompt;
 
   ensureBinary(binary);
 
-  const launchArgs = buildProviderLaunchArgs(provider, prompt, originalTask);
+  const launchArgs = provider === 'throng'
+    ? [
+        ...(viaMise ? ['--no-config', 'x', 'aqua:Mattbusel/throng@0.5.20', '--', 'throng'] : []),
+        '--mode', 'plan', '-p', '-',
+      ]
+    : buildProviderLaunchArgs(provider, prompt, originalTask);
 
   const run = spawnSync(binary, launchArgs, {
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
-      windowsHide: true,
-    });
+    input: provider === 'throng' ? prompt : undefined,
+    windowsHide: true,
+  });
 
   const stdout = run.stdout || '';
   const stderr = run.stderr || '';

@@ -10,15 +10,16 @@ import { codexAgentsDir, codexHome } from '../utils/paths.js';
 import { resolveCodexHomeForLaunch } from './codex-home.js';
 
 export const ASK_USAGE = [
-  'Usage: omx ask <claude|gemini> <question or task>',
-  '   or: omx ask <claude|gemini> -p "<prompt>"',
+  'Usage: omx ask <claude|gemini|throng> <question or task>',
+  '   or: omx ask <claude|gemini|throng> -p "<prompt>"',
+  '   or: omx ask throng --via-mise "<prompt>" (download Throng 0.5.20 and run in plan mode)',
   '   or: omx ask claude --print "<prompt>"',
   '   or: omx ask gemini --prompt "<prompt>"',
-  '   or: omx ask <claude|gemini> --agent-prompt <role> "<prompt>"',
-  '   or: omx ask <claude|gemini> --agent-prompt=<role> --prompt "<prompt>"',
+  '   or: omx ask <claude|gemini|throng> --agent-prompt <role> "<prompt>"',
+  '   or: omx ask <claude|gemini|throng> --agent-prompt=<role> --prompt "<prompt>"',
 ].join('\n');
 
-const ASK_PROVIDERS = ['claude', 'gemini'] as const;
+const ASK_PROVIDERS = ['claude', 'gemini', 'throng'] as const;
 type AskProvider = typeof ASK_PROVIDERS[number];
 const ASK_PROVIDER_SET = new Set<string>(ASK_PROVIDERS);
 const ASK_ADVISOR_SCRIPT_ENV = 'OMX_ASK_ADVISOR_SCRIPT';
@@ -29,6 +30,7 @@ export interface ParsedAskArgs {
   provider: AskProvider;
   prompt: string;
   agentPromptRole?: string;
+  viaMise?: boolean;
 }
 
 function askUsageError(reason: string): Error {
@@ -120,11 +122,16 @@ export function parseAskArgs(args: readonly string[]): ParsedAskArgs {
     throw askUsageError('Missing prompt text.');
   }
 
+  let viaMise = false;
   let agentPromptRole: string | undefined;
   let prompt = '';
 
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i];
+    if (provider === 'throng' && !prompt && token === '--via-mise') {
+      viaMise = true;
+      continue;
+    }
     if (token === ASK_AGENT_PROMPT_FLAG) {
       const role = rest[i + 1]?.trim();
       if (!role || role.startsWith('-')) {
@@ -162,6 +169,7 @@ export function parseAskArgs(args: readonly string[]): ParsedAskArgs {
   return {
     provider: provider as AskProvider,
     prompt,
+    ...(viaMise ? { viaMise: true } : {}),
     ...(agentPromptRole ? { agentPromptRole } : {}),
   };
 }
@@ -208,7 +216,14 @@ export async function askCommand(args: string[]): Promise<void> {
 
   const child = spawnSync(
     process.execPath,
-    [advisorScriptPath, parsed.provider, finalPrompt],
+    [
+      advisorScriptPath,
+      parsed.provider,
+      ...(parsed.viaMise ? ['--via-mise'] : []),
+      // Keep literal prompt text distinct from installation consent.
+      ...(parsed.provider === 'throng' ? ['--prompt'] : []),
+      finalPrompt,
+    ],
     {
       cwd: process.cwd(),
       env: {
