@@ -4394,7 +4394,13 @@ async function legacyAgentsGuidancePristine(
 	codexHomeDir: string,
 ): Promise<boolean | undefined> {
 	if (record !== "missing") return undefined;
-	if (classifyAgentsFile(content).sections.length === 0) return undefined;
+	const classification = classifyAgentsFile(content);
+	if (classification.sections.length === 0) return undefined;
+	if (
+		!classification.hasGeneratedMarker &&
+		classification.managedRegions.length === 0 &&
+		classification.modelRegions.length === 0
+	) return undefined;
 	return matchesKnownPristineLegacyAgentsGuidance(content, scope, getPackageRoot(), {
 		codexHomeDir,
 	});
