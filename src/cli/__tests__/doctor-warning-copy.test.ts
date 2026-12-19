@@ -748,6 +748,40 @@ command = "node"
 		}
 	});
 
+	it("does not report local edits for a verified external policy projection in a wrapper-only AGENTS.md", async () => {
+		const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-projection-wrapper-")));
+		try {
+			const home = join(wd, "home");
+			const codexDir = join(home, ".codex");
+			await mkdir(codexDir, { recursive: true });
+			await mkdir(join(wd, ".omx"));
+			await writeFile(join(wd, ".omx", "setup-scope.json"), JSON.stringify({ scope: "user", installMode: "legacy" }));
+			const sourcePath = agentsUserPolicySourcePath(codexDir);
+			await mkdir(dirname(sourcePath), { recursive: true });
+			await writeFile(sourcePath, "Source policy rule 4523.\n");
+			const path = join(codexDir, "AGENTS.md");
+			const content = [
+				"# Custom user wrapper",
+				"",
+				OMX_USER_POLICY_PROJECTION_START_MARKER,
+				"Source policy rule 4523.",
+				OMX_USER_POLICY_PROJECTION_END_MARKER,
+				"",
+				"Footer guidance.",
+				"",
+			].join("\n");
+			await writeFile(path, content);
+			const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			assert.equal(res.status, 0, res.stderr || res.stdout);
+			assert.doesNotMatch(res.stdout, /Local edits detected inside an OMX-managed AGENTS\.md file/);
+			assert.match(res.stdout, /OMX AGENTS contract markers missing/);
+			assert.doesNotMatch(res.stdout + res.stderr, /Source policy rule 4523/);
+			assert.equal(await readFile(path, "utf8"), content);
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
 	it("warns when the external user policy source is not a verifiable regular file", async () => {
 		const wd = await realpath(await mkdtemp(join(tmpdir(), "omx-doctor-policy-source-symlink-")));
 		try {

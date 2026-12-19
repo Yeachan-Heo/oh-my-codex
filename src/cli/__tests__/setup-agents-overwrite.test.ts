@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import fs, { copyFile, mkdtemp, mkdir, readFile, readlink, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
 import { setup } from '../setup.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import {
   addGeneratedAgentsMarker,
+  agentsGuidanceRecordPath,
   classifyAgentsFile,
   managedAgentsDigest,
   OMX_MANAGED_AGENTS_END_MARKER,
@@ -1170,6 +1171,58 @@ describe('omx setup AGENTS refresh behavior', () => {
       await rm(wd, { recursive: true, force: true });
     }
   });
+
+  for (const scope of ['user', 'project'] as const) {
+    it(`preserves user text outside managed sections during ${scope}-scope plugin defaults refresh`, async () => {
+      const wd = await mkdtemp(join(tmpdir(), `omx-setup-plugin-managed-wrapper-${scope}-`));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const baseOptions = {
+          scope,
+          installMode: 'plugin' as const,
+          teamMode: 'enabled' as const,
+          pluginDeveloperInstructionsPrompt: async () => false,
+        };
+        await runSetupWithCapturedLogs(wd, baseOptions);
+        const agentsPath = scope === 'project' ? join(wd, 'AGENTS.md') : join(home, '.codex', 'AGENTS.md');
+        const generated = await readFile(agentsPath, 'utf-8');
+        const wrapped = [
+          '# Repository-local instructions',
+          '',
+          'Keep this user wrapper.',
+          '',
+          OMX_MANAGED_AGENTS_START_MARKER,
+          generated.trimEnd(),
+          OMX_MANAGED_AGENTS_END_MARKER,
+          '',
+          'Footer guidance stays user-owned.',
+          '',
+        ].join('\n');
+        await writeFile(agentsPath, wrapped);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(wrapped, scope);
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
+
+        await runSetupWithCapturedLogs(wd, { ...baseOptions, teamMode: 'disabled' });
+
+        const refreshed = await readFile(agentsPath, 'utf-8');
+        assert.match(refreshed, /Keep this user wrapper\./);
+        assert.match(refreshed, /Footer guidance stays user-owned\./);
+        assert.match(refreshed, new RegExp(OMX_MANAGED_AGENTS_START_MARKER));
+        assert.match(refreshed, new RegExp(OMX_MANAGED_AGENTS_END_MARKER));
+        assert.doesNotMatch(refreshed, /\$team/);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
 
   it('merges OMX-managed sections into an unmarked user-authored AGENTS.md when explicitly requested', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-agents-'));
