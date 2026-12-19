@@ -944,6 +944,10 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
       sessionIds.push(alias);
     }
   }
+  const resolveHookOwnerId = (leader: string | undefined): string | undefined => {
+    if (!leader || sessionIds.length <= 1) return sessionId;
+    return sessionIds.find(alias => readHudLeaderOwnerIdentity(leader, alias) === 'current') ?? sessionId;
+  };
   const panelSnapshot = listCurrentWindowPanes(undefined, leaderPaneId);
   const { reaped: reapedHudPaneIds } = reapDeadHudPanes(panelSnapshot, {
     killPane: paneId => killTmuxPane(paneId),
@@ -977,7 +981,13 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
     const ctx = await readAllState(cwd, config);
     const desiredHeight = boundHudHeight(getHudRenderMaxLines(ctx), listCurrentWindowPanes(undefined, leaderPaneId), leaderPaneId, keeperPaneId);
     resizeTmuxPane(keeperPaneId, desiredHeight);
-    if (leaderPaneId) registerHudResizeHook(keeperPaneId, leaderPaneId, desiredHeight);
+    if (leaderPaneId) {
+      const ownerId = resolveHookOwnerId(leaderPaneId);
+      registerHudResizeHook(keeperPaneId, leaderPaneId, desiredHeight, {
+        cwd,
+        ...(ownerId ? { env: { ...process.env, OMX_SESSION_ID: ownerId } } : {}),
+      });
+    }
     console.log(duplicatePaneIds.length > 0
       ? 'HUD already running in tmux pane. Removed duplicate HUD panes and reused existing HUD pane.'
       : 'HUD already running in tmux pane. Reused existing HUD pane.');
@@ -1011,7 +1021,13 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
       const newPanes = listCurrentWindowPanes(undefined, leaderPaneId)
         .filter((pane) => !panesBeforeSplitIds.has(pane.paneId));
       const newPane = newPanes.find((pane) => isHudWatchPane(pane)) ?? newPanes[0];
-      if (newPane) registerHudResizeHook(newPane.paneId, leaderPaneId, desiredHeight, { cwd });
+      if (newPane) {
+        const ownerId = resolveHookOwnerId(leaderPaneId);
+        registerHudResizeHook(newPane.paneId, leaderPaneId, desiredHeight, {
+          cwd,
+          ...(ownerId ? { env: { ...process.env, OMX_SESSION_ID: ownerId } } : {}),
+        });
+      }
     }
     console.log('HUD launched in tmux pane below. Close with: Ctrl+C in that pane, or `tmux kill-pane -t bottom`');
   } catch {
