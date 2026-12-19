@@ -43,7 +43,7 @@ Treat the boundary this way:
 
 ## Session pointer conflict during a smoke test
 
-`session_pointer_owner_conflict` means OMX refused to start a second session under the selected state root. Keep the existing session and its pointer intact. The `-C` option sets the Codex working directory. OMX selects its launch context before Codex starts, using the shell's working directory and any state root override.
+`session_pointer_owner_conflict` means OMX refused to start a second session under the selected state root. Keep the existing session and its pointer intact. The `-C` option sets the Codex working directory. OMX selects its launch context before Codex starts, using the shell's working directory and any state root override. For repeated interactive use, the [opt-in state isolation preference](../README.md#concurrent-standard-conversations) allocates fresh child roots; `omx resume`, nested sessions, and explicit root overrides are not redirected.
 
 Open a new terminal directly, outside any active OMX session or Team worker. A subshell started from a worker can inherit its identity and update the existing Team's state. Use the intended Codex profile and launch directory so OMX resolves the setup you want to check.
 

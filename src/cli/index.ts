@@ -123,6 +123,10 @@ import {
   isUnsupportedRootReasoningEffort,
   normalizeUnsupportedRootReasoningEffort,
 } from "../config/models.js";
+import {
+  allocateIsolatedStateRoot,
+  resolveStateIsolationConfig,
+} from "../config/state-isolation.js";
 
 
 export {
@@ -3898,6 +3902,53 @@ function hasExplicitOmxRootEnv(env: NodeJS.ProcessEnv = process.env): boolean {
   );
 }
 
+function hasSessionScopedLaunchEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return [
+    "OMX_SESSION_ID",
+    "CODEX_SESSION_ID",
+    "OMX_CODEX_LAUNCH_ID",
+    "OMX_TEAM_WORKER",
+    "OMX_TEAM_INTERNAL_WORKER",
+    "OMX_TEAM_LEADER_CWD",
+    "OMX_TEAM_STATE_ROOT",
+    "OMXBOX_ACTIVE",
+  ].some((key) => typeof env[key] === "string" && env[key]!.trim() !== "");
+}
+
+/**
+ * Opt-in state isolation for ordinary interactive launches. A configured
+ * `[omx.stateIsolation] parent` allocates a fresh child root for each new
+ * conversation. Explicit roots, resume, nested/session-scoped launches, and
+ * worktree launches keep their existing fail-closed routing.
+ */
+function applyConfiguredStateIsolationForLaunch(options: {
+  launchCwd: string;
+  env?: NodeJS.ProcessEnv;
+  resumeLaunch: boolean;
+  worktreeLaunch: boolean;
+}): void {
+  const env = options.env ?? process.env;
+  if (options.resumeLaunch || options.worktreeLaunch) return;
+  if (hasExplicitOmxRootEnv(env) || hasSessionScopedLaunchEnv(env)) return;
+
+  const config = resolveStateIsolationConfig({ cwd: options.launchCwd });
+  if (!config) return;
+
+  let isolatedRoot: string;
+  try {
+    isolatedRoot = allocateIsolatedStateRoot(config.parent);
+  } catch (error) {
+    throw new Error(
+      `[omx] state isolation: could not create isolated state root under ${config.parent} (configured in ${config.sourcePath}): ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+
+  env.OMX_ROOT = isolatedRoot;
+  process.stderr.write(
+    `[omx] isolated state root: ${isolatedRoot} (configured in ${config.sourcePath}; state: ${join(isolatedRoot, ".omx", "state")}; remove this directory after the session exits)\n`,
+  );
+}
+
 /**
  * A launch worktree is an isolated checkout, so it also gets an isolated OMX
  * state root: the worktree path itself. Sharing the source repo root made two
@@ -5579,6 +5630,12 @@ export async function launchWithAuthHotswap(args: string[]): Promise<void> {
   clearInheritedMadmaxRootForDisposableWorktreeLaunch(parsedWorktree.remainingArgs);
   applyDisposableWorktreeOmxRootForLaunch(ensuredLaunchWorktree);
   applyWorktreeToolContextForLaunch(cwd, ensuredLaunchWorktree);
+  applyConfiguredStateIsolationForLaunch({
+    launchCwd,
+    env: process.env,
+    resumeLaunch: isResumeCodexLaunch(hotswapArgs),
+    worktreeLaunch: parsedWorktree.mode.enabled,
+  });
 
   try {
     await maybeCheckAndPromptUpdate(cwd);
@@ -5702,6 +5759,13 @@ export async function launchWithHud(args: string[]): Promise<void> {
       throw new Error(`[omx] resume refused because the selected session pointer is ${selected.status}. No new OMX runtime was started and the pointer was preserved. Inspect recoverability with omx session pointer recover --json; never delete an uncertain owner's pointer.`);
     }
   }
+
+  applyConfiguredStateIsolationForLaunch({
+    launchCwd,
+    env: process.env,
+    resumeLaunch: isResumeCodexLaunch(normalizedArgs),
+    worktreeLaunch: parsedWorktree.mode.enabled,
+  });
 
   const sessionId = `omx-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   try {
