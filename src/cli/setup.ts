@@ -5659,6 +5659,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					: undefined;
 				const preservesManagedPluginLayout =
 					pluginAgentsMdExists && Boolean(pluginClassification?.hasManagedBlock);
+				const preservesStandalonePluginLayout =
+					pluginAgentsMdExists &&
+					!isOmxGeneratedAgentsMd(existingPluginAgentsMd) &&
+					!preservesManagedPluginLayout &&
+					(Boolean(pluginClassification?.modelRegions.length) ||
+						Boolean(pluginClassification?.externalPolicyRegions.length));
 				const pluginAgentsMdContent = pluginAgentsMdExists
 					? preservesManagedPluginLayout
 						? upsertManagedAgentsBlock(
@@ -5667,7 +5673,23 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							),
 							rewritten,
 						)
-						: preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
+						: preservesStandalonePluginLayout
+							? (() => {
+								let refreshed = upsertAgentsModelTable(
+									removeExternalPolicyProjection(existingPluginAgentsMd),
+									modelTableContext,
+									modelTableDefinitions,
+									{ codexHomeOverride: scopeDirs.codexHomeDir },
+								);
+								if (externalUserPolicySource !== undefined) {
+									refreshed = upsertExternalPolicyProjection(
+										refreshed,
+										externalUserPolicySource,
+									);
+								}
+								return refreshed;
+							})()
+							: preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
 					: rewritten;
 				const defaultWouldChange = pluginAgentsMdExists
 					? existingPluginAgentsMd !== pluginAgentsMdContent
@@ -5738,7 +5760,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
 						);
 					}
-				} else if (preservesManagedPluginLayout) {
+				} else if (preservesManagedPluginLayout || preservesStandalonePluginLayout) {
 					if (localEditsConflict) {
 						await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
 							dryRun,
