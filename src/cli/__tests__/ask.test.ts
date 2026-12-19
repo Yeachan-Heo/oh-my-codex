@@ -28,6 +28,7 @@ function runOmx(
 function runProviderAdvisorScript(
   cwd: string,
   argv: string[],
+  envOverrides: Record<string, string> = {},
 ): { status: number | null; stdout: string; stderr: string; error?: string } {
   const testDir = dirname(fileURLToPath(import.meta.url));
   const repoRoot = join(testDir, '..', '..', '..');
@@ -35,7 +36,7 @@ function runProviderAdvisorScript(
   const r = spawnSync(process.execPath, [scriptPath, ...argv], {
     cwd,
     encoding: 'utf-8',
-    env: process.env,
+    env: { ...process.env, ...envOverrides },
   });
   return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error?.message };
 }
@@ -165,6 +166,42 @@ describe('omx ask', () => {
       provider: 'throng', prompt: '--via-mise',
     });
     assert.throws(() => parseAskArgs(['throng', '--via-mise']), /Missing prompt/);
+  });
+
+  it('accepts Throng installation consent before the prompt in either option order', () => {
+    for (const args of [
+      ['--agent-prompt', 'planner', '--via-mise', 'task'],
+      ['--agent-prompt', 'planner', '--via-mise', '-p', 'task'],
+      ['--via-mise', '--agent-prompt', 'planner', 'task'],
+      ['--agent-prompt=planner', '--via-mise', '--prompt=task'],
+    ]) {
+      assert.deepEqual(parseAskArgs(['throng', ...args]), {
+        provider: 'throng', prompt: 'task', agentPromptRole: 'planner', viaMise: true,
+      });
+    }
+    assert.deepEqual(parseAskArgs(['throng', '--agent-prompt', 'planner', '-p', '--via-mise']), {
+      provider: 'throng', prompt: '--via-mise', agentPromptRole: 'planner',
+    });
+    assert.deepEqual(parseAskArgs(['throng', 'explain', '--via-mise']), {
+      provider: 'throng', prompt: 'explain --via-mise',
+    });
+    assert.deepEqual(parseAskArgs(['claude', '--via-mise']), {
+      provider: 'claude', prompt: '--via-mise',
+    });
+  });
+
+  it('reports a missing local mise binary before starting the Throng advisor', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-ask-missing-mise-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const res = runProviderAdvisorScript(root, ['throng', '--via-mise', '--prompt', 'task'], {
+      PATH: bin,
+    });
+    assert.equal(res.status, 1, res.stderr || res.stdout);
+    assert.match(res.stderr, /Missing required local CLI binary: mise/);
+    assert.match(res.stderr, /verify with: mise --version/);
+    assert.equal(res.stdout, '');
   });
 
   it('runs Throng in plan mode over stdin and preserves failures', { skip: process.platform === 'win32' }, async (t) => {

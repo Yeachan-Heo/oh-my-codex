@@ -122,14 +122,16 @@ export function parseAskArgs(args: readonly string[]): ParsedAskArgs {
     throw askUsageError('Missing prompt text.');
   }
 
-  const viaMise = provider === 'throng' && rest[0] === '--via-mise';
-  if (viaMise) rest.shift();
-
+  let viaMise = false;
   let agentPromptRole: string | undefined;
   let prompt = '';
 
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i];
+    if (provider === 'throng' && !prompt && token === '--via-mise') {
+      viaMise = true;
+      continue;
+    }
     if (token === ASK_AGENT_PROMPT_FLAG) {
       const role = rest[i + 1]?.trim();
       if (!role || role.startsWith('-')) {

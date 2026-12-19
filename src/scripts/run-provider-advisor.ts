@@ -177,7 +177,7 @@ async function main(): Promise<void> {
   const binary = viaMise ? 'mise' : PROVIDER_BINARIES[provider];
   const originalTask = process.env[ASK_ORIGINAL_TASK_ENV] ?? prompt;
 
-  if (!viaMise) ensureBinary(binary);
+  ensureBinary(binary);
 
   const launchArgs = provider === 'throng'
     ? [
