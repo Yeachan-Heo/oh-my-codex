@@ -109,6 +109,12 @@ describe('isRalphPrdMode', () => {
   it('ignores non-prd Ralph runs', () => {
     assert.equal(isRalphPrdMode(['fix', 'the', 'bug']), false);
   });
+
+  it('recognizes PRD options only before the first --', () => {
+    assert.equal(isRalphPrdMode(['--', '--prd']), false);
+    assert.equal(isRalphPrdMode(['--model', 'gpt-5', '--', '--prd=literal']), false);
+    assert.equal(isRalphPrdMode(['--prd', '--', '--no-deslop']), true);
+  });
 });
 
 describe('RALPH_HELP', () => {
@@ -127,6 +133,28 @@ describe('normalizeRalphCliArgs', () => {
   });
   it('preserves other flags and args', () => {
     assert.deepEqual(normalizeRalphCliArgs(['--model', 'gpt-5', '--prd', 'fix it']), ['--model', 'gpt-5', 'fix it']);
+  });
+
+  it('consumes Ralph flags before -- and forwards the entire suffix unchanged', () => {
+    const suffix = ['--', '--prd', '--prd=literal', '--', '--no-deslop'];
+    const args = normalizeRalphCliArgs(['--prd=explain', '--no-deslop', ...suffix]);
+    assert.deepEqual(args, ['explain', '--no-deslop', ...suffix]);
+    assert.deepEqual(filterRalphCodexArgs(args), ['explain', ...suffix]);
+  });
+
+  it('keeps inline flag-like task text in order without swallowing Codex options', () => {
+    const options = ['-m', 'gpt-5', '--cd', '/work', '-i', 'a.png', 'b.png', '--sandbox', 'read-only'];
+    const args = normalizeRalphCliArgs(['--prd=--', ...options, 'example', '--', '--no-deslop']);
+    assert.deepEqual(args, [...options, '--', '--', 'example', '--no-deslop']);
+    assert.equal(extractRalphTaskDescription(args), '-- example --no-deslop');
+  });
+
+  it('keeps PRD text separate from a preceding image list', () => {
+    for (const prd of [['--prd=ship'], ['--prd', 'ship']]) {
+      const args = normalizeRalphCliArgs(['-i', 'a.png', 'b.png', ...prd]);
+      assert.deepEqual(args, ['-i', 'a.png', 'b.png', '--', 'ship']);
+      assert.equal(extractRalphTaskDescription(args), 'ship');
+    }
   });
 });
 

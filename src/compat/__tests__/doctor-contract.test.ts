@@ -18,7 +18,7 @@ const testDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(testDir, '..', '..', '..');
 const defaultTarget = join(repoRoot, 'dist', 'cli', 'omx.js');
 const fixturesRoot = join(repoRoot, 'src', 'compat', 'fixtures', 'doctor');
-const SAFE_DOCTOR_RECOVERY = 'Review warnings above. Follow the check-specific recovery guidance; for AGENTS.md preservation prefer "omx setup --merge-agents".';
+const SAFE_DOCTOR_RECOVERY = 'Review warnings above. Follow the check-specific recovery guidance.';
 const SAFE_DOCTOR_FAILURE = 'Review failed checks above. Follow the check-specific recovery guidance; inspect invalid or ambiguous hook documents manually because doctor will not modify them.';
 
 function readFixture(name: string): string {
@@ -65,6 +65,7 @@ function runCompatTarget(cwd: string, argv: string[], envOverrides: Record<strin
 
 function normalizeInstallDoctorOutput(text: string, home: string, cwd: string): string {
   const repoStateDir = join(cwd, '.omx', 'state').replace(/\\/g, '/');
+  const expectedGuidance = /^  \[XX\] /m.test(text) ? SAFE_DOCTOR_FAILURE : SAFE_DOCTOR_RECOVERY;
   return text
     .replaceAll(join(home, '.codex').replace(/\\/g, '/'), '<CODEX_HOME>')
     .replaceAll(`/private${repoStateDir}`, '<REPO_STATE_DIR>')
@@ -93,10 +94,7 @@ function normalizeInstallDoctorOutput(text: string, home: string, cwd: string): 
       if (line.startsWith('Results: ')) {
         return 'Results: <RESULTS>';
       }
-      if (line.startsWith('Run "omx setup')) {
-        return 'Run <SETUP_FOLLOWUP>';
-      }
-      if (line === SAFE_DOCTOR_RECOVERY || line === SAFE_DOCTOR_FAILURE) {
+      if (line === expectedGuidance) {
         return 'Run <SETUP_FOLLOWUP>';
       }
       return line;
@@ -122,7 +120,6 @@ describe('compat doctor contract', () => {
         ? expected.replace('  [OK] Node.js: <NODE_VERSION>\n', '  [OK] Node.js: <NODE_VERSION>\n  [PROCESS_IDENTITY_STATUS]\n')
         : expected;
       assert.equal(normalizeInstallDoctorOutput(result.stdout, home, wd), platformExpected);
-      assert.ok(result.stdout.includes(SAFE_DOCTOR_RECOVERY) || result.stdout.includes(SAFE_DOCTOR_FAILURE));
       assert.doesNotMatch(result.stdout, /^Review (?:warnings|failed checks) above\.[^\n]*--force/m);
     } finally {
       await rm(wd, { recursive: true, force: true });

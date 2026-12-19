@@ -82,6 +82,47 @@ async function writePrdJson(
 }
 
 describe('omx ralph --prd smoke gate', () => {
+  for (const { name, args, task, prd, noDeslop } of [
+    {
+      name: 'passes Ralph flags after -- as task text without enabling PRD mode or opting out of cleanup',
+      args: ['--', '--prd', '--prd=literal', '--no-deslop'],
+      task: '--prd --prd=literal --no-deslop',
+      prd: false,
+      noDeslop: false,
+    },
+    {
+      name: 'keeps --prd=-- literal while consuming the following --no-deslop option',
+      args: ['--prd=--', '--no-deslop'],
+      task: '--',
+      prd: true,
+      noDeslop: true,
+    },
+  ]) {
+    it(name, async () => {
+      const cwd = await initRepo('omx-ralph-prd-smoke-');
+      const home = join(cwd, 'home');
+      const fakeBin = join(cwd, 'bin');
+      const launchLog = join(cwd, 'codex-launch.log');
+      try {
+        await mkdir(home, { recursive: true });
+        await installFakeCodex(fakeBin, launchLog);
+        if (prd) await writePrdJson(cwd, {});
+        const result = runOmx(cwd, ['ralph', ...args], buildEnv(home, fakeBin));
+        if (shouldSkipForSpawnPermissions(result.error)) return;
+
+        assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+        const launch = (await readFile(launchLog, 'utf-8')).trimEnd();
+        assert.ok(launch === `-- ${task}` || launch.endsWith(` -- ${task}`), launch);
+        const state = JSON.parse(await readFile(join(cwd, '.omx', 'state', 'ralph-state.json'), 'utf-8'));
+        assert.equal(state.task_description, task);
+        assert.equal(state.deslop_enabled, !noDeslop);
+        assert.equal(state.deslop_opt_out, noDeslop);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('aborts before Codex launch when .omx/prd.json is missing', async () => {
     const cwd = await initRepo('omx-ralph-prd-smoke-');
     const home = join(cwd, 'home');
