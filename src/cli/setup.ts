@@ -5920,8 +5920,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						const existingIsGeneratedAgentsMd = isOmxGeneratedAgentsMd(existing);
 						const hasManagedAgentsBoundary = classification.hasManagedBlock;
 						const refreshModelTableOnly =
-							teamModeEnabled(resolvedTeamMode) ||
-							(!existingIsGeneratedAgentsMd && !hasManagedAgentsBoundary);
+							!existingIsGeneratedAgentsMd && !hasManagedAgentsBoundary;
 						managedRefreshContent = refreshModelTableOnly
 							? upsertAgentsModelTable(
 								refreshBase,
