@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.26.0] - 2026-12-19
+
+Minor release per owner directives 2026-12-16: includes user-facing capability #4731 (Throng read-only advisor) alongside test-only CI teardown fix #4758.
+
+### Added
+
+- `omx ask` now supports `throng` as a read-only provider advisor alongside Claude and Gemini: `omx ask throng "<prompt>"` runs a local Throng binary in plan mode with the prompt on stdin so option-like task text cannot change Throng flags, and `omx ask throng --via-mise "<prompt>"` explicitly fetches and runs pinned Throng 0.5.20 via mise/Aqua with project mise config disabled; both paths preserve `--agent-prompt` role resolution, provider exit status, and local prompt/output artifacts (#4731).
+
+### Fixed
+
+- Dispatcher caller test fixture cleanup now removes the `fixture-active` marker, waits for tracked runner, intermediate, and descendant heartbeat PIDs to exit (SIGKILL fallback), and retries directory removal so descendant heartbeats cannot race recursive deletion on CI (#4758).
+
+### Contributors
+
+Thanks to @Yeachan-Heo and @Mattbusel.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.25.3...v0.26.0
+
 ## [0.25.3] - 2026-12-19
 
 Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.

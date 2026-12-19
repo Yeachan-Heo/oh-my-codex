@@ -28,6 +28,7 @@ function runOmx(
 function runProviderAdvisorScript(
   cwd: string,
   argv: string[],
+  envOverrides: Record<string, string> = {},
 ): { status: number | null; stdout: string; stderr: string; error?: string } {
   const testDir = dirname(fileURLToPath(import.meta.url));
   const repoRoot = join(testDir, '..', '..', '..');
@@ -35,7 +36,7 @@ function runProviderAdvisorScript(
   const r = spawnSync(process.execPath, [scriptPath, ...argv], {
     cwd,
     encoding: 'utf-8',
-    env: process.env,
+    env: { ...process.env, ...envOverrides },
   });
   return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', error: r.error?.message };
 }
@@ -157,6 +158,82 @@ describe('parseAskArgs', () => {
 });
 
 describe('omx ask', () => {
+  it('only opts in to mise before the Throng prompt', () => {
+    assert.deepEqual(parseAskArgs(['throng', '--via-mise', 'plan']), {
+      provider: 'throng', prompt: 'plan', viaMise: true,
+    });
+    assert.deepEqual(parseAskArgs(['throng', '-p', '--via-mise']), {
+      provider: 'throng', prompt: '--via-mise',
+    });
+    assert.throws(() => parseAskArgs(['throng', '--via-mise']), /Missing prompt/);
+  });
+
+  it('accepts Throng installation consent before the prompt in either option order', () => {
+    for (const args of [
+      ['--agent-prompt', 'planner', '--via-mise', 'task'],
+      ['--agent-prompt', 'planner', '--via-mise', '-p', 'task'],
+      ['--via-mise', '--agent-prompt', 'planner', 'task'],
+      ['--agent-prompt=planner', '--via-mise', '--prompt=task'],
+    ]) {
+      assert.deepEqual(parseAskArgs(['throng', ...args]), {
+        provider: 'throng', prompt: 'task', agentPromptRole: 'planner', viaMise: true,
+      });
+    }
+    assert.deepEqual(parseAskArgs(['throng', '--agent-prompt', 'planner', '-p', '--via-mise']), {
+      provider: 'throng', prompt: '--via-mise', agentPromptRole: 'planner',
+    });
+    assert.deepEqual(parseAskArgs(['throng', 'explain', '--via-mise']), {
+      provider: 'throng', prompt: 'explain --via-mise',
+    });
+    assert.deepEqual(parseAskArgs(['claude', '--via-mise']), {
+      provider: 'claude', prompt: '--via-mise',
+    });
+  });
+
+  it('reports a missing local mise binary before starting the Throng advisor', async (t) => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-ask-missing-mise-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const bin = join(root, 'bin');
+    await mkdir(bin);
+    const res = runProviderAdvisorScript(root, ['throng', '--via-mise', '--prompt', 'task'], {
+      PATH: bin,
+    });
+    assert.equal(res.status, 1, res.stderr || res.stdout);
+    assert.match(res.stderr, /Missing required local CLI binary: mise/);
+    assert.match(res.stderr, /verify with: mise --version/);
+    assert.equal(res.stdout, '');
+  });
+
+  it('runs Throng in plan mode over stdin and preserves failures', { skip: process.platform === 'win32' }, async (t) => {
+    const { root, project, env } = await createAskRoleFixture(t);
+    for (const name of ['throng', 'mise']) {
+      await writeFile(join(root, 'bin', name), [
+        '#!/usr/bin/env node',
+        'if (process.argv[2] === "--version") process.exit(0);',
+        'const fs = require("node:fs");',
+        'const input = fs.readFileSync(0, "utf8");',
+        'fs.writeFileSync(process.env.OMX_ASK_TEST_CAPTURE, JSON.stringify({ args: process.argv.slice(2), input }));',
+        'console.log("advisor output");',
+        'process.exit(7);',
+      ].join('\n'), { mode: 0o755 });
+    }
+
+    for (const install of [false, true]) {
+      const task = install ? 'fix issue #42\n--yes' : '--via-mise';
+      const result = runOmx(project, ['ask', 'throng', ...(install ? ['--via-mise'] : []), '-p', task], env);
+      assert.equal(result.status, 7, result.stderr);
+      const captured = JSON.parse(await readFile(env.OMX_ASK_TEST_CAPTURE, 'utf8'));
+      assert.deepEqual(captured, {
+        args: [
+          ...(install ? ['--no-config', 'x', 'aqua:Mattbusel/throng@0.5.20', '--', 'throng'] : []),
+          '--mode', 'plan', '-p', '-',
+        ],
+        input: task,
+      });
+      assert.match(await readFile(result.stdout.trim(), 'utf8'), /advisor output/);
+    }
+  });
+
   it('script usage documents provider-specific long flags from CLI help', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-ask-usage-'));
     try {
