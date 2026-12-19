@@ -60,6 +60,16 @@ describe('followup-planner', () => {
     assert.equal(plan.verificationPlan.checkpoints.length, 3);
   });
 
+  it('keeps explicit Team roles across all lanes without adding them to discovery', () => {
+    const roles = ['analyst', 'architect', 'code-reviewer', 'test-engineer'];
+    const plan = buildFollowupStaffingPlan('team', 'Review this change', roles, {
+      workerCount: 4, fallbackRole: 'quality-reviewer', explicitAgentType: true,
+    });
+    assert.deepEqual(plan.availableAgentTypes, roles);
+    assert.deepEqual(plan.allocations.map(item => item.role), Array(4).fill('quality-reviewer'));
+    assert.match(plan.launchHints.shellCommand, /4:quality-reviewer/);
+  });
+
   it('uses code-reviewer for verification when test-engineer and verifier are unavailable', () => {
     const plan = buildFollowupStaffingPlan('team', 'Implement pagination', ['executor', 'code-reviewer']);
     assert.deepEqual(plan.allocations.map(({ role }) => role), ['executor', 'code-reviewer']);
