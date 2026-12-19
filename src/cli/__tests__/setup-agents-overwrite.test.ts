@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
-import { setup } from '../setup.js';
+import { renderAgentsTemplate, setup } from '../setup.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import {
   addGeneratedAgentsMarker,
@@ -222,7 +222,12 @@ describe('omx setup AGENTS refresh behavior', () => {
     const restoreTty = setMockTty(false);
     const home = join(wd, 'home');
     const restoreHome = setMockHome(home);
-    const template = readFileSync(join(process.cwd(), 'templates', 'AGENTS.md'), 'utf-8');
+    const template = renderAgentsTemplate(
+      readFileSync(join(process.cwd(), 'templates', 'AGENTS.md'), 'utf-8'),
+      'project',
+      'legacy',
+      'enabled',
+    ).markdown;
     try {
       await mkdir(join(wd, '.omx', 'state'), { recursive: true });
       const existing = upsertAgentsModelTable(
@@ -2609,6 +2614,39 @@ describe('omx setup AGENTS refresh behavior', () => {
         assert.match(output, /agents_md: updated=1/);
         assert.equal(existsSync(`${agentsPath}.bak`), false);
         assert.equal(existsSync(recordPath), true);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const scope of ['user', 'project'] as const) {
+    it(`refreshes generated Team guidance when legacy setup enables Team mode in ${scope} scope`, async () => {
+      const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-team-enable-${scope}-`)));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const options = { scope, installMode: 'legacy', teamMode: 'disabled' } as const;
+        await runSetupWithCapturedLogs(wd, options);
+        const agentsPath = scope === 'project'
+          ? join(wd, 'AGENTS.md')
+          : join(home, '.codex', 'AGENTS.md');
+        const disabled = await readFile(agentsPath, 'utf-8');
+        assert.doesNotMatch(disabled, /### Team protocol/);
+
+        const enabledOutput = await runSetupWithCapturedLogs(wd, { ...options, teamMode: 'enabled' });
+        const enabled = await readFile(agentsPath, 'utf-8');
+        assert.match(enabled, /### Team protocol/);
+        assert.match(enabled, /omx team api \.\.\. --json/);
+        assert.match(enabledOutput, /agents_md: updated=1/);
+
+        const repeatedOutput = await runSetupWithCapturedLogs(wd, { ...options, teamMode: 'enabled' });
+        assert.equal(await readFile(agentsPath, 'utf-8'), enabled);
+        assert.match(repeatedOutput, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
       } finally {
         restoreHome();
         restoreTty();
