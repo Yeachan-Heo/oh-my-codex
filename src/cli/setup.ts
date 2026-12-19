@@ -5657,11 +5657,6 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						managedAgentsDelimiterError(existingPluginAgentsMd) ??
 						userPolicyDelimiterError(existingPluginAgentsMd)
 					: undefined;
-				const refreshDetachedPluginModelTable =
-					pluginAgentsMdExists &&
-					!pluginClassification?.hasGeneratedMarker &&
-					!pluginClassification?.hasManagedBlock &&
-					(pluginClassification?.modelRegions.length ?? 0) > 0;
 				const preservesManagedPluginLayout =
 					pluginAgentsMdExists && Boolean(pluginClassification?.hasManagedBlock);
 				const preservesStandalonePluginLayout =
