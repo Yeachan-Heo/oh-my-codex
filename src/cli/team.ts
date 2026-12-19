@@ -1257,10 +1257,15 @@ function distributeTasksToWorkers(
   return allocateTasksToWorkers(tasks, workers).map(({ allocation_reason: _allocationReason, ...task }) => task);
 }
 
+// Saved teams retain worker roles, but not the original CLI's explicitAgentType flag.
+function hasUniformAgentType(config: TeamRuntime['config']): boolean {
+  return config.workers.length > 0 && config.workers.every(worker => worker.role === config.agent_type);
+}
+
 async function ensureTeamModeState(
   parsed: ParsedTeamArgs,
   tasks?: Array<{ role?: string }>,
-): Promise<void> {
+): Promise<FollowupStaffingPlan> {
   const fallbackRole = resolveImplicitTeamFallbackRole(parsed.agentType, parsed.explicitAgentType);
   const roleDistribution = tasks && tasks.length > 0
     ? [...new Set(tasks.map(t => t.role ?? parsed.agentType))].join(',')
@@ -1270,6 +1275,8 @@ async function ensureTeamModeState(
   const staffingPlan = buildFollowupStaffingPlan('team', parsed.task, availableAgentTypes, {
     workerCount: parsed.workerCount,
     fallbackRole,
+    explicitAgentType: parsed.explicitAgentType,
+    codexHomeOverride: resolveCodexHomeForLaunch(process.cwd(), process.env),
   });
   const currentPhase = parsed.teamName
     ? (await readTeamPhase(parsed.teamName, process.cwd()))?.current_phase ?? 'team-exec'
@@ -1292,7 +1299,7 @@ async function ensureTeamModeState(
       staffing_allocations: staffingPlan.allocations,
       completed_at: completionStamp,
     });
-    return;
+    return staffingPlan;
   }
 
   await startMode('team', parsed.task, 50);
@@ -1308,7 +1315,7 @@ async function ensureTeamModeState(
     staffing_allocations: staffingPlan.allocations,
     completed_at: completionStamp,
   });
-
+  return staffingPlan;
 }
 
 async function persistTeamShutdownModeState(
@@ -1318,6 +1325,7 @@ async function persistTeamShutdownModeState(
     task: string;
     workerCount: number;
     agentType: string;
+    explicitAgentType: boolean;
   } | null,
 ): Promise<void> {
   const sessionStatePath = join(cwd, '.omx', 'state', 'session.json');
@@ -1368,7 +1376,7 @@ async function persistTeamShutdownModeState(
         task: configSnapshot.task,
         workerCount: configSnapshot.workerCount,
         agentType: configSnapshot.agentType,
-        explicitAgentType: false,
+        explicitAgentType: configSnapshot.explicitAgentType,
         explicitWorkerCount: false,
         teamName,
         allowRepoAwareDagHandoff: false,
@@ -1442,12 +1450,8 @@ export function buildLeaderMonitoringHints(teamName: string): string[] {
 
 export async function teamCommand(args: string[], _options: TeamCliOptions = {}): Promise<void> {
   const cwd = process.cwd();
+  // #3629: project-derived homes are for planning only; workers resolve their own credentials.
   const codexHomeOverride = resolveCodexHomeForChildExport(process.env);
-  // Issue #3629: keep the project-derived home for model/reasoning planning
-  // (buildFollowupStaffingPlan), but export only a child-safe CODEX_HOME into
-  // startTeam, which copies it into worker environments. Project-scope
-  // workers resolve scope and credential provenance in their own process.
-  const codexHomeForPlanning = resolveCodexHomeForLaunch(cwd, process.env);
   const parsedWorktree = parseWorktreeMode(args);
   const worktreeMode = resolveDefaultTeamWorktreeMode(parsedWorktree.mode);
   const teamArgs = parsedWorktree.remainingArgs;
@@ -1730,21 +1734,15 @@ export async function teamCommand(args: string[], _options: TeamCliOptions = {})
       console.log(`No resumable team found for ${name}`);
       return;
     }
-    await ensureTeamModeState({
+    const staffingPlan = await ensureTeamModeState({
       task: runtime.config.task,
       workerCount: runtime.config.worker_count,
       agentType: runtime.config.agent_type,
-      explicitAgentType: false,
+      explicitAgentType: hasUniformAgentType(runtime.config),
       explicitWorkerCount: false,
       teamName: runtime.teamName,
       displayName: runtime.config.display_name ?? runtime.teamName,
       allowRepoAwareDagHandoff: false,
-    });
-    const availableAgentTypes = await resolveAvailableAgentTypes(cwd);
-    const staffingPlan = buildFollowupStaffingPlan('team', runtime.config.task, availableAgentTypes, {
-      workerCount: runtime.config.worker_count,
-      fallbackRole: resolveImplicitTeamFallbackRole(runtime.config.agent_type, false),
-      codexHomeOverride: codexHomeForPlanning,
     });
     await renderStartSummary(runtime, staffingPlan);
     return;
@@ -1766,6 +1764,7 @@ export async function teamCommand(args: string[], _options: TeamCliOptions = {})
           task: configBeforeShutdown.task,
           workerCount: configBeforeShutdown.worker_count,
           agentType: configBeforeShutdown.agent_type,
+          explicitAgentType: hasUniformAgentType(configBeforeShutdown),
         }
         : null,
     ).catch((error: unknown) => {
@@ -1804,12 +1803,6 @@ export async function teamCommand(args: string[], _options: TeamCliOptions = {})
   const effectiveParsed = executionPlan.workerCount === parsed.workerCount
     ? parsed
     : { ...parsed, workerCount: executionPlan.workerCount };
-  const availableAgentTypes = await resolveAvailableAgentTypes(cwd);
-  const staffingPlan = buildFollowupStaffingPlan('team', parsed.task, availableAgentTypes, {
-    workerCount: executionPlan.workerCount,
-    fallbackRole: resolveImplicitTeamFallbackRole(parsed.agentType, parsed.explicitAgentType),
-    codexHomeOverride: codexHomeForPlanning,
-  });
   const runtime = await startTeam(
     parsed.teamName,
     parsed.task,
@@ -1825,7 +1818,7 @@ export async function teamCommand(args: string[], _options: TeamCliOptions = {})
     },
   );
 
-  await ensureTeamModeState({ ...effectiveParsed, teamName: runtime.teamName, displayName: runtime.config.display_name ?? effectiveParsed.displayName }, tasks);
+  const staffingPlan = await ensureTeamModeState({ ...effectiveParsed, teamName: runtime.teamName, displayName: runtime.config.display_name ?? effectiveParsed.displayName }, tasks);
   if (executionPlan.overOrchestrationNotice) {
     console.log(`${executionPlan.overOrchestrationNotice.code}: ${executionPlan.overOrchestrationNotice.message}`);
   }

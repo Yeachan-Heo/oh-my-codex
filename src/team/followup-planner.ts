@@ -42,6 +42,7 @@ export interface BuildFollowupStaffingPlanOptions {
   codexHomeOverride?: string;
   workerCount?: number;
   fallbackRole?: string;
+  explicitAgentType?: boolean;
 }
 
 export interface ApprovedExecutionFollowupContext {
@@ -284,9 +285,11 @@ export function buildFollowupStaffingPlan(
     mode === 'team' ? 'team-exec' : 'team-verify',
     fallbackRole,
   );
-  const primaryRole = chooseAvailableRole(availableAgentTypes, [primaryRoute.role], fallbackRole);
+  // An explicit Team role applies to every worker, even when excluded from auto-discovery.
+  const candidates = mode === 'team' && options.explicitAgentType ? [fallbackRole] : availableAgentTypes;
+  const primaryRole = chooseAvailableRole(candidates, [primaryRoute.role], fallbackRole);
   const qualityRole = chooseAvailableRole(
-    availableAgentTypes,
+    candidates,
     ['test-engineer', 'verifier', 'code-reviewer'],
     primaryRole,
   );
@@ -305,7 +308,7 @@ export function buildFollowupStaffingPlan(
       mergeAllocation(allocations, qualityRole, 1, 'verification + regression lane', options.codexHomeOverride);
     }
     if (workerCount >= 3) {
-      const specialistRole = pickSpecialistRole(task, availableAgentTypes, primaryRole, primaryRole);
+      const specialistRole = pickSpecialistRole(task, candidates, primaryRole, primaryRole);
       mergeAllocation(allocations, specialistRole, 1, 'specialist support lane', options.codexHomeOverride);
     }
     if (workerCount >= 4) {
