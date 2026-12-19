@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { renderHud } from '../render.js';
 import { readCurrentSessionId } from '../../mcp/state-paths.js';
+import { sameFilePath } from '../../utils/paths.js';
 import { recordSkillActivation } from '../../hooks/keyword-detector.js';
 import { createSubagentTrackingState, recordSubagentTurn, writeSubagentTrackingState } from '../../subagents/tracker.js';
 import {
@@ -2538,17 +2539,20 @@ describe('readHudLayoutProjection', () => {
       }));
       const previousSessionId = process.env.OMX_SESSION_ID;
       process.env.OMX_SESSION_ID = sessionId;
-      const probe = t.mock.method(fs, 'readFileSync');
+      const syncProbe = t.mock.method(fs, 'readFileSync');
+      const asyncProbe = t.mock.method(fs.promises, 'readFile');
       syncBuiltinESMExports();
       try {
         assert.deepEqual(await readHudLayoutProjection(cwd), { ultragoalActive: false, teamWorkerCount: 0 });
+        const reads = [...syncProbe.mock.calls, ...asyncProbe.mock.calls];
         assert.equal(
-          probe.mock.calls.filter((call) => call.arguments[0] === pointerPath).length,
+          reads.filter(({ arguments: [path] }) => typeof path === 'string' && sameFilePath(path, pointerPath)).length,
           1,
           'layout projection must resolve its session scope without rediscovering the same pointer',
         );
       } finally {
-        probe.mock.restore();
+        syncProbe.mock.restore();
+        asyncProbe.mock.restore();
         syncBuiltinESMExports();
         if (typeof previousSessionId === 'string') process.env.OMX_SESSION_ID = previousSessionId;
         else delete process.env.OMX_SESSION_ID;
