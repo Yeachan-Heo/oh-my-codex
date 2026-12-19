@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, it } from 'node:test';
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const script = join(repoRoot, 'scripts', 'progressive-guidance', 'measure.mjs');
+
+function runMeasure(): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(process.execPath, [script, '--json'], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.ifError(result.error);
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+describe('progressive guidance offline measurement', () => {
+  it('measures template, eight production renders and module bytes without writing files', () => {
+    const templatePath = join(repoRoot, 'templates', 'AGENTS.md');
+    const mirrorPath = join(repoRoot, 'plugins', 'oh-my-codex', 'templates', 'AGENTS.md');
+    const watched = [templatePath, mirrorPath];
+    const before = watched.map((path) => ({
+      content: readFileSync(path),
+      mtimeMs: statSync(path).mtimeMs,
+    }));
+
+    const result = runMeasure();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout) as {
+      schemaVersion: number;
+      template: { bytes: number; lines: number; sha256: string };
+      pluginMirror: { bytes: number; matchesTemplate: boolean };
+      renders: Array<{
+        scope: string;
+        installMode: string;
+        teamMode: string;
+        renderedBytes: number;
+        generatedModelTableBytes: number;
+        productionOutputBytes: number;
+      }>;
+      modules: Array<{ id: string; bytes: number; proposedPlacement: string }>;
+    };
+
+    assert.equal(report.schemaVersion, 1);
+    const template = readFileSync(templatePath);
+    assert.equal(report.template.bytes, template.byteLength);
+    assert.equal(
+      report.template.sha256,
+      createHash('sha256').update(template).digest('hex'),
+    );
+    assert.equal(report.pluginMirror.bytes, readFileSync(mirrorPath).byteLength);
+    assert.equal(report.pluginMirror.matchesTemplate, true);
+    assert.equal(report.renders.length, 8);
+    assert.equal(
+      new Set(report.renders.map((entry) => `${entry.scope}/${entry.installMode}/${entry.teamMode}`)).size,
+      8,
+    );
+    for (const entry of report.renders) {
+      assert.ok(entry.renderedBytes > 0);
+      assert.ok(entry.generatedModelTableBytes > 0);
+      assert.ok(entry.productionOutputBytes > entry.renderedBytes);
+    }
+    for (const scope of ['user', 'project']) {
+      for (const installMode of ['legacy', 'plugin']) {
+        const enabled = report.renders.find((entry) =>
+          entry.scope === scope && entry.installMode === installMode && entry.teamMode === 'enabled');
+        const disabled = report.renders.find((entry) =>
+          entry.scope === scope && entry.installMode === installMode && entry.teamMode === 'disabled');
+        assert.ok(enabled && disabled);
+        assert.ok(enabled.renderedBytes > disabled.renderedBytes);
+      }
+    }
+    assert.ok(report.modules.length > 10);
+    assert.equal(
+      report.modules.reduce((total, entry) => total + entry.bytes, 0),
+      report.template.bytes,
+    );
+    assert.ok(report.modules.every((entry) => entry.id.length > 0));
+    assert.ok(report.modules.some((entry) => entry.proposedPlacement.includes('L0')));
+
+    assert.deepEqual(
+      watched.map((path) => ({
+        content: readFileSync(path),
+        mtimeMs: statSync(path).mtimeMs,
+      })),
+      before,
+    );
+  });
+});

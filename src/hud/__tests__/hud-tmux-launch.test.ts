@@ -6,6 +6,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 import { HUD_TMUX_HEIGHT_LINES } from '../constants.js';
+import { buildTmuxSplitArgs } from '../index.js';
+import { isRealTmuxAvailable, withTempTmuxSession } from '../../team/__tests__/tmux-test-fixture.js';
 
 function cleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -18,6 +20,62 @@ function cleanEnv(overrides: Record<string, string>): NodeJS.ProcessEnv {
 }
 
 describe('omx hud --tmux launch hooks', () => {
+  it('splits the HUD pane detached so the leader pane keeps focus', () => {
+    const args = buildTmuxSplitArgs(
+      '/repo',
+      '/repo/dist/cli/omx.js',
+      undefined,
+      'sess-a',
+      undefined,
+      '%1',
+      HUD_TMUX_HEIGHT_LINES,
+    );
+
+    assert.ok(args.includes('-d'), `expected detached split-window args: ${args.join(' ')}`);
+  });
+
+  it('keeps the leader pane active after omx hud --tmux starts a HUD pane in real tmux', async (t) => {
+    if (!isRealTmuxAvailable()) {
+      t.skip('tmux is not installed');
+      return;
+    }
+
+    await withTempTmuxSession({ useAmbientServer: false }, async (fixture) => {
+      const wd = await mkdtemp(join(tmpdir(), 'omx-hud-tmux-focus-'));
+      try {
+        const home = join(wd, 'home');
+        await mkdir(home, { recursive: true });
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+        const omxBin = join(repoRoot, 'dist', 'cli', 'omx.js');
+        const result = spawnSync(process.execPath, [omxBin, 'hud', '--tmux'], {
+          cwd: wd,
+          encoding: 'utf-8',
+          timeout: 60_000,
+          killSignal: 'SIGKILL',
+          env: cleanEnv({
+            HOME: home,
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            ...fixture.env,
+            OMX_ROOT: wd,
+            OMX_SESSION_ID: 'sess-a',
+          }),
+        });
+
+        assert.equal(result.status, 0, result.error?.message || result.stderr || result.stdout);
+        const panes = fixture.run(['list-panes', '-t', fixture.windowTarget, '-F', '#{pane_id}']).split('\n');
+        assert.equal(panes.length, 2, 'expected omx hud --tmux to create one HUD pane');
+        assert.equal(
+          fixture.run(['display-message', '-p', '#{pane_id}']),
+          fixture.leaderPaneId,
+          'omx hud --tmux must not move focus to the new HUD pane',
+        );
+      } finally {
+        await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+      }
+    });
+  });
+
   it('registers the resize hook for a newly split HUD pane', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-hud-tmux-launch-hook-'));
     try {

@@ -101,14 +101,14 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
     assert.deepEqual(args, [
       'split-window', '-v', '-l', String(HUD_TMUX_HEIGHT_LINES),
       // split height should come from shared HUD constants
-      '-c', '/home/user/project',
+      '-d', '-c', '/home/user/project',
       `exec env OMX_TMUX_HUD_OWNER= OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/usr/local/bin/omx.js' hud --watch`,
     ]);
   });
 
   it('starts HUD watch via exec so tmux shell wrappers cannot accumulate bash processes (#2420)', () => {
     const args = buildTmuxSplitArgs('/home/user/project', '/usr/local/bin/omx.js');
-    const cmd = args[6];
+    const cmd = args[7];
     assert.match(cmd, /^exec /);
     assert.doesNotMatch(cmd, /^env /);
   });
@@ -119,23 +119,23 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
 
     // cwd is element [5], passed directly to execFileSync as a tmux arg.
     // tmux receives it as a literal string – no shell expansion.
-    assert.equal(args[5], maliciousCwd);
+    assert.equal(args[6], maliciousCwd);
 
     // The shell command (element [6]) does NOT contain cwd at all.
-    assert.ok(!args[6].includes(maliciousCwd));
+    assert.ok(!args[7].includes(maliciousCwd));
   });
 
   it('cwd with backticks is isolated from the shell command', () => {
     const maliciousCwd = '/tmp/`id>/tmp/leak`';
     const args = buildTmuxSplitArgs(maliciousCwd, '/usr/bin/omx.js');
-    assert.equal(args[5], maliciousCwd);
-    assert.ok(!args[6].includes('`id'));
+    assert.equal(args[6], maliciousCwd);
+    assert.ok(!args[7].includes('`id'));
   });
 
   it("omxBin with single quote is properly escaped in command string", () => {
     const maliciousOmx = "/tmp/it's/omx.js";
     const args = buildTmuxSplitArgs('/home/user', maliciousOmx);
-    const cmd = args[6];
+    const cmd = args[7];
 
     // The single quote must be escaped, not a raw breakout.
     assert.ok(
@@ -148,7 +148,7 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
   it('omxBin with $() is neutralised by single-quote wrapping', () => {
     const maliciousOmx = '/tmp/$(id)/omx.js';
     const args = buildTmuxSplitArgs('/home/user', maliciousOmx);
-    const cmd = args[6];
+    const cmd = args[7];
 
     // Inside single quotes, $() is literal.
     assert.equal(cmd, `exec env OMX_TMUX_HUD_OWNER= OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/tmp/$(id)/omx.js' hud --watch`);
@@ -157,7 +157,7 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
   it('omxBin with backticks is neutralised by single-quote wrapping', () => {
     const maliciousOmx = '/tmp/`whoami`/omx.js';
     const args = buildTmuxSplitArgs('/home/user', maliciousOmx);
-    const cmd = args[6];
+    const cmd = args[7];
 
     assert.equal(cmd, `exec env OMX_TMUX_HUD_OWNER= OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/tmp/\`whoami\`/omx.js' hud --watch`);
   });
@@ -165,7 +165,7 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
   it("omxBin with ';command' breakout attempt is neutralised", () => {
     const maliciousOmx = "/tmp/x';touch /tmp/pwned;echo '/omx.js";
     const args = buildTmuxSplitArgs('/home/user', maliciousOmx);
-    const cmd = args[6];
+    const cmd = args[7];
 
     // The shell-escape wraps the entire path in single quotes with internal
     // quotes escaped as '\''.  In a POSIX shell the result is a single word;
@@ -185,13 +185,13 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
 
   it('preset is appended safely', () => {
     const args = buildTmuxSplitArgs('/home/user', '/usr/bin/omx.js', 'minimal');
-    const cmd = args[6];
+    const cmd = args[7];
     assert.ok(cmd.endsWith('--preset=minimal'));
   });
 
   it('absent preset produces no --preset flag', () => {
     const args = buildTmuxSplitArgs('/home/user', '/usr/bin/omx.js');
-    const cmd = args[6];
+    const cmd = args[7];
     assert.ok(!cmd.includes('--preset'));
   });
 
@@ -201,14 +201,14 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
       '/usr/bin/omx.js',
       'minimal;touch /tmp/pwned',
     );
-    const cmd = args[6];
+    const cmd = args[7];
     assert.equal(cmd, `exec env OMX_TMUX_HUD_OWNER= OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/usr/bin/omx.js' hud --watch`);
     assert.ok(!cmd.includes('--preset='));
   });
 
   it('prepends OMX_SESSION_ID when provided', () => {
     const args = buildTmuxSplitArgs('/home/user', '/usr/bin/omx.js', 'focused', 'sess-managed');
-    const cmd = args[6];
+    const cmd = args[7];
     assert.equal(cmd, `exec env OMX_SESSION_ID='sess-managed' OMX_TMUX_HUD_OWNER= OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/usr/bin/omx.js' hud --watch --preset=focused`);
   });
 
@@ -220,7 +220,7 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
       'sess managed',
       "/tmp/boxed root/it's/$(literal)",
     );
-    const cmd = args[6];
+    const cmd = args[7];
     assert.equal(
       cmd,
       `exec env OMX_SESSION_ID='sess managed' OMX_TMUX_HUD_OWNER= OMX_ROOT='/tmp/boxed root/it'\\''s/$(literal)' OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/usr/bin/omx.js' hud --watch --preset=focused`,
@@ -229,7 +229,7 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
 
   it('omits OMX_ROOT when unset while preserving existing OMX_SESSION_ID behavior', () => {
     const args = buildTmuxSplitArgs('/home/user', '/usr/bin/omx.js', undefined, 'sess-managed');
-    const cmd = args[6];
+    const cmd = args[7];
     assert.equal(cmd, `exec env OMX_SESSION_ID='sess-managed' OMX_TMUX_HUD_OWNER= OMX_TMUX_HUD_LEADER_PANE='' ${runtimePrefix} '/usr/bin/omx.js' hud --watch`);
     assert.doesNotMatch(cmd, /OMX_ROOT=/);
   });
@@ -254,7 +254,7 @@ describe('buildTmuxSplitArgs – shell injection hardening', () => {
   it('tags tmux-launched HUD panes with the emitting leader pane', () => {
     const args = buildTmuxSplitArgs('/home/user', '/usr/bin/omx.js', undefined, 'sess-managed', undefined, '%1');
     const cmd = args.at(-1) ?? '';
-    assert.deepEqual(args.slice(0, 7), ['split-window', '-v', '-l', String(HUD_TMUX_HEIGHT_LINES), '-t', '%1', '-c']);
+    assert.deepEqual(args.slice(0, 8), ['split-window', '-v', '-l', String(HUD_TMUX_HEIGHT_LINES), '-t', '%1', '-d', '-c']);
     assert.equal(cmd, `exec env OMX_SESSION_ID='sess-managed' OMX_TMUX_HUD_OWNER=1 OMX_TMUX_HUD_LEADER_PANE='%1' ${runtimePrefix} '/usr/bin/omx.js' hud --watch`);
   });
 });
