@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { CODEX_GLOBAL_OPTIONS_WITH_SPLIT_VALUE } from '../auth/hotswap.js';
 import { startMode, updateModeState } from '../modes/base.js';
 import { readApprovedExecutionLaunchHintOutcome, type ApprovedExecutionLaunchHint } from '../planning/artifacts.js';
 import { ensureCanonicalRalphArtifacts } from '../ralph/persistence.js';
@@ -41,7 +42,6 @@ Common patterns:
   omx ralph -- --task-with-leading-dash
 `;
 
-const VALUE_TAKING_FLAGS = new Set(['--model', '--provider', '--config', '-c', '-i', '--images-dir']);
 const RALPH_OMX_FLAGS = new Set(['--prd', '--no-deslop']);
 const RALPH_APPEND_ENV = 'OMX_RALPH_APPEND_INSTRUCTIONS_FILE';
 const REQUIRED_RALPH_PRD_JSON_PATH = '.omx/prd.json';
@@ -108,8 +108,13 @@ function readAndValidateRequiredRalphPrdJson(cwd: string): void {
   }
 }
 
+function ralphOptionArgs(args: readonly string[]): readonly string[] {
+  const end = args.indexOf('--');
+  return end === -1 ? args : args.slice(0, end);
+}
+
 export function isRalphPrdMode(args: readonly string[]): boolean {
-  return args.some((arg) => arg === '--prd' || arg.startsWith('--prd='));
+  return ralphOptionArgs(args).some((arg) => arg === '--prd' || arg.startsWith('--prd='));
 }
 
 export function assertRequiredRalphPrdJson(cwd: string, args: readonly string[]): void {
@@ -123,6 +128,18 @@ export function assertRequiredRalphPrdJson(cwd: string, args: readonly string[])
   readAndValidateRequiredRalphPrdJson(cwd);
 }
 
+function codexOptionEnd(args: readonly string[], index: number): number {
+  const flag = args[index];
+  const arity = CODEX_GLOBAL_OPTIONS_WITH_SPLIT_VALUE.get(flag);
+  let end = index + 1;
+  if (arity === 'variadic') {
+    while (end < args.length && !args[end].startsWith('-')) end++;
+  } else if (arity === 'single' || flag === '--provider' || flag === '--images-dir') {
+    if (end < args.length && args[end] !== '--') end++;
+  }
+  return end;
+}
+
 export function extractRalphTaskDescription(args: readonly string[], fallbackTask?: string): string {
   const words: string[] = [];
   let i = 0;
@@ -132,9 +149,7 @@ export function extractRalphTaskDescription(args: readonly string[], fallbackTas
       for (let j = i + 1; j < args.length; j++) words.push(args[j]);
       break;
     }
-    if (token.startsWith('--') && token.includes('=')) { i++; continue; }
-    if (token.startsWith('-') && VALUE_TAKING_FLAGS.has(token)) { i += 2; continue; }
-    if (token.startsWith('-')) { i++; continue; }
+    if (token.startsWith('-')) { i = codexOptionEnd(args, i); continue; }
     words.push(token);
     i++;
   }
@@ -190,39 +205,37 @@ function buildRalphApprovedContextLines(approvedHint: ApprovedExecutionLaunchHin
 }
 
 export function normalizeRalphCliArgs(args: readonly string[]): string[] {
+  const options = ralphOptionArgs(args);
   const normalized: string[] = [];
-  let i = 0;
-  while (i < args.length) {
-    const token = args[i];
-    if (token === '--prd') {
-      const next = args[i + 1];
-      if (next && next !== '--' && !next.startsWith('-')) {
-        normalized.push(next);
-        i += 2;
-        continue;
+  const literals: string[] = [];
+  let afterVariadic = false;
+  for (let index = 0; index < options.length; index++) {
+    const token = options[index];
+    if (token === '--prd') continue;
+    const inlinePrd = token.startsWith('--prd=');
+    if (!inlinePrd && token.startsWith('-')) {
+      const end = codexOptionEnd(options, index);
+      normalized.push(...options.slice(index, end));
+      if (!RALPH_OMX_FLAGS.has(token.toLowerCase())) {
+        afterVariadic = CODEX_GLOBAL_OPTIONS_WITH_SPLIT_VALUE.get(token) === 'variadic';
       }
-      i++;
+      index = end - 1;
       continue;
     }
-    if (token.startsWith('--prd=')) {
-      const value = token.slice('--prd='.length);
-      if (value.length > 0) normalized.push(value);
-      i++;
-      continue;
-    }
-    normalized.push(token);
-    i++;
+    const value = inlinePrd ? token.slice('--prd='.length) : token;
+    if (inlinePrd && !value) continue;
+    // Keep task words out of option parsing, including a preceding --image list.
+    if (afterVariadic || value.startsWith('-') || literals.length) literals.push(value);
+    else normalized.push(value);
   }
-  return normalized;
+  if (literals.length) return normalized.concat('--', literals, args.slice(options.length + 1));
+  return normalized.concat(args.slice(options.length));
 }
 
 export function filterRalphCodexArgs(args: readonly string[]): string[] {
-  const filtered: string[] = [];
-  for (const token of args) {
-    if (RALPH_OMX_FLAGS.has(token.toLowerCase())) continue;
-    filtered.push(token);
-  }
-  return filtered;
+  const options = ralphOptionArgs(args);
+  const filtered = options.filter((token) => !RALPH_OMX_FLAGS.has(token.toLowerCase()));
+  return filtered.concat(args.slice(options.length));
 }
 
 interface RalphSessionFiles {
@@ -308,7 +321,7 @@ export async function ralphCommand(args: string[]): Promise<void> {
   const explicitTask = extractRalphTaskDescription(normalizedArgs);
   const approvedHint = readMatchedApprovedRalphExecutionHint(cwd, explicitTask);
   const task = explicitTask === 'ralph-cli-launch' ? approvedHint?.task ?? explicitTask : explicitTask;
-  const noDeslop = normalizedArgs.some((arg) => arg.toLowerCase() === '--no-deslop');
+  const noDeslop = ralphOptionArgs(args).some((arg) => arg.toLowerCase() === '--no-deslop');
   const availableAgentTypes = await resolveAvailableAgentTypes(cwd);
   const codexHomeOverride = resolveCodexHomeForLaunch(cwd, process.env);
   const staffingPlan = buildFollowupStaffingPlan('ralph', task, availableAgentTypes, {
