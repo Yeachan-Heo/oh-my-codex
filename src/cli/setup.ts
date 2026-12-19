@@ -5657,8 +5657,17 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						managedAgentsDelimiterError(existingPluginAgentsMd) ??
 						userPolicyDelimiterError(existingPluginAgentsMd)
 					: undefined;
+				const preservesManagedPluginLayout =
+					pluginAgentsMdExists && Boolean(pluginClassification?.hasManagedBlock);
 				const pluginAgentsMdContent = pluginAgentsMdExists
-					? preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
+					? preservesManagedPluginLayout
+						? upsertManagedAgentsBlock(
+							removeDetachedModelTableSections(
+								removeExternalPolicyProjection(existingPluginAgentsMd),
+							),
+							rewritten,
+						)
+						: preserveUserOmxPolicyBlocks(existingPluginAgentsMd, rewritten)
 					: rewritten;
 				const defaultWouldChange = pluginAgentsMdExists
 					? existingPluginAgentsMd !== pluginAgentsMdContent
@@ -5727,6 +5736,32 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							resolvedScope.scope === "project"
 								? "  Plugin-mode AGENTS.md defaults already up to date in project root."
 								: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
+						);
+					}
+				} else if (preservesManagedPluginLayout) {
+					if (localEditsConflict) {
+						await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
+							dryRun,
+						});
+					}
+					const result = await syncManagedContent(
+						pluginAgentsMdContent,
+						pluginAgentsMdDst,
+						summary.agentsMd,
+						backupContext,
+						{ dryRun, verbose },
+						`plugin AGENTS ${pluginAgentsMdDst}`,
+						plannedPluginAgentsMd,
+					);
+					if (result !== "skipped") {
+						await writeAgentsGuidanceRecord(pluginAgentsMdDst, pluginAgentsMdContent, {
+							dryRun,
+							scope: resolvedScope.scope,
+						});
+						console.log(
+							resolvedScope.scope === "project"
+								? "  Refreshed plugin-mode OMX-managed AGENTS.md sections in project root."
+								: `  Refreshed plugin-mode OMX-managed AGENTS.md sections in ${scopeDirs.codexHomeDir}.`,
 						);
 					}
 				} else {
