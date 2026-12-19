@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.25.2] - 2026-12-19
+
+Patch release per owner directives 2026-12-16: fixes to setup refresh and HUD tmux focus plus documentation-only research tooling, with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- Legacy setup now refreshes generated Team guidance when Team mode is enabled after a Team-disabled install: model-table-only refresh is restricted to user-authored files that have neither a generated marker nor an `OMX:AGENTS` boundary, so generated and bounded `AGENTS.md` files go through the shared managed-content and ownership-plan path and repeat non-interactive setup reports up to date instead of falling through to the overwrite prompt (#4746).
+- `omx hud --tmux` now creates its new HUD split detached with `-d` through the shared `buildTmuxSplitArgs` argv, so tmux keeps the user in the leader pane instead of switching focus to the watcher pane, matching the other HUD pane creation paths (#4747).
+
+### Changed
+
+- Added the offline, read-only progressive `AGENTS.md` loading measurement script (`scripts/progressive-guidance/measure.mjs`), its static baseline results (`scripts/progressive-guidance/RESULTS.md`), and an execution test; no runtime path, default delivery channel, dependency, or ownership behavior changed (#4745).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.25.1...v0.25.2
+
 ## [0.25.1] - 2026-12-19
 
 Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.

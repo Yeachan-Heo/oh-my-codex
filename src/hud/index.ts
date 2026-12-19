@@ -913,6 +913,7 @@ export function buildTmuxSplitArgs(
     '-l',
     String(height),
     ...(leaderPaneId ? ['-t', leaderPaneId] : []),
+    '-d',
     '-c',
     cwd,
     cmd,
