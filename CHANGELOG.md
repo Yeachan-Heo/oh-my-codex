@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.25.3] - 2026-12-19
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- Plugin-mode `AGENTS.md` defaults refresh now preserves a user-authored wrapper around standalone OMX-owned sections (a managed model table and a verified `OMX:USER-POLICY:PROJECTION`), refreshing the owned sections in place without introducing `OMX:AGENTS` markers (#4749).
+- Plugin-mode setup now preserves the user wrapper around a detached `OMX:MODELS` managed table during defaults refresh, keeping surrounding repository guidance, inline policy blocks, and footer intact while re-applying external policy projections (#4751).
+- `omx hud --tmux` now resolves the matching verified session owner id before registering resize hooks in both the new-split and existing-HUD reuse paths, so verified session aliases receive resize and layout hooks instead of being treated as a mismatched leader (#4750).
+- `omx ralph` now limits PRD detection, cleanup opt-out, and Ralph flag filtering to arguments before the first standalone `--` end-of-options marker, so literal tasks such as `omx ralph -- --prd` and `omx ralph -- --no-deslop` are passed to Codex as task text while model, directory, and image option values remain intact (#4754).
+- macOS test fixtures now forward PID-specific process identity queries in the watcher fixture, verify doctor guidance against the reported warning/failure summary, and count HUD session pointer reads across canonical path aliases and sync/async reads (#4755).
+
+### Contributors
+
+Thanks to @Yeachan-Heo and @shenyankm.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.25.2...v0.25.3
+
 ## [0.25.2] - 2026-12-19
 
 Patch release per owner directives 2026-12-16: fixes to setup refresh and HUD tmux focus plus documentation-only research tooling, with no new user-facing capability, configuration source, CLI surface, or file/section.
