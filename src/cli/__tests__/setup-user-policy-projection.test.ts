@@ -70,6 +70,19 @@ async function runSetup(cwd: string, scope: "user" | "project" = "user"): Promis
   }
 }
 
+async function runSetupWithOptions(
+  cwd: string,
+  options: Parameters<typeof setup>[0],
+): Promise<void> {
+  const previousCwd = process.cwd();
+  process.chdir(cwd);
+  try {
+    await setup(options);
+  } finally {
+    process.chdir(previousCwd);
+  }
+}
+
 describe("external user policy source projection", () => {
   it("projects $CODEX_HOME/omx/user-policy.md into user AGENTS.md and refreshes it from the source", async () => {
     const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-"));
@@ -102,6 +115,64 @@ describe("external user policy source projection", () => {
         assert.match(refreshed, /Prefer dry-run first\./);
         assert.doesNotMatch(refreshed, /Always run targeted tests\./);
         assert.equal(await readFile(sourcePath, "utf8"), updatedSource);
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes a verified projection inside a plugin-mode user wrapper without discarding the wrapper", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-plugin-wrapper-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Rule from external source.\n");
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const existing = [
+          "# Custom user wrapper",
+          "",
+          "Keep this user wrapper.",
+          "",
+          OMX_USER_POLICY_PROJECTION_START_MARKER,
+          "Rule from external source.",
+          OMX_USER_POLICY_PROJECTION_END_MARKER,
+          "",
+          "Footer guidance.",
+          "",
+        ].join("\n");
+        await writeFile(agentsPath, existing);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(existing, "user");
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
+
+        const pluginOptions = {
+          ...TEST_CODEX_PROBES,
+          installMode: "plugin" as const,
+          scope: "user" as const,
+          teamMode: "disabled" as const,
+          pluginDeveloperInstructionsPrompt: async () => false,
+          pluginAgentsMdPrompt: async () => true,
+        };
+        await runSetupWithOptions(wd, pluginOptions);
+        assert.match(await readFile(agentsPath, "utf8"), /Keep this user wrapper\./);
+
+        await writeFile(sourcePath, "Updated external rule.\n");
+        await runSetupWithOptions(wd, pluginOptions);
+        const refreshed = await readFile(agentsPath, "utf8");
+        assert.match(refreshed, /# Custom user wrapper/);
+        assert.match(refreshed, /Keep this user wrapper\./);
+        assert.match(refreshed, /Footer guidance\./);
+        assert.match(refreshed, /Updated external rule\./);
+        assert.doesNotMatch(refreshed, /Rule from external source\./);
+        assert.doesNotMatch(refreshed, /<!-- omx:generated:agents-md -->/);
+        assert.equal(
+          refreshed.split(OMX_USER_POLICY_PROJECTION_START_MARKER).length - 1,
+          1,
+        );
       });
     } finally {
       await rm(wd, { recursive: true, force: true });
