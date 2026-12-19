@@ -31,6 +31,7 @@ const heartbeat = String.raw`
   import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
   import { fileURLToPath } from 'node:url';
   const mode = process.argv[2];
+  appendFileSync('fixture.pids', process.pid + '\n');
   if (['ignore-term', 'runner-exits', 'inherits-stdio'].includes(mode)) {
     process.on('SIGTERM', () => writeFileSync('descendant.term', String(process.hrtime.bigint())));
   }
@@ -77,10 +78,60 @@ const plugin = `
   }
 `;
 
+async function readFixturePids(cwd: string): Promise<number[]> {
+  const pids = new Set<number>();
+  for (const file of ['fixture.pids', 'runner.ready', 'intermediate.ready', 'descendant.ready']) {
+    try {
+      const text = await readFile(join(cwd, file), 'utf8');
+      for (const value of text.trim().split(/\s+/)) {
+        const pid = Number(value);
+        if (Number.isInteger(pid) && pid > 0) pids.add(pid);
+      }
+    } catch {
+      // Missing files just mean that fixture process never started.
+    }
+  }
+  return [...pids];
+}
+
+function isProcessRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+async function waitForFixtureExit(cwd: string): Promise<void> {
+  const alive = async () => (await readFixturePids(cwd)).filter(isProcessRunning);
+  const deadline = performance.now() + 2_000;
+  while (performance.now() < deadline) {
+    if ((await alive()).length === 0) return;
+    await delay(10);
+  }
+  for (const pid of await alive()) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Ignore processes that exited between the check and the kill.
+    }
+  }
+  const killDeadline = performance.now() + 1_000;
+  while (performance.now() < killDeadline) {
+    if ((await alive()).length === 0) return;
+    await delay(10);
+  }
+}
+
 async function createFixture(t: TestContext, source: string): Promise<string> {
   const cwd = await mkdtemp(join(tmpdir(), 'omx-dispatch-caller-'));
-  // Removing fixture-active also stops the fixture processes in a failing run.
-  t.after(() => rm(cwd, { recursive: true, force: true }));
+  t.after(async () => {
+    // Removing fixture-active also stops the fixture processes in a failing run.
+    await rm(join(cwd, 'fixture-active'), { force: true });
+    await waitForFixtureExit(cwd);
+    await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  });
   await mkdir(join(cwd, '.omx', 'hooks'), { recursive: true });
   await writeFile(join(cwd, '.omx', 'hooks', 'fixture.mjs'), source);
   await writeFile(join(cwd, 'fixture-active'), '');
