@@ -40,6 +40,7 @@ import {
   isHudOwnerCurrent,
   clearTmuxPaneHistory,
   clearTmuxPaneHistoryIfCurrent,
+  isHudWatchPane,
   resizeTmuxPane,
   resizeTmuxPaneIfCurrent,
   readHudHookHealth,
@@ -984,6 +985,9 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
 
   const config = await readHudConfig(cwd);
   const ctx = await readAllState(cwd, config);
+  const panesBeforeSplit = listCurrentWindowPanes(undefined, leaderPaneId);
+  const panesBeforeSplitIds = new Set(panesBeforeSplit.map((pane) => pane.paneId));
+  const desiredHeight = boundHudHeight(getHudRenderMaxLines(ctx), panesBeforeSplit, leaderPaneId);
   const args = buildTmuxSplitArgs(
     cwd,
     omxBin,
@@ -991,7 +995,7 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
     process.env.OMX_SESSION_ID,
     process.env.OMX_ROOT,
     currentPaneId,
-    boundHudHeight(getHudRenderMaxLines(ctx), listCurrentWindowPanes(undefined, leaderPaneId), leaderPaneId),
+    desiredHeight,
     {
       omxStateRoot: process.env.OMX_STATE_ROOT,
       omxTeamStateRoot: process.env.OMX_TEAM_STATE_ROOT,
@@ -1002,6 +1006,12 @@ async function launchTmuxPane(cwd: string, flags: HudFlags): Promise<void> {
     // Split bottom pane at the shared HUD height, running omx hud --watch.
     // execFileSync bypasses the shell – cwd and omxBin cannot inject commands.
     execFileSync('tmux', args, { stdio: 'inherit' });
+    if (leaderPaneId) {
+      const newPanes = listCurrentWindowPanes(undefined, leaderPaneId)
+        .filter((pane) => !panesBeforeSplitIds.has(pane.paneId));
+      const newPane = newPanes.find((pane) => isHudWatchPane(pane)) ?? newPanes[0];
+      if (newPane) registerHudResizeHook(newPane.paneId, leaderPaneId, desiredHeight, { cwd });
+    }
     console.log('HUD launched in tmux pane below. Close with: Ctrl+C in that pane, or `tmux kill-pane -t bottom`');
   } catch {
     console.error('Failed to create tmux split. Ensure tmux is available.');
