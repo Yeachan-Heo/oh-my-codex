@@ -1,4 +1,5 @@
-import { buildSessionTimeline, type SessionTimelineReport, type TimelineToolSummary } from './timeline.js';
+import { readSessionTimeline, type SessionTimelineReport, type TimelineToolSummary } from './timeline.js';
+import { matchSessionTurns } from './turns.js';
 import type { SessionTranscriptOptions } from './transcript.js';
 
 export interface SessionCompareOptions extends Omit<SessionTranscriptOptions, 'session'> {
@@ -133,7 +134,7 @@ function compareTool(baseline: TimelineToolSummary | undefined, candidate: Timel
   };
 }
 
-function snapshot(report: SessionTimelineReport): SessionSnapshot {
+function snapshot(report: SessionSnapshot): SessionSnapshot {
   return {
     session_id: report.session_id, archived: report.archived,
     started_at: report.started_at, last_activity_at: report.last_activity_at,
@@ -158,13 +159,23 @@ export async function buildSessionComparison(options: SessionCompareOptions): Pr
   for (const field of ['tool', 'namespace', 'baselineHome', 'candidateHome'] as const) {
     if (options[field] !== undefined && !options[field]?.trim()) throw new Error(`Comparison option ${field} must not be empty.`);
   }
-  const inspect = (session: string, home: string | undefined) => buildSessionTimeline({
-    session, cwd: options.cwd,
-    codexHomeDir: home ?? options.codexHomeDir,
-    codexHomeDirs: home ? undefined : options.codexHomeDirs,
-    // Timeline summaries cover every event regardless of the returned event page.
-    limit: 1,
-  });
+  const inspect = async (session: string, home: string | undefined) => {
+    const timeline = await readSessionTimeline({
+      session, cwd: options.cwd,
+      codexHomeDir: home ?? options.codexHomeDir,
+      codexHomeDirs: home ? undefined : options.codexHomeDirs,
+    });
+    const { states, diagnostics } = matchSessionTurns(timeline);
+    const turnGaps = {
+      unclosed_turns: states.filter(state => state.row.status === 'incomplete').length,
+      unmatched_turn_ends: diagnostics.unmatched_turn_ends,
+      ambiguous_turn_ends: diagnostics.ambiguous_turn_ends,
+      duplicate_turn_starts: diagnostics.duplicate_turn_starts,
+      reversed_turn_timestamps: diagnostics.reversed_turn_timestamps,
+    };
+    const { events, ...report } = timeline;
+    return { ...report, turnGaps };
+  };
   const baseline = await inspect(options.baseline, options.baselineHome);
   const candidate = await inspect(options.candidate, options.candidateHome);
   const metrics = Object.fromEntries(SESSION_COMPARE_METRICS.map((field) => [field,
@@ -181,15 +192,13 @@ export async function buildSessionComparison(options: SessionCompareOptions): Pr
   });
   const gaps: SessionCompareReport['assessment']['gaps'] = [];
   for (const [side, report] of [['baseline', baseline], ['candidate', candidate]] as const) {
-    for (const [code, count] of Object.entries(report.diagnostics)) {
+    for (const [code, count] of Object.entries({ ...report.diagnostics, ...report.turnGaps })) {
       if (count > 0) gaps.push({ side, code, count });
     }
     const unmeasured = report.summary.tool_calls - report.summary.tools.reduce((sum, tool) => sum + tool.measured_calls, 0);
     if (unmeasured > 0) gaps.push({ side, code: 'unmeasured_tool_calls', count: unmeasured });
     if (report.summary.incomplete > 0) gaps.push({ side, code: 'incomplete_tool_calls', count: report.summary.incomplete });
     if (report.summary.orphan_outputs > 0) gaps.push({ side, code: 'orphan_outputs', count: report.summary.orphan_outputs });
-    const unclosedTurns = report.summary.turns_started - report.summary.turns_completed - report.summary.turns_aborted;
-    if (unclosedTurns > 0) gaps.push({ side, code: 'unclosed_turns', count: unclosedTurns });
     if (report.summary.tool_calls === 0) gaps.push({ side, code: 'no_tool_calls', count: 1 });
   }
   const selected = tools.filter((tool) => (options.tool === undefined || tool.name === options.tool)

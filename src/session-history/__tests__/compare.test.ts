@@ -175,6 +175,48 @@ describe('buildSessionComparison', () => {
     assert.ok(report.assessment.gaps.some((gap) => gap.side === 'candidate' && gap.code === 'unclosed_turns' && gap.count === 1));
   });
 
+  it('reports mismatched turn ids even when start and end counts balance', async () => {
+    await fixture('baseline', [
+      record('event_msg', { type: 'task_started', turn_id: 'PRIVATE_A' }),
+      ...call('b'), record('event_msg', { type: 'task_complete', turn_id: 'PRIVATE_B' }, 2000),
+    ]);
+    await fixture('candidate', [
+      record('event_msg', { type: 'task_started', turn_id: 'c' }),
+      ...call('c'), record('event_msg', { type: 'task_complete' }, 2000),
+    ]);
+    const report = await compare();
+    assert.equal(report.assessment.status, 'inconclusive');
+    assert.deepEqual(report.assessment.gaps, [
+      { side: 'baseline', code: 'unclosed_turns', count: 1 },
+      { side: 'baseline', code: 'unmatched_turn_ends', count: 1 },
+    ]);
+    assert.doesNotMatch(JSON.stringify(report), /PRIVATE_/);
+  });
+
+  it('distinguishes malformed terminal ids from missing ids', async () => {
+    await fixture('baseline', call('b'));
+    for (const turn_id of [42, '  ', null, undefined]) {
+      await fixture('candidate', [
+        record('event_msg', { type: 'task_started', turn_id: 'one' }),
+        ...call('c'), record('event_msg', { type: 'task_complete', turn_id }, 2000),
+      ]);
+      const { assessment } = await compare();
+      assert.equal(assessment.status, turn_id == null ? 'no_regression' : 'inconclusive');
+      assert.equal(assessment.gaps.some(gap => gap.code === 'malformed_records'), turn_id != null);
+    }
+  });
+
+  it('does not let duplicate terminal events close a different turn', async () => {
+    await fixture('baseline', call('b'));
+    const end = record('event_msg', { type: 'task_complete', turn_id: 'one' }, 2000);
+    await fixture('candidate', [
+      record('event_msg', { type: 'task_started', turn_id: 'one' }), ...call('c'), end, end,
+    ]);
+    const report = await compare();
+    assert.equal(report.assessment.status, 'inconclusive');
+    assert.deepEqual(report.assessment.gaps, [{ side: 'candidate', code: 'unmatched_turn_ends', count: 1 }]);
+  });
+
   it('does not use a partial set of timings to declare a latency regression', async () => {
     const missingTime = { ...call('missing', 500)[1], timestamp: 'invalid' };
     await fixture('baseline', [...call('b', 1000), call('missing')[0], missingTime]);

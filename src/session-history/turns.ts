@@ -142,16 +142,7 @@ function integer(value: number | undefined, fallback: number, min: number, max: 
   return value;
 }
 
-export async function buildSessionTurns(options: SessionTurnsOptions): Promise<SessionTurnsReport> {
-  const limit = integer(options.limit, 20, 1, 1000, '--limit');
-  const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, '--offset');
-  const minDuration = options.minDurationMs === undefined ? null
-    : integer(options.minDurationMs, 0, 0, Number.MAX_SAFE_INTEGER, '--min-duration');
-  const sort = options.sort ?? 'chronological';
-  if (!['chronological', 'duration', 'tools', 'failures'].includes(sort)) throw new Error('Invalid --sort.');
-  if (options.status !== undefined && !['completed', 'aborted', 'incomplete'].includes(options.status)) throw new Error('Invalid --status.');
-  if (options.turn !== undefined && !options.turn.trim()) throw new Error('Invalid --turn: expected a nonempty turn id.');
-  const timeline = await readSessionTimeline(options);
+export function matchSessionTurns(timeline: SessionTimelineData) {
   const diagnostics: SessionTurnsReport['diagnostics'] = {
     ...timeline.diagnostics, duplicate_turn_starts: 0, unmatched_turn_ends: 0, ambiguous_turn_ends: 0,
     reversed_turn_timestamps: 0, unassigned_tool_calls: 0, unassigned_compactions: 0, unassigned_outputs: 0,
@@ -183,7 +174,6 @@ export async function buildSessionTurns(options: SessionTurnsOptions): Promise<S
         if (matches.size > 0) {
           diagnostics.duplicate_turn_starts++;
           state.ambiguousBoundary = true;
-          for (const match of matches) match.ambiguousBoundary = true;
         }
         matches.add(state);
         byId.set(event.turn_id, matches);
@@ -198,11 +188,7 @@ export async function buildSessionTurns(options: SessionTurnsOptions): Promise<S
           diagnostics.unmatched_turn_ends++;
           // A missing start within an open turn makes its event coverage uncertain.
           for (const state of active) state.ambiguousBoundary = true;
-        }
-        else {
-          diagnostics.ambiguous_turn_ends++;
-          for (const match of matches) match.ambiguousBoundary = true;
-        }
+        } else diagnostics.ambiguous_turn_ends++;
         continue;
       }
       const state = matches.values().next().value!;
@@ -235,6 +221,20 @@ export async function buildSessionTurns(options: SessionTurnsOptions): Promise<S
       else state.row.orphan_outputs++;
     }
   }
+  return { states, diagnostics };
+}
+
+export async function buildSessionTurns(options: SessionTurnsOptions): Promise<SessionTurnsReport> {
+  const limit = integer(options.limit, 20, 1, 1000, '--limit');
+  const offset = integer(options.offset, 0, 0, Number.MAX_SAFE_INTEGER, '--offset');
+  const minDuration = options.minDurationMs === undefined ? null
+    : integer(options.minDurationMs, 0, 0, Number.MAX_SAFE_INTEGER, '--min-duration');
+  const sort = options.sort ?? 'chronological';
+  if (!['chronological', 'duration', 'tools', 'failures'].includes(sort)) throw new Error('Invalid --sort.');
+  if (options.status !== undefined && !['completed', 'aborted', 'incomplete'].includes(options.status)) throw new Error('Invalid --status.');
+  if (options.turn !== undefined && !options.turn.trim()) throw new Error('Invalid --turn: expected a nonempty turn id.');
+  const timeline = await readSessionTimeline(options);
+  const { states, diagnostics } = matchSessionTurns(timeline);
   const sourceHasGaps = Object.values(timeline.diagnostics).some((count) => count > 0);
   for (const state of states) finishMeasurements(state, sourceHasGaps);
   const turns = states.map((state) => state.row);

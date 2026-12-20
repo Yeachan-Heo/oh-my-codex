@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -116,6 +116,18 @@ describe('omx session compare', () => {
     const gated = run([...args, '--fail-on-regression']);
     assert.equal(gated.status, 3, gated.stderr);
     assert.match(gated.stdout, /no_tool_calls/);
+  });
+
+  it('exits 3 for mismatched turn ids even after the first event', async () => {
+    await fixture('baseline');
+    const candidate = await fixture('candidate');
+    await appendFile(candidate, [
+      { type: 'event_msg', payload: { type: 'task_started', turn_id: 'a' } },
+      { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'b' } },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    const result = run(['compare', 'baseline', 'candidate', '--json', '--fail-on-regression']);
+    assert.equal(result.status, 3, result.stderr);
+    assert.equal(JSON.parse(result.stdout).assessment.status, 'inconclusive');
   });
 
   it('does not hide regressions with display filters or limits', async () => {
