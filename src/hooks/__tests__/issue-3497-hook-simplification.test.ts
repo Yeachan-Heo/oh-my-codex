@@ -231,4 +231,95 @@ describe("issue #3497 hook simplification / Codex App capability warnings", () =
       await rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it("does not emit an omx question capability warning for help-only or non-renderer invocations (#4762)", () => {
+    const previousTmux = process.env.TMUX;
+    const previousTmuxPane = process.env.TMUX_PANE;
+    const previousReturnPane = process.env.OMX_QUESTION_RETURN_PANE;
+    const previousLeaderPane = process.env.OMX_LEADER_PANE_ID;
+    process.env.TMUX = "/tmp/tmux-4762";
+    process.env.TMUX_PANE = "%5";
+    delete process.env.OMX_QUESTION_RETURN_PANE;
+    delete process.env.OMX_LEADER_PANE_ID;
+    try {
+      const issueCommand = `printf 'TMUX_PANE=%s\\n' "\${TMUX_PANE:-<unset>}"; printf '\\nCURRENT STATUS\\n'; git status --short; printf '\\nCONTEXT FILES\\n'; find .omx/context -maxdepth 1 -type f -print 2>/dev/null | sort | tail -40; printf '\\nRELEVANT SPECS/PLANS\\n'; find .omx/specs .omx/plans -maxdepth 2 -type f -print 2>/dev/null | sort | tail -80; printf '\\nROOT DOCS\\n'; ls -la | grep -E '(^-|^d).*(AGENTS\\.md|README|CONTEXT|ontology)' | head -80; printf '\\nCURRENT AGENTS SUBJECTS/PR RULES\\n'; grep -nE 'Separate discipline|Autopilot|merge|Сквозные технологии|Содержания лекций' AGENTS.md | head -100; printf '\\nQUESTION HELP\\n'; omx question --help 2>&1 | sed -n '1,100p'; printf '\\nAUTOPILOT STATE\\n'; omx state read --input '{"mode":"autopilot"}' --json 2>&1`;
+      const commands = [
+        issueCommand,
+        "omx question --help",
+        "omx question -h",
+        "omx question help",
+        "omx question",
+        "omx question --help --input '{\"question\":\"Q?\"}'",
+        "omx question --answer-question-id q1 --answer '{\"answers\":[]}' --json",
+      ];
+      for (const command of commands) {
+        const output = buildNativePreToolUseOutput({
+          tool_name: "Bash",
+          tool_input: { command },
+          cwd: process.cwd(),
+          session_id: "sess-3497-question-help",
+          source: "cli",
+        });
+        assert.equal(output, null, command);
+      }
+    } finally {
+      if (previousTmux === undefined) delete process.env.TMUX;
+      else process.env.TMUX = previousTmux;
+      if (previousTmuxPane === undefined) delete process.env.TMUX_PANE;
+      else process.env.TMUX_PANE = previousTmuxPane;
+      if (previousReturnPane === undefined) delete process.env.OMX_QUESTION_RETURN_PANE;
+      else process.env.OMX_QUESTION_RETURN_PANE = previousReturnPane;
+      if (previousLeaderPane === undefined) delete process.env.OMX_LEADER_PANE_ID;
+      else process.env.OMX_LEADER_PANE_ID = previousLeaderPane;
+    }
+  });
+
+  it("still emits the leader-pane capability warning for renderer-launching omx question invocations (#4762)", () => {
+    const previousTmux = process.env.TMUX;
+    const previousTmuxPane = process.env.TMUX_PANE;
+    const previousReturnPane = process.env.OMX_QUESTION_RETURN_PANE;
+    const previousLeaderPane = process.env.OMX_LEADER_PANE_ID;
+    process.env.TMUX = "/tmp/tmux-4762";
+    process.env.TMUX_PANE = "%5";
+    delete process.env.OMX_QUESTION_RETURN_PANE;
+    delete process.env.OMX_LEADER_PANE_ID;
+    try {
+      const commands = [
+        `omx question --json --input '{"question":"Q?","options":["A"],"allow_other":true}'`,
+        `omx question --help; omx question --json --input '{"question":"Q?"}'`,
+        `omx question --ui --state-path .omx/state/question.json`,
+      ];
+      for (const command of commands) {
+        const output = buildNativePreToolUseOutput({
+          tool_name: "Bash",
+          tool_input: { command },
+          cwd: process.cwd(),
+          session_id: "sess-3497-question-renderer",
+          source: "cli",
+        });
+        assert.ok(output, command);
+        assert.match(String(output.systemMessage ?? ""), /preserve the leader pane return target/i);
+      }
+
+      const allowed = buildNativePreToolUseOutput({
+        tool_name: "Bash",
+        tool_input: {
+          command: `OMX_QUESTION_RETURN_PANE=$TMUX_PANE omx question --json --input '{"question":"Q?"}'`,
+        },
+        cwd: process.cwd(),
+        session_id: "sess-3497-question-renderer-allowed",
+        source: "cli",
+      });
+      assert.equal(allowed, null);
+    } finally {
+      if (previousTmux === undefined) delete process.env.TMUX;
+      else process.env.TMUX = previousTmux;
+      if (previousTmuxPane === undefined) delete process.env.TMUX_PANE;
+      else process.env.TMUX_PANE = previousTmuxPane;
+      if (previousReturnPane === undefined) delete process.env.OMX_QUESTION_RETURN_PANE;
+      else process.env.OMX_QUESTION_RETURN_PANE = previousReturnPane;
+      if (previousLeaderPane === undefined) delete process.env.OMX_LEADER_PANE_ID;
+      else process.env.OMX_LEADER_PANE_ID = previousLeaderPane;
+    }
+  });
 });
