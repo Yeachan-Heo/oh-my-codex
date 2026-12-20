@@ -1775,6 +1775,37 @@ describe('readAllState canonical skill precedence', () => {
     });
   });
 
+  it('projects native agent path and multi-turn counts into the HUD roster', async () => {
+    await withTempRepo('omx-hud-native-agent-path-', async (cwd) => {
+      const stateDir = join(cwd, '.omx', 'state');
+      const sessionId = 'sess-native-agent-path';
+      await mkdir(stateDir, { recursive: true });
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: sessionId, cwd, state_root: stateDir }));
+      const timestamp = new Date().toISOString();
+      const tracking = [1, 2].reduce((state) => recordSubagentTurn(state, {
+        sessionId,
+        threadId: 'path-agent',
+        kind: 'subagent',
+        agentNickname: 'Aristotle',
+        role: 'executor',
+        agentPath: '/root/hud_roster_check',
+        timestamp,
+      }), createSubagentTrackingState());
+      await writeSubagentTrackingState(cwd, tracking);
+      const state = await readAllState(cwd);
+      assert.deepEqual(state.nativeAgents, [{
+        name: 'Aristotle',
+        role: 'executor',
+        agentPath: '/root/hud_roster_check',
+        turnCount: 2,
+        firstSeenAt: timestamp,
+      }]);
+      const rendered = renderHud(state, 'focused');
+      assert.ok(rendered.includes('hud_roster_check'));
+      assert.ok(rendered.includes('turns:2'));
+    });
+  });
+
   it('checks reviewer activity once for both review evidence and native agents when autopilot is inactive', async (t) => {
     await withTempRepo('omx-hud-inactive-autopilot-live-review-', async (cwd) => {
       const rootStateDir = join(cwd, '.omx', 'state');

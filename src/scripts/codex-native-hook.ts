@@ -413,6 +413,7 @@ interface NativeSubagentSessionStartMetadata {
   rolloutSessionId?: string | null;
   agentNickname?: string;
   agentRole?: string;
+  agentPath?: string;
 }
 
 
@@ -465,12 +466,23 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
     const parentThreadId = safeString(threadSpawn.parent_thread_id).trim();
     if (!parentThreadId) return null;
 
-    const agentNicknameCarrierValues = [
-      threadSpawn.agent_nickname ?? threadSpawn.agentNickname,
-      subagent.agent_nickname ?? subagent.agentNickname,
-      payload.agent_nickname ?? payload.agentNickname,
-    ];
-    const agentNickname = safeString(agentNicknameCarrierValues[0]).trim();
+    const agentNickname = safeString(
+      threadSpawn.agent_nickname
+        ?? threadSpawn.agentNickname
+        ?? subagent.agent_nickname
+        ?? subagent.agentNickname
+        ?? payload.agent_nickname
+        ?? payload.agentNickname,
+    ).trim();
+
+    const agentPath = safeString(
+      threadSpawn.agent_path
+        ?? threadSpawn.agentPath
+        ?? subagent.agent_path
+        ?? subagent.agentPath
+        ?? payload.agent_path
+        ?? payload.agentPath,
+    ).trim();
 
     const agentRole = safeString(
       threadSpawn.agent_role
@@ -488,6 +500,7 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
       ...(Object.hasOwn(payload, "session_id") ? { rolloutSessionId: normalizeSessionId(payload.session_id) ?? null } : {}),
       ...(agentNickname ? { agentNickname } : {}),
       ...(agentRole ? { agentRole } : {}),
+      ...(agentPath ? { agentPath } : {}),
     };
 
 
@@ -527,6 +540,7 @@ async function recordNativeSubagentSessionStart(
       implicatedChildThreadIds,
       mode: metadata.agentRole,
       agentNickname: metadata.agentNickname,
+      agentPath: metadata.agentPath,
       nativeStart,
     });
     if (!recorded) return;
@@ -560,6 +574,7 @@ async function recordNativeSubagentSessionStart(
     parent_thread_id: metadata.parentThreadId,
     ...(metadata.agentNickname ? { agent_nickname: metadata.agentNickname } : {}),
     ...(metadata.agentRole ? { agent_role: metadata.agentRole } : {}),
+    ...(metadata.agentPath ? { agent_path: metadata.agentPath } : {}),
     ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
     authority_tracking_status: authorityTrackingFailed ? "failed" : authorityEvidence,
     ...(authorityFenceFailed ? { authority_fence_status: "failed" } : {}),
@@ -734,6 +749,7 @@ async function recordIgnoredNativeSubagentSessionStart(
     parent_thread_id: metadata.parentThreadId,
     ...(metadata.agentNickname ? { agent_nickname: metadata.agentNickname } : {}),
     ...(metadata.agentRole ? { agent_role: metadata.agentRole } : {}),
+    ...(metadata.agentPath ? { agent_path: metadata.agentPath } : {}),
     ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
     timestamp: new Date().toISOString(),
   }).catch(() => {});
@@ -22184,6 +22200,7 @@ async function recordNativeSubagentHookStart(
     kind: "subagent",
     mode,
     agentNickname: metadata.agentNickname,
+    agentPath: metadata.agentPath,
     nativeStarted: true,
   }).catch(() => {});
 }
