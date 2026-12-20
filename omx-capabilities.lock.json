@@ -1465,7 +1465,7 @@
       ]
     },
     "skills": {
-      "digest": "0c50195df5a8e5c4c715a3f12f45d9702b01de0da88bfe1d8b4c34cd4018d5e4",
+      "digest": "c92956efdfa4ff124bbcc15781975250f98b6dbce3cf600eda2f9ca705e42b34",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
@@ -1508,7 +1508,7 @@
           "path": "skills/configure-notifications/SKILL.md"
         },
         {
-          "digest": "1b5fd35fe1450bc5f5ee1fe0c59688a7fa335d76747a054fea144b532e54d014",
+          "digest": "bff36c7746e8226d6d356cf51c1eae5be28cad2db50b70361a22b8b13ee82802",
           "path": "skills/deep-interview/SKILL.md"
         },
         {

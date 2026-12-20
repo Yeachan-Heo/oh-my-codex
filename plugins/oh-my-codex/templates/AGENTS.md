@@ -140,7 +140,7 @@ Standalone Ultragoal uses the OMX CLI and the Codex goal tools required by its c
 - Route explicit `$autopilot` to its supervised `$deep-interview -> $ralplan -> $ultragoal` chain.
 - `$ralph`, `$ultrawork`, `$pipeline`, `ecomode`, and `swarm` remain removed or deprecated sunset stubs; do not route users there.
 - When deep-interview is active in attached-tmux OMX CLI/runtime, ask each interview round via `omx question`; after launching `omx question` in a background terminal, wait for that terminal to finish and read the JSON answer before continuing; preserve the leader pane with `OMX_QUESTION_RETURN_PANE=$TMUX_PANE` when invoking it through Bash/tool paths. Outside tmux or native surfaces that cannot render `omx question` should use the native structured question path when available; otherwise ask exactly one concise plain-text question and wait for the answer.
-
+- After a successful `omx question` structured result (`answers[]`), the main leader must give a short user-facing receipt before continuing or handing off: confirm the received option(s) or a faithful free-text summary, state the interpretation, name the project/workflow decision made or explicitly say no decision was made when the answer is descriptive or insufficient, say what changes in the plan/scope/next step, and surface unresolved ambiguity or conflict. For `single-answerable`, confirm the selected option; for `multi-answerable`, confirm every selected option; for free-text/`other`, faithfully render the text. Do not acknowledge missing, cancelled, aborted, errored, or malformed results as successful answers. Keep `answers[]` as the source of truth and never type answer text or Enter into a return pane/composer.
 </keyword_detection>
 
 <skills>

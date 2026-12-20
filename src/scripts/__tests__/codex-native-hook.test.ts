@@ -6905,6 +6905,22 @@ export function onHookEvent(event) {
       assert.match(additionalContext, /attached tmux runtime/);
       assert.match(additionalContext, /omx team, omx hud, and omx quest(?:ion) are directly usable in this session/);
       assert.match(additionalContext, /visible temporary renderer available from the current pane; primary success JSON is answers\[\]/);
+      assert.match(
+        additionalContext,
+        /After a successful structured question answer, give the user a short receipt before continuing or handing off/,
+      );
+      assert.match(
+        additionalContext,
+        /no decision was made when the answer is descriptive or insufficient/,
+      );
+      assert.match(
+        additionalContext,
+        /Never acknowledge missing, cancelled, malformed, or failed results as successful/,
+      );
+      assert.match(
+        additionalContext,
+        /keep answers\[\] as the source of truth and never type answer text or Enter into a return pane\/composer/,
+      );
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -11011,6 +11027,24 @@ ${JSON.stringify({
 				/structured question chain, not a one-question gate/,
 			);
 			assert.match(message, /This turn is a marked omx question answer/);
+			assert.match(
+				message,
+				/Before continuing or re-scoring, give the user a short receipt/,
+			);
+			assert.match(
+				message,
+				/confirm the received option\(s\) or faithful free-text summary/,
+			);
+			assert.match(
+				message,
+				/explicitly say no decision was made for descriptive\/insufficient answers/,
+			);
+			assert.match(message, /what changes in plan\/scope\/next step/);
+			assert.match(message, /surface unresolved ambiguity or conflict/);
+			assert.match(
+				message,
+				/Never acknowledge missing, cancelled, or malformed results as successful/,
+			);
 			assert.match(message, /then re-score/);
 			assert.match(message, /write interview_complete evidence and hand off/);
 			assert.match(
@@ -11096,12 +11130,83 @@ ${JSON.stringify({
 				/Deep-interview is active, but this session is not attached to tmux/,
 			);
 			assert.match(message, /native structured question tool when available/);
+			assert.match(
+				message,
+				/After a successful structured question answer, give the user a short receipt before continuing or handing off/,
+			);
+			assert.match(
+				message,
+				/Never acknowledge missing, cancelled, malformed, or failed results as successful/,
+			);
 			assert.doesNotMatch(
 				message,
 				/detected workflow keyword "\$ralplan" -> ralplan/,
 			);
 			assert.equal(existsSync(join(sessionDir, "ralplan-state.json")), false);
 		} finally {
+			await rm(cwd, { recursive: true, force: true });
+		}
+	});
+
+	it("adds answer receipt guidance to attached-tmux deep-interview omx question activation", async () => {
+		const cwd = await mkdtemp(
+			join(tmpdir(), "omx-native-hook-deep-interview-receipt-"),
+		);
+		const previousTmux = process.env.TMUX;
+		const previousTmuxPane = process.env.TMUX_PANE;
+		process.env.TMUX = "/tmp/tmux-receipt";
+		process.env.TMUX_PANE = "%11";
+		try {
+			await mkdir(join(cwd, ".omx", "state"), { recursive: true });
+			const result = await dispatchCodexNativeHook(
+				{
+					hook_event_name: "UserPromptSubmit",
+					cwd,
+					session_id: "sess-deep-interview-receipt",
+					thread_id: "thread-deep-interview-receipt",
+					turn_id: "turn-deep-interview-receipt",
+					prompt: "$deep-interview clarify requirements",
+				},
+				{ cwd },
+			);
+
+			assert.equal(result.omxEventName, "keyword-detector");
+			assert.equal(result.skillState?.skill, "deep-interview");
+			const message = String(
+				(
+					result.outputJson as {
+						hookSpecificOutput?: { additionalContext?: string };
+					}
+				)?.hookSpecificOutput?.additionalContext || "",
+			);
+			assert.match(message, /Deep-interview must ask each interview round via `omx question`/);
+			assert.match(
+				message,
+				/After a successful structured question answer, give the user a short receipt before continuing or handing off/,
+			);
+			assert.match(
+				message,
+				/confirm the selected option\(s\) or a faithful free-text summary/,
+			);
+			assert.match(
+				message,
+				/name the project\/workflow decision or explicitly say no decision was made when the answer is descriptive or insufficient/,
+			);
+			assert.match(message, /what changes in plan\/scope\/next step/);
+			assert.match(message, /surface unresolved ambiguity or conflict/);
+			assert.match(
+				message,
+				/Never acknowledge missing, cancelled, malformed, or failed results as successful/,
+			);
+			assert.match(
+				message,
+				/keep answers\[\] as the source of truth and never type answer text or Enter into a return pane\/composer/,
+			);
+		} finally {
+			if (previousTmux === undefined) delete process.env.TMUX;
+			else process.env.TMUX = previousTmux;
+			if (previousTmuxPane === undefined) delete process.env.TMUX_PANE;
+			else process.env.TMUX_PANE = previousTmuxPane;
 			await rm(cwd, { recursive: true, force: true });
 		}
 	});
