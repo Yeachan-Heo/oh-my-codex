@@ -346,6 +346,7 @@ Nếu Shift+Enter gửi lệnh thay vì xuống dòng trong tmux của OMX, xem 
 - [Polski](./README.pl.md)
 - [Українська](./README.uk.md)
 - [Bahasa Indonesia](./README.id.md)
+- [العربية](./README.ar.md)
 
 ## Đóng góp
 
