@@ -231,4 +231,26 @@ describe('buildSessionFrictionReport', () => {
       await rm(otherCwd, { recursive: true, force: true });
     }
   });
+
+  it('includes custom calls and outputs in tool counts, rankings and risk thresholds', async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-friction-custom-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    await writeRollout(cwd, '2026-06-24', 'rollout-custom.jsonl', [
+      { type: 'session_meta', payload: { id: 'custom', cwd } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'run' } },
+      { type: 'response_item', payload: { type: 'function_call', name: 'read' } },
+      { type: 'response_item', payload: { type: 'function_call_output', output: 'PRIVATE_RESULT' } },
+      ...Array.from({ length: 9 }, (_, i) => [
+        { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: `${i}`, input: 'PRIVATE_INPUT' } },
+        { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: `${i}`, output: 'PRIVATE_OUTPUT' } },
+      ]).flat(),
+    ]);
+    const { sessions: [session] } = await buildSessionFrictionReport({ cwd, codexHomeDir: cwd });
+    assert.equal(session.counters.tool_calls, 10);
+    assert.equal(session.counters.tool_outputs, 10);
+    assert.deepEqual(session.tool_names, [{ name: 'apply_patch', count: 9 }, { name: 'read', count: 1 }]);
+    assert.equal(session.context_growth.tool_call_ratio, 10);
+    assert.ok(session.risks.some(risk => risk.code === 'tool_heavy'));
+    assert.doesNotMatch(JSON.stringify(session), /PRIVATE_/);
+  });
 });
