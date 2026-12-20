@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.27.2] - 2026-12-20
+
+Patch release per owner directives 2026-12-16: extends the existing HUD native subagent line with path and turn-count metadata without adding a new configuration source, CLI surface, file/section, or workflow capability.
+
+### Changed
+
+- HUD native subagent lines now include the subagent's tracked agent path (with the `/root/` prefix shortened) and a `turns:<N>` indicator once the subagent has run more than one turn; native hook `thread_spawn` metadata is persisted as `agent_path` in the subagent tracker and omitted from HUD output when unavailable (#4779).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.1...v0.27.2
+
 ## [0.27.1] - 2026-12-20
 
 Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
