@@ -98,6 +98,7 @@ const DANGER_RECORDS = 5000;
 const WARN_RECORDS = 2500;
 const STALE_MINUTES = 24 * 60;
 const OLD_SESSION_MINUTES = 7 * 24 * 60;
+const MAX_PENDING_MESSAGE_PARTS = 1024;
 
 function clampLimit(value: number | undefined): number {
   if (!Number.isInteger(value) || value == null || value <= 0) return DEFAULT_LIMIT;
@@ -151,6 +152,26 @@ function extractRecordTimestamp(parsed: JsonRecord | null): number | null {
 
 function stableHash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 12);
+}
+
+// Legacy Codex events join user text without separators and emit one event per assistant block.
+function responseMessageParts(role: 'user' | 'assistant', content: unknown): string[] {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
+  const parts: string[] = [];
+  for (const [i, block] of content.entries()) {
+    if (typeof block === 'string') {
+      parts.push(block);
+      continue;
+    }
+    if (!['input_text', 'output_text', 'text'].includes(block?.type) || typeof block.text !== 'string') continue;
+    if (role === 'user' && (
+      (content[i + 1]?.type === 'input_image' && /^<image(?: name=.*)?>$/.test(block.text))
+      || (content[i - 1]?.type === 'input_image' && block.text === '</image>')
+    )) continue;
+    parts.push(block.text);
+  }
+  return role === 'user' ? [parts.join('')] : parts;
 }
 
 function publicCwdBasename(cwd: string | null): string | null {
@@ -273,6 +294,35 @@ async function inspectRolloutFile(filePath: string, source: ResolvedCodexHomeSou
   let malformedRecords = 0;
   let userTurns = 0;
   let assistantTurns = 0;
+  let lastRole: 'user' | 'assistant' | undefined;
+  const pending = new Map<string, number>();
+  function countMessage(role: 'user' | 'assistant', source: 'event_msg' | 'response_item', payload: JsonRecord) {
+    if (role !== lastRole) pending.clear();
+    lastRole = role;
+    const isEvent = source === 'event_msg';
+    const parts = isEvent ? [asString(payload.message)] : responseMessageParts(role, payload.content);
+    const keys = parts.flatMap(text => text ? [stableHash(text)] : []);
+    if (role === 'user') {
+      const images = isEvent ? payload.images : Array.isArray(payload.content)
+        ? payload.content.filter(block => block?.type === 'input_image').map(block => block.image_url) : [];
+      if (Array.isArray(images) && images.length && images.every(asString)) {
+        keys[0] = `${keys[0] ?? ''}:${stableHash(images.map(stableHash).join(','))}`;
+      }
+    }
+    // Count each response once and cancel one mirrored event per matching block, in either order.
+    let added = 1;
+    for (const key of keys) {
+      const balance = pending.get(key) ?? 0;
+      if (isEvent ? balance < 0 : balance > 0) added--;
+      const next = balance + (isEvent ? 1 : -1);
+      if (next === 0) pending.delete(key);
+      else pending.set(key, next);
+      // Bound legacy transcripts with neither turn markers nor role changes.
+      if (pending.size > MAX_PENDING_MESSAGE_PARTS) pending.delete(pending.keys().next().value!);
+    }
+    if (role === 'user') userTurns += added;
+    else assistantTurns += added;
+  }
   let toolCalls = 0;
   let toolOutputs = 0;
   let firstTimestamp: number | null = null;
@@ -309,11 +359,15 @@ async function inspectRolloutFile(filePath: string, source: ResolvedCodexHomeSou
       const type = asString(parsed?.type);
       const payload = asObject(parsed?.payload);
       const payloadType = asString(payload?.type);
-      if (type === 'event_msg' && payloadType === 'user_message') userTurns += 1;
-      if (type === 'response_item' && payloadType === 'message') {
-        const role = asString(payload?.role);
-        if (role === 'user') userTurns += 1;
-        if (role === 'assistant') assistantTurns += 1;
+      if (type === 'turn_context') pending.clear();
+      if (type === 'event_msg' && payload) {
+        if (payloadType === 'task_started' || payloadType === 'task_complete' || payloadType === 'turn_aborted') pending.clear();
+        if (payloadType === 'user_message') countMessage('user', type, payload);
+        if (payloadType === 'agent_message') countMessage('assistant', type, payload);
+      }
+      if (type === 'response_item' && payloadType === 'message' && payload) {
+        const role = payload.role;
+        if (role === 'user' || role === 'assistant') countMessage(role, type, payload);
       }
       if (type === 'response_item' && payloadType === 'function_call') {
         toolCalls += 1;
