@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.26.2] - 2026-12-20
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- The Codex native PreToolUse hook now emits the `omx question` leader-pane return-target warning only for invocations that launch the question renderer; help-only (`--help`, `-h`, `help`), bare, and non-renderer `--answer-question-id` invocations no longer trigger the warning, while renderer invocations (`--ui` or question input payloads) still require `OMX_QUESTION_RETURN_PANE` (#4763).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.26.1...v0.26.2
+
 ## [0.26.1] - 2026-12-19
 
 Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
