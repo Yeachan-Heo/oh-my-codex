@@ -419,6 +419,7 @@ Sur certains Mac Intel, Gatekeeper peut fortement solliciter `syspolicyd` / `tru
 - [Polski](./README.pl.md)
 - [Українська](./README.uk.md)
 - [Bahasa Indonesia](./README.id.md)
+- [العربية](./README.ar.md)
 
 ## Contributeurs
 

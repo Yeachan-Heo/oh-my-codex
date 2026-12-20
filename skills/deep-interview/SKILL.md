@@ -75,6 +75,7 @@ If no flag is provided, use **Standard**.
 - When invoking `omx question` through attached-tmux Bash/tool paths, preserve the leader-pane return target by prefixing the command with `OMX_QUESTION_RETURN_PANE=$TMUX_PANE` (or a concrete `%pane` value)
 - If you launch `omx question` in a background terminal, immediately wait for that background terminal to finish and read its JSON answer before scoring ambiguity, asking another round, or handing off
 - Treat `answers[]` as the primary `omx question` success contract. For a single interview round, read `answers[0].answer`; use legacy top-level `answer` only as a compatibility fallback when needed.
+- After every successful `omx question` structured result, give the user a short answer receipt before re-scoring, asking another round, or handing off: confirm the received option(s) or faithful free-text summary, state your interpretation, name the decision made or explicitly say no decision was made for descriptive/insufficient answers, say what changes in plan/scope/next step, and surface unresolved ambiguity or conflict. Never acknowledge missing, cancelled, or malformed results as successful.
 - If the current runtime is outside tmux and cannot render `omx question`, use the native structured question tool when available; otherwise ask exactly one concise plain-text question and wait for the answer
 - Re-score ambiguity after each answer and show progress transparently
 - Once ambiguity is at or below the active profile threshold, stop ordinary questioning. Run the practical closure audit: crystallize/handoff when readiness gates pass; otherwise ask only the final closure question needed to satisfy a named gate.
@@ -294,7 +295,28 @@ Canonical answer-shape reminders:
 }
 ```
 
-### 2c) Score ambiguity
+### 2c) Acknowledge and explain the answer
+
+After every successful `omx question` structured result (`ok: true` with `answers[]`), before asking another round or advancing the workflow, give the user a short, proportional receipt that:
+
+1. Confirms what was received: the selected option label(s) for a single-choice or multi-choice answer (using the full set from `selected_labels` / `selected_values`), or a faithful concise rendering of free-text/`other` input from `other_text` / `value`.
+2. States your interpretation of the answer.
+3. Names the project/workflow decision made from it, or explicitly says **no decision was made** when the answer is descriptive, insufficient, or otherwise not decision-bearing.
+4. Says what changes in the plan, scope, or next step as a result.
+5. Surfaces any unresolved ambiguity, contradiction, or conflict instead of silently turning an ambiguous answer into a firm decision.
+
+Keep the receipt brief for a simple choice and more explicit when a consequential project decision is being made.
+
+Answer-shape and failure handling:
+- `single-answerable` (`kind: "option"`): confirm the chosen label/value before continuing.
+- `multi-answerable` (`kind: "multi"`): confirm every chosen label/value from `selected_values` and preserve the full set in the transcript/spec.
+- Free-text/`other` (`kind: "other"` or freeform other input): faithfully quote or summarize the text; do not replace it with an option that was not selected.
+- Descriptive, ambiguous, contradictory, or insufficient answers: report what was said and make the unresolved point or conflict visible; do not invent a decision.
+- Missing, cancelled (`aborted`/`superseded`), errored, or malformed results (`ok: false`, missing `answers[]`, or invalid answer payload): not a successful answer. Do not acknowledge receipt, claim a decision, or treat it as answered; follow the existing recovery/re-prompt path and keep `answers[]` as the source of truth.
+- Never type answer text or Enter into the return pane/composer as a delivery mechanism; the persisted answer record and structured `answers[]` result are the only supported resume path.
+- This receipt does not change the one-question-per-round cadence; ask at most one focused interview question per round.
+
+### 2d) Score ambiguity
 Score each weighted dimension in `[0.0, 1.0]` with justification + gap.
 
 Greenfield: `ambiguity = 1 - (intent × 0.30 + outcome × 0.25 + scope × 0.20 + constraints × 0.15 + success × 0.10)`
@@ -310,13 +332,13 @@ Readiness gate:
 - Treat a low ambiguity score as permission to audit closure, not permission to keep drilling indefinitely. If remaining uncertainty would not change implementation, crystallize the spec instead of opening a new branch.
 - If ambiguity is `<= 0.10`, another user-facing question is allowed only as that final closure question; otherwise crystallize immediately.
 
-### 2d) Report progress
+### 2e) Report progress
 Show weighted breakdown table, readiness-gate status (`Non-goals`, `Decision Boundaries`), and the next focus dimension.
 
-### 2e) Persist state
+### 2f) Persist state
 Append round result and updated scores via `omx state write --input '<json>' --json`. Do not write `{mode}-state.json` directly and do not use the read-only MCP state projection as a writer.
 
-### 2f) Round controls
+### 2g) Round controls
 - Do not offer early exit before the first explicit assumption probe and one persistent follow-up have happened
 - Apply a **Dialectic Rhythm Guard**: track consecutive non-user fact discoveries and confirmation-style answers (`[from-code][auto-confirmed]`, `[from-code]`, or `[from-research]`). After 3 consecutive non-user or confirmation answers, the next material user-facing round must solicit direct human judgment (`[from-user]`) unless the closure audit says the interview is ready to crystallize.
 - Round 4+: allow explicit early exit with risk warning
@@ -500,6 +522,7 @@ Recommend `$ultragoal` as the default durable goal-mode follow-up because it sup
 - From attached-tmux Bash/tool paths, call it as `OMX_QUESTION_RETURN_PANE=$TMUX_PANE omx question ...` unless an explicit `%pane` return target is already known
 - If the current runtime is outside tmux and cannot render `omx question`, use native structured input when available; otherwise ask exactly one concise plain-text question and wait for the answer
 - After `omx question` returns JSON, prefer `answers[0].answer` / `answers[]`; use legacy `answer` only as a fallback for older records
+- After a successful structured result, give the short user-facing answer receipt described in step 2c before continuing; never acknowledge missing/cancelled/malformed results as successful and never type answer text or Enter into a return pane/composer
 - Use `omx state write/read --input '<json>' --json` for resumable mode state through the sole-writer state operations path; the MCP state server is read-only and is not a fallback writer
 - If the interview cannot ask a required `omx question` round, persist the blocker as terminal state with `active: false` and `current_phase: "blocked"`; do not write a terminal blocked phase with `active: true`
 - Read/write context snapshots under `.omx/context/`
@@ -532,6 +555,8 @@ Recommend `$ultragoal` as the default durable goal-mode follow-up because it sup
 - [ ] Scenario-based edge-case grilling was used when boundary ambiguity would materially affect implementation
 - [ ] Durable docs/ADR/memory updates, if any, were explicitly opted into and public-safe
 - [ ] Handoff options provided (`$ultragoal`, `$ralplan`, `$autopilot`, `$team`) plus context-sensitive goal-mode suggestions (`$autoresearch`, `$performance-goal`) when applicable
+- [ ] Each successful `omx question` answer received a short user-facing receipt (received answer, interpretation, decision or explicit no-decision, plan/scope/next-step change, unresolved ambiguity/conflict); missing/cancelled/malformed results were not acknowledged as successful
+- [ ] Structured `answers[]` remained the source of truth; no answer text or Enter was injected into a return pane/composer
 - [ ] No direct implementation performed in this mode
 </Final_Checklist>
 

@@ -2543,6 +2543,9 @@ interface ExecutionEnvironmentInfo {
   leaderPaneHint: string;
 }
 
+const QUESTION_ANSWER_RECEIPT_GUIDANCE =
+  "After a successful structured question answer, give the user a short receipt before continuing or handing off: confirm the selected option(s) or a faithful free-text summary, state your interpretation, name the project/workflow decision or explicitly say no decision was made when the answer is descriptive or insufficient, say what changes in plan/scope/next step, and surface unresolved ambiguity or conflict. Never acknowledge missing, cancelled, malformed, or failed results as successful; keep answers[] as the source of truth and never type answer text or Enter into a return pane/composer.";
+
 function resolveExecutionEnvironment(
   cwd: string,
   options: {
@@ -2565,10 +2568,10 @@ function resolveExecutionEnvironment(
       transport: executionSurface.transport,
       surface: "attached tmux runtime - tmux",
       tmuxWorkflowGuidance: "omx team, omx hud, and omx question are directly usable in this session",
-      questionGuidance: "visible temporary renderer available from the current pane; primary success JSON is answers[]",
+      questionGuidance: `visible temporary renderer available from the current pane; primary success JSON is answers[]; ${QUESTION_ANSWER_RECEIPT_GUIDANCE}`,
       teamRuntimeInstruction: "Use the durable OMX team runtime via `omx team ...` for coordinated execution; do not replace it with in-process fanout.",
       teamHelpInstruction: "If you need runtime syntax, run `omx team --help` yourself.",
-      deepInterviewInstruction: "Deep-interview must ask each interview round via `omx question`; do not fall back to `request_user_input` or plain-text questioning. This session is already attached to tmux, so `omx question` can open its temporary renderer directly over the leader pane. After starting `omx question` in a background terminal, wait for that terminal to finish and read the JSON answer before continuing the interview. Prefer `answers[0].answer` / `answers[]`; use legacy `answer` only as fallback. Deep-interview remains one question per round, so do not batch multiple interview rounds into one `questions[]` form. Stop remains blocked while a deep-interview question obligation is pending.",
+      deepInterviewInstruction: `Deep-interview must ask each interview round via \`omx question\`; do not fall back to \`request_user_input\` or plain-text questioning. This session is already attached to tmux, so \`omx question\` can open its temporary renderer directly over the leader pane. After starting \`omx question\` in a background terminal, wait for that terminal to finish and read the JSON answer before continuing the interview. Prefer \`answers[0].answer\` / \`answers[]\`; use legacy \`answer\` only as fallback. Deep-interview remains one question per round, so do not batch multiple interview rounds into one \`questions[]\` form. Stop remains blocked while a deep-interview question obligation is pending. ${QUESTION_ANSWER_RECEIPT_GUIDANCE}`,
       leaderPaneHint,
     };
   }
@@ -2583,14 +2586,14 @@ function resolveExecutionEnvironment(
         ? "native-hook / Codex App outside tmux with tmux return bridge"
         : "direct CLI outside tmux with tmux return bridge",
       tmuxWorkflowGuidance: "omx team and omx hud need an attached tmux OMX CLI shell from this surface; omx question can use the detected bridge",
-      questionGuidance: questionBridgeHint,
+      questionGuidance: `${questionBridgeHint}; ${QUESTION_ANSWER_RECEIPT_GUIDANCE}`,
       teamRuntimeInstruction: isNativeOutsideTmux
         ? "This session is native-hook / Codex App outside tmux; `omx team` is a CLI/tmux runtime surface, not directly available here. Launch OMX CLI from an attached tmux shell first; do not replace it with in-process fanout."
         : "This session is direct CLI outside tmux with a tmux return bridge for `omx question`; prompt-side `$team` does not auto-start the durable tmux team runtime here. If you intentionally want the runtime, run `omx team ...` yourself from shell instead of replacing it with in-process fanout.",
       teamHelpInstruction: isNativeOutsideTmux
         ? "If you need runtime syntax, run `omx team --help` from an attached tmux OMX CLI shell."
         : "If you need runtime syntax, run `omx team --help` yourself from shell.",
-      deepInterviewInstruction: `Deep-interview is active, but this session is not attached to tmux. Do not invoke \`omx question\`, \`omx hud\`, or \`omx team\` from this surface. Ask each interview round through the native structured question tool when available; otherwise ask exactly one concise plain-text question and wait for the answer. A tmux return bridge (${leaderPaneHint}) is recorded for explicit attached-tmux recovery only, not for default Codex App/native fallback.`,
+      deepInterviewInstruction: `Deep-interview is active, but this session is not attached to tmux. Do not invoke \`omx question\`, \`omx hud\`, or \`omx team\` from this surface. Ask each interview round through the native structured question tool when available; otherwise ask exactly one concise plain-text question and wait for the answer. A tmux return bridge (${leaderPaneHint}) is recorded for explicit attached-tmux recovery only, not for default Codex App/native fallback. ${QUESTION_ANSWER_RECEIPT_GUIDANCE}`,
       leaderPaneHint,
     };
   }
@@ -2611,10 +2614,10 @@ function resolveExecutionEnvironment(
     transport: executionSurface.transport,
     surface,
     tmuxWorkflowGuidance: "omx team, omx hud, and omx question need an attached tmux OMX CLI shell or preserved question bridge from this surface",
-    questionGuidance: questionBridgeHint,
+    questionGuidance: `${questionBridgeHint}; ${QUESTION_ANSWER_RECEIPT_GUIDANCE}`,
     teamRuntimeInstruction,
     teamHelpInstruction,
-    deepInterviewInstruction: "Deep-interview is active, but this session is not attached to tmux. Do not invoke `omx question`, `omx hud`, or `omx team` from this surface. Ask each interview round through the native structured question tool when available; otherwise ask exactly one concise plain-text question and wait for the answer. Stop gating still applies to the interview, but no tmux question obligation should be created outside tmux.",
+    deepInterviewInstruction: `Deep-interview is active, but this session is not attached to tmux. Do not invoke \`omx question\`, \`omx hud\`, or \`omx team\` from this surface. Ask each interview round through the native structured question tool when available; otherwise ask exactly one concise plain-text question and wait for the answer. Stop gating still applies to the interview, but no tmux question obligation should be created outside tmux. ${QUESTION_ANSWER_RECEIPT_GUIDANCE}`,
     leaderPaneHint: "",
   };
 }
@@ -2789,7 +2792,7 @@ function buildAutopilotPromptActivationNote(
     "Start/resume at current_phase=deep-interview unless the task is clear and bounded; if deep-interview is intentionally skipped, persist and state an explicit deep_interview_gate.skip_reason before moving to ralplan.",
     "Deep-interview is a structured question chain, not a one-question gate: after an omx question answer, re-score ambiguity against the active threshold, treat max_rounds as a cap, and crystallize once ambiguity is at or below threshold and readiness gates pass.",
     options.markedQuestionAnswer
-      ? "This turn is a marked omx question answer. Treat ordinary selected option/freeform answer text as interview input, then re-score. Do not close merely because the first question was answered; if ambiguity is at or below threshold and readiness gates pass, write interview_complete evidence and hand off. Ask another deep-interview follow-up only when a readiness gate remains unresolved and the answer would materially change execution."
+      ? "This turn is a marked omx question answer. Before continuing or re-scoring, give the user a short receipt: confirm the received option(s) or faithful free-text summary, state your interpretation, name any project/workflow decision or explicitly say no decision was made for descriptive/insufficient answers, state what changes in plan/scope/next step, and surface unresolved ambiguity or conflict. Treat ordinary selected option/freeform answer text as interview input, then re-score. Do not close merely because the first question was answered; if ambiguity is at or below threshold and readiness gates pass, write interview_complete evidence and hand off. Ask another deep-interview follow-up only when a readiness gate remains unresolved and the answer would materially change execution. Never acknowledge missing, cancelled, or malformed results as successful."
       : null,
     "Do not advance from deep-interview to ralplan merely because the first question was answered; persist explicit interview_complete evidence before setting current_phase=ralplan, and do advance when threshold plus readiness gates are satisfied.",
     "The ralplan phase is not complete until Planner output has been reviewed sequentially by Architect and then Critic; do not hand off to Ultragoal or implementation until the ralplan state/artifact records both ralplan_architect_review and ralplan_critic_review with approval or an explicit blocker.",
