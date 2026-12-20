@@ -1109,6 +1109,55 @@ await done;
     assert.ok(!errors.some((line) => line.includes('HUD watch render failed')));
   });
 
+  it('renders native agent roster updates after a failed authority tick', async () => {
+    const writes: string[] = [];
+    let sigintHandler: (() => void) | undefined;
+    let timerTick: (() => void) | undefined;
+    let renders = 0;
+    const authorityAttempted = deferred();
+    const secondReadStarted = deferred();
+
+    const promise = runWatchMode('/tmp', WATCH_FLAGS, {
+      isTTY: true,
+      env: {},
+      readAllStateFn: async () => {
+        renders += 1;
+        if (renders === 2) secondReadStarted.resolve();
+        return {
+          ...emptyCtx(),
+          nativeAgents: renders === 1
+            ? []
+            : [{ name: 'Planner', role: 'planner', firstSeenAt: new Date().toISOString() }],
+        };
+      },
+      readHudConfigFn: async () => ({ preset: 'focused', git: { display: 'repo-branch' }, statusLine: { preset: 'focused' } }),
+      renderHudFn: renderHud,
+      writeStdout: (text) => { writes.push(text); },
+      writeStderr: () => {},
+      registerSigint: (handler) => { sigintHandler = handler; },
+      setIntervalFn: (handler) => {
+        timerTick = handler;
+        return ({}) as ReturnType<typeof setInterval>;
+      },
+      clearIntervalFn: () => {},
+      runAuthorityTickFn: async () => {
+        authorityAttempted.resolve();
+        throw new Error('spawnSync /missing/node ENOENT');
+      },
+    });
+
+    await withTimeout(authorityAttempted.promise, 'first authority tick should run');
+    await flush();
+    timerTick?.();
+    await withTimeout(secondReadStarted.promise, 'watch should render the roster after the authority tick failed');
+    await flush();
+    sigintHandler?.();
+    await promise;
+
+    assert.ok(writes.some((chunk) => chunk.includes('agents:1')));
+    assert.ok(writes.some((chunk) => chunk.includes('Planner') && chunk.includes('planner')));
+  });
+
   it('skips redundant tmux probes when layout and hook health are stable over N ticks', async () => {
     let tick: (() => void) | undefined;
     let stop: (() => void) | undefined;

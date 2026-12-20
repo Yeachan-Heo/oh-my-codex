@@ -26,9 +26,11 @@ or ambiguous transcripts fail instead of silently selecting a source.
 Each recorded `task_started` event creates a turn with a stable, one-based
 `index` and a source `start_line`. `task_complete` and `turn_aborted` pair with an
 outstanding start by exact turn ID. Sequential ID reuse creates distinct rows;
-`--turn` returns every row with that exact ID. A terminal event without an ID
-closes a turn only when exactly one start is outstanding. An explicit mismatching
-ID never closes a different turn, including an anonymous one.
+`--turn` returns every row with that exact ID. A new start becomes the only
+active turn. A late end can still close an earlier turn by its unique ID.
+An end without an ID can close only the active turn. An explicit mismatching
+ID never closes a different turn, including an anonymous one. Non-string or
+blank IDs count as malformed records; null and omitted IDs are allowed.
 
 | Status | Evidence |
 | --- | --- |
@@ -38,15 +40,13 @@ ID never closes a different turn, including an anonymous one.
 
 Completed is not proof of successful work; incomplete is not proof that a turn
 is still running. Missing starts are counted as unmatched ends, not invented
-turns. Conversation messages do not create boundaries. Two outstanding starts
-with the same ID remain ambiguous; an end does not arbitrarily choose one.
-Such starts remain outstanding for the rest of the inspected history.
+turns. Conversation messages do not create boundaries. An end with an ID that
+matches multiple outstanding starts is ambiguous and closes none of them.
 
-A tool belongs to the sole outstanding turn at the tool call's source line.
-Compactions and orphan results use the same rule. Events outside turns, or while
-multiple turns are outstanding, remain unassigned and appear in diagnostics.
-Ambiguous events are also counted on each affected turn. The report preserves
-the accounting identity:
+A tool belongs to the active turn at the tool call's source line.
+Compactions and orphan results use the same rule. Events with no active turn
+remain unassigned and appear in diagnostics. The report preserves the accounting
+identity:
 
 ```text
 summary.tool_calls = summary.assigned_tool_calls + diagnostics.unassigned_tool_calls

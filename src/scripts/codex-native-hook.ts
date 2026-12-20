@@ -3780,6 +3780,28 @@ function payloadHasConflictingIdentityAliases(payload: CodexHookPayload): boolea
     || (ownerThreads.length > 0 && actors.some((actor) => ownerThreads.some((owner) => owner !== actor)));
 }
 
+/**
+ * SubagentStart legitimately reports the spawning thread in `thread_id` while
+ * `agent_id` names the child. Reject foreign thread aliases without treating a
+ * root or parent thread ID as an identity conflict with the child.
+ */
+function payloadHasConflictingSubagentStartIdentityAliases(
+  payload: CodexHookPayload,
+  rootNativeSessionId: string,
+  agentId: string,
+  parentThreadId: string,
+): boolean {
+  const sessionAliases = payloadAliasValues(payload, ["session_id", "sessionId"]);
+  const threadAliases = payloadAliasValues(payload, ["thread_id", "threadId"]);
+  const agentAliases = payloadAliasValues(payload, ["agent_id", "agentId"]);
+  const ownerThreads = payloadAliasValues(payload, ["owner_codex_thread_id"]);
+  const allowedThreadIds = new Set([rootNativeSessionId, parentThreadId, agentId].filter(Boolean));
+  return sessionAliases.length > 1 || threadAliases.length > 1 || agentAliases.length > 1
+    || threadAliases.some((threadId) => !allowedThreadIds.has(threadId))
+    || ownerThreads.some((owner) => owner !== rootNativeSessionId
+      && (!parentThreadId || owner !== parentThreadId));
+}
+
 function payloadHasOwnerIdentityClaim(payload: CodexHookPayload): boolean {
   return payloadAliasValues(payload, [
     "owner_codex_thread_id",
@@ -22128,7 +22150,8 @@ async function recordNativeSubagentHookStart(
   const childShaped = eventId.ok && eventId.value === agentId;
   const rolloutRootId = childShaped && metadata.rolloutSessionId === agentId ? undefined : metadata.rolloutSessionId;
   const implicatedChildThreadIds = [agentId, ...(transcriptChildId && !pointerAliases.has(transcriptChildId) ? [transcriptChildId] : [])];
-  if (!eventId.ok || payloadHasConflictingIdentityAliases(payload)
+  if (!eventId.ok || payloadHasConflictingSubagentStartIdentityAliases(
+      payload, rootNativeSessionId, agentId, metadata.parentThreadId)
     || transcriptChildId !== agentId || metadata.parentThreadId === agentId
     || (rolloutRootId !== undefined && rolloutRootId !== rootNativeSessionId)) {
     await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, implicatedChildThreadIds, "identity_untrusted");

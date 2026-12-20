@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { pathToFileURL } from "node:url";
-import { resolveSessionPointerContext } from "../../hooks/session.js";
+import { resolveSessionPointerContext, writeSessionStart } from "../../hooks/session.js";
+import { dispatchCodexNativeHook } from "../../scripts/codex-native-hook.js";
+import { readSubagentTrackingState } from "../../subagents/tracker.js";
 import {
 	buildPtyScriptCommand,
 	isRealTmuxAvailable,
@@ -166,6 +168,23 @@ async function waitForTmuxValue(
 	throw new Error(
 		`timed out waiting for tmux ${args.join(" ")} to equal ${JSON.stringify(expected)}`,
 	);
+}
+
+async function waitForHudCapture(
+	fixture: TempTmuxSessionFixture,
+	paneId: string,
+	predicate: (capture: string) => boolean,
+	label: string,
+	timeoutMs = TEST_TIMEOUT_MS,
+): Promise<string> {
+	const deadline = Date.now() + timeoutMs;
+	let lastCapture = "";
+	while (Date.now() < deadline) {
+		lastCapture = fixture.run(["capture-pane", "-p", "-t", paneId]);
+		if (predicate(lastCapture)) return lastCapture;
+		await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+	}
+	throw new Error(`timed out waiting for ${label}; last capture: ${JSON.stringify(lastCapture)}`);
 }
 
 function startAttachedClient(fixture: TempTmuxSessionFixture): ChildProcess {
@@ -489,6 +508,152 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
 			});
 		} finally {
 			if (attachedClient) await stopAttachedClient(attachedClient);
+			await rm(workDir, { recursive: true, force: true });
+		}
+	});
+
+	it("shows a direct native Planner child in an attached owned HUD roster and clears it on completion", async (t) => {
+		if (!skipUnlessRealTmux(t)) return;
+
+		const workDir = await mkdtemp(join(tmpdir(), "omx-hud-native-roster-realtmux-"));
+		const sessionId = "omx-leader-session";
+		const rootNativeId = "codex-root";
+		const childId = "codex-child";
+		const foreignRootId = "codex-foreign-root";
+		const foreignChildId = "codex-foreign-child";
+		const teamChildId = "codex-team-child";
+		const envKeys = [
+			"OMX_ROOT", "OMX_STATE_ROOT", "OMX_TEAM_STATE_ROOT", "OMX_SESSION_ID",
+			"CODEX_SESSION_ID", "OMX_TEAM_WORKER", "OMX_TEAM_INTERNAL_WORKER",
+		] as const;
+		const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+		let attachedClient: ChildProcess | undefined;
+		for (const key of envKeys) delete process.env[key];
+		try {
+			await withTempTmuxSession(async (fixture) => {
+				attachedClient = startAttachedClient(fixture);
+				await waitForTmuxValue(
+					fixture,
+					["display-message", "-p", "-t", fixture.sessionName, "#{session_attached}"],
+					"1",
+				);
+				fixture.run(["resize-window", "-t", fixture.leaderPaneId, "-x", "120", "-y", "50"]);
+				await writeSessionStart(workDir, sessionId, {
+					nativeSessionId: rootNativeId,
+					pid: process.pid,
+					tmuxPaneId: fixture.leaderPaneId,
+				});
+				const sessionStateDir = join(workDir, ".omx", "state", "sessions", sessionId);
+				await mkdir(sessionStateDir, { recursive: true });
+				await writeFile(join(sessionStateDir, "skill-active-state.json"), JSON.stringify({
+					version: 1,
+					active: true,
+					skill: "ralplan",
+					phase: "planning",
+					session_id: sessionId,
+					active_skills: [{ skill: "ralplan", phase: "planning", active: true, session_id: sessionId }],
+				}));
+
+				const omxEntry = join(process.cwd(), "dist", "cli", "omx.js");
+				const hudCommand = [
+					"exec", "env",
+					"OMX_TMUX_HUD_OWNER=1",
+					`OMX_SESSION_ID=${quoteSh(sessionId)}`,
+					`OMX_TMUX_HUD_LEADER_PANE=${quoteSh(fixture.leaderPaneId)}`,
+					`OMX_ROOT=${quoteSh(workDir)}`,
+					"OMX_STATE_ROOT=",
+					"OMX_TEAM_STATE_ROOT=",
+					`OMX_ENTRY_PATH=${quoteSh(omxEntry)}`,
+					`OMX_STARTUP_CWD=${quoteSh(workDir)}`,
+					quoteSh(process.execPath), quoteSh(omxEntry), "hud", "--watch",
+				].join(" ");
+				const hudPaneId = fixture.run([
+					"split-window", "-d", "-P", "-F", "#{pane_id}", "-v", "-l", "2",
+					"-c", workDir, "-t", fixture.leaderPaneId, hudCommand,
+				]);
+				await waitForHudCapture(fixture, hudPaneId, (capture) => capture.includes("ralplan:planning"), "active ralplan HUD");
+
+				const plannerTranscript = join(workDir, "planner-child.jsonl");
+				await writeFile(plannerTranscript, `${JSON.stringify({ type: "session_meta", payload: {
+					id: childId, session_id: rootNativeId,
+					source: { subagent: { thread_spawn: {
+						parent_thread_id: rootNativeId, agent_nickname: "Planner", agent_role: "planner",
+					} } },
+				} })}\n`);
+				await dispatchCodexNativeHook({
+					hook_event_name: "SubagentStart", cwd: workDir, session_id: rootNativeId,
+					thread_id: rootNativeId, agent_id: childId, agent_type: "planner",
+					transcript_path: plannerTranscript, turn_id: "planner-start",
+				}, { cwd: workDir });
+				const activeCapture = await waitForHudCapture(
+					fixture,
+					hudPaneId,
+					(capture) => capture.includes("agents:1") && capture.includes("● Planner") && capture.includes("planner"),
+					"active native Planner roster",
+				);
+				assert.match(activeCapture, /agents:1/);
+				assert.match(activeCapture, /● Planner \| planner/);
+
+				await dispatchCodexNativeHook({
+					hook_event_name: "SubagentStop", cwd: workDir, session_id: rootNativeId,
+					thread_id: rootNativeId, agent_id: childId, agent_type: "planner", turn_id: "planner-stop",
+				}, { cwd: workDir });
+				const completedCapture = await waitForHudCapture(
+					fixture,
+					hudPaneId,
+					(capture) => capture.includes("ralplan:planning") && !capture.includes("agents:") && !capture.includes("Planner"),
+					"completed Planner roster removal",
+				);
+				assert.doesNotMatch(completedCapture, /agents:|● Planner/);
+
+				const foreignTranscript = join(workDir, "foreign-child.jsonl");
+				await writeFile(foreignTranscript, `${JSON.stringify({ type: "session_meta", payload: {
+					id: foreignChildId, session_id: foreignRootId,
+					source: { subagent: { thread_spawn: {
+						parent_thread_id: foreignRootId, agent_nickname: "ForeignPlanner", agent_role: "planner",
+					} } },
+				} })}\n`);
+				await dispatchCodexNativeHook({
+					hook_event_name: "SubagentStart", cwd: workDir, session_id: foreignRootId,
+					thread_id: foreignRootId, agent_id: foreignChildId, agent_type: "planner",
+					transcript_path: foreignTranscript, turn_id: "foreign-start",
+				}, { cwd: workDir });
+				await new Promise((resolve) => setTimeout(resolve, 1_200));
+				const afterForeign = fixture.run(["capture-pane", "-p", "-t", hudPaneId]);
+				assert.doesNotMatch(afterForeign, /agents:|ForeignPlanner/);
+				let tracking = await readSubagentTrackingState(workDir);
+				assert.equal(tracking.sessions[sessionId]?.threads[foreignChildId], undefined);
+
+				const teamTranscript = join(workDir, "team-child.jsonl");
+				await writeFile(teamTranscript, `${JSON.stringify({ type: "session_meta", payload: {
+					id: teamChildId, session_id: rootNativeId,
+					source: { subagent: { thread_spawn: {
+						parent_thread_id: rootNativeId, agent_nickname: "TeamPlanner", agent_role: "planner",
+					} } },
+				} })}\n`);
+				process.env.OMX_TEAM_WORKER = "unbound-team/worker-1";
+				try {
+					await dispatchCodexNativeHook({
+						hook_event_name: "SubagentStart", cwd: workDir, session_id: rootNativeId,
+						thread_id: rootNativeId, agent_id: teamChildId, agent_type: "planner",
+						transcript_path: teamTranscript, turn_id: "team-start",
+					}, { cwd: workDir });
+				} finally {
+					delete process.env.OMX_TEAM_WORKER;
+				}
+				await new Promise((resolve) => setTimeout(resolve, 1_200));
+				const afterTeamWorker = fixture.run(["capture-pane", "-p", "-t", hudPaneId]);
+				assert.doesNotMatch(afterTeamWorker, /agents:|TeamPlanner/);
+				tracking = await readSubagentTrackingState(workDir);
+				assert.equal(tracking.sessions[sessionId]?.threads[teamChildId], undefined);
+			});
+		} finally {
+			if (attachedClient) await stopAttachedClient(attachedClient);
+			for (const key of envKeys) {
+				const value = previousEnv.get(key);
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
 			await rm(workDir, { recursive: true, force: true });
 		}
 	});

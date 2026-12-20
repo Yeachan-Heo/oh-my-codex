@@ -22,6 +22,118 @@ async function writeRollout(
 }
 
 describe('buildSessionFrictionReport', () => {
+  it('counts mirrored messages once without hiding tool-heavy sessions', async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-friction-mirrors-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    await writeRollout(cwd, '2026-06-24', 'rollout-mirrors.jsonl', [
+      { type: 'session_meta', payload: { id: 'mirrors', cwd } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'PRIVATE_' }, { type: 'input_text', text: 'REQUEST' },
+        { type: 'input_text', text: '<image>' }, { type: 'input_image', image_url: 'PRIVATE_URL' },
+        { type: 'input_text', text: '</image>' },
+      ] } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'PRIVATE_REQUEST', images: ['PRIVATE_URL'] } },
+      ...Array.from({ length: 10 }, () => ({ type: 'response_item', payload: { type: 'function_call', name: 'read' } })),
+      { type: 'event_msg', payload: { type: 'agent_message', message: 'PRIVATE_REPLY' } },
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', content: 'PRIVATE_REPLY' } },
+    ]);
+    const { sessions: [session] } = await buildSessionFrictionReport({ cwd, codexHomeDir: cwd });
+    assert.equal(session.counters.records, 15);
+    assert.equal(session.counters.user_turns, 1);
+    assert.equal(session.counters.assistant_turns, 1);
+    assert.equal(session.context_growth.tool_call_ratio, 10);
+    assert.ok(session.risks.some(risk => risk.code === 'tool_heavy'));
+    assert.doesNotMatch(JSON.stringify(session), /PRIVATE_/);
+  });
+
+  it('keeps identical messages from separate legacy turns without task boundaries', async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-friction-context-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    await writeRollout(cwd, '2026-06-24', 'rollout-context.jsonl', [
+      { type: 'session_meta', payload: { id: 'context', cwd } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'AB' } },
+      { type: 'turn_context', payload: {} },
+      { type: 'event_msg', payload: { type: 'agent_message', message: 'OK' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: 'AB' } },
+      { type: 'turn_context', payload: {} },
+      ...Array.from({ length: 10 }, () => ({ type: 'response_item', payload: { type: 'function_call', name: 'read' } })),
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', content: 'OK' } },
+    ]);
+    const { sessions: [session] } = await buildSessionFrictionReport({ cwd, codexHomeDir: cwd });
+    assert.equal(session.counters.user_turns, 2);
+    assert.equal(session.counters.assistant_turns, 2);
+    assert.equal(session.context_growth.tool_call_ratio, 5);
+    assert.ok(!session.risks.some(risk => risk.code === 'tool_heavy'));
+  });
+
+  it('pairs individual assistant blocks in either order and retains extra copies', async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-friction-blocks-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const events = ['A', 'B'].map(message => ({ type: 'event_msg', payload: { type: 'agent_message', message } }));
+    const response = { type: 'response_item', payload: { type: 'message', role: 'assistant',
+      content: ['A', 'B'].map(text => ({ type: 'output_text', text })) } };
+    await writeRollout(cwd, '2026-06-24', 'rollout-blocks.jsonl', [
+      { type: 'session_meta', payload: { id: 'blocks', cwd } },
+      ...events, response, { type: 'event_msg', payload: { type: 'task_complete' } },
+      response, ...events, events[0],
+    ]);
+    const { sessions: [session] } = await buildSessionFrictionReport({ cwd, codexHomeDir: cwd });
+    assert.equal(session.counters.assistant_turns, 3);
+  });
+
+  it('matches image-only messages by attachment and never pairs missing content', async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-friction-images-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    await writeRollout(cwd, '2026-06-24', 'rollout-images.jsonl', [
+      { type: 'session_meta', payload: { id: 'images', cwd } },
+      { type: 'event_msg', payload: { type: 'user_message', message: '', images: ['PRIVATE_A'] } },
+      { type: 'event_msg', payload: { type: 'user_message', message: '', images: ['PRIVATE_C'] } },
+      ...['PRIVATE_A', 'PRIVATE_B'].map(image_url => ({ type: 'response_item', payload: {
+        type: 'message', role: 'user', content: [{ type: 'input_image', image_url }],
+      } })),
+      { type: 'event_msg', payload: { type: 'user_message' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user' } },
+    ]);
+    const { sessions: [session] } = await buildSessionFrictionReport({ cwd, codexHomeDir: cwd });
+    assert.equal(session.counters.user_turns, 5);
+    assert.doesNotMatch(JSON.stringify(session), /PRIVATE_/);
+  });
+
+  it('keeps distinct requests with the same text and different images', async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-friction-captions-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    await writeRollout(cwd, '2026-06-24', 'rollout-captions.jsonl', [
+      { type: 'session_meta', payload: { id: 'captions', cwd } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'AB', images: ['first', 'second'] } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'AB' }, { type: 'input_image', image_url: 'second' }, { type: 'input_image', image_url: 'first' },
+      ] } },
+      ...Array.from({ length: 10 }, () => ({ type: 'response_item', payload: { type: 'function_call', name: 'read' } })),
+    ]);
+    const { sessions: [session] } = await buildSessionFrictionReport({ cwd, codexHomeDir: cwd });
+    assert.equal(session.counters.user_turns, 2);
+    assert.equal(session.context_growth.tool_call_ratio, 5);
+    assert.ok(!session.risks.some(risk => risk.code === 'tool_heavy'));
+  });
+
+  it('preserves repeated messages and counts event-only and response-only turns independently', async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-friction-legacy-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    const user = { type: 'event_msg', payload: { type: 'user_message', message: 'again' } };
+    await writeRollout(cwd, '2026-06-24', 'rollout-legacy.jsonl', [
+      { type: 'session_meta', payload: { id: 'legacy', cwd } },
+      user, user,
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: 'different request' } },
+      { type: 'event_msg', payload: { type: 'agent_message', message: 'done' } },
+      { type: 'event_msg', payload: { type: 'task_started' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: 'again' } },
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', content: 'done' } },
+    ]);
+    const { sessions: [session] } = await buildSessionFrictionReport({ cwd, codexHomeDir: cwd });
+    assert.equal(session.counters.user_turns, 4);
+    assert.equal(session.counters.assistant_turns, 2);
+  });
+
   it('summarizes metadata-only friction signals without raw transcript payloads', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-session-friction-'));
     const codexHomeDir = join(cwd, '.codex-home');
@@ -118,5 +230,27 @@ describe('buildSessionFrictionReport', () => {
       await rm(cwd, { recursive: true, force: true });
       await rm(otherCwd, { recursive: true, force: true });
     }
+  });
+
+  it('includes custom calls and outputs in tool counts, rankings and risk thresholds', async (t) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-friction-custom-'));
+    t.after(() => rm(cwd, { recursive: true, force: true }));
+    await writeRollout(cwd, '2026-06-24', 'rollout-custom.jsonl', [
+      { type: 'session_meta', payload: { id: 'custom', cwd } },
+      { type: 'event_msg', payload: { type: 'user_message', message: 'run' } },
+      { type: 'response_item', payload: { type: 'function_call', name: 'read' } },
+      { type: 'response_item', payload: { type: 'function_call_output', output: 'PRIVATE_RESULT' } },
+      ...Array.from({ length: 9 }, (_, i) => [
+        { type: 'response_item', payload: { type: 'custom_tool_call', name: 'apply_patch', call_id: `${i}`, input: 'PRIVATE_INPUT' } },
+        { type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: `${i}`, output: 'PRIVATE_OUTPUT' } },
+      ]).flat(),
+    ]);
+    const { sessions: [session] } = await buildSessionFrictionReport({ cwd, codexHomeDir: cwd });
+    assert.equal(session.counters.tool_calls, 10);
+    assert.equal(session.counters.tool_outputs, 10);
+    assert.deepEqual(session.tool_names, [{ name: 'apply_patch', count: 9 }, { name: 'read', count: 1 }]);
+    assert.equal(session.context_growth.tool_call_ratio, 10);
+    assert.ok(session.risks.some(risk => risk.code === 'tool_heavy'));
+    assert.doesNotMatch(JSON.stringify(session), /PRIVATE_/);
   });
 });
