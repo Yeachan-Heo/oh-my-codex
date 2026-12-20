@@ -1174,6 +1174,61 @@ function removeHereDocBodies(command: string): string {
   return retained.join("\n");
 }
 
+function questionInvocationRequiresPaneTarget(args: readonly string[]): boolean {
+  let help = false;
+  let ui = false;
+  let answerQuestionId = false;
+  let hasArgument = false;
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    if (/^\d*[<>]/.test(arg)) {
+      if (/^\d*[<>]+$/.test(arg)) index += 1;
+      continue;
+    }
+    if (arg === "--help" || arg === "-h" || arg === "help") {
+      help = true;
+      continue;
+    }
+    if (arg === "--ui") {
+      ui = true;
+      hasArgument = true;
+      continue;
+    }
+    if (arg === "--input" || arg === "--answer" || arg === "--session-id" || arg === "--state-path") {
+      hasArgument = true;
+      // Skip the value; it may be a shell substitution tokenized as a new command.
+      index += 1;
+      continue;
+    }
+    if (arg === "--answer-question-id") {
+      answerQuestionId = true;
+      hasArgument = true;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--input=")) {
+      hasArgument = true;
+      continue;
+    }
+    if (arg.startsWith("--answer-question-id=")) {
+      answerQuestionId = true;
+      hasArgument = true;
+      continue;
+    }
+    if (arg.startsWith("--answer=") || arg.startsWith("--session-id=") || arg.startsWith("--state-path=")) {
+      hasArgument = true;
+      continue;
+    }
+    hasArgument = true;
+  }
+
+  if (help) return false;
+  if (answerQuestionId && !ui) return false;
+  // Bare `omx question` (or with only redirections) prints help.
+  return hasArgument;
+}
+
 function commandInvokesOmxQuestion(command: string): boolean {
   const tokens = tokenizeShellCommandWithBoundaries(removeHereDocBodies(command))
     ?.map((token) => ({ ...token, value: token.value.toLowerCase() }))
@@ -1213,12 +1268,19 @@ function commandInvokesOmxQuestion(command: string): boolean {
 
     const rawToken = tokens[index]?.value || "";
     const token = rawToken.replace(/\\/g, "/").split("/").pop() || "";
-    if ((token === "omx" || token === "omx.js") && tokens[index + 1]?.value === "question") return true;
-    if (
+    let questionArgsStart = -1;
+    if ((token === "omx" || token === "omx.js") && tokens[index + 1]?.value === "question") {
+      questionArgsStart = index + 2;
+    } else if (
       (token === "node" || token === "node.exe")
       && /(?:^|\/)omx\.js$/.test(tokens[index + 1]?.value || "")
       && tokens[index + 2]?.value === "question"
-    ) return true;
+    ) {
+      questionArgsStart = index + 3;
+    }
+    if (questionArgsStart < 0) continue;
+    const questionArgs = tokens.slice(questionArgsStart, commandEnd).map((item) => item.value);
+    if (questionInvocationRequiresPaneTarget(questionArgs)) return true;
   }
 
   return false;
