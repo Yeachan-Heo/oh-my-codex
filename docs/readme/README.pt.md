@@ -465,6 +465,7 @@ Se ocorrer:
 - [Polski](./README.pl.md)
 - [Українська](./README.uk.md)
 - [Bahasa Indonesia](./README.id.md)
+- [العربية](./README.ar.md)
 
 ## Colaboradores
 

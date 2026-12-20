@@ -690,6 +690,7 @@ If this happens, try:
 - [Polski](./docs/readme/README.pl.md)
 - [Українська](./docs/readme/README.uk.md)
 - [Bahasa Indonesia](./docs/readme/README.id.md)
+- [العربية](./docs/readme/README.ar.md)
 
 ## Contributors
 
