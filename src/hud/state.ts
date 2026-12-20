@@ -900,6 +900,8 @@ function readNativeAgents(tracking: SubagentTrackingState, summary: SubagentSess
       name: thread.agent_nickname ?? thread.lane_id ?? `agent-${threadId.slice(-8)}`,
       ...(role ? { role } : {}),
       ...(thread.scope ? { scope: thread.scope } : {}),
+      ...(thread.agent_path ? { agentPath: thread.agent_path } : {}),
+      ...(Number.isInteger(thread.turn_count) && thread.turn_count > 1 ? { turnCount: thread.turn_count } : {}),
       firstSeenAt: thread.native_started_at ?? thread.first_seen_at,
     };
   });

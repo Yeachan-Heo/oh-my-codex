@@ -81,6 +81,25 @@ describe('renderHud – stacked native agents', () => {
     }
   });
 
+  it('shows the side-panel agent path and turn count only when known and above one', () => {
+    mock.method(Date, 'now', () => Date.parse('2026-11-25T07:00:40.000Z'));
+    const ctx = {
+      ...emptyCtx(),
+      nativeAgents: [
+        {
+          name: 'Aristotle', role: 'executor', agentPath: '/root/hud_roster_check', turnCount: 3,
+          firstSeenAt: '2026-11-25T07:00:00.000Z',
+        },
+        { name: 'Banach', role: 'explore', turnCount: 1, firstSeenAt: '2026-11-25T07:00:00.000Z' },
+        { name: 'Euler', role: 'executor', agentPath: '/root/grouped/worker', firstSeenAt: '2026-11-25T07:00:30.000Z' },
+      ],
+    };
+    const lines = stripSgr(renderHud(ctx, 'focused', { maxWidth: 96 })).split('\n');
+    assert.match(lines[1], /● Aristotle \| executor \| 40s \| hud_roster_check \| turns:3$/);
+    assert.match(lines[2], /● Banach \| explore \| 40s$/);
+    assert.match(lines[3], /● Euler \| executor \| 10s \| grouped\/worker$/);
+  });
+
   it('retains Team workers and fits native rows or overflow in the same height budget', () => {
     const ctx = {
       ...emptyCtx(),
