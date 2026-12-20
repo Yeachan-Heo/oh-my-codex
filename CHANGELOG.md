@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.26.1] - 2026-12-19
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- Codex native Stop hooks now suppress identical `in_progress` team worker Stop replay loops, including same-turn replays, while still re-blocking fresh turns and task-state changes; live-task progress is tracked per session with a turn-aware signature, stale progress is cleared when the live guard no longer applies, and repeated unchanged fresh turns escalate to the team leader after the third attempt (#4760).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.26.0...v0.26.1
+
 ## [0.26.0] - 2026-12-19
 
 Minor release per owner directives 2026-12-16: includes user-facing capability #4731 (Throng read-only advisor) alongside test-only CI teardown fix #4758.

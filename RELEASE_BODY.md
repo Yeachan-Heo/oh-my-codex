@@ -1,26 +1,25 @@
-# oh-my-codex v0.26.0
+# oh-my-codex v0.26.1
 
 Original target date: 2026-12-19
 
 ## Highlights
 
-- **Throng read-only advisor in `omx ask`:** `omx ask throng "<prompt>"` adds a configured Throng model as a third provider advisor alongside Claude and Gemini, running a local Throng binary in read-only plan mode with the prompt supplied on stdin so option-like task text cannot change Throng flags. Users who want the pinned executable can opt in with `omx ask throng --via-mise "<prompt>"`, which uses mise on PATH to fetch and cache Throng 0.5.20 from GitHub via Aqua with project mise config disabled. `--agent-prompt` role resolution, provider exit status propagation, and local prompt/output artifacts match the existing ask workflow (#4731).
-- **CI teardown stability:** The dispatcher-caller fixture now removes its `fixture-active` marker, waits for tracked runner, intermediate, and descendant heartbeat PIDs to exit (with a SIGKILL fallback), and retries recursive directory removal, eliminating the `ENOTEMPTY` race on Node 20 CI (#4758).
+- **Team worker Stop replay loop fix:** The Codex native Stop hook now suppresses identical `in_progress` team worker Stop replays, including same-turn replays, while continuing to re-block fresh turns and task-state changes. Live task progress is tracked per session with a turn-aware signature, stale progress is cleared once the live-task guard no longer applies, and repeated unchanged fresh turns escalate to the team leader after the third attempt (#4760).
 
 ## Versioning
 
-Minor bump from `0.25.3` to `0.26.0` per owner directives 2026-12-16. Included PRs: #4731, #4758. #4731 adds a new user-facing capability and CLI provider surface (`omx ask throng` plus the explicit `--via-mise` opt-in for pinned Throng execution), so this is a minor release rather than a patch; #4758 is a test-only CI teardown fix.
+Patch bump from `0.26.0` to `0.26.1` per owner directives 2026-12-16. Included PR: #4760. It only hardens Stop hook replay suppression and escalation behavior; there is no new user-facing capability, configuration source, CLI surface, or file/section, so this is a patch release.
 
 ## Compatibility
 
-No migration steps beyond running `omx update`. Existing Claude and Gemini `omx ask` behavior is unchanged. Throng requires a local binary on PATH or the explicit `--via-mise` opt-in; use it only on trusted repositories and review configured provider costs before sending repository context.
+No migration steps beyond running `omx update`. Existing team worker Stop hook behavior for terminal runs, blocked tasks, and changed task state is preserved.
 
 ## Verification
 
-Dev CI passed for candidate `21ab9eab2` (run `50520957754`); `release/v0.26.0` carries dev `ed4f24a67` via two-parent merge on top of `main` `aa004dfdd` (v0.25.3). Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.26.0.md`.
+Dev CI passed for candidate `e9c91eb2` (run `50547486849`); `release/v0.26.1` carries dev `e9c91eb2` via two-parent merge on top of `main` `25dda948` (v0.26.0). Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.26.1.md`.
 
 ## Contributors
 
-Thanks to @Yeachan-Heo and @Mattbusel.
+Thanks to @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.25.3...v0.26.0
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.26.0...v0.26.1

@@ -18345,7 +18345,7 @@ exit 0
     }
   });
 
-  it("re-blocks live team worker Stop replays but suppresses stale terminal worker repeats", async () => {
+  it("suppresses identical live team worker Stop replays while re-blocking fresh turns and task state changes", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-stop-team-worker-repeat-"));
     try {
       await initTeamState(
@@ -18433,7 +18433,7 @@ exit 0
       );
 
       assert.deepEqual(first.outputJson, expectedInProgress);
-      assert.deepEqual(replay.outputJson, expectedInProgress);
+      assert.equal(replay.outputJson, null, "identical same-turn replay with stop_hook_active should be suppressed");
       assert.deepEqual(freshTurn.outputJson, expectedInProgress);
       assert.equal(exempt.outputJson, null);
       assert.deepEqual(stateChanged.outputJson, {
@@ -18444,6 +18444,141 @@ exit 0
         systemMessage: "OMX team worker worker-1 is still assigned task 1 (blocked).",
       });
     } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("suppresses same-turn in_progress worker Stop replays and escalates repeated unchanged fresh turns to the leader", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-stop-team-worker-live-replay-"));
+    const prevTeamWorker = process.env.OMX_TEAM_WORKER;
+    const prevInternalTeamWorker = process.env.OMX_TEAM_INTERNAL_WORKER;
+    const prevTeamStateRoot = process.env.OMX_TEAM_STATE_ROOT;
+    const prevLeaderCwd = process.env.OMX_TEAM_LEADER_CWD;
+    try {
+      await initTeamState(
+        "worker-live-replay-team",
+        "worker live replay guard",
+        "executor",
+        1,
+        cwd,
+        undefined,
+        { ...process.env, OMX_SESSION_ID: "sess-stop-team-worker-live-replay" },
+      );
+      const stateDir = join(cwd, ".omx", "state");
+      const workerDir = join(stateDir, "team", "worker-live-replay-team", "workers", "worker-1");
+      const taskPath = join(stateDir, "team", "worker-live-replay-team", "tasks", "task-1.json");
+      const workerCwd = join(cwd, ".omx", "team", "worker-live-replay-team", "worktrees", "worker-1");
+      await mkdir(workerCwd, { recursive: true });
+      await writeJson(join(workerDir, "identity.json"), {
+        name: "worker-1",
+        index: 1,
+        role: "executor",
+        assigned_tasks: ["1"],
+        worktree_path: workerCwd,
+        team_state_root: stateDir,
+      });
+      await writeJson(join(workerDir, "status.json"), {
+        state: "working",
+        current_task_id: "1",
+        updated_at: new Date().toISOString(),
+      });
+      const taskRecord = (status: string) => ({
+        id: "1",
+        subject: "hook task",
+        description: "finish hook task",
+        status,
+        owner: "worker-1",
+        created_at: new Date().toISOString(),
+      });
+      await writeJson(taskPath, taskRecord("in_progress"));
+
+      process.env.OMX_TEAM_WORKER = "worker-live-replay-team/worker-1";
+      process.env.OMX_TEAM_INTERNAL_WORKER = "worker-live-replay-team/worker-1";
+      process.env.OMX_TEAM_STATE_ROOT = stateDir;
+      process.env.OMX_TEAM_LEADER_CWD = cwd;
+
+      const basePayload = {
+        hook_event_name: "Stop",
+        cwd: workerCwd,
+        session_id: "sess-stop-team-worker-live-replay",
+        thread_id: "thread-stop-team-worker-live-replay",
+        turn_id: "turn-stop-team-worker-live-replay-1",
+        last_assistant_message: "The task is still in progress.",
+      };
+      const expectedInProgress = {
+        decision: "block",
+        reason:
+          "OMX team worker worker-1 is still assigned non-terminal task 1 (in_progress); continue the current assigned task or report a concrete blocker before stopping.",
+        stopReason: "team_worker_worker-1_1_in_progress",
+        systemMessage: "OMX team worker worker-1 is still assigned task 1 (in_progress).",
+      };
+
+      const first = await dispatchCodexNativeHook(basePayload, { cwd: workerCwd });
+      const sameTurnReplay = await dispatchCodexNativeHook(
+        { ...basePayload, stop_hook_active: true },
+        { cwd: workerCwd },
+      );
+      const freshTurnTwo = await dispatchCodexNativeHook(
+        { ...basePayload, turn_id: "turn-stop-team-worker-live-replay-2", stop_hook_active: true },
+        { cwd: workerCwd },
+      );
+      const freshTurnThree = await dispatchCodexNativeHook(
+        { ...basePayload, turn_id: "turn-stop-team-worker-live-replay-3", stop_hook_active: true },
+        { cwd: workerCwd },
+      );
+      const escalatedReplay = await dispatchCodexNativeHook(
+        { ...basePayload, turn_id: "turn-stop-team-worker-live-replay-3", stop_hook_active: true },
+        { cwd: workerCwd },
+      );
+
+      assert.deepEqual(first.outputJson, expectedInProgress);
+      assert.equal(sameTurnReplay.outputJson, null, "identical same-turn replay should be suppressed");
+      assert.deepEqual(freshTurnTwo.outputJson, expectedInProgress, "fresh turn should re-block");
+      assert.equal((freshTurnThree.outputJson as { decision?: string } | null)?.decision, "block");
+      assert.equal(
+        (freshTurnThree.outputJson as { stopReason?: string } | null)?.stopReason,
+        "team_worker_worker-1_1_in_progress",
+      );
+      const escalatedReason = String((freshTurnThree.outputJson as { reason?: string } | null)?.reason ?? "");
+      const escalatedSystemMessage = String((freshTurnThree.outputJson as { systemMessage?: string } | null)?.systemMessage ?? "");
+      assert.match(escalatedReason, /Repeated Stop hook attempts \(3\) reported unchanged task 1 \(in_progress\)/);
+      assert.match(escalatedReason, /escalate to the team leader for reconciliation/);
+      assert.match(escalatedSystemMessage, /escalate to the team leader for reconciliation/);
+      assert.equal(escalatedReplay.outputJson, null, "escalated same-turn replay should still be suppressed");
+      assert.equal(
+        (JSON.parse(await readFile(taskPath, "utf-8")) as { status?: string }).status,
+        "in_progress",
+        "incomplete task must not be auto-completed by escalation",
+      );
+
+      await writeJson(taskPath, taskRecord("pending"));
+      const pendingChange = await dispatchCodexNativeHook(
+        { ...basePayload, turn_id: "turn-stop-team-worker-live-replay-4", stop_hook_active: true },
+        { cwd: workerCwd },
+      );
+      assert.deepEqual(pendingChange.outputJson, {
+        decision: "block",
+        reason:
+          "OMX team worker worker-1 is still assigned non-terminal task 1 (pending); continue the current assigned task or report a concrete blocker before stopping.",
+        stopReason: "team_worker_worker-1_1_pending",
+        systemMessage: "OMX team worker worker-1 is still assigned task 1 (pending).",
+      });
+
+      await writeJson(taskPath, taskRecord("in_progress"));
+      const inProgressReset = await dispatchCodexNativeHook(
+        { ...basePayload, turn_id: "turn-stop-team-worker-live-replay-5", stop_hook_active: true },
+        { cwd: workerCwd },
+      );
+      assert.deepEqual(inProgressReset.outputJson, expectedInProgress);
+    } finally {
+      if (typeof prevTeamWorker === "string") process.env.OMX_TEAM_WORKER = prevTeamWorker;
+      else delete process.env.OMX_TEAM_WORKER;
+      if (typeof prevInternalTeamWorker === "string") process.env.OMX_TEAM_INTERNAL_WORKER = prevInternalTeamWorker;
+      else delete process.env.OMX_TEAM_INTERNAL_WORKER;
+      if (typeof prevTeamStateRoot === "string") process.env.OMX_TEAM_STATE_ROOT = prevTeamStateRoot;
+      else delete process.env.OMX_TEAM_STATE_ROOT;
+      if (typeof prevLeaderCwd === "string") process.env.OMX_TEAM_LEADER_CWD = prevLeaderCwd;
+      else delete process.env.OMX_TEAM_LEADER_CWD;
       await rm(cwd, { recursive: true, force: true });
     }
   });
@@ -18540,7 +18675,7 @@ exit 0
         systemMessage: "OMX team worker worker-1 is still assigned task 1 (in_progress).",
       });
 
-      // Repeated in_progress Stop with stop_hook_active should NOT be deduped (since in_progress allows repeat)
+      // Repeated in_progress Stop on a genuinely fresh turn should still re-block
       const repeatedInProgress = await dispatchCodexNativeHook(
         { ...basePayload, turn_id: "turn-stop-team-worker-blocked-4", stop_hook_active: true },
         { cwd: workerCwd },
