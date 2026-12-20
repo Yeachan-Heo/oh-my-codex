@@ -83,8 +83,11 @@ largest first and unknown last; `--sort name` orders by namespace/name identity.
 The default limit is 20, with a maximum of 1000.
 
 Malformed records, invalid/reversed timestamps, ambiguous call IDs, orphan
-outputs, unmeasured or incomplete calls, unmatched turn-start counts, and histories without tool calls are
-reported in `assessment.gaps`. If any regression is observed, status is
+outputs, unmeasured or incomplete calls, and histories without tool calls are
+reported in `assessment.gaps`. Turn boundaries follow the same ID matching as
+[`session turns`](./session-turns.md). Unclosed turns, duplicate starts, and
+unmatched or ambiguous ends produce gaps even when the raw counts balance.
+If any regression is observed, status is
 `regression`, even with gaps. Otherwise, gaps produce `inconclusive`; only a
 comparison without findings or gaps reports `no_regression`. Tools present on
 only one side have no latency comparison. `no_regression` means none of the

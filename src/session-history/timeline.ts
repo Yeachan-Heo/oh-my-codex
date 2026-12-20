@@ -281,7 +281,11 @@ export async function readSessionTimeline(options: SessionTranscriptOptions): Pr
         const boundary = payload.type === 'task_started' ? 'turn_start'
           : payload.type === 'task_complete' ? 'turn_complete'
             : payload.type === 'turn_aborted' ? 'turn_aborted' : null;
-        if (boundary) events.push({ ...location, kind: boundary, turn_id: asString(payload.turn_id) });
+        if (boundary) {
+          const turnId = asString(payload.turn_id);
+          if (payload.turn_id != null && turnId === null) diagnostics.malformed_records++;
+          events.push({ ...location, kind: boundary, turn_id: turnId });
+        }
       }
     } else if (record.type === 'response_item' && payload) {
       const callId = asString(payload.call_id);
