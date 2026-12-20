@@ -39,6 +39,7 @@ export interface TrackedSubagentThread {
   lane_id?: string;
   scope?: string;
   agent_nickname?: string;
+  agent_path?: string;
   completion_source?: string;
   status?: SubagentAvailabilityStatus;
   last_handoff_summary?: string;
@@ -79,6 +80,7 @@ export interface RecordSubagentTurnInput {
   laneId?: string;
   scope?: string;
   agentNickname?: string;
+  agentPath?: string;
   kind?: 'leader' | 'subagent';
   leaderThreadId?: string;
   nativeStarted?: boolean;
@@ -102,6 +104,7 @@ export interface NativeSubagentAuthorityObservation {
   implicatedChildThreadIds?: string[];
   mode?: string;
   agentNickname?: string;
+  agentPath?: string;
   timestamp?: string;
   nativeStart?: { turnId?: string };
 }
@@ -349,6 +352,9 @@ export function normalizeSubagentTrackingState(input: unknown): SubagentTracking
         ...(typeof candidate.scope === 'string' && candidate.scope.trim().length > 0 ? { scope: candidate.scope.trim() } : {}),
         ...(typeof candidate.agent_nickname === 'string' && candidate.agent_nickname.trim().length > 0
           ? { agent_nickname: candidate.agent_nickname.trim() }
+          : {}),
+        ...(typeof candidate.agent_path === 'string' && candidate.agent_path.trim().length > 0
+          ? { agent_path: candidate.agent_path.trim() }
           : {}),
         ...(typeof candidate.completion_source === 'string' && candidate.completion_source.trim().length > 0
           ? { completion_source: candidate.completion_source }
@@ -1068,6 +1074,11 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
       : existingThread?.agent_nickname
         ? { agent_nickname: existingThread.agent_nickname }
         : {}),
+    ...(input.agentPath?.trim()
+      ? { agent_path: input.agentPath.trim() }
+      : existingThread?.agent_path
+        ? { agent_path: existingThread.agent_path }
+        : {}),
     ...(status ? { status } : {}),
     ...(input.lastHandoffSummary?.trim()
       ? { last_handoff_summary: input.lastHandoffSummary.trim() }
@@ -1224,6 +1235,7 @@ export function recordNativeSubagentAuthorityObservation(
         ...(parentThreadId && parentThreadId !== childThreadId ? { leaderThreadId: parentThreadId } : {}),
         mode: observation.mode,
         agentNickname: observation.agentNickname,
+        agentPath: observation.agentPath,
         ...(observation.nativeStart ? { nativeStarted: true, turnId: observation.nativeStart.turnId } : {}),
         timestamp,
       });

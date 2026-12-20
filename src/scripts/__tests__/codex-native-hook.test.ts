@@ -5327,7 +5327,9 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const transcript = join(cwd, "planner-child.jsonl");
       await writeFile(transcript, `${JSON.stringify({ type: "session_meta", payload: {
         id: child, session_id: root,
-        source: { subagent: { thread_spawn: { parent_thread_id: root, agent_nickname: "Planner", agent_role: "planner" } } },
+        source: { subagent: { thread_spawn: {
+          parent_thread_id: root, agent_nickname: "Planner", agent_role: "planner", agent_path: "/root/planner_work",
+        } } },
       } })}\n`);
 
       await dispatchCodexNativeHook({
@@ -5340,6 +5342,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.equal(started?.direct_child_parent_id, root);
       assert.equal(started?.mode, "planner");
       assert.equal(started?.agent_nickname, "Planner");
+      assert.equal(started?.agent_path, "/root/planner_work");
 
       await dispatchCodexNativeHook({
         hook_event_name: "SubagentStop", cwd, session_id: root, thread_id: root,
@@ -5353,6 +5356,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const legacyTranscript = join(cwd, "legacy-planner-child.jsonl");
       await writeFile(legacyTranscript, `${JSON.stringify({ type: "session_meta", payload: {
         id: legacyChild,
+        agent_path: "/root/legacy_plan",
         source: { subagent: { thread_spawn: { parent_thread_id: root, agent_role: "planner" } } },
       } })}\n`);
       await dispatchCodexNativeHook({
@@ -5362,6 +5366,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const legacyStarted = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[legacyChild];
       assert.ok(legacyStarted?.native_started_at);
       assert.equal(legacyStarted?.direct_child_root_id, undefined);
+      assert.equal(legacyStarted?.agent_path, "/root/legacy_plan");
 
       const conflicting = "codex-conflicting-child";
       const conflictingTranscript = join(cwd, "conflicting-child.jsonl");

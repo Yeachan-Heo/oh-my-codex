@@ -117,6 +117,8 @@ export interface NativeAgentForHud {
   name: string;
   role?: string;
   scope?: string;
+  agentPath?: string;
+  turnCount?: number;
   firstSeenAt?: string;
 }
 
