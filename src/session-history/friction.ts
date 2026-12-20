@@ -315,12 +315,12 @@ async function inspectRolloutFile(filePath: string, source: ResolvedCodexHomeSou
         if (role === 'user') userTurns += 1;
         if (role === 'assistant') assistantTurns += 1;
       }
-      if (type === 'response_item' && payloadType === 'function_call') {
+      if (type === 'response_item' && (payloadType === 'function_call' || payloadType === 'custom_tool_call')) {
         toolCalls += 1;
         const name = asString(payload?.name);
         if (name) toolNames.set(name, (toolNames.get(name) ?? 0) + 1);
       }
-      if (type === 'response_item' && payloadType === 'function_call_output') toolOutputs += 1;
+      if (type === 'response_item' && (payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output')) toolOutputs += 1;
     }
   } finally {
     reader.close();
