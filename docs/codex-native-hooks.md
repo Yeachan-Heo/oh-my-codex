@@ -142,7 +142,9 @@ configuration. Re-running it is safe.
 
 Root `SessionStart` binds the native session identity. Codex releases can send
 either the root session ID or the child thread ID in `SubagentStart.session_id`.
-`agent_id` identifies the child in both formats. OMX checks the event against
+`agent_id` identifies the child in both formats. When `SubagentStart` also
+carries a `thread_id`, it may name the spawning root or parent thread without
+conflicting with the child's `agent_id`. OMX checks the event against
 the child transcript and the bound session. For persisted reopen, the transcript
 must explicitly agree with the bound root and identify that root as the
 immediate parent. Nested starts and older child-ID events with a missing or

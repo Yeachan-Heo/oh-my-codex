@@ -5317,6 +5317,70 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
     });
   }
 
+  it("tracks a direct native Planner child when SubagentStart carries the Main thread_id", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-main-thread-"));
+    try {
+      const canonical = "omx-leader-session";
+      const root = "codex-root";
+      const child = "codex-child";
+      await writeSessionStart(cwd, canonical, { nativeSessionId: root, pid: process.pid });
+      const transcript = join(cwd, "planner-child.jsonl");
+      await writeFile(transcript, `${JSON.stringify({ type: "session_meta", payload: {
+        id: child, session_id: root,
+        source: { subagent: { thread_spawn: { parent_thread_id: root, agent_nickname: "Planner", agent_role: "planner" } } },
+      } })}\n`);
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStart", cwd, session_id: root, thread_id: root,
+        agent_id: child, agent_type: "planner", transcript_path: transcript, turn_id: "planner-start",
+      }, { cwd });
+      const started = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[child];
+      assert.ok(started?.native_started_at);
+      assert.equal(started?.direct_child_root_id, root);
+      assert.equal(started?.direct_child_parent_id, root);
+      assert.equal(started?.mode, "planner");
+      assert.equal(started?.agent_nickname, "Planner");
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStop", cwd, session_id: root, thread_id: root,
+        agent_id: child, agent_type: "planner", turn_id: "planner-stop",
+      }, { cwd });
+      const completed = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[child];
+      assert.ok(completed?.completed_at);
+      assert.equal(completed?.status, "closed");
+
+      const legacyChild = "codex-legacy-child";
+      const legacyTranscript = join(cwd, "legacy-planner-child.jsonl");
+      await writeFile(legacyTranscript, `${JSON.stringify({ type: "session_meta", payload: {
+        id: legacyChild,
+        source: { subagent: { thread_spawn: { parent_thread_id: root, agent_role: "planner" } } },
+      } })}\n`);
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStart", cwd, session_id: legacyChild, thread_id: root,
+        agent_id: legacyChild, agent_type: "planner", transcript_path: legacyTranscript, turn_id: "legacy-start",
+      }, { cwd });
+      const legacyStarted = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[legacyChild];
+      assert.ok(legacyStarted?.native_started_at);
+      assert.equal(legacyStarted?.direct_child_root_id, undefined);
+
+      const conflicting = "codex-conflicting-child";
+      const conflictingTranscript = join(cwd, "conflicting-child.jsonl");
+      await writeFile(conflictingTranscript, `${JSON.stringify({ type: "session_meta", payload: {
+        id: conflicting, session_id: root,
+        source: { subagent: { thread_spawn: { parent_thread_id: root, agent_role: "planner" } } },
+      } })}\n`);
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStart", cwd, session_id: root, thread_id: "foreign-thread",
+        agent_id: conflicting, agent_type: "planner", transcript_path: conflictingTranscript,
+      }, { cwd });
+      const rejected = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[conflicting];
+      assert.equal(rejected?.native_started_at, undefined);
+      assert.equal(rejected?.direct_child_root_id, undefined);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("reopens the same direct child across fresh OMX resume launches and completion", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-resume-lineage-"));
     const root = "codex-stable-root";
