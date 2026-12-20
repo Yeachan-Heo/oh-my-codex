@@ -39,6 +39,7 @@ The repository root keeps only the canonical `README.md` so the top level stays 
 | Українська          | [README.uk.md](./README.uk.md)       |
 | 繁體中文            | [README.zh-TW.md](./README.zh-TW.md) |
 | Bahasa Indonesia    | [README.id.md](./README.id.md)       |
+| العربية             | [README.ar.md](./README.ar.md)       |
 
 ## Maintenance rules
 

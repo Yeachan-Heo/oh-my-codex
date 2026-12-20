@@ -347,6 +347,7 @@ Per problemi con Shift+Enter nei tmux gestiti da OMX, consulta [Troubleshooting]
 - [Polski](./README.pl.md)
 - [Українська](./README.uk.md)
 - [Bahasa Indonesia](./README.id.md)
+- [العربية](./README.ar.md)
 
 ## Contributori
 

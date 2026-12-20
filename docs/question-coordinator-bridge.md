@@ -27,6 +27,18 @@ a bounded structured answer by `question_id`.
 Terminal state or runtime failures emit `question-error` with a clear code and
 message.
 
+## Leader acknowledgement
+
+After a successful structured answer (`answers[]`), the main leader must give the
+user a short, proportional receipt before continuing or handing off: confirm the
+received option(s) or a faithful free-text summary, state its interpretation,
+name the project/workflow decision made or explicitly say no decision was made
+when the answer is descriptive or insufficient, say what changes in the
+plan/scope/next step, and surface any unresolved ambiguity or conflict. Keep
+`answers[]` as the source of truth. Missing, cancelled, aborted, errored, or
+malformed results are not successful answers and must not be acknowledged as
+such; follow the existing recovery/re-prompt path instead.
+
 ## Safety contract
 
 - Unknown ids fail with `question_unknown`.

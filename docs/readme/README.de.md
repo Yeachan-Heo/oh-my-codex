@@ -421,6 +421,7 @@ Bei manchen Intel Macs kann Gatekeeper beim Start vieler paralleler Prozesse die
 - [Polski](./README.pl.md)
 - [Українська](./README.uk.md)
 - [Bahasa Indonesia](./README.id.md)
+- [العربية](./README.ar.md)
 
 ## Mitwirkende
 

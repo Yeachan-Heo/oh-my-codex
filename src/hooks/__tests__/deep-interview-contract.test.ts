@@ -44,6 +44,14 @@ const templateAgents = readFileSync(
 	join(__dirname, "../../../templates/AGENTS.md"),
 	"utf-8",
 );
+const pluginTemplateAgents = readFileSync(
+	join(__dirname, "../../../plugins/oh-my-codex/templates/AGENTS.md"),
+	"utf-8",
+);
+const questionCoordinatorBridgeDoc = readFileSync(
+	join(__dirname, "../../../docs/question-coordinator-bridge.md"),
+	"utf-8",
+);
 const rootAgentsPath = join(__dirname, "../../../AGENTS.md");
 const rootAgents = existsSync(rootAgentsPath)
 	? readProjectAgents(join(__dirname, "../../.."))
@@ -297,6 +305,107 @@ describe("deep-interview Ouroboros contract", () => {
 			deepInterviewSkill,
 			/wait for that background terminal to finish and read its JSON answer before scoring ambiguity, asking another round, or handing off/i,
 		);
+	});
+
+	it("requires a user-facing answer receipt after successful omx question results", () => {
+		assert.match(deepInterviewSkill, /### 2c\) Acknowledge and explain the answer/i);
+		assert.match(
+			deepInterviewSkill,
+			/After every successful `omx question` structured result \(`ok: true` with `answers\[\]`\), before asking another round or advancing the workflow, give the user a short, proportional receipt/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Confirms what was received: the selected option label\(s\) for a single-choice or multi-choice answer/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/faithful concise rendering of free-text\/`other` input/i,
+		);
+		assert.match(deepInterviewSkill, /States your interpretation of the answer/i);
+		assert.match(
+			deepInterviewSkill,
+			/Names the project\/workflow decision made from it, or explicitly says \*\*no decision was made\*\* when the answer is descriptive, insufficient, or otherwise not decision-bearing/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Says what changes in the plan, scope, or next step as a result/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Surfaces any unresolved ambiguity, contradiction, or conflict/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/`single-answerable` \(`kind: "option"`\): confirm the chosen label\/value before continuing/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/`multi-answerable` \(`kind: "multi"`\): confirm every chosen label\/value from `selected_values`/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Free-text\/`other` \(`kind: "other"` or freeform other input\): faithfully quote or summarize the text/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Descriptive, ambiguous, contradictory, or insufficient answers: report what was said and make the unresolved point or conflict visible; do not invent a decision/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Missing, cancelled \(`aborted`\/`superseded`\), errored, or malformed results \(`ok: false`, missing `answers\[\]`, or invalid answer payload\): not a successful answer/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Do not acknowledge receipt, claim a decision, or treat it as answered; follow the existing recovery\/re-prompt path and keep `answers\[\]` as the source of truth/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Never type answer text or Enter into the return pane\/composer as a delivery mechanism/i,
+		);
+		assert.match(deepInterviewSkill, /one-question-per-round cadence/i);
+	});
+
+	it("mirrors the shared main-leader receipt contract in templates and coordinator docs", () => {
+		assert.equal(pluginTemplateAgents, templateAgents);
+		assert.match(
+			templateAgents,
+			/After a successful `omx question` structured result \(`answers\[\]`\), the main leader must give a short user-facing receipt before continuing or handing off/i,
+		);
+		assert.match(
+			templateAgents,
+			/confirm the received option\(s\) or a faithful free-text summary/i,
+		);
+		assert.match(
+			templateAgents,
+			/name the project\/workflow decision made or explicitly say no decision was made when the answer is descriptive or insufficient/i,
+		);
+		assert.match(
+			templateAgents,
+			/say what changes in the plan\/scope\/next step/i,
+		);
+		assert.match(templateAgents, /surface unresolved ambiguity or conflict/i);
+		assert.match(
+			templateAgents,
+			/For `single-answerable`, confirm the selected option; for `multi-answerable`, confirm every selected option; for free-text\/`other`, faithfully render the text/i,
+		);
+		assert.match(
+			templateAgents,
+			/Do not acknowledge missing, cancelled, aborted, errored, or malformed results as successful answers/i,
+		);
+		assert.match(
+			templateAgents,
+			/Keep `answers\[\]` as the source of truth and never type answer text or Enter into a return pane\/composer/i,
+		);
+		assert.match(questionCoordinatorBridgeDoc, /## Leader acknowledgement/i);
+		assert.match(
+			questionCoordinatorBridgeDoc,
+			/After a successful structured answer \(`answers\[\]`\), the main leader must give the\s+user a short, proportional receipt/i,
+		);
+		assert.match(
+			questionCoordinatorBridgeDoc,
+			/Missing, cancelled, aborted, errored, or\s+malformed results are not successful answers/i,
+		);
+		assert.match(questionCoordinatorBridgeDoc, /Keep\s+`answers\[\]` as the source of truth/i);
 	});
 
 	it("teaches canonical single-choice vs multi-answerable omx question payloads", () => {
