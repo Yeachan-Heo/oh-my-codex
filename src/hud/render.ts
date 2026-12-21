@@ -264,7 +264,7 @@ function renderTeamWorkers(workers: TeamWorkerForHud[], maxWidth: number): strin
   });
 }
 
-function renderNativeAgent(agent: NativeAgentForHud): string {
+function buildNativeAgentCells(agent: NativeAgentForHud): string[] {
   const name = sanitizeDynamicText(agent.name);
   const role = sanitizeDynamicText(agent.role ?? '');
   const scope = sanitizeDynamicText(agent.scope ?? '');
@@ -277,11 +277,55 @@ function renderNativeAgent(agent: NativeAgentForHud): string {
   return [
     cyan(`● ${name}`),
     role === name ? '' : role,
-    elapsed && dim(elapsed),
+    elapsed ? dim(elapsed) : '',
     longName && longName !== name ? longName : '',
     scope,
     turnCount ? dim(`turns:${turnCount}`) : '',
-  ].filter(Boolean).join(SEP);
+  ];
+}
+
+function renderNativeAgents(agents: NativeAgentForHud[], maxWidth: number): string[] {
+  if (agents.length === 0) return [];
+  const cells = agents.map(buildNativeAgentCells);
+  const columns = [0, 1, 2, 3, 4, 5].filter(column => column === 0 || cells.some(row => row[column]));
+  const widths = columns.map(column => Math.max(...cells.map(row => visibleLength(row[column] || '-'))));
+  const separatorWidth = visibleLength(SEP);
+  const rowWidth = () => widths.reduce((sum, width) => sum + width, 0)
+    + Math.max(0, columns.length - 1) * separatorWidth;
+  // Drop optional metadata as a unit so the core name/type/time columns stay aligned.
+  while (rowWidth() > maxWidth && (columns.at(-1) ?? 0) >= 3) {
+    columns.pop();
+    widths.pop();
+  }
+  if (rowWidth() > maxWidth) {
+    let excess = rowWidth() - maxWidth;
+    while (excess > 0) {
+      let widest = -1;
+      for (let index = 0; index < widths.length; index += 1) {
+        if (widths[index] > 1 && (widest === -1 || widths[index] > widths[widest])) widest = index;
+      }
+      if (widest === -1) break;
+      const reduction = Math.min(excess, widths[widest] - 1);
+      widths[widest] -= reduction;
+      excess -= reduction;
+    }
+  }
+  return cells.map((row) => {
+    let lastPosition = 0;
+    columns.forEach((column, position) => {
+      if (row[column]) lastPosition = position;
+    });
+    const rendered: string[] = [];
+    for (let position = 0; position <= lastPosition; position += 1) {
+      let value = row[columns[position]] || '-';
+      value = ellipsizeSegment(value, widths[position]);
+      if (position < lastPosition) {
+        value += ' '.repeat(Math.max(0, widths[position] - visibleLength(value)));
+      }
+      rendered.push(value);
+    }
+    return rendered.join(SEP);
+  });
 }
 
 function renderUltragoal(ctx: HudRenderContext): string | null {
@@ -611,7 +655,7 @@ export function renderHud(
     ? Math.max(12, Math.floor(options.maxWidth ?? 0)) : Infinity;
   const rows = [
     ...renderTeamWorkers(workers, width).slice(0, visibleWorkers),
-    ...agents.slice(0, visibleAgents).map(renderNativeAgent),
+    ...renderNativeAgents(agents.slice(0, visibleAgents), width),
   ];
   if (overflow && availableRows > 0) {
     const hiddenWorkers = workers.length - visibleWorkers;
