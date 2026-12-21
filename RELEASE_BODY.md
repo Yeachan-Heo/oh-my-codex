@@ -1,25 +1,25 @@
-# oh-my-codex v0.27.4
+# oh-my-codex v0.27.5
 
 Original target date: 2026-12-21
 
 ## Highlights
 
-- **HUD native subagent restoration on later turns:** Native Codex subagent threads that run additional turns (for example Ralplan lane reuse) now reappear in the HUD after `SubagentStop`. Later child-scoped hook activity carrying `agent_id` reopens the tracked native child without creating a new thread or counting every tool event as a turn, and preserves the original `native_started_at` lifecycle anchor (#4786).
+- **HUD native agents rendered as an aligned table:** Native Codex agent rows in the HUD now render as an aligned table showing name, type, elapsed time, side-panel agent path, optional scope, and `turns:<N>` when a subagent has run more than one turn. Compact single-row output is preserved when no optional metadata is present, optional columns are omitted when no agent needs them, missing middle cells use a placeholder so later columns stay aligned, and trailing optional columns are dropped and cells ellipsized to respect `maxWidth`, while sanitization and short-nickname de-duplication are preserved (#4788).
 
 ## Versioning
 
-Patch bump from `0.27.3` to `0.27.4` per owner directives 2026-12-16. Included PRs: #4786. It restores HUD visibility for native subagent threads that run later turns without adding a new configuration source, CLI surface, file/section, or workflow capability, so this is a patch release.
+Patch bump from `0.27.4` to `0.27.5` per owner directives 2026-12-16 and the established 0.27.x patch series precedent (v0.27.2 shipped HUD feature #4779 as a patch). Included PRs: #4788. It renders the existing native-agent roster in aligned table form without adding a new configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
 
 ## Compatibility
 
-No migration steps beyond running `omx update`. No dependency changes in this release. The change only updates native subagent tracker reactivation during hook activity.
+No migration steps beyond running `omx update`. No dependency changes in this release. The change only updates HUD native-agent rendering.
 
 ## Verification
 
-`release/v0.27.4` carries `dev` `4b8b6ce6810ab61e07ad1534af3a6756c668166a` via a two-parent merge on top of `main` `054acd83c1e11780a7e98b6dd8506cf41b994c1a` (v0.27.3). Dev CI run `50759110035` at `4b8b6ce68` completed successfully. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.27.4.md`.
+`release/v0.27.5` carries `dev` `405e93d50154332a3f8b789589c98740cfd0d444` via a two-parent merge on top of `main` `cebe83e09d596b788a1050907b919df9f82859e6` (v0.27.4). Dev CI run `50789818449` at `405e93d50` completed successfully. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.27.5.md`.
 
 ## Contributors
 
 Thanks to @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.3...v0.27.4
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.4...v0.27.5
