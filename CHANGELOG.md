@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.0] - 2026-12-20
+
+Minor release per owner directives 2026-12-16: includes user-facing capability #4779 (native subagent path and turn count in the HUD).
+
+### Added
+
+- HUD native agent lines now show the tracked subagent `agent_path` (with the `/root/` prefix stripped and the segment suppressed when it matches the agent name) and a `turns:N` counter once that native subagent has completed more than one turn. `SessionStart` metadata now resolves `agent_path` from the thread-spawn, subagent, and payload carriers and persists it on the tracked thread, so the path survives roster refreshes and restarts (#4779).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.1...v0.28.0
+
 ## [0.27.1] - 2026-12-20
 
 Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
