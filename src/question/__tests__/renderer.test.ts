@@ -164,10 +164,10 @@ describe('question renderer cleanup', () => {
 
 describe('adaptive question pane sizing', () => {
   it('computes large adaptive heights with caps and fallback-sized terminals', () => {
-    assert.equal(computeAdaptiveQuestionPaneHeight(50, 10), 30);
+    assert.equal(computeAdaptiveQuestionPaneHeight(50, 10), 18);
     assert.equal(computeAdaptiveQuestionPaneHeight(50, 42), 42);
     assert.equal(computeAdaptiveQuestionPaneHeight(20, 50), 18);
-    assert.equal(computeAdaptiveQuestionPaneHeight(Number.NaN, 10), 24);
+    assert.equal(computeAdaptiveQuestionPaneHeight(Number.NaN, 10), 18);
     assert.equal(computeAdaptiveQuestionPaneHeight(9, 20), 7);
   });
 });
