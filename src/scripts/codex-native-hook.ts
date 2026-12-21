@@ -22133,6 +22133,49 @@ async function preflightNativePromptTarget(
   return preflightSelectedTargetOwner(context, evidence, "native", new Date().toISOString());
 }
 
+const NATIVE_SUBAGENT_ACTIVITY_HOOK_EVENTS = new Set<CodexHookEventName>([
+  "PreToolUse",
+  "PostToolUse",
+  "UserPromptSubmit",
+  "PreCompact",
+  "PostCompact",
+]);
+
+/**
+ * A Codex subagent thread can run several turns (for example Ralplan lane
+ * reuse via followup_task/send_message/resume_agent). SubagentStop marks the
+ * end of each turn, while only the first startup emits SubagentStart. Any
+ * later child-scoped hook activity proves that a previously completed native
+ * child is running again, so re-open its HUD lifecycle without minting a new
+ * tracked thread or counting a new turn for every tool call.
+ */
+async function recordNativeSubagentHookActivity(
+  cwd: string,
+  payload: CodexHookPayload,
+  state: SessionState,
+): Promise<void> {
+  if (hasRawTeamWorkerDeclaration()) return;
+  if (payloadAliasValues(payload, ["agent_id", "agentId"]).length !== 1) return;
+  const agentId = normalizeSessionId(payloadAliasValues(payload, ["agent_id", "agentId"])[0]);
+  if (!agentId) return;
+  const payloadSessionId = readStrictStopPayloadSessionId(payload);
+  if (payloadSessionId === null) return;
+  if (payloadSessionId && payloadSessionId !== agentId && !payloadMatchesSessionPointer(payloadSessionId, state)) return;
+  const sessionId = safeString(state.session_id).trim();
+  if (!sessionId) return;
+  const turnId = readPayloadTurnId(payload) || undefined;
+  const mode = safeString(payload.agent_type ?? payload.agentType).trim() || undefined;
+  await recordSubagentTurnForSessionPartitions(cwd, {
+    sessionId,
+    threadId: agentId,
+    ...(turnId ? { turnId } : {}),
+    ...(mode ? { mode } : {}),
+    kind: "subagent",
+    activityOnly: true,
+    timestamp: new Date().toISOString(),
+  }).catch(() => {});
+}
+
 async function recordNativeSubagentHookStart(
   cwd: string,
   payload: CodexHookPayload,
@@ -22392,6 +22435,9 @@ export async function dispatchCodexNativeHook(
   const turnId = safeString(payload.turn_id ?? payload.turnId).trim();
   const pointer = desktopPointer ?? await readSessionPointer(pointerContext);
   const currentSessionState = pointer.status === "usable" ? pointer.state ?? null : null;
+  if (hookEventName && NATIVE_SUBAGENT_ACTIVITY_HOOK_EVENTS.has(hookEventName) && currentSessionState) {
+    await recordNativeSubagentHookActivity(cwd, payload, currentSessionState);
+  }
   let promptTurnContext: ResolvedPromptTurnContext | null = hookEventName === "UserPromptSubmit"
     ? evaluateResolvedPromptTurn({
       producer: "native",
