@@ -93,6 +93,8 @@ export interface RecordSubagentTurnInput {
   resumeFailedAt?: string;
   resumeFailureReason?: string;
   preserveCompletionEvidence?: boolean;
+  /** Refresh an existing native subagent without creating a thread or counting a new turn. */
+  activityOnly?: boolean;
 }
 
 export interface NativeSubagentAuthorityObservation {
@@ -980,6 +982,17 @@ export async function writeSubagentTrackingState(cwd: string, state: SubagentTra
 }
 
 
+function subagentActivityUpdateNeeded(thread: TrackedSubagentThread, timestamp: string): boolean {
+  if (thread.kind !== 'subagent') return false;
+  if (!(thread.provenance_kind === NATIVE_SUBAGENT_PROVENANCE
+    || thread.native_started_at
+    || thread.completion_source === 'native_stop_event')) return false;
+  if (thread.completed_at || thread.status === 'closed' || thread.status === 'unavailable') return true;
+  const previousSeen = Date.parse(thread.last_seen_at);
+  const incomingSeen = Date.parse(timestamp);
+  return !Number.isFinite(previousSeen) || !Number.isFinite(incomingSeen) || incomingSeen - previousSeen >= 30_000;
+}
+
 export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSubagentTurnInput): SubagentTrackingState {
   const sessionId = input.sessionId.trim();
   const threadId = input.threadId.trim();
@@ -1005,6 +1018,16 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
     && existingThread?.completed_at && existingThread.completion_source === 'native_stop_event'
     && existingThread.last_completed_turn_id === completedTurnId) return normalized;
   const existingKind = existingThread?.kind === 'leader' || existingThread?.kind === 'subagent' ? existingThread.kind : undefined;
+  const activityOnly = input.activityOnly === true;
+  if (activityOnly) {
+    if (!existingThread || existingKind !== 'subagent'
+      || !(existingThread.provenance_kind === NATIVE_SUBAGENT_PROVENANCE
+        || existingThread.native_started_at
+        || existingThread.completion_source === 'native_stop_event')) {
+      return normalized;
+    }
+    if (!subagentActivityUpdateNeeded(existingThread, timestamp)) return normalized;
+  }
   const existingLeaderThreadId = existingSession.leader_thread_id?.trim();
   // `leader_thread_id` is the session's top-level leader boundary.  A native
   // subagent can itself be the immediate parent of a nested native role, but
@@ -1026,7 +1049,7 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   const preservedStatus = normalizeSubagentStatus(existingThread?.status);
   const preserveCompletionEvidence = input.preserveCompletionEvidence === true;
   const clearsPriorCompletion = input.completed !== true && preserveCompletionEvidence !== true && Boolean(existingThread?.completed_at);
-  const status = requestedStatus ?? (input.completed ? 'closed' : undefined) ?? (clearsPriorCompletion ? undefined : preservedStatus);
+  const status = requestedStatus ?? (input.completed ? 'closed' : undefined) ?? (clearsPriorCompletion || activityOnly ? undefined : preservedStatus);
   const preservedCompletion =
     preserveCompletionEvidence && existingThread?.completed_at
       ? {
@@ -1044,8 +1067,12 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
       ? { native_started_at: timestamp }
       : !input.completed && existingThread?.native_started_at
         ? { native_started_at: existingThread.native_started_at }
-        : {}),
-    turn_count: (existingThread?.turn_count ?? 0) + 1,
+        : activityOnly && existingThread
+          ? { native_started_at: existingThread.native_started_at ?? existingThread.first_seen_at }
+          : {}),
+    turn_count: activityOnly
+      ? Math.max(1, existingThread?.turn_count ?? 1)
+      : (existingThread?.turn_count ?? 0) + 1,
     ...(input.turnId?.trim()
       ? { last_turn_id: input.turnId.trim() }
       : existingThread?.last_turn_id
@@ -1154,17 +1181,25 @@ export async function recordSubagentTurnForSessionPartitions(
 ): Promise<SubagentTrackingState> {
   const primarySessionId = input.sessionId.trim();
   const threadId = input.threadId.trim();
+  const timestamp = input.timestamp ?? new Date().toISOString();
   return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
     const strict = readSubagentTrackingStateStrictSync(cwd);
     if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
-    const sessionIds = new Set(primarySessionId ? [primarySessionId] : []);
+    const sessionIds = new Set(input.activityOnly ? [] : primarySessionId ? [primarySessionId] : []);
     for (const [sessionId, session] of Object.entries(strict.state.sessions)) {
       if (session.threads[threadId]?.kind === 'subagent') sessionIds.add(sessionId);
     }
     let next = strict.state;
+    let changed = false;
     for (const sessionId of sessionIds) {
-      next = recordSubagentTurn(next, { ...input, sessionId });
+      if (input.activityOnly) {
+        const thread = strict.state.sessions[sessionId]?.threads[threadId];
+        if (!thread || !subagentActivityUpdateNeeded(thread, timestamp)) continue;
+      }
+      next = recordSubagentTurn(next, { ...input, sessionId, timestamp });
+      changed = true;
     }
+    if (!changed) return strict.state;
     context.assertOwnership();
     writeSubagentTrackingStateSync(cwd, next, context.publish);
     return next;
