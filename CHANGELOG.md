@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.27.5] - 2026-12-21
+
+Patch release per owner directives 2026-12-16 and the established 0.27.x patch series precedent (v0.27.2 shipped HUD feature #4779 as a patch): refines the existing HUD native-agent presentation into an aligned table without adding a new configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- HUD native agent rows now render as an aligned table with name, type, elapsed time, tracked agent path, optional scope, and `turns:<N>` columns; compact single-row output is preserved when no optional metadata is present, optional columns are omitted when no agent needs them, trailing optional columns are dropped and cells ellipsized to respect `maxWidth`, and missing middle cells use a placeholder so later columns stay aligned while sanitization and short-nickname de-duplication are preserved (#4788).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.4...v0.27.5
+
 ## [0.27.4] - 2026-12-21
 
 Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
