@@ -1118,7 +1118,7 @@ esac
     assert.equal(events.filter((event) => event.type === 'question-answered').length, 1);
 
     const tmuxLog = await readFile(tmuxLogPath, 'utf-8');
-    assert.match(tmuxLog, /split-window -v -l 24 -t %44 -P -F #\{pane_id\}/);
+    assert.match(tmuxLog, /split-window -v -l 18 -t %44 -P -F #\{pane_id\}/);
     assert.doesNotMatch(tmuxLog, /new-session/);
     const answerCommands = tmuxLog.slice(tmuxLogBeforeAnswer.length);
     assert.doesNotMatch(answerCommands, /send-keys.*%44|Enter|\[omx question answered\]/);

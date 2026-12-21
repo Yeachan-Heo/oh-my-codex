@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.27.3] - 2026-12-21
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- The tmux question pane no longer expands its minimum height to 60% of available terminal height on tall terminals; the minimum large-pane height is now capped at 18 lines (or the available maximum when smaller), so adaptive question sizing renders at the requested content height above the 18-line floor (#4780).
+
+### Contributors
+
+Thanks to @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.2...v0.27.3
+
 ## [0.27.2] - 2026-12-20
 
 Patch release per owner directives 2026-12-16: extends the existing HUD native subagent line with path and turn-count metadata without adding a new configuration source, CLI surface, file/section, or workflow capability.
