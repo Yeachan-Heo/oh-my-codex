@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.27.4] - 2026-12-21
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- Native subagent tracking now reopens a previously completed native child when later child-scoped hook activity carries its `agent_id`, so continued subagent threads (such as Ralplan lane reuse) reappear in the HUD for later turns without creating duplicate threads or counting each tool event as a turn; the original `native_started_at` lifecycle anchor is preserved (#4786).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.3...v0.27.4
+
 ## [0.27.3] - 2026-12-21
 
 Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.

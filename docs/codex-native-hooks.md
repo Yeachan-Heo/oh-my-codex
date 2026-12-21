@@ -155,7 +155,10 @@ Team worker starts cannot borrow the leader's session binding. The HUD clears
 the active child on completion or after 30 minutes without an update.
 
 `SubagentStop` uses the child ID and selected session to record completion
-without creating reopen eligibility. Earlier child `SessionStart` events retain
+without creating reopen eligibility. A later child-scoped hook update carrying
+`agent_id` (tool use, prompt submit, or compact activity) marks the tracked
+native child as running again for the new turn without creating a new thread or
+counting every activity event as a turn. Earlier child `SessionStart` events retain
 their compatibility path. A fresh `omx resume` can assign a new OMX session ID
 to the same native root. Under the tracker lock, OMX carries eligible direct
 children into the new session with the latest lifecycle state across their
