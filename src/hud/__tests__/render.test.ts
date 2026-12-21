@@ -96,8 +96,93 @@ describe('renderHud – stacked native agents', () => {
     };
     const lines = stripSgr(renderHud(ctx, 'focused', { maxWidth: 96 })).split('\n');
     assert.match(lines[1], /● Aristotle \| executor \| 40s \| hud_roster_check \| turns:3$/);
-    assert.match(lines[2], /● Banach \| explore \| 40s$/);
-    assert.match(lines[3], /● Euler \| executor \| 10s \| grouped\/worker$/);
+    assert.match(lines[2], /● Banach\s+\| explore\s+\| 40s$/);
+    assert.match(lines[3], /● Euler\s+\| executor \| 10s \| grouped\/worker$/);
+  });
+
+  it('aligns stacked native agent table columns across name, type, time, path, and turns', () => {
+    mock.method(Date, 'now', () => Date.parse('2026-11-25T07:00:40.000Z'));
+    const ctx = {
+      ...emptyCtx(),
+      nativeAgents: [
+        {
+          name: 'A', role: 'explore', agentPath: '/root/short', scope: 'hud', turnCount: 2,
+          firstSeenAt: '2026-11-25T07:00:00.000Z',
+        },
+        {
+          name: 'LongerAgent', role: 'executor', agentPath: '/root/very/long/agent/path', turnCount: 12,
+          firstSeenAt: '2026-11-25T07:00:10.000Z',
+        },
+        {
+          name: 'Mid', role: 'planner', agentPath: '/root/mid/path', turnCount: 2,
+          firstSeenAt: '2026-11-25T07:00:20.000Z',
+        },
+      ],
+    };
+    const rows = stripSgr(renderHud(ctx, 'focused', { maxWidth: 120 })).split('\n').slice(1);
+    assert.equal(rows.length, 3);
+    const separators = rows.map(row => [...row.matchAll(/\|/g)].map(match => match.index));
+    assert.deepEqual(separators[0], separators[1]);
+    assert.deepEqual(separators[1], separators[2]);
+    assert.match(rows[0], /A\s+\| explore\s+\| 40s \| short\s+\| hud\s+\| turns:2$/);
+    assert.match(rows[1], /LongerAgent \| executor \| 30s \| very\/long\/agent\/path \| -\s+\| turns:12$/);
+    assert.match(rows[2], /Mid\s+\| planner\s+\| 20s \| mid\/path\s+\| -\s+\| turns:2$/);
+  });
+
+  it('omits optional native agent columns that no row needs', () => {
+    mock.method(Date, 'now', () => Date.parse('2026-11-25T07:00:40.000Z'));
+    const ctx = {
+      ...emptyCtx(),
+      nativeAgents: [
+        { name: 'Banach', role: 'explore', turnCount: 1, firstSeenAt: '2026-11-25T07:00:00.000Z' },
+        { name: 'Euler', role: 'executor', agentPath: '/root/Euler', turnCount: 1, firstSeenAt: '2026-11-25T07:00:10.000Z' },
+      ],
+    };
+    const rows = stripSgr(renderHud(ctx, 'focused', { maxWidth: 96 })).split('\n').slice(1);
+    assert.deepEqual(rows, [
+      '● Banach | explore  | 40s',
+      '● Euler  | executor | 30s',
+    ]);
+    assert.ok(rows.every(row => !row.includes('turns:')));
+    assert.ok(rows.every(row => !row.includes(' - ') && !row.includes('| -') && !row.endsWith(' |')));
+  });
+
+  it('deduplicates short nicknames and sanitizes native agent cells', () => {
+    mock.method(Date, 'now', () => Date.parse('2026-11-25T07:00:40.000Z'));
+    const ctx = {
+      ...emptyCtx(),
+      nativeAgents: [{
+        name: 'Planner\n', role: 'Planner', agentPath: '/root/Planner', scope: 'safe\trole', turnCount: 1,
+        firstSeenAt: '2026-11-25T07:00:00.000Z',
+      }],
+    };
+    const rows = stripSgr(renderHud(ctx, 'focused', { maxWidth: 96 })).split('\n').slice(1);
+    assert.deepEqual(rows, ['● Planner | 40s | saferole']);
+    assert.doesNotMatch(rows[0], /[\x00-\x1f\x7f-\x9f]/);
+  });
+
+  it('drops trailing optional native agent columns to stay inside narrow widths', () => {
+    mock.method(Date, 'now', () => Date.parse('2026-11-25T07:00:40.000Z'));
+    const ctx = {
+      ...emptyCtx(),
+      nativeAgents: [
+        {
+          name: 'Aristotle', role: 'executor', agentPath: '/root/hud_roster_check', scope: 'hud', turnCount: 3,
+          firstSeenAt: '2026-11-25T07:00:00.000Z',
+        },
+        {
+          name: 'Banach', role: 'explore', agentPath: '/root/grouped/worker', turnCount: 1,
+          firstSeenAt: '2026-11-25T07:00:10.000Z',
+        },
+      ],
+    };
+    const lines = stripSgr(renderHud(ctx, 'focused', { maxWidth: 40 })).split('\n');
+    assert.ok(lines.every(line => line.length <= 40));
+    const rows = lines.slice(1);
+    assert.deepEqual(rows, [
+      '● Aristotle | executor | 40s',
+      '● Banach    | explore  | 30s',
+    ]);
   });
 
   it('retains Team workers and fits native rows or overflow in the same height budget', () => {
