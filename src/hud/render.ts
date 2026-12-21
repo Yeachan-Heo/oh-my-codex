@@ -268,10 +268,20 @@ function renderNativeAgent(agent: NativeAgentForHud): string {
   const name = sanitizeDynamicText(agent.name);
   const role = sanitizeDynamicText(agent.role ?? '');
   const scope = sanitizeDynamicText(agent.scope ?? '');
+  const agentPath = sanitizeDynamicText(agent.agentPath ?? '');
+  const longName = agentPath.startsWith('/root/') ? agentPath.slice('/root/'.length) : agentPath;
+  const turnCount = Number.isInteger(agent.turnCount) && (agent.turnCount ?? 0) > 1 ? agent.turnCount : null;
   const firstSeenAt = Date.parse(agent.firstSeenAt ?? '');
   const seconds = Math.max(0, Math.floor((Date.now() - firstSeenAt) / 1000));
   const elapsed = Number.isFinite(seconds) ? (seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m`) : '';
-  return [cyan(`● ${name}`), role === name ? '' : role, elapsed && dim(elapsed), scope].filter(Boolean).join(SEP);
+  return [
+    cyan(`● ${name}`),
+    role === name ? '' : role,
+    elapsed && dim(elapsed),
+    longName && longName !== name ? longName : '',
+    scope,
+    turnCount ? dim(`turns:${turnCount}`) : '',
+  ].filter(Boolean).join(SEP);
 }
 
 function renderUltragoal(ctx: HudRenderContext): string | null {
