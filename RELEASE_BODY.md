@@ -1,25 +1,25 @@
-# oh-my-codex v0.27.3
+# oh-my-codex v0.27.4
 
 Original target date: 2026-12-21
 
 ## Highlights
 
-- **tmux question pane minimum height:** The adaptive tmux question pane no longer expands its minimum height to 60% of available terminal height on tall terminals; the minimum large-pane height is now capped at 18 lines (or the available maximum when smaller), so adaptive question sizing renders at the requested content height above the 18-line floor (#4780).
+- **HUD native subagent restoration on later turns:** Native Codex subagent threads that run additional turns (for example Ralplan lane reuse) now reappear in the HUD after `SubagentStop`. Later child-scoped hook activity carrying `agent_id` reopens the tracked native child without creating a new thread or counting every tool event as a turn, and preserves the original `native_started_at` lifecycle anchor (#4786).
 
 ## Versioning
 
-Patch bump from `0.27.2` to `0.27.3` per owner directives 2026-12-16. Included PRs: #4780. It corrects the adaptive question pane minimum-height calculation on tall terminals without adding a new configuration source, CLI surface, file/section, or workflow capability, so this is a patch release.
+Patch bump from `0.27.3` to `0.27.4` per owner directives 2026-12-16. Included PRs: #4786. It restores HUD visibility for native subagent threads that run later turns without adding a new configuration source, CLI surface, file/section, or workflow capability, so this is a patch release.
 
 ## Compatibility
 
-No migration steps beyond running `omx update`. No dependency changes in this release. The change only narrows the question pane height floor on tall terminals.
+No migration steps beyond running `omx update`. No dependency changes in this release. The change only updates native subagent tracker reactivation during hook activity.
 
 ## Verification
 
-`release/v0.27.3` carries `dev` `fcb3ef008090824db21501e292543d67bff7b041` via a two-parent merge on top of `main` `ebcfd8b336f8897b19d89a70b57cde75eddcb111` (v0.27.2). Dev CI run `50707656459` at `fcb3ef00` completed successfully. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.27.3.md`.
+`release/v0.27.4` carries `dev` `4b8b6ce6810ab61e07ad1534af3a6756c668166a` via a two-parent merge on top of `main` `054acd83c1e11780a7e98b6dd8506cf41b994c1a` (v0.27.3). Dev CI run `50759110035` at `4b8b6ce68` completed successfully. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.27.4.md`.
 
 ## Contributors
 
-Thanks to @iqdoctor.
+Thanks to @Yeachan-Heo.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.2...v0.27.3
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.3...v0.27.4
