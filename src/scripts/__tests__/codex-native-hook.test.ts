@@ -5343,14 +5343,65 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.equal(started?.mode, "planner");
       assert.equal(started?.agent_nickname, "Planner");
       assert.equal(started?.agent_path, "/root/planner_work");
+      const startedHud = await readAllState(cwd);
+      assert.equal(startedHud.nativeAgents?.some((agent) => agent.role === "planner"), true);
+      assert.ok(renderHud(startedHud, "focused").includes("agents:1"));
 
       await dispatchCodexNativeHook({
         hook_event_name: "SubagentStop", cwd, session_id: root, thread_id: root,
-        agent_id: child, agent_type: "planner", turn_id: "planner-stop",
+        agent_id: child, agent_type: "planner", turn_id: "planner-turn-1",
       }, { cwd });
       const completed = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[child];
       assert.ok(completed?.completed_at);
       assert.equal(completed?.status, "closed");
+      const completedHud = await readAllState(cwd);
+      assert.equal(completedHud.nativeAgents?.some((agent) => agent.role === "planner"), false);
+
+      // Ralplan lane reuse continues the same native child in a later turn;
+      // Codex does not emit SubagentStart again, but child-scoped hook activity
+      // must restore the running agent to the HUD without inflating its turn count.
+      await dispatchCodexNativeHook({
+        hook_event_name: "PreToolUse", cwd, session_id: root,
+        agent_id: child, agent_type: "planner", tool_name: "Read",
+        transcript_path: transcript, turn_id: "planner-turn-2",
+      }, { cwd });
+      const resumed = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[child];
+      assert.ok(resumed?.native_started_at);
+      assert.equal(resumed?.completed_at, undefined);
+      assert.equal(resumed?.status, undefined);
+      assert.equal(resumed?.turn_count, 2);
+      assert.equal(resumed?.last_turn_id, "planner-turn-2");
+      const resumedHud = await readAllState(cwd);
+      assert.equal(resumedHud.nativeAgents?.some((agent) => agent.role === "planner"), true);
+      const resumedRendered = renderHud(resumedHud, "focused");
+      assert.ok(resumedRendered.includes("agents:1"));
+      assert.ok(resumedRendered.includes("Planner"));
+      assert.ok(resumedRendered.includes("turns:2"));
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStop", cwd, session_id: root, thread_id: root,
+        agent_id: child, agent_type: "planner", turn_id: "planner-turn-2",
+      }, { cwd });
+      const completedAgain = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[child];
+      assert.ok(completedAgain?.completed_at);
+      assert.equal((await readAllState(cwd)).nativeAgents?.some((agent) => agent.role === "planner"), false);
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "UserPromptSubmit", cwd, session_id: root,
+        agent_id: child, agent_type: "planner", prompt: "revise the plan",
+        transcript_path: transcript, turn_id: "planner-turn-3",
+      }, { cwd });
+      const resumedByPrompt = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[child];
+      assert.ok(resumedByPrompt?.native_started_at);
+      assert.equal(resumedByPrompt?.completed_at, undefined);
+      assert.equal(resumedByPrompt?.turn_count, 3);
+      assert.equal((await readAllState(cwd)).nativeAgents?.some((agent) => agent.role === "planner"), true);
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStop", cwd, session_id: root, thread_id: root,
+        agent_id: child, agent_type: "planner", turn_id: "planner-turn-3",
+      }, { cwd });
+      assert.equal((await readAllState(cwd)).nativeAgents?.some((agent) => agent.role === "planner"), false);
 
       const legacyChild = "codex-legacy-child";
       const legacyTranscript = join(cwd, "legacy-planner-child.jsonl");

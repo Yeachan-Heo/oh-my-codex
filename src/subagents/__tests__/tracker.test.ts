@@ -1285,6 +1285,70 @@ describe('subagents/tracker', () => {
     assert.equal(state.sessions['sess-ralplan']?.threads['thread-architect']?.last_turn_id, 'turn-after-session-start');
   });
 
+  it('reopens a completed native subagent on later turn activity without counting each activity as a turn', () => {
+    let state = createSubagentTrackingState();
+    state = recordSubagentTurn(state, {
+      sessionId: 'sess-ralplan',
+      threadId: 'thread-planner',
+      kind: 'subagent',
+      provenanceKind: NATIVE_SUBAGENT_PROVENANCE,
+      mode: 'planner',
+      nativeStarted: true,
+      turnId: 'planner-turn-1',
+      timestamp: '2026-05-28T17:59:40.000Z',
+    });
+    state = recordSubagentTurn(state, {
+      sessionId: 'sess-ralplan',
+      threadId: 'thread-planner',
+      turnId: 'planner-turn-1',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-05-28T18:00:00.000Z',
+    });
+    assert.equal(state.sessions['sess-ralplan']?.threads['thread-planner']?.status, 'closed');
+    assert.equal(state.sessions['sess-ralplan']?.threads['thread-planner']?.turn_count, 2);
+
+    state = recordSubagentTurn(state, {
+      sessionId: 'sess-ralplan',
+      threadId: 'thread-planner',
+      kind: 'subagent',
+      activityOnly: true,
+      turnId: 'planner-turn-2',
+      timestamp: '2026-05-28T18:01:00.000Z',
+    });
+    const resumed = state.sessions['sess-ralplan']?.threads['thread-planner'];
+    assert.ok(resumed);
+    assert.equal(resumed.completed_at, undefined);
+    assert.equal(resumed.status, undefined);
+    assert.equal(resumed.native_started_at, '2026-05-28T17:59:40.000Z');
+    assert.equal(resumed.turn_count, 2);
+    assert.equal(resumed.last_turn_id, 'planner-turn-2');
+    assert.equal(resumed.last_seen_at, '2026-05-28T18:01:00.000Z');
+
+    const recentActivity = recordSubagentTurn(state, {
+      sessionId: 'sess-ralplan',
+      threadId: 'thread-planner',
+      kind: 'subagent',
+      activityOnly: true,
+      turnId: 'planner-turn-2',
+      timestamp: '2026-05-28T18:01:10.000Z',
+    });
+    assert.deepEqual(
+      recentActivity.sessions['sess-ralplan']?.threads['thread-planner'],
+      resumed,
+      'recent activity on an already-active turn does not churn tracker timestamps',
+    );
+
+    const untracked = recordSubagentTurn(createSubagentTrackingState(), {
+      sessionId: 'sess-ralplan',
+      threadId: 'missing-child',
+      kind: 'subagent',
+      activityOnly: true,
+      timestamp: '2026-05-28T18:01:00.000Z',
+    });
+    assert.deepEqual(untracked.sessions, {});
+  });
+
   it('does not promote existing subagent evidence when the same thread later acts as a parent', () => {
     let state = createSubagentTrackingState();
     state = recordSubagentTurn(state, {
