@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.27.9] - 2026-12-22
+
+Patch release per owner directives 2026-12-16: strengthens the existing analyze skill's causal research workflow and bounds its causal loop and candidate labels, respects file paths and severity in single-file code-intel diagnostics, keeps APFS lease namespace identity stable across reboots, and propagates Docs Check whitespace failures, without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- The analyze skill now generates candidate mechanisms with explicit refutation criteria, distinguishes material alternatives, ranks explanations with a Basis column when ranking helps, and separates candidate labels; the plugin mirror, capabilities lock digest, and analyze skill contract test were updated accordingly (#4803, #4807; closes #4806).
+
+### Fixed
+
+- Single-file `code-intel` diagnostics now filter by the requested file path and severity, preserve diagnostics reported under aliases of the same file, and handle symlinked or case-variant paths by stable file identity (#4802).
+- APFS lease namespace identity now remains stable across reboots by deriving durable evidence from the inherited directory descriptor through the `omx-runtime namespace-identity` helper, while preserving existing mode-binding lease behavior (#4805).
+- The Docs Check workflow now propagates `git diff --check` whitespace failures instead of masking them, and fetches enough history to diff the change against its parent commit (#4801).
+
+### Contributors
+
+Thanks to @kasparsj, @wufei-png, Valeriy Pavlovich, and Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.8...v0.27.9
+
 ## [0.27.8] - 2026-12-22
 
 Patch release per owner directives 2026-12-16: fixes plugin-mode native OMX session initialization for Paseo-managed Codex agents without adding a new user-facing capability, configuration source, CLI surface, data source, or workflow capability.

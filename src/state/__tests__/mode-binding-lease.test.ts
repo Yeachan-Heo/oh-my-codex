@@ -471,9 +471,14 @@ describe('canonical mode binding lease', () => {
     roots.push(cwd);
     const path = join(cwd, '.omx', 'state', 'sessions', 'session-a', 'ralplan-state.json');
     const binding = await resolveValidatedCanonicalModeBinding(path);
-    await mkdir(binding.namespacePath);
+    await mkdir(binding.namespacePath, { mode: 0o700 });
     const markerPath = `${binding.namespacePath}.identity.json`;
-    await writeFile(markerPath, '{"dev":');
+    await writeFile(markerPath, '{"dev":', { mode: 0o600 });
+    if (process.platform === 'darwin') {
+      await assert.rejects(withStateFileWriteTransaction(path, async () => undefined), /namespace marker malformed/);
+      assert.equal(await readFile(markerPath, 'utf8'), '{"dev":');
+      return;
+    }
 
     await withStateFileWriteTransaction(path, async () => undefined);
 
@@ -487,10 +492,10 @@ describe('canonical mode binding lease', () => {
     roots.push(cwd);
     const path = join(cwd, '.omx', 'state', 'sessions', 'session-a', 'ralplan-state.json');
     const binding = await resolveValidatedCanonicalModeBinding(path);
-    await mkdir(binding.namespacePath);
+    await mkdir(binding.namespacePath, { mode: 0o700 });
     const markerPath = `${binding.namespacePath}.identity.json`;
     const tampered = '{"dev":"not-a-published-partial"';
-    await writeFile(markerPath, tampered);
+    await writeFile(markerPath, tampered, { mode: 0o600 });
 
     await assert.rejects(
       withStateFileWriteTransaction(path, async () => undefined),
@@ -509,7 +514,103 @@ describe('canonical mode binding lease', () => {
 
     const namespace = await stat(binding.namespacePath);
     const marker = await readFile(`${binding.namespacePath}.identity.json`, 'utf8');
-    assert.equal(marker, `${JSON.stringify({ dev: namespace.dev, ino: namespace.ino })}\n`);
+    if (process.platform === 'darwin') {
+      const precise = await stat(binding.namespacePath, { bigint: true });
+      const parsed = JSON.parse(marker);
+      assert.match(parsed.volume, /^[0-9a-f]{32}$/);
+      assert.equal(marker, `${JSON.stringify({ version: 2, volume: parsed.volume, ino: namespace.ino, birthNs: String(precise.birthtimeNs) })}\n`);
+    } else {
+      assert.equal(marker, `${JSON.stringify({ dev: namespace.dev, ino: namespace.ino })}\n`);
+    }
+  });
+
+  it('rejects altered APFS persistent markers and preserves evidence', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-durable-'));
+    roots.push(cwd);
+    const path = join(cwd, '.omx', 'state', 'sessions', 'session-a', 'ralplan-state.json');
+    const binding = await resolveValidatedCanonicalModeBinding(path);
+    await withStateFileWriteTransaction(path, async () => undefined);
+    const markerPath = `${binding.namespacePath}.identity.json`;
+    const original = JSON.parse(await readFile(markerPath, 'utf8'));
+    for (const changed of [{ volume: '1'.repeat(32) }, { ino: original.ino + 1 }, { birthNs: String(BigInt(original.birthNs) + 1n) }, { dev: 1 }]) {
+      const bytes = `${JSON.stringify({ ...original, ...changed })}\n`;
+      await writeFile(markerPath, bytes);
+      await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /identity mismatch/);
+      assert.equal(await readFile(markerPath, 'utf8'), bytes);
+    }
+  });
+
+  it('rejects replacement of a marker during an acquired lease', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-marker-swap-'));
+    roots.push(cwd);
+    const path = join(cwd, '.omx', 'state', 'sessions', 'session-a', 'ralplan-state.json');
+    __setCanonicalModeBindingLeaseTestHooksForTests({ afterAcquire: async namespacePath => {
+      const markerPath = `${namespacePath}.identity.json`;
+      const bytes = await readFile(markerPath);
+      await rename(markerPath, `${markerPath}.old`);
+      await writeFile(markerPath, bytes);
+    } });
+    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /marker changed/);
+  });
+
+  it('accepts a current-boot matching legacy marker and preserves it', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-legacy-'));
+    roots.push(cwd);
+    const path = join(cwd, '.omx', 'state', 'sessions', 'session-a', 'ralplan-state.json');
+    const binding = await resolveValidatedCanonicalModeBinding(path);
+    await mkdir(binding.namespacePath, { mode: 0o700 });
+    const { dev, ino } = await stat(binding.namespacePath);
+    const markerPath = `${binding.namespacePath}.identity.json`;
+    const bytes = `${JSON.stringify({ dev, ino })}\n`;
+    await writeFile(markerPath, bytes, { mode: 0o600 });
+    await withStateFileWriteTransaction(path, async () => undefined);
+    assert.equal(await readFile(markerPath, 'utf8'), bytes);
+    await writeFile(markerPath, `${JSON.stringify({ dev: dev + 1, ino })}\n`);
+    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /identity mismatch/);
+  });
+
+  it('uses persistent marker across a simulated reboot and rejects legacy evidence from before boot', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-reboot-'));
+    roots.push(cwd);
+    const path = join(cwd, '.omx', 'state', 'sessions', 'session-a', 'ralplan-state.json');
+    const binding = await resolveValidatedCanonicalModeBinding(path);
+    await withStateFileWriteTransaction(path, async () => undefined);
+    const markerPath = `${binding.namespacePath}.identity.json`;
+    const original = await readFile(markerPath);
+    __setCanonicalModeBindingLeaseTestHooksForTests({ bootNs: BigInt(Date.now() + 1000) * 1000000n });
+    await withStateFileWriteTransaction(path, async () => undefined);
+    assert.deepEqual(await readFile(markerPath), original);
+    const { dev, ino } = await stat(binding.namespacePath);
+    await writeFile(markerPath, `${JSON.stringify({ dev, ino })}\n`);
+    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /identity mismatch/);
+  });
+
+  it('rejects directory replacement before marker publication', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-publish-swap-'));
+    roots.push(cwd);
+    const path = join(cwd, '.omx', 'state', 'sessions', 'session-a', 'ralplan-state.json');
+    const binding = await resolveValidatedCanonicalModeBinding(path);
+    __setCanonicalModeBindingLeaseTestHooksForTests({ beforeNamespacePublication: async namespacePath => {
+      await rename(namespacePath, `${namespacePath}.old`);
+      await mkdir(namespacePath, { mode: 0o700 });
+    } });
+    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /namespace changed/);
+    assert.equal(existsSync(`${binding.namespacePath}.identity.json`), false);
+  });
+
+  it('does not overwrite a competing marker during publication', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-publish-contender-'));
+    roots.push(cwd);
+    const path = join(cwd, '.omx', 'state', 'sessions', 'session-a', 'ralplan-state.json');
+    const binding = await resolveValidatedCanonicalModeBinding(path);
+    const markerPath = `${binding.namespacePath}.identity.json`;
+    const contender = Buffer.from('competing marker must survive byte-for-byte');
+    __setCanonicalModeBindingLeaseTestHooksForTests({ beforeNamespacePublication: async () => {
+      await writeFile(markerPath, contender, { flag: 'wx', mode: 0o600 });
+    } });
+    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /marker already exists/);
+    assert.deepEqual(await readFile(markerPath), contender);
+    assert.equal((await readdir(cwd)).some(name => name.includes('.init-')), false);
   });
 
   it('rejects a lock-directory symlink swap without dereferencing or deleting the external owner', async () => {
