@@ -1465,14 +1465,14 @@
       ]
     },
     "skills": {
-      "digest": "c92956efdfa4ff124bbcc15781975250f98b6dbce3cf600eda2f9ca705e42b34",
+      "digest": "f2575d967b3d209726757a85488dff1042c0385337895046e5a8adb38aa01fce",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
           "path": "skills/ai-slop-cleaner/SKILL.md"
         },
         {
-          "digest": "1c29f556b4cd80eb92c625a3c29746586abd05ada191e1536aa39a2ac3a5aaea",
+          "digest": "45c5d7f4c1205ef89730d41e3acd324146435bbd720b4ae1e41de23510ba7020",
           "path": "skills/analyze/SKILL.md"
         },
         {
