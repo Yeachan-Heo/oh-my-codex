@@ -473,7 +473,14 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
     const source = safeObject(payload.source);
     const subagent = safeObject(source.subagent);
     const threadSpawn = safeObject(subagent.thread_spawn);
-    const parentThreadId = safeString(threadSpawn.parent_thread_id).trim();
+    // Codex has emitted both nested `thread_spawn.parent_thread_id` and
+    // top-level `parent_thread_id` (with `thread_source: "subagent"` or a
+    // string `source.subagent`) session metadata. Missing name metadata must
+    // still yield a descriptive child observation (fallback HUD ID), not drop
+    // an otherwise valid active child.
+    const parentThreadId = safeString(threadSpawn.parent_thread_id).trim()
+      || safeString(subagent.parent_thread_id).trim()
+      || safeString(payload.parent_thread_id).trim();
     if (!parentThreadId) return null;
 
     const agentNickname = safeString(
