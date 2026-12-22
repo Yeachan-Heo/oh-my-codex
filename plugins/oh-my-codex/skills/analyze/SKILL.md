@@ -1,70 +1,65 @@
 ---
 name: analyze
-description: "Run read-only deep repository analysis and return a ranked synthesis with explicit confidence, concrete file references, and clear evidence-vs-inference boundaries. Use when a user says 'analyze', 'investigate', 'why does', 'what's causing', or needs grounded cross-file explanation before any changes are proposed."
+description: "Read-only repository analysis with evidence-backed explanations, confidence, and file references. Use for 'analyze', 'investigate', 'why does', 'what's causing', or cross-file explanations before changes."
 ---
 
 # Analyze — Read-Only Deep Analysis
 
-Use `$analyze` to answer a repository question with grounded, read-only evidence. Explain what the code most likely says; do not turn analysis into implementation or generic fix planning.
+Use `$analyze` for grounded, read-only repository answers. Explain what the code shows; do not implement or create generic fix plans.
 
-Shared operating, delegation, state, hook, team, cancellation, and verification invariants live in [`templates/AGENTS.md`](../../templates/AGENTS.md). Follow that source instead of duplicating its rules here.
+Shared invariants live in [`templates/AGENTS.md`](../../templates/AGENTS.md); follow that source.
 
 ## Use when
 
-- The user needs a causal, architectural, behavioral, impact, or tradeoff explanation.
-- The answer requires tracing multiple files or boundaries, or ranking plausible explanations.
-- The user needs confidence and concrete evidence before changing anything.
+- Causal or multi-file questions about behavior, architecture, impact, or tradeoffs.
+- Grounded explanations before changes.
 
-Do not use it for edits, implementation, a new product plan, a simple one-file lookup, or OMX team-runtime operation.
+Do not use for edits, product plans, simple lookups, or OMX team-runtime work.
 
 ## Inputs and method
 
-1. Restate the question and define the evidence-backed scope.
-2. Identify the smallest files, tests, configs, and docs likely to answer it.
-3. Read direct code paths and contracts first; trace boundaries only as far as needed.
-4. Compare competing explanations, rank them by support, and mark unresolved points.
-5. Stop when the question is answered with sufficient evidence, or name the smallest read-only probe that would resolve the remaining uncertainty.
+1. Restate question and define scope.
+2. Inspect the smallest likely files; read direct paths and contracts before tracing wider boundaries.
+3. For non-causal questions, use a simpler evidence/inference/unknown path; compare explanations as needed.
+4. For causal questions, distinguish event (what happened) from failure against a stated norm, expectation, or contract, and symptom, contributing condition, candidate cause/mechanism, evidence, and inference. A contributing condition is causally relevant but not necessarily sufficient or primary. Evidence warrants claims; it is not a causal link.
+5. Trace the causal chain; cite evidence for each material link. Compare material alternatives—those that could explain behavior and change the conclusion. They remain live until ruled out or shown non-causal.
+6. Calibrate status: **Established** = converging direct/corroborating evidence supports each material link from observed behavior to mechanism, and material alternatives are ruled out or shown non-causal; empirical and defeasible, not deductive. Root cause = evidence-supported causal mechanism, not symptom or best-fit hypothesis. **Probable** = best-supported candidate, but a material link/alternative is untested or inconclusive/unverified. **Unresolved** = no candidate is sufficiently supported or comparably live alternatives remain.
+7. Stop when evidence supports the chain and alternatives are handled. Otherwise state uncertainty and name the smallest safe, in-scope, read-only discriminating probe when useful. If none can reasonably reduce uncertainty, explain why. Do not stop at plausibility or search indefinitely.
 
 ## Evidence discipline
 
-Label every material claim as one of:
+Label each material claim as one of:
 
-- **Evidence** — directly shown by code, tests, generated artifacts, configuration, or docs.
-- **Inference** — a reasoned conclusion drawn from cited evidence.
-- **Unknown** — not settled by the repository evidence.
+- **Evidence** — directly shown by repository artifacts.
+- **Inference** — concluded from cited evidence.
+- **Unknown** — unsettled by repository evidence.
 
-Prefer direct paths and independent corroboration over contextual clues. Never present guesses as evidence or inference, and never overclaim certainty.
+Prefer direct paths and independent corroboration. Never present guesses as evidence/inference or overclaim certainty.
 
 ## Output contract
 
-Answer the asked question first and use this shape:
+Answer first:
+Use only relevant sections; non-causal answers need not rank explanations or use causal statuses.
 
 ### Question
-Restated question, briefly.
+Brief restatement.
 
 ### Ranked synthesis
 | Rank | Explanation | Confidence | Basis |
 |------|-------------|------------|-------|
-| 1 | ... | High / Medium / Low | strongest supporting evidence |
-| 2 | ... | High / Medium / Low | why it trails |
-| 3 | ... | High / Medium / Low | why it remains possible |
 
 ### Evidence
-- `path/to/file:line-line` — direct observation.
-- `path/to/file:line-line` — corroborating observation.
+- `path:line-line` — direct or corroborating observation.
 
 ### Inference
-- What the evidence most strongly implies.
-- Why weaker alternatives were down-ranked.
+- What evidence implies; why alternatives trail.
 
 ### Unknowns / limits
-- What the repository does not establish.
-- The next discriminating read-only probe, when useful.
+- What remains unsettled; next read-only probe, when useful.
 
 ## Stop conditions
 
-- Do not edit files, run an implementation lane, or make recommendations the evidence cannot support.
-- Do not continue searching after the answer and confidence boundary are grounded.
-- If evidence is insufficient, report the limit explicitly rather than manufacturing certainty.
+- Keep analysis read-only; do not overclaim.
+- Stop once the answer is grounded; otherwise state limits and a useful safe probe, or explain why no probe can reduce uncertainty.
 
 Task: {{ARGUMENTS}}

@@ -1,25 +1,25 @@
-# oh-my-codex v0.27.5
+# oh-my-codex v0.27.6
 
-Original target date: 2026-12-21
+Original target date: 2026-12-22
 
 ## Highlights
 
-- **HUD native agents rendered as an aligned table:** Native Codex agent rows in the HUD now render as an aligned table showing name, type, elapsed time, side-panel agent path, optional scope, and `turns:<N>` when a subagent has run more than one turn. Compact single-row output is preserved when no optional metadata is present, optional columns are omitted when no agent needs them, missing middle cells use a placeholder so later columns stay aligned, and trailing optional columns are dropped and cells ellipsized to respect `maxWidth`, while sanitization and short-nickname de-duplication are preserved (#4788).
+- **Analyze skill root-cause guidance strengthened:** The analyze skill now distinguishes causal from non-causal questions, traces causal chains with cited evidence for each material link while comparing material alternatives, calibrates findings as Established, Probable, or Unresolved, separates Evidence, Inference, and Unknown claims, limits output to relevant sections, and bounds read-only analysis with the smallest safe discriminating probe when uncertainty remains; the plugin mirror, capabilities lock digest, and skill contract test were updated accordingly (#4790).
 
 ## Versioning
 
-Patch bump from `0.27.4` to `0.27.5` per owner directives 2026-12-16 and the established 0.27.x patch series precedent (v0.27.2 shipped HUD feature #4779 as a patch). Included PRs: #4788. It renders the existing native-agent roster in aligned table form without adding a new configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
+Patch bump from `0.27.5` to `0.27.6` per owner directives 2026-12-16 (decide version from actual change content, not conventional-commit prefix). Included PRs: #4790. Despite the `feat(analyze)` prefix, it strengthens guidance within the existing analyze skill without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
 
 ## Compatibility
 
-No migration steps beyond running `omx update`. No dependency changes in this release. The change only updates HUD native-agent rendering.
+No migration steps beyond running `omx update`. No dependency changes in this release. The change only updates analyze skill guidance, its plugin mirror, the capabilities lock digest, and the skill contract test.
 
 ## Verification
 
-`release/v0.27.5` carries `dev` `405e93d50154332a3f8b789589c98740cfd0d444` via a two-parent merge on top of `main` `cebe83e09d596b788a1050907b919df9f82859e6` (v0.27.4). Dev CI run `50789818449` at `405e93d50` completed successfully. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.27.5.md`.
+`release/v0.27.6` carries `dev` `543b323c29da3496192a49f1b545f88761d0aa50` via a two-parent merge on top of `main` `ab87da6adb1635561dc30ab56dc4d3023b22e1b9` (v0.27.5). Dev CI run `50988447219` at `543b323c2` completed successfully. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.27.6.md`.
 
 ## Contributors
 
-Thanks to @Yeachan-Heo.
+Thanks to @iqdoctor.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.4...v0.27.5
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.5...v0.27.6
