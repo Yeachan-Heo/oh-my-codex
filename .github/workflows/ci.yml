@@ -237,8 +237,10 @@ jobs:
     if: ${{ needs.changes.outputs.full_suite == 'true' || needs.changes.outputs.docs_changed == 'true' }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
       - name: Check documentation whitespace
-        run: git diff --check HEAD~1..HEAD || git diff --check
+        run: git diff --check HEAD~1..HEAD --
 
   rustfmt:
     name: Rust Format
