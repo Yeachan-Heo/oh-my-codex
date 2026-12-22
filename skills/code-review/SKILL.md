@@ -57,7 +57,8 @@ single-PR review and follows the normal flow below.
    ```
 
    Verify the worktree's HEAD equals the PR head SHA before reviewing, and record that
-   SHA in the receipt. Follow `templates/AGENTS.md` for tmux handoff safety, and write the
+   SHA in the receipt. Follow `skills/team/SKILL.md` (Supervisor tmux handoff safety) for tmux
+   handoff safety, and write the
    prompt with a single-quoted here-document (`<<'EOF'`): double quotes expand `$oh` in
    `$oh-my-codex:code-review`. Apply [Post-publication follow-through](#post-publication-follow-through)
    to slot allocation, watch lifetime, and safe cleanup. Start the next PR only when a

@@ -29,6 +29,17 @@ With built-in or implicit providers, native agent TOML writes the resolved tier 
 
 Team worker fallback uses the same `agentModels[role]` > tier environment variable > built-in tier default chain. For a known role, that tier/override model wins over the inherited leader model. A distinct `OMX_TEAM_WORKER_LAUNCH_ARGS --model` wins first.
 
+### Team worker launch
+
+- OMX resolves each worker's model when it builds the launch arguments. A model supplied in `OMX_TEAM_WORKER_LAUNCH_ARGS` takes priority when it differs from the inherited leader launch model.
+- Otherwise, a resolved role model takes priority. Resolve the role from `.omx-config.json` `agentModels[role]`, then the applicable tier. The tiers use `OMX_DEFAULT_FRONTIER_MODEL`, `OMX_DEFAULT_STANDARD_MODEL`, or `OMX_DEFAULT_SPARK_MODEL` with built-in defaults. The spark resolver also accepts legacy `OMX_SPARK_MODEL` and low-complexity settings.
+- If no role model resolves, use the inherited leader launch model when available. Tier resolution is independent of the root `config.toml` model. OMX emits one `--model <value>` flag when it resolves a model. Otherwise, Codex uses its normal model configuration.
+
+### Native Codex role settings
+
+- OMX uses role overrides and tier defaults when it generates or refreshes a role TOML. For a built-in or implicit provider it writes the resolved `model`. For a custom provider it writes `model` only when `agentModels[role]` explicitly sets it.
+- At spawn, Codex uses the effective role TOML. Explicit `model` and `model_reasoning_effort` values take precedence independently. For each field the role leaves unset, Codex uses its normal spawn and default resolution. OMX tier settings reach native roles through TOML generation.
+
 Reasoning efforts remain unchanged per role. Use `.omx-config.json` `agentReasoning` to override a role's reasoning effort.
 
 Generated `.codex/agents/*.toml` model fields are not a supported user configuration surface. Set per-role models with `.omx-config.json` `agentModels` (and tier defaults with the documented environment keys); `omx setup` and the setup refresh after explicit `omx update` reconcile generated model/provider/reasoning fields. `omx doctor` reports drift and prompt provenance. Do not edit `model`, `model_provider`, or `model_reasoning_effort` directly in generated TOMLs: those fields are regenerated. The `developer_instructions` body is handled separately: unchanged generated text is refreshed, while a detected customized body is preserved and reported by doctor. If the body is a legacy/ambiguous version without a recorded baseline, doctor reports that ambiguity and setup preserves it; `omx setup --force` remains the explicit whole-file overwrite escape hatch.
