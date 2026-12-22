@@ -108,6 +108,35 @@ describe("codex hooks helpers", () => {
     }
   });
 
+  it("disables Codex hook output spilling on events that can inject OMX additional context", () => {
+    const config = buildManagedCodexHooksConfig("/repo");
+    for (const eventName of [
+      "SessionStart",
+      "PreToolUse",
+      "PostToolUse",
+      "UserPromptSubmit",
+      "SubagentStart",
+    ] as const) {
+      assert.equal(
+        config.hooks[eventName][0]?.hooks[0]?.additionalContextLimit,
+        0,
+        `${eventName} must disable Codex's 2,500-token additionalContext spill threshold`,
+      );
+    }
+    for (const eventName of [
+      "PreCompact",
+      "PostCompact",
+      "SubagentStop",
+      "Stop",
+    ] as const) {
+      assert.equal(
+        config.hooks[eventName][0]?.hooks[0]?.additionalContextLimit,
+        undefined,
+        `${eventName} cannot emit additionalContext and must not send additionalContextLimit`,
+      );
+    }
+  });
+
   it("uses a PowerShell -Command-safe Windows shim command with single-quoted literals", () => {
     const config = buildManagedCodexHooksConfig(
       "D:\\Program Files\\nvm\\v24.12.0\\node_modules\\oh-my-codex",
@@ -1319,6 +1348,7 @@ describe("codex hooks helpers", () => {
       event_name: "pre_tool_use",
       hooks: [
         {
+          additionalContextLimit: 0,
           async: false,
           command,
           timeout: 600,
@@ -1330,6 +1360,7 @@ describe("codex hooks helpers", () => {
     const canonical = JSON.stringify({
       event_name: expectedIdentity.event_name,
       hooks: expectedIdentity.hooks.map((hook) => ({
+        additionalContextLimit: hook.additionalContextLimit,
         async: hook.async,
         command: hook.command,
         timeout: hook.timeout,
@@ -1358,6 +1389,7 @@ describe("codex hooks helpers", () => {
       event_name: "pre_tool_use",
       hooks: [
         {
+          additionalContextLimit: 0,
           async: false,
           command,
           timeout: 600,
@@ -1369,6 +1401,7 @@ describe("codex hooks helpers", () => {
     const canonical = JSON.stringify({
       event_name: expectedIdentity.event_name,
       hooks: expectedIdentity.hooks.map((hook) => ({
+        additionalContextLimit: hook.additionalContextLimit,
         async: hook.async,
         command: hook.command,
         timeout: hook.timeout,

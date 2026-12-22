@@ -14,8 +14,10 @@ import {
 	compareSkillMirror,
 } from "../catalog/skill-mirror.js";
 import {
+	CODEX_ADDITIONAL_CONTEXT_LIMIT_DISABLED,
 	CODEX_SESSION_START_HOOK_MATCHER,
 	MANAGED_HOOK_EVENTS,
+	codexHookSupportsAdditionalContextLimit,
 } from "../config/codex-hooks.js";
 import { buildOmxPluginMcpManifest } from "../config/omx-first-party-mcp.js";
 
@@ -81,17 +83,20 @@ function stringifyJson(value: unknown): string {
 	return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-function commandHook(timeout?: number): JsonValue {
+function commandHook(eventName: PluginHookEventName, timeout?: number): JsonValue {
 	return {
 		type: "command",
 		command: OMX_PLUGIN_HOOK_COMMAND,
 		...(typeof timeout === "number" ? { timeout } : {}),
+		...(codexHookSupportsAdditionalContextLimit(eventName)
+			? { additionalContextLimit: CODEX_ADDITIONAL_CONTEXT_LIMIT_DISABLED }
+			: {}),
 	};
 }
 
 function pluginHookEntry(eventName: PluginHookEventName): JsonValue {
 	const base = {
-		hooks: [commandHook(eventName === "Stop" ? 30 : undefined)],
+		hooks: [commandHook(eventName, eventName === "Stop" ? 30 : undefined)],
 	};
 	if (eventName === "SessionStart") {
 		return { ...base, matcher: CODEX_SESSION_START_HOOK_MATCHER };
