@@ -10,8 +10,8 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { execFile, type ExecFileException } from 'child_process';
-import { mkdtemp, readFile, readdir, rm } from 'fs/promises';
-import { join, relative, extname, basename, resolve } from 'path';
+import { mkdtemp, readFile, readdir, rm, stat } from 'fs/promises';
+import { join, relative, extname, isAbsolute, normalize, resolve } from 'path';
 import { existsSync } from 'fs';
 import { promisify } from 'util';
 import { tmpdir } from 'os';
@@ -74,7 +74,8 @@ function parseTscOutput({ stdout = '', stderr = '' }: Partial<TscOutput>, projec
   for (const [, file, line, character, severity, code, message] of `${stdout}\n${stderr}`.matchAll(re)) {
     const diagnostic: GlobalDiagnostic = { severity: severity as 'error' | 'warning', code, message };
     if (file) {
-      diagnostics.push({ file: join(projectDir, file), line: Number(line), character: Number(character), ...diagnostic });
+      const path = isAbsolute(file) ? normalize(file) : join(projectDir, file);
+      diagnostics.push({ file: path, line: Number(line), character: Number(character), ...diagnostic });
     } else {
       diagnostics.push(diagnostic);
     }
@@ -108,12 +109,34 @@ async function findTsconfig(dir: string): Promise<string | null> {
   return null;
 }
 
+async function filterFileDiagnostics(diagnostics: Diagnostic[], target: string, severity?: string): Promise<Diagnostic[]> {
+  const matches = new Map([[resolve(target), true]]);
+  const filtered: Diagnostic[] = [];
+  // stat follows symlinks and respects the filesystem's case rules. Check each reported path once.
+  const identity = (path: string) => stat(path, { bigint: true }).catch(() => undefined);
+  const source = await identity(target);
+  for (const d of diagnostics) {
+    if (severity !== undefined && d.severity !== severity) continue;
+    if ('file' in d) {
+      if (!matches.has(d.file) && source?.ino) {
+        const file = await identity(d.file);
+        matches.set(d.file, file?.dev === source.dev && file.ino === source.ino);
+      }
+      if (!matches.get(d.file)) continue;
+    }
+    filtered.push(d);
+  }
+  return filtered;
+}
+
 export async function runTscDiagnostics(
   target: string,
   projectDir: string,
-  _severity?: string,
+  severity?: string,
   runCommand: TscRunner = execFileAsync
 ): Promise<{ diagnostics: Diagnostic[]; command: string } | { error: string }> {
+  // tsc resolves --project from its own cwd, while the caller resolves target from ours.
+  if (target) projectDir = resolve(projectDir);
   const tsconfig = await findTsconfig(projectDir);
   if (!tsconfig) {
     return { diagnostics: [], command: 'tsc skipped: no tsconfig found' };
@@ -142,10 +165,7 @@ export async function runTscDiagnostics(
     await rm(tempDir, { recursive: true, force: true });
   }
 
-  // Filter to specific file if target is a file (not directory)
-  if (target && !target.endsWith('/') && existsSync(target)) {
-    diagnostics = diagnostics.filter(d => !('file' in d) || d.file === target || d.file.endsWith('/' + basename(target)));
-  }
+  if (target) diagnostics = await filterFileDiagnostics(diagnostics, target, severity);
 
   return { diagnostics, command: `npx tsc ${args.join(' ')}` };
 }

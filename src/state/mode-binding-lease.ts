@@ -1,8 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, execFileSync, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
-import { lstat, mkdir, open, realpath, type FileHandle } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, open, realpath, rmdir, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getBaseStateDir } from '../mcp/state-paths.js';
@@ -14,6 +14,8 @@ interface PinnedLockNamespace {
   path: string;
   handle: FileHandle;
   identity: { dev: number; ino: number };
+  marker?: { path: string; handle: FileHandle; bytes: Buffer; ctimeNs: bigint; mtimeNs: bigint };
+  birthNs?: bigint;
 }
 
 export interface CanonicalModeBindingIdentity {
@@ -167,6 +169,7 @@ export async function withCanonicalModeBindingLease<T>(
     let cleanupError: unknown;
     try { await client?.close(); } catch (error) { cleanupError = error; }
     try { await mutex?.close(); } catch (error) { cleanupError ??= error; }
+    try { await namespace.marker?.handle.close(); } catch (error) { cleanupError ??= error; }
     try { await namespace.handle.close(); } catch (error) { cleanupError ??= error; }
     if (primaryError === undefined && cleanupError !== undefined) throw cleanupError;
   }
@@ -307,6 +310,16 @@ async function assertPinnedLockNamespace(namespace: PinnedLockNamespace): Promis
     || visible.dev !== namespace.identity.dev || visible.ino !== namespace.identity.ino) {
     throw new Error('canonical mode binding lease namespace changed');
   }
+  if (process.platform === 'darwin') {
+    const precise = await namespace.handle.stat({ bigint: true });
+    if (precise.uid !== BigInt(process.getuid!()) || (precise.mode & 0o022n) !== 0n
+        || namespace.birthNs !== undefined && precise.birthtimeNs !== namespace.birthNs) {
+      throw new Error('canonical mode binding lease namespace metadata changed');
+    }
+  }
+  if (namespace.marker) {
+    await assertDarwinMarker(namespace.marker);
+  }
 }
 
 function parseNamespaceMarker(bytes: Buffer): { dev: number; ino: number } | null {
@@ -320,7 +333,200 @@ function parseNamespaceMarker(bytes: Buffer): { dev: number; ino: number } | nul
   }
 }
 
+// Keep the durable marker independent of mount-local st_dev. Live descriptor
+// and path checks still use st_dev + st_ino throughout the native lease.
+async function darwinEvidence(handle: FileHandle): Promise<{ canonical: Buffer; bootNs: bigint; birthNs: bigint }> {
+  const stat = await handle.stat({ bigint: true });
+  const result = spawnSync(resolveRuntimeBinaryPath(), ['namespace-identity'], {
+    stdio: ['ignore', 'pipe', 'pipe', handle.fd], encoding: 'utf8', timeout: 5000,
+  });
+  if (result.error || result.status !== 0) throw new Error('canonical mode binding lease APFS identity unavailable');
+  const { volume, bootNs } = JSON.parse(result.stdout) as { volume: string; bootNs: string };
+  if (typeof volume !== 'string' || !/^[0-9a-f]{32}$/.test(volume) || /^0+$/.test(volume)
+      || typeof bootNs !== 'string' || !/^[1-9][0-9]*$/.test(bootNs)
+      || stat.ino <= 0n || stat.ino > BigInt(Number.MAX_SAFE_INTEGER) || stat.birthtimeNs <= 0n) {
+    throw new Error('canonical mode binding lease APFS identity unavailable');
+  }
+  const canonical = Buffer.from(`${JSON.stringify({ version: 2, volume, ino: Number(stat.ino), birthNs: String(stat.birthtimeNs) })}\n`);
+  const observedBoot = BigInt(bootNs);
+  const simulatedBoot = canonicalModeBindingLeaseTestHooks.bootNs;
+  return { canonical, bootNs: simulatedBoot !== undefined && simulatedBoot > observedBoot ? simulatedBoot : observedBoot, birthNs: stat.birthtimeNs };
+}
+
+async function assertDarwinMarker(marker: NonNullable<PinnedLockNamespace['marker']>): Promise<void> {
+  const before = await marker.handle.stat({ bigint: true });
+  const visible = await lstat(marker.path, { bigint: true });
+  const bytes = Buffer.alloc(marker.bytes.length + 1);
+  const { bytesRead } = await marker.handle.read(bytes, 0, bytes.length, 0);
+  const after = await marker.handle.stat({ bigint: true });
+  const finalVisible = await lstat(marker.path, { bigint: true });
+  if (!before.isFile() || !visible.isFile() || before.nlink !== 1n || visible.nlink !== 1n
+      || before.uid !== BigInt(process.getuid!()) || (before.mode & 0o022n) !== 0n || before.dev !== visible.dev || before.ino !== visible.ino
+      || before.ctimeNs !== marker.ctimeNs || before.mtimeNs !== marker.mtimeNs
+      || before.size !== visible.size || before.ctimeNs !== visible.ctimeNs || before.mtimeNs !== visible.mtimeNs
+      || before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs
+      || finalVisible.dev !== before.dev || finalVisible.ino !== before.ino || finalVisible.ctimeNs !== before.ctimeNs
+      || bytesRead !== marker.bytes.length || !bytes.subarray(0, bytesRead).equals(marker.bytes)) {
+    throw new Error('canonical mode binding lease namespace marker changed');
+  }
+}
+
+// Publish a descriptor-pinned new directory using atomic no-replace rename.
+// A contender that loses publication may only remove its own empty directory.
+function renameNoReplace(from: string, to: string): boolean {
+  const { outcome } = JSON.parse(execFileSync(resolveRuntimeBinaryPath(), ['fs-rename-no-replace', from, to], {
+    encoding: 'utf8', timeout: 5000,
+  })) as { outcome: string };
+  if (outcome === 'moved') return true;
+  if (outcome === 'not-moved') return false;
+  throw new Error('namespace initialization no-replace unavailable');
+}
+
+async function openDarwinNamespace(path: string): Promise<{ handle: FileHandle; evidence?: Awaited<ReturnType<typeof darwinEvidence>> }> {
+  const flags = fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW;
+  const openExisting = async () => {
+    await readLockNamespaceIdentity(path);
+    try { return await open(path, flags); }
+    catch (error) {
+      // Preserve the explicit unsafe-namespace diagnostic if a symlink or
+      // non-directory replaced the observed path before open.
+      if (['ELOOP', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        await readLockNamespaceIdentity(path);
+      }
+      throw error;
+    }
+  };
+  try { return { handle: await openExisting() }; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  let markerExists = false;
+  try { await lstat(`${path}.identity.json`); markerExists = true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+  if (markerExists) {
+    // A concurrent creator may already have published; an orphan marker must
+    // never acquire a newly created namespace.
+    return { handle: await openExisting() };
+  }
+  const temp = await mkdtemp(`${path}.init-`);
+  const opened = await open(temp, flags);
+  let moved = false;
+  try {
+    const stat = await opened.stat();
+    const visible = await readLockNamespaceIdentity(temp);
+    if (stat.dev !== visible.dev || stat.ino !== visible.ino) throw new Error('namespace initialization directory changed');
+    const evidence = await darwinEvidence(opened);
+    if (renameNoReplace(temp, path)) {
+      moved = true;
+      return { handle: opened, evidence };
+    }
+    // Close and remove the losing temporary directory before opening the winner.
+  } finally {
+    if (!moved) {
+      try {
+        const stat = await opened.stat();
+        const visible = await readLockNamespaceIdentity(temp);
+        if (stat.dev !== visible.dev || stat.ino !== visible.ino) throw new Error('namespace initialization directory changed');
+        await rmdir(temp);
+      } finally { await opened.close(); }
+    }
+  }
+  return { handle: await openExisting() };
+}
+
+// A complete marker becomes visible atomically. Never overwrite an existing
+// marker, even if a different process creates it after the initial check.
+async function publishDarwinMarker(namespace: PinnedLockNamespace, markerPath: string, bytes: Buffer): Promise<{ dev: bigint; ino: bigint }> {
+  const temp = `${markerPath}.init-${randomBytes(16).toString('hex')}`;
+  const handle = await open(temp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+  let moved = false;
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync();
+    const before = await handle.stat({ bigint: true });
+    const visible = await lstat(temp, { bigint: true });
+    if (!visible.isFile() || visible.nlink !== 1n || visible.dev !== before.dev || visible.ino !== before.ino) {
+      throw new Error('canonical mode binding lease namespace marker initialization changed');
+    }
+    await canonicalModeBindingLeaseTestHooks.beforeNamespacePublication?.(namespace.path);
+    await assertPinnedLockNamespace(namespace);
+    const finalSource = await lstat(temp, { bigint: true });
+    if (!finalSource.isFile() || finalSource.nlink !== 1n || finalSource.dev !== before.dev || finalSource.ino !== before.ino
+        || finalSource.mtimeNs !== before.mtimeNs || finalSource.ctimeNs !== before.ctimeNs) {
+      throw new Error('canonical mode binding lease namespace marker initialization changed');
+    }
+    if (!renameNoReplace(temp, markerPath)) {
+      throw new Error('canonical mode binding lease namespace marker already exists or publication unavailable');
+    }
+    moved = true;
+    const published = await lstat(markerPath, { bigint: true });
+    if (!published.isFile() || published.dev !== before.dev || published.ino !== before.ino || published.nlink !== 1n) {
+      throw new Error('canonical mode binding lease namespace marker initialization changed');
+    }
+    await assertPinnedLockNamespace(namespace);
+    return { dev: before.dev, ino: before.ino };
+  } finally {
+    try {
+      if (!moved) {
+        const before = await handle.stat();
+        const visible = await lstat(temp);
+        if (!visible.isFile() || visible.dev !== before.dev || visible.ino !== before.ino || visible.nlink !== 1) {
+          throw new Error('canonical mode binding lease namespace marker initialization changed');
+        }
+        await unlink(temp);
+      }
+    } finally { await handle.close(); }
+  }
+}
+
+async function pinDarwinNamespace(path: string): Promise<PinnedLockNamespace> {
+  const markerPath = `${path}.identity.json`;
+  const { handle, evidence: creationEvidence } = await openDarwinNamespace(path);
+  try {
+    const stat = await handle.stat();
+    const namespace: PinnedLockNamespace = { path, handle, identity: { dev: stat.dev, ino: stat.ino } };
+    if (stat.uid !== process.getuid!() || (stat.mode & 0o022) !== 0) throw new Error('canonical mode binding lease namespace owner mismatch');
+    await assertPinnedLockNamespace(namespace);
+    const evidence = creationEvidence ?? await darwinEvidence(handle);
+    namespace.birthNs = evidence.birthNs;
+    const publication = creationEvidence ? await publishDarwinMarker(namespace, markerPath, evidence.canonical) : undefined;
+    // A missing marker can be a concurrent creator. Only that creator may publish.
+    for (let attempt = 0; ; attempt++) {
+      let markerHandle: FileHandle;
+      try { markerHandle = await open(markerPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || attempt >= 200) throw error;
+        await assertPinnedLockNamespace(namespace);
+        await new Promise<void>((done) => setTimeout(done, 10));
+        continue;
+      }
+      try {
+        const metadata = await markerHandle.stat({ bigint: true });
+        if (publication && (metadata.dev !== publication.dev || metadata.ino !== publication.ino)) {
+          throw new Error('canonical mode binding lease namespace marker initialization changed');
+        }
+        if (!metadata.isFile() || metadata.size > 256n) throw new Error('canonical mode binding lease namespace marker malformed');
+        const buffer = Buffer.alloc(257);
+        const { bytesRead } = await markerHandle.read(buffer, 0, buffer.length, 0);
+        if (bytesRead > 256) throw new Error('canonical mode binding lease namespace marker malformed');
+        const bytes = buffer.subarray(0, bytesRead);
+        const legacy = Buffer.from(`${JSON.stringify(namespace.identity)}\n`);
+        if (!bytes.equals(evidence.canonical)
+            && !(bytes.equals(legacy) && !creationEvidence && evidence.birthNs > evidence.bootNs
+              && metadata.birthtimeNs > evidence.bootNs)) {
+          throw new Error('canonical mode binding lease namespace marker malformed or namespace identity mismatch');
+        }
+        namespace.marker = { path: markerPath, handle: markerHandle, bytes, ctimeNs: metadata.ctimeNs, mtimeNs: metadata.mtimeNs };
+        await assertPinnedLockNamespace(namespace);
+        return namespace;
+      } catch (error) { await markerHandle.close(); throw error; }
+    }
+  } catch (error) {
+    await handle.close();
+    throw error;
+  }
+}
+
 async function pinCanonicalStateLockNamespace(namespacePath: string): Promise<PinnedLockNamespace> {
+  if (process.platform === 'darwin') return pinDarwinNamespace(namespacePath);
   const markerPath = `${namespacePath}.identity.json`;
   try { await mkdir(namespacePath, { mode: 0o700 }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
@@ -400,6 +606,8 @@ function isConcurrentMarkerPublication(error: unknown): boolean {
 }
 
 const canonicalModeBindingLeaseTestHooks: {
+  bootNs?: bigint;
+  beforeNamespacePublication?: (namespacePath: string) => void | Promise<void>;
   afterAcquire?: (namespacePath: string) => void | Promise<void>;
   onHelperSpawn?: (child: ChildProcessWithoutNullStreams) => void;
   platform?: NodeJS.Platform;
@@ -408,6 +616,8 @@ const canonicalModeBindingLeaseTestHooks: {
 export function __setCanonicalModeBindingLeaseTestHooksForTests(
   hooks: typeof canonicalModeBindingLeaseTestHooks,
 ): void {
+  canonicalModeBindingLeaseTestHooks.bootNs = hooks.bootNs;
+  canonicalModeBindingLeaseTestHooks.beforeNamespacePublication = hooks.beforeNamespacePublication;
   canonicalModeBindingLeaseTestHooks.afterAcquire = hooks.afterAcquire;
   canonicalModeBindingLeaseTestHooks.onHelperSpawn = hooks.onHelperSpawn;
   canonicalModeBindingLeaseTestHooks.platform = hooks.platform;
