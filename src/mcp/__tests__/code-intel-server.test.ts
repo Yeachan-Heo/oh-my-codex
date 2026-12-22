@@ -1,7 +1,7 @@
 import { before, describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, type ExecFileOptions } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
@@ -114,9 +114,20 @@ describe('tsc diagnostics with the installed compiler', () => {
     const b = join(directory, 'b', 'index.ts');
     await mkdir(join(directory, 'a'));
     await mkdir(join(directory, 'b'));
-    await writeFile(join(directory, 'tsconfig.json'), '{"compilerOptions":{"types":[],"skipLibCheck":true}}');
+    await symlink(join(directory, 'b'), join(directory, 'alias'), 'junction');
+    await writeFile(join(directory, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: { types: [], skipLibCheck: true },
+      files: ['a/index.ts', 'b/index.ts'],
+    }));
     await writeFile(a, 'export const a = 1;');
     await writeFile(b, 'export const b: number = "bad";');
+
+    const upper = join(directory, 'B', 'index.ts');
+    const caseInsensitive = existsSync(upper);
+    if (!caseInsensitive) {
+      await mkdir(join(directory, 'B'));
+      await writeFile(upper, 'export const other = 1;');
+    }
 
     // Compile the relative request independently to exercise tsconfig resolution.
     let compilation: ReturnType<typeof runInstalledTsc> | undefined;
@@ -128,6 +139,8 @@ describe('tsc diagnostics with the installed compiler', () => {
       [b, undefined, [error]],
       [b, 'error', [error]],
       [b, 'warning', []],
+      [join(directory, 'alias', 'index.ts'), undefined, [error]],
+      [upper, undefined, caseInsensitive ? [error] : []],
     ] as const) {
       await t.test(`${file} (${severity ?? 'all'})`, async () => {
         const result = await codeIntel.handleCodeIntelToolCall(
