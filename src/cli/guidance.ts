@@ -3,6 +3,7 @@ import { join, parse, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 import { codexHome } from '../utils/paths.js';
 import { getStateDir, SESSION_ID_PATTERN } from '../mcp/state-paths.js';
+import { sessionLaunchContextPath } from '../hooks/session-context.js';
 import { TEAM_NAME_SAFE_PATTERN, WORKER_NAME_SAFE_PATTERN } from '../team/contracts.js';
 import { getPackageRoot } from '../utils/package.js';
 import { matchesKnownPristineLegacyAgentsGuidance } from './setup.js';
@@ -255,13 +256,12 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
     try {
       sessionDir = getStateDir(cwd, session);
     } catch {
-      sources.push({ id: 'session', scope: 'session', channel: 'session-overlay', decision: 'unknown', reasonCode: 'unreadable', inputBytes: null, contributedBytes: null, managedCopies: null, ownership: null, ownershipRecord: null });
+      sources.push({ id: 'session', scope: 'session', channel: 'session-hook-context', decision: 'unknown', reasonCode: 'unreadable', inputBytes: null, contributedBytes: null, managedCopies: null, ownership: null, ownershipRecord: null });
       note('session', 'unreadable', 'Check state root selection and permissions.', 'error');
     }
-    if (sessionDir) generated = await observe('session', 'session', 'session-overlay', join(sessionDir, 'AGENTS.md'));
+    if (sessionDir) generated = await observe('session', 'session', 'session-hook-context', sessionLaunchContextPath(cwd, session));
   }
   if (generated?.decision === 'missing') note(generated.id, 'artifact-absent', 'Check the selector and whether cleanup already ran.');
-  if (process.env.OMX_MODEL_INSTRUCTIONS_FILE) note('environment', 'instruction-override', 'Check the explicit instruction override locally; its target was not inspected.');
   return {
     schemaVersion: 1, profile, mode: 'observed-files', setup, sources,
     totals: { includedComponentBytes: null, repeatedComponentBytes, generatedFileBytes: generated?.inputBytes ?? null,

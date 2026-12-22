@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { tmpdir as osTmpdir } from "node:os";
@@ -230,17 +230,8 @@ exit 0
         .split("\n")
         .map((line) => JSON.parse(line) as string[]);
       assert.equal(spawnArgv.length, 2);
-      const modelInstructionsPrefix = `model_instructions_file="${join(wd, ".omx", "state", "sessions")}/`;
-      const modelInstructionsSuffix = "/AGENTS.md\"";
-      const modelInstructionsArg = spawnArgv[0][spawnArgv[0].indexOf("-c") + 1];
-      assert.ok(modelInstructionsArg.startsWith(modelInstructionsPrefix), modelInstructionsArg);
-      assert.ok(modelInstructionsArg.endsWith(modelInstructionsSuffix), modelInstructionsArg);
-      const sessionId = modelInstructionsArg.slice(
-        modelInstructionsPrefix.length,
-        -modelInstructionsSuffix.length,
-      );
-      assert.match(sessionId, /^omx-\d+-[a-z0-9]*$/);
-      const expectedModelInstructionsArg = `${modelInstructionsPrefix}${sessionId}${modelInstructionsSuffix}`;
+      const sessionIds = (await readdir(join(wd, ".omx", "state", "sessions"))).filter((name) => /^omx-\d+-[a-z0-9]*$/.test(name));
+      assert.equal(sessionIds.length, 1);
       assert.deepEqual(spawnArgv[0], [
         "resume",
         "--last",
@@ -250,8 +241,6 @@ exit 0
         "gpt-review",
         "--remote",
         "ws://127.0.0.1:4500",
-        "-c",
-        expectedModelInstructionsArg,
         ...opaqueSuffix,
       ]);
       assert.deepEqual(spawnArgv[1], [
@@ -261,13 +250,11 @@ exit 0
         "gpt-review",
         "--remote",
         "ws://127.0.0.1:4500",
-        "-c",
-        expectedModelInstructionsArg,
         ...opaqueSuffix,
       ]);
       assert.deepEqual(spawnArgv[1].slice(spawnArgv[1].indexOf("--")), opaqueSuffix);
-      assert.ok(spawnArgv[0].indexOf("-c") < spawnArgv[0].indexOf("--"));
-      assert.ok(spawnArgv[1].indexOf("-c") < spawnArgv[1].indexOf("--"));
+      assert.ok(!spawnArgv[0].some((arg) => arg.includes("model_instructions_file")));
+      assert.ok(!spawnArgv[1].some((arg) => arg.includes("model_instructions_file")));
       assert.equal(await readFile(join(codexHome, "auth.json"), "utf-8"), '{"access_token":"second-secret"}\n');
       assert.doesNotMatch(result.stderr + result.stdout, /first-secret|second-secret|stderr-secret|abc\.def/);
     } finally {

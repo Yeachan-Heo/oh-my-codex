@@ -230,12 +230,12 @@ export const PROMPT_REFACTOR_MARKER_CONTRACTS = [
   {
     id: 'runtime-overlay-markers',
     markers: ['<!-- OMX:RUNTIME:START -->', '<!-- OMX:RUNTIME:END -->'],
-    requiredPaths: ['templates/AGENTS.md', 'src/hooks/agents-overlay.ts'],
+    requiredPaths: ['templates/AGENTS.md'],
   },
   {
     id: 'team-worker-overlay-markers',
     markers: ['<!-- OMX:TEAM:WORKER:START -->', '<!-- OMX:TEAM:WORKER:END -->'],
-    requiredPaths: ['templates/AGENTS.md', 'src/team/worker-bootstrap.ts', 'src/hooks/agents-overlay.ts'],
+    requiredPaths: ['templates/AGENTS.md', 'src/team/worker-bootstrap.ts'],
   },
   {
     id: 'model-table-markers',

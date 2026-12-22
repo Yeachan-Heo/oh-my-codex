@@ -70,7 +70,6 @@ import { getBaseStateDir } from "../../state/paths.js";
 import { readSubagentTrackingState, recordNativeSubagentAuthorityObservation } from "../../subagents/tracker.js";
 import { maybeNudgeLeaderForAllowedWorkerStop } from "../notify-hook/team-worker-stop.js";
 import { MAX_NATIVE_STDIN_JSON_BYTES } from "../hook-payload-guard.js";
-import { generateOverlay, writeSessionModelInstructionsFile } from "../../hooks/agents-overlay.js";
 import {
 	injectExecFollowup,
 	markExecFollowupsDelivered,
@@ -854,7 +853,7 @@ describe("codex native hook config", () => {
 			matcher?: string;
 			hooks?: Array<Record<string, unknown>>;
 		};
-		assert.equal(sessionStart.matcher, "startup|resume|clear");
+		assert.equal(sessionStart.matcher, "startup|resume|clear|compact|fork");
 		assert.equal(sessionStart.hooks?.[0]?.statusMessage, undefined);
 
 		const preToolUse = config.hooks.PreToolUse[0] as {
@@ -3915,7 +3914,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.equal(await neutralizeOwnedRoutingRalplan(cwd), true);
       const result = await dispatchCodexNativeHook({ hook_event_name: 'SessionStart', cwd, session_id: sessionId }, { cwd });
       const context = String((result.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)?.hookSpecificOutput?.additionalContext ?? '');
-      assert.doesNotMatch(context, /- ralplan phase:/);
+      assert.doesNotMatch(context, /- ralplan: .*phase:/);
     } finally {
       previousSessionId === undefined ? delete process.env.OMX_SESSION_ID : process.env.OMX_SESSION_ID = previousSessionId;
       await rm(cwd, { recursive: true, force: true });
@@ -7308,8 +7307,8 @@ export function onHookEvent(event) {
     }
   });
 
-  for (const scenario of ["startup", "direct-codex", "resume", "unknown-source", "missing-file", "foreign-session", "omitted-sections", "changed-memory", "shortened-memory"] as const) {
-    it(`preserves startup memory delivery for ${scenario}`, async () => {
+  for (const scenario of ["startup", "direct-codex", "resume", "clear", "compact", "fork", "unknown-source", "missing-file", "changed-memory", "shortened-memory"] as const) {
+    it(`delivers session memory through native SessionStart for ${scenario}`, async () => {
       const cwd = await mkdtemp(join(tmpdir(), "omx-startup-context-"));
       const previous = process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
       const sessionId = "sess-startup-context";
@@ -7324,13 +7323,15 @@ export function onHookEvent(event) {
           notes: [{ content: "HOOK_ONLY_MEMORY_NOTE" }],
         });
         await writeFile(join(cwd, ".omx", "notepad.md"), `## PRIORITY\n${priority.replace(" Keep", "\nKeep")}\n`);
-        const overlay = scenario === "omitted-sections" ? "Runtime instructions without memory." : await generateOverlay(cwd, sessionId);
-        const instructionsPath = await writeSessionModelInstructionsFile(cwd, sessionId, overlay);
-        process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = scenario === "foreign-session"
-          ? await writeSessionModelInstructionsFile(cwd, "another-session", overlay)
-          : instructionsPath;
-        if (scenario === "direct-codex") delete process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
-        if (scenario === "missing-file") await rm(instructionsPath);
+        if (scenario === "direct-codex") {
+          delete process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
+        } else if (scenario === "missing-file") {
+          process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = join(cwd, "missing-old-overlay.md");
+        } else {
+          const legacyInstructions = join(cwd, `legacy-${scenario}-instructions.md`);
+          await writeFile(legacyInstructions, "<!-- OMX:RUNTIME:START -->\nold startup overlay\n<!-- OMX:RUNTIME:END -->\n");
+          process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = legacyInstructions;
+        }
         if (scenario === "changed-memory") {
           await writeJson(join(cwd, ".omx", "project-memory.json"), { techStack: "UPDATED_STACK_MARKER" });
           await writeFile(join(cwd, ".omx", "notepad.md"), "## PRIORITY\nUPDATED_PRIORITY_MARKER\n");
@@ -7339,9 +7340,14 @@ export function onHookEvent(event) {
           await writeJson(join(cwd, ".omx", "project-memory.json"), { techStack: "UNIQUE_STACK_MARKER" });
           await writeFile(join(cwd, ".omx", "notepad.md"), "## PRIORITY\nUNIQUE_PRIORITY_MARKER\n");
         }
+        const source = scenario === "unknown-source"
+          ? undefined
+          : scenario === "changed-memory" || scenario === "shortened-memory" || scenario === "direct-codex" || scenario === "missing-file"
+            ? "startup"
+            : scenario;
         const result = await dispatchCodexNativeHook({
           hook_event_name: "SessionStart", cwd, session_id: sessionId,
-          ...(scenario === "unknown-source" ? {} : { source: scenario === "resume" ? "resume" : "startup" }),
+          ...(source === undefined ? {} : { source }),
         }, { cwd, sessionOwnerPid: process.pid });
         const context = JSON.stringify(result.outputJson);
         if (scenario === "changed-memory") {
@@ -7351,11 +7357,11 @@ export function onHookEvent(event) {
           assert.match(context, /UNIQUE_STACK_MARKER/);
           assert.match(context, /UNIQUE_PRIORITY_MARKER/);
         } else {
-          assert.equal(context.includes(stack), scenario !== "startup");
-          assert.equal(context.includes(priority), scenario !== "startup");
-          assert.equal(context.includes("UNIQUE_BUILD_MARKER"), scenario !== "startup");
-          assert.equal(context.includes("UNIQUE_CONVENTIONS_MARKER"), scenario !== "startup");
-          assert.equal(context.includes("UNIQUE_DIRECTIVE_MARKER"), scenario !== "startup"); // startup overlay already carries it
+          assert.equal(context.includes(stack), true, context);
+          assert.equal(context.includes(priority), true, context);
+          assert.equal(context.includes("UNIQUE_BUILD_MARKER"), true, context);
+          assert.equal(context.includes("UNIQUE_CONVENTIONS_MARKER"), true, context);
+          assert.equal(context.match(/UNIQUE_DIRECTIVE_MARKER/g)?.length, 1, context);
           assert.match(context, /HOOK_ONLY_MEMORY_NOTE/);
         }
       } finally {
@@ -7588,7 +7594,7 @@ export function onHookEvent(event) {
       assert.match(additionalContext, /Preserve durable project guidance/);
       assert.doesNotMatch(additionalContext, /stale UI rework context snapshot/);
       assert.doesNotMatch(additionalContext, /\[Subagents\]/);
-      assert.doesNotMatch(additionalContext, /ralph phase: executing/);
+      assert.doesNotMatch(additionalContext, /- ralph: .*phase: executing/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

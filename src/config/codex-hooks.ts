@@ -32,6 +32,7 @@ export interface ManagedHookEntry {
     command: string;
     statusMessage?: string;
     timeout?: number;
+    additionalContextLimit?: number;
   }>;
 }
 
@@ -470,6 +471,7 @@ function buildCommandHook(
     matcher?: string;
     statusMessage?: string;
     timeout?: number;
+    additionalContextLimit?: number;
   } = {},
 ): ManagedHookEntry {
   const hook = {
@@ -477,6 +479,9 @@ function buildCommandHook(
     command,
     ...(options.statusMessage ? { statusMessage: options.statusMessage } : {}),
     ...(typeof options.timeout === "number" ? { timeout: options.timeout } : {}),
+    ...(typeof options.additionalContextLimit === "number"
+      ? { additionalContextLimit: options.additionalContextLimit }
+      : {}),
   } satisfies ManagedHookEntry["hooks"][number];
 
   return {
@@ -485,27 +490,58 @@ function buildCommandHook(
   };
 }
 
+export const CODEX_SESSION_START_HOOK_MATCHER = "startup|resume|clear|compact|fork";
+
+export const CODEX_ADDITIONAL_CONTEXT_HOOK_EVENTS = [
+  "SessionStart",
+  "PreToolUse",
+  "PostToolUse",
+  "UserPromptSubmit",
+  "SubagentStart",
+] as const satisfies readonly ManagedHookEventName[];
+
+export const CODEX_ADDITIONAL_CONTEXT_LIMIT_DISABLED = 0;
+
+export function codexHookSupportsAdditionalContextLimit(eventName: string): boolean {
+  return (CODEX_ADDITIONAL_CONTEXT_HOOK_EVENTS as readonly string[]).includes(eventName);
+}
+
+const KNOWN_SESSION_START_HOOK_MATCHERS = new Set([
+  "startup|resume|clear|compact|fork",
+  "startup|resume|clear|compact",
+  "startup|resume|clear",
+  "startup|resume",
+  "startup",
+]);
+
+const LEGACY_FOREIGN_SESSION_START_HOOK_MATCHERS = new Set([
+  "startup|resume|clear|compact|fork",
+  "startup|resume|clear",
+]);
+
 export function buildManagedCodexHooksConfig(
   pkgRoot: string,
   options: ManagedCodexHookOptions = {},
 ): ManagedCodexHooksConfig {
   const command = buildManagedCodexNativeHookCommand(pkgRoot, options);
+  const noSpill = { additionalContextLimit: CODEX_ADDITIONAL_CONTEXT_LIMIT_DISABLED };
 
   return {
     hooks: {
       SessionStart: [
         buildCommandHook(command, {
-          matcher: "startup|resume|clear",
+          matcher: CODEX_SESSION_START_HOOK_MATCHER,
+          ...noSpill,
         }),
       ],
       PreToolUse: [
-        buildCommandHook(command),
+        buildCommandHook(command, noSpill),
       ],
       PostToolUse: [
-        buildCommandHook(command),
+        buildCommandHook(command, noSpill),
       ],
       UserPromptSubmit: [
-        buildCommandHook(command),
+        buildCommandHook(command, noSpill),
       ],
       PreCompact: [
         buildCommandHook(command),
@@ -514,7 +550,7 @@ export function buildManagedCodexHooksConfig(
         buildCommandHook(command),
       ],
       SubagentStart: [
-        buildCommandHook(command),
+        buildCommandHook(command, noSpill),
       ],
       SubagentStop: [
         buildCommandHook(command),
@@ -615,6 +651,7 @@ const KNOWN_COMMAND_FIELDS = new Set([
   "timeout",
   "async",
   "statusMessage",
+  "additionalContextLimit",
 ]);
 const KNOWN_ROOT_FIELDS = new Set(["hooks"]);
 const KNOWN_HANDLER_TYPE_FIELD = new Set(["type"]);
@@ -1155,6 +1192,18 @@ function validateCommandHandler(
       groupIndex,
       handlerIndex,
     });
+  }
+  const additionalContextLimit = objectProperty(node, "additionalContextLimit");
+  if (
+    additionalContextLimit &&
+    additionalContextLimit.value.kind !== "null" &&
+    !isU64Node(additionalContextLimit.value)
+  ) {
+    return planError(
+      "invalid_document",
+      "Command hook additionalContextLimit must be an unsigned 64-bit integer or null.",
+      { eventName, groupIndex, handlerIndex },
+    );
   }
   return null;
 }
@@ -1977,8 +2026,8 @@ function matcherOwnershipError(
 
   if (eventName === "SessionStart") {
     const allowed = foreignSiblings
-      ? matcher === "startup|resume|clear"
-      : matcher === undefined || matcher === null || matcher === "startup" || matcher === "startup|resume" || matcher === "startup|resume|clear";
+      ? typeof matcher === "string" && LEGACY_FOREIGN_SESSION_START_HOOK_MATCHERS.has(matcher)
+      : matcher === undefined || matcher === null || KNOWN_SESSION_START_HOOK_MATCHERS.has(matcher);
     if (!allowed) {
       return planError("ambiguous_managed_group", "SessionStart matcher is not compatible with OMX ownership.", {
         eventName,
@@ -2222,7 +2271,21 @@ function canonicalHookForEvent(entry: ManagedHookEntry): Record<string, unknown>
     type: "command",
     command: hook.command,
     ...(typeof hook.timeout === "number" ? { timeout: hook.timeout } : {}),
+    ...(typeof hook.additionalContextLimit === "number"
+      ? { additionalContextLimit: hook.additionalContextLimit }
+      : {}),
   };
+}
+
+// Codex drops the default 2,500-token hook output threshold from the normalized
+// handler identity used for trust hashing.
+const CODEX_DEFAULT_HOOK_OUTPUT_TOKEN_LIMIT = 2500;
+
+function normalizedAdditionalContextLimit(node: JsonObjectNode): CanonicalJsonNumber | undefined {
+  const property = objectProperty(node, "additionalContextLimit");
+  if (!property || property.value.kind !== "number") return undefined;
+  if (property.value.raw === String(CODEX_DEFAULT_HOOK_OUTPUT_TOKEN_LIMIT)) return undefined;
+  return new CanonicalJsonNumber(property.value.raw);
 }
 
 function canonicalGroupForEvent(entry: ManagedHookEntry): Record<string, unknown> {
@@ -2358,6 +2421,7 @@ function foreignHookTrustHash(
     : 600;
   const status = nullableStringProperty(handler.node, "statusMessage");
   const asynchronous = objectProperty(handler.node, "async");
+  const additionalContextLimit = normalizedAdditionalContextLimit(handler.node);
   const matcher = matcherIsAware(eventName) ? groupMatcher(group.node) : undefined;
 
   return versionForCodexTomlIdentity({
@@ -2369,6 +2433,7 @@ function foreignHookTrustHash(
       timeout: timeoutValue,
       async: asynchronous?.value.kind === "boolean" && asynchronous.value.value,
       ...(status !== undefined && status !== null ? { statusMessage: status } : {}),
+      ...(additionalContextLimit !== undefined ? { additionalContextLimit } : {}),
     }],
   });
 }
@@ -2645,6 +2710,7 @@ function trustFromDocument(
         : new CanonicalJsonNumber(timeout.value.raw)
       : 600;
     const status = nullableStringProperty(handler, "statusMessage");
+    const additionalContextLimit = normalizedAdditionalContextLimit(handler);
     const matcher = matcherIsAware(owner.eventName) ? groupMatcher(group) : undefined;
     setOwnRecordValue(
       trustState,
@@ -2659,6 +2725,7 @@ function trustFromDocument(
             timeout: timeoutValue,
             async: false,
             ...(status !== undefined && status !== null ? { statusMessage: status } : {}),
+            ...(additionalContextLimit !== undefined ? { additionalContextLimit } : {}),
           }],
         }),
       },

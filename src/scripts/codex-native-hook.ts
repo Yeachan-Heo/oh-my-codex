@@ -94,7 +94,6 @@ import { parseTeamNoticeLedgerPrompt, reconcileTeamNoticeLedger } from "../team/
 import {
   canonicalizeComparablePath,
   omxLogsDir,
-  omxNotepadPath,
   resolveProjectMemoryPath,
   sameFilePath,
 } from "../utils/paths.js";
@@ -156,7 +155,18 @@ import {
   onPreCompact as buildWikiPreCompactContext,
   onSessionStart as buildWikiSessionStartContext,
 } from "../wiki/lifecycle.js";
-import { sessionModelInstructionsPath } from "../hooks/agents-overlay.js";
+import {
+  DIRTY_WORKTREE_GUIDANCE,
+  formatActiveSessionModes,
+  getCompactionInstructions,
+  getNativeSubagentRoutingInstructions,
+  isRalphActive,
+  readActiveSessionModes,
+  readNotepadPriority,
+  readRalphPlanningArtifacts,
+  readSessionLaunchContext,
+  readTeamOrchestratorOverlay,
+} from "../hooks/session-context.js";
 import { readAutoresearchCompletionStatus, readAutoresearchModeStateForActiveDecision } from "../autoresearch/skill-validation.js";
 import { deriveAutopilotChildPhase, normalizeAutopilotPhase } from "../autopilot/fsm.js";
 import {
@@ -2420,22 +2430,6 @@ async function buildSessionStartContext(
 ): Promise<string | null> {
   const sections: string[] = [];
 
-  let startupInstructions = "";
-  const startupFile = process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
-  if (readSessionStartSource(options.payload) === "startup" && startupFile
-    && resolve(startupFile) === sessionModelInstructionsPath(cwd, sessionId)) {
-    try {
-      startupInstructions = await readFile(startupFile, "utf-8");
-    } catch {
-      // Missing launch evidence must preserve hook-delivered memory.
-    }
-  }
-  const startupMemory = startupInstructions.match(/(?:^|\n)\*\*Project Context:\*\*\r?\n([\s\S]*?)(?=\r?\n\r?\n|$)/)?.[1] ?? "";
-  const alreadyInStartupInstructions = (label: string, value: string): boolean =>
-    startupMemory.split(/\r?\n/).some(line => line.trim().replace(/\s+/g, " ") === `- ${label}: ${value}`);
-  const startupPriority = startupInstructions.match(/(?:^|\n)\*\*Priority Notes:\*\*\r?\n([\s\S]*?)(?=\r?\n\r?\n|$)/)?.[1]
-    .replace(/\s+/g, " ").trim();
-
   sections.push(buildExecutionEnvironmentSection(cwd, {
     hookEventName: options.hookEventName,
     payload: options.payload,
@@ -2448,25 +2442,17 @@ async function buildSessionStartContext(
     sections.push(`Added .omx/ to ${localIgnoreResult.excludePath} to keep local OMX state out of source control without mutating tracked repo ignores.`);
   }
 
-  const modeSummaries: string[] = [];
-  for (const mode of ["ralph", "autopilot", "ultrawork", "ultraqa", "ralplan", "deep-interview", "team"] as const) {
-    const state = await readModeStateForSession(mode, sessionId, cwd);
-    if (state?.active !== true || !isNonTerminalPhase(state.current_phase)) continue;
-    if (mode === "team") {
-      const teamName = safeString(state.team_name).trim();
-      if (teamName) {
-        const phase = await readTeamPhase(teamName, cwd);
-        const canonicalPhase = phase?.current_phase ?? state.current_phase;
-        if (isNonTerminalPhase(canonicalPhase)) {
-          modeSummaries.push(`- team (${teamName}) phase: ${formatPhase(canonicalPhase)}`);
-        }
-        continue;
-      }
-    }
-    modeSummaries.push(`- ${mode} phase: ${formatPhase(state.current_phase)}`);
+  const activeModes = await readActiveSessionModes(cwd, sessionId);
+  const activeModeSummary = formatActiveSessionModes(activeModes);
+  if (activeModeSummary) {
+    sections.push(["[Active OMX modes]", activeModeSummary].join("\n"));
   }
-  if (modeSummaries.length > 0) {
-    sections.push(["[Active OMX modes]", ...modeSummaries].join("\n"));
+
+  sections.push(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`);
+
+  const directiveLines = await readDirectiveLines(cwd);
+  if (directiveLines.length > 0) {
+    sections.push(["**Standing Directives:**", ...directiveLines].join("\n"));
   }
 
   const projectMemoryPath = resolveProjectMemoryPath(cwd);
@@ -2479,11 +2465,9 @@ async function buildSessionStartContext(
     const summary: string[] = [];
     const relativeMemoryPath = relative(cwd, projectMemoryPath).replace(/\\/g, "/");
     summary.push(`- source: ${relativeMemoryPath === "project-memory.json" ? "project-memory.json" : ".omx/project-memory.json"}`);
-    if (techStack && !alreadyInStartupInstructions("Stack", techStack)) summary.push(`- stack: ${techStack}`);
-    if (conventions && !alreadyInStartupInstructions("Conventions", conventions)) summary.push(`- conventions: ${conventions}`);
-    if (build && !alreadyInStartupInstructions("Build", build)) summary.push(`- build: ${build}`);
-    // Same reader as the AGENTS overlay; skip lines the startup overlay already carries.
-    summary.push(...(await readDirectiveLines(cwd)).filter(line => !startupInstructions.includes(line)));
+    if (techStack) summary.push(`- stack: ${techStack}`);
+    if (conventions) summary.push(`- conventions: ${conventions}`);
+    if (build) summary.push(`- build: ${build}`);
     if (notes.length > 0) {
       const firstNote = notes[0] as Record<string, unknown>;
       const note = safeContextSnippet(firstNote.content);
@@ -2494,29 +2478,38 @@ async function buildSessionStartContext(
     }
   }
 
-  if (existsSync(omxNotepadPath(cwd))) {
-    try {
-      const notepad = await readFile(omxNotepadPath(cwd), "utf-8");
-      const header = "## PRIORITY";
-      const idx = notepad.indexOf(header);
-      if (idx >= 0) {
-        const nextHeader = notepad.indexOf("\n## ", idx + header.length);
-        const section = (
-          nextHeader < 0
-            ? notepad.slice(idx + header.length)
-            : notepad.slice(idx + header.length, nextHeader)
-        )
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .join(" ");
-        if (section && startupPriority !== section.replace(/\s+/g, " ")) {
-          sections.push(`[Priority notes]\n- ${section.slice(0, 220)}`);
-        }
-      }
-    } catch {
-      // best effort only
+  const priorityNote = await readNotepadPriority(cwd);
+  if (priorityNote) {
+    sections.push(`[Priority notes]\n- ${priorityNote}`);
+  }
+
+  if (activeModes.some((mode) => mode.skill === "team")) {
+    const teamOverlay = await readTeamOrchestratorOverlay();
+    if (teamOverlay) {
+      sections.push(`**Orchestration Mode:** team\n${teamOverlay}`);
     }
+  }
+
+  if (await isRalphActive(cwd, sessionId)) {
+    const planningArtifacts = await readRalphPlanningArtifacts(cwd);
+    const gateStatus = planningArtifacts.complete ? "UNLOCKED" : "BLOCKED";
+    const missing: string[] = [];
+    if (!planningArtifacts.hasPrd) missing.push("`prd-*.md`");
+    if (!planningArtifacts.hasTestSpec) missing.push("`test-spec-*.md`");
+    const details = missing.length > 0
+      ? `Missing: ${missing.join(", ")}`
+      : "Planning artifacts present: PRD + test spec";
+    sections.push(`**Ralph Ralplan-First Gate:** ${gateStatus}\n- Requirement: complete planning artifacts before implementation/tool execution.\n- ${details}\n- Path: \`.omx/plans/\``);
+  }
+
+  sections.push(`**Compaction Protocol:**\n${getCompactionInstructions()}`);
+
+  const launchContext = await readSessionLaunchContext(cwd, sessionId);
+  if (launchContext?.launchAppendix?.trim()) {
+    sections.push(launchContext.launchAppendix.trim());
+  }
+  if (launchContext?.dirtyWorktree) {
+    sections.push(DIRTY_WORKTREE_GUIDANCE);
   }
 
   const wikiContext = buildWikiSessionStartContext({ cwd });
