@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.27.8] - 2026-12-22
+
+Patch release per owner directives 2026-12-16: fixes plugin-mode native OMX session initialization for Paseo-managed Codex agents without adding a new user-facing capability, configuration source, CLI surface, data source, or workflow capability.
+
+### Fixed
+
+- In plugin mode, the hook launcher now recognizes a direct `codex app-server` child of `Paseo Daemon` on macOS and Linux, verifies the Paseo agent ID against the app-server launch arguments, and validates the transcript and workspace before routing the hook through the existing native session checks; the native handler still decides session ownership, and a different process layout or unavailable process information leaves the route inactive (#4800; fixes #4799).
+
+### Documentation
+
+- Added troubleshooting guidance for Paseo-managed Codex agents that start without a native session binding, including `omx doctor`, `npm run build:runtime` for local development builds, and a warning not to fabricate session pointers (#4800).
+
+### Contributors
+
+Thanks to @kasparsj.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.7...v0.27.8
+
 ## [0.27.7] - 2026-12-22
 
 Patch release per owner directives 2026-12-16: points the resume exit hint at the leader session, relocates AGENTS.md template rules to the docs and skills that own them, and refreshes dependencies, without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

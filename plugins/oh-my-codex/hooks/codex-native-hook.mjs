@@ -277,8 +277,28 @@ function isPluginHookRoutingSession(input, payload) {
   }
 }
 
-function desktopHookSessionId(payload, eventName) {
-  // Never reinterpret an uncorrelated CLI/Team invocation as Desktop.
+// Paseo's per-agent app-server passes the same agent ID to tool shells
+// and hooks. Only accept its direct hook child, never a nested CLI session.
+function isPaseoAppServerHook() {
+  const agentId = process.env.PASEO_AGENT_ID;
+  if (!agentId || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(agentId)) return false;
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return false;
+  const readProcess = (pid) => {
+    const row = execFileSync('/bin/ps', ['-ww', '-o', 'ppid=,command=', '-p', String(pid)], {
+      encoding: 'utf8', timeout: 500, maxBuffer: 16384, stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const match = /^(\d+)\s+(.+)$/.exec(row);
+    return match && { parent: Number(match[1]), command: match[2] };
+  };
+  const server = readProcess(process.ppid);
+  if (!server || !/^(?:\/[^\s]+\/)?codex app-server /.test(server.command)) return false;
+  const setting = 'shell_environment_policy.set.PASEO_AGENT_ID=';
+  if (!` ${server.command} `.includes(` -c ${setting}"${agentId}" `)) return false;
+  return readProcess(server.parent)?.command === 'Paseo Daemon';
+}
+
+function hostedHookSessionId(payload, eventName) {
+  // Never reinterpret an uncorrelated CLI/Team invocation as a hosted session.
   if (!CODEX_HOOK_EVENT_NAMES.has(eventName) || [
     'OMX_CODEX_LAUNCH_ID', 'OMX_ENTRY_PATH', 'OMX_SESSION_ID', 'OMX_ROOT',
     'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT', 'OMX_TEAM_WORKER', 'OMX_TEAM_INTERNAL_WORKER',
@@ -312,8 +332,10 @@ function desktopHookSessionId(payload, eventName) {
       || !sameFileIdentity(opened, lstatSync(file))) return '';
     const record = JSON.parse(buffer.subarray(0, end).toString('utf8'));
     const metadata = record?.payload;
-    if (record?.type !== 'session_meta' || metadata?.originator !== 'Codex Desktop'
+    if (record?.type !== 'session_meta' || !metadata
       || !validId(metadata.id) || typeof metadata.cwd !== 'string' || !isAbsolute(metadata.cwd)) return '';
+    const paseo = metadata.originator === 'codex_cli_rs' && isPaseoAppServerHook();
+    if (metadata.originator !== 'Codex Desktop' && !paseo) return '';
     const project = realpathSync(cwd);
     if (dirname(project) === project || realpathSync(metadata.cwd) !== project) return '';
     if (metadata.source === 'vscode') {
@@ -1880,10 +1902,10 @@ async function main() {
     ? payload.hook_event_name ?? payload.hookEventName ?? payload.event ?? payload.name
     : extractTopLevelHookEventName(input.toString('utf8'));
   const routedByLaunchCorrelation = isPluginHookRoutingSession(input, payload);
-  // A trusted plugin may dispatch Desktop hooks without launcher correlation.
+  // A trusted plugin may dispatch Desktop and Paseo hooks without launcher correlation.
   // The transcript selects a route only; session ownership stays in the native handler.
   const desktopSessionId = !routedByLaunchCorrelation && parsedPayload && !oversized && !doctorSmoke
-    ? desktopHookSessionId(payload, eventName)
+    ? hostedHookSessionId(payload, eventName)
     : '';
   const isStop = eventName === 'Stop';
   const isSubagentStop = eventName === 'SubagentStop';
