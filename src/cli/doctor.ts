@@ -4449,7 +4449,7 @@ async function checkAgentsMd(
 		`Run "omx setup ${scopeFlag} --merge-agents" to preserve local guidance while restoring OMX-managed sections, ` +
 		`or "omx setup ${scopeFlag} --force" to replace it after backup.`;
 	const pluginMissingAgentsRepairMessage =
-		`persistent AGENTS.md is missing in plugin mode; session-scoped AGENTS.md can carry runtime overlay only, ` +
+		`persistent AGENTS.md is missing in plugin mode; native SessionStart hooks deliver only session runtime context, ` +
 		`so durable orchestration guidance is degraded. Run "omx setup ${scopeFlag} --force" and accept AGENTS.md defaults`;
 
 	if (scope === "user") {

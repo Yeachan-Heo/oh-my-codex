@@ -88,21 +88,24 @@ describe("codex hooks helpers", () => {
     }
   });
 
-  it("registers SessionStart for startup, resume, and clear reset sources", () => {
+  it("registers SessionStart for startup, resume, clear, compact, and fork sources", () => {
     const config = buildManagedCodexHooksConfig("/repo");
     const sessionStart = config.hooks.SessionStart[0];
 
-    assert.equal(sessionStart?.matcher, "startup|resume|clear");
-    assert.match(
-      sessionStart?.matcher ?? "",
-      /(?:^|\|)clear(?:\||$)/,
-      "Codex emits SessionStart source=clear after /clear replacement threads; OMX must keep beginning-of-session hooks active",
-    );
-    assert.match(
-      sessionStart?.matcher ?? "",
-      /(?:^|\|)startup(?:\||$)/,
-      "fresh /new thread starts remain covered by Codex's startup SessionStart source",
-    );
+    assert.equal(sessionStart?.matcher, "startup|resume|clear|compact|fork");
+    for (const [source, reason] of [
+      ["startup", "fresh /new thread starts"],
+      ["resume", "resumed sessions"],
+      ["clear", "after /clear replacement threads"],
+      ["compact", "after native context compaction"],
+      ["fork", "forked session threads"],
+    ] as const) {
+      assert.match(
+        sessionStart?.matcher ?? "",
+        new RegExp(`(?:^|\\|)${source}(?:\\||$)`),
+        `Codex emits SessionStart source=${source}; OMX must keep beginning-of-session context active for ${reason}`,
+      );
+    }
   });
 
   it("uses a PowerShell -Command-safe Windows shim command with single-quoted literals", () => {

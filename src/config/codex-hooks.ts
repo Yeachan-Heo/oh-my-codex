@@ -485,6 +485,21 @@ function buildCommandHook(
   };
 }
 
+export const CODEX_SESSION_START_HOOK_MATCHER = "startup|resume|clear|compact|fork";
+
+const KNOWN_SESSION_START_HOOK_MATCHERS = new Set([
+  "startup|resume|clear|compact|fork",
+  "startup|resume|clear|compact",
+  "startup|resume|clear",
+  "startup|resume",
+  "startup",
+]);
+
+const LEGACY_FOREIGN_SESSION_START_HOOK_MATCHERS = new Set([
+  "startup|resume|clear|compact|fork",
+  "startup|resume|clear",
+]);
+
 export function buildManagedCodexHooksConfig(
   pkgRoot: string,
   options: ManagedCodexHookOptions = {},
@@ -495,7 +510,7 @@ export function buildManagedCodexHooksConfig(
     hooks: {
       SessionStart: [
         buildCommandHook(command, {
-          matcher: "startup|resume|clear",
+          matcher: CODEX_SESSION_START_HOOK_MATCHER,
         }),
       ],
       PreToolUse: [
@@ -1977,8 +1992,8 @@ function matcherOwnershipError(
 
   if (eventName === "SessionStart") {
     const allowed = foreignSiblings
-      ? matcher === "startup|resume|clear"
-      : matcher === undefined || matcher === null || matcher === "startup" || matcher === "startup|resume" || matcher === "startup|resume|clear";
+      ? typeof matcher === "string" && LEGACY_FOREIGN_SESSION_START_HOOK_MATCHERS.has(matcher)
+      : matcher === undefined || matcher === null || KNOWN_SESSION_START_HOOK_MATCHERS.has(matcher);
     if (!allowed) {
       return planError("ambiguous_managed_group", "SessionStart matcher is not compatible with OMX ownership.", {
         eventName,

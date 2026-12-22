@@ -4,7 +4,6 @@ import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { generateOverlay, writeSessionModelInstructionsFile } from '../../hooks/agents-overlay.js';
 import { dispatchCodexNativeHook } from '../../scripts/codex-native-hook.js';
 import { createTask, initTeamState, listDispatchRequests, readTeamConfig, transitionDispatchRequest, saveTeamConfig } from '../../team/state.js';
 import { assignTask } from '../../team/runtime.js';
@@ -23,8 +22,8 @@ const withTmp = async (fn: (cwd: string) => Promise<void>) => {
   const cwd = await mkdtemp(join(tmpdir(), 'omx-directives-'));
   try { await fn(cwd); } finally { await rm(cwd, { recursive: true, force: true }); }
 };
-const nativeContext = async (cwd: string, sid: string, pid: number): Promise<string> => {
-  const result = await dispatchCodexNativeHook({ hook_event_name: 'SessionStart', cwd, session_id: sid }, { cwd, sessionOwnerPid: pid });
+const nativeContext = async (cwd: string, sid: string, pid: number, source = 'startup'): Promise<string> => {
+  const result = await dispatchCodexNativeHook({ hook_event_name: 'SessionStart', cwd, session_id: sid, source }, { cwd, sessionOwnerPid: pid });
   return String((result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? '');
 };
 const memFile = (cwd: string) => join(cwd, '.omx', 'project-memory.json');
@@ -94,7 +93,7 @@ describe('project-memory directives (#4231)', () => {
     assert.doesNotMatch(await readFile(memFile(cwd), 'utf-8'), /"temp"/);
   }));
 
-  it('overlay, native SessionStart and team inbox inject the same active high directives', async () => withTmp(async (cwd) => {
+  it('native SessionStart and team inbox inject the same active high directives', async () => withTmp(async (cwd) => {
     const prep = await prepTeam(cwd);
     await call(cwd, 'add_directive', { directive: 'OLD_HIGH', priority: 'high' });
     await call(cwd, 'add_directive', { directive: 'NEW_HIGH', priority: 'high' });
@@ -103,18 +102,16 @@ describe('project-memory directives (#4231)', () => {
     const ids = (await call(cwd, 'list_directives')).body
       .filter((d: { priority: string }) => d.priority === 'high').map((d: { id: string }) => d.id);
     const native = await nativeContext(cwd, 'sess-dir', 43210);
+    const compact = await nativeContext(cwd, 'sess-dir', 43210, 'compact');
     const inbox = await assignAndRead(prep, cwd);
-    for (const text of [native, inbox]) {
+    for (const text of [native, compact, inbox]) {
       assert.deepEqual([...text.matchAll(/- Directive \[(dir-[0-9a-f]{8})\]/g)].map((m) => m[1]).sort(), [...ids].sort());
       assert.ok(text.indexOf('NEW_HIGH') < text.indexOf('OLD_HIGH'));
       assert.doesNotMatch(text, /NORMAL_ONE|EXPIRED/);
     }
-    const overlay = await generateOverlay(cwd, 'sess-dir');
-    assert.deepEqual([...overlay.matchAll(/- Directive \[(dir-[0-9a-f]{8})\]/g)].map((m) => m[1]).sort(), [...ids].sort());
-    assert.doesNotMatch(overlay, /NORMAL_ONE|EXPIRED/);
   }));
 
-  it('overlay and native SessionStart carry the same long-corpus ids and never duplicate a directive', async () => withTmp(async (cwd) => {
+  it('native SessionStart carries long-corpus ids once and ignores the retired startup instruction env', async () => withTmp(async (cwd) => {
     const base = Date.parse('2026-01-01T00:00:00Z');
     const directives = [
       ...Array.from({ length: 5 }, (_, i) => ({ directive: `L${i}-`.padEnd(250, 'x'), priority: 'high', timestamp: new Date(base + i * 1000).toISOString() })),
@@ -126,16 +123,15 @@ describe('project-memory directives (#4231)', () => {
     const ids = formatDirectiveLines({ directives }).map((l) => /\[([^\]]+)\]/.exec(l)![1]);
     assert.equal(ids.length, 5);
     const idsOf = (t: string) => [...t.matchAll(/- Directive \[(dir-[0-9a-f]{8})\]/g)].map((m) => m[1]);
-    const overlay = await generateOverlay(cwd, 'sess-par');
-    assert.deepEqual(idsOf(overlay), ids);
-    assert.doesNotMatch(overlay, /NORMAL_ONE|EXPIRED/);
-    assert.deepEqual(idsOf(await nativeContext(cwd, 'sess-par', 43214)), ids); // no startup file: native carries them
+    assert.deepEqual(idsOf(await nativeContext(cwd, 'sess-par', 43214)), ids);
+    const legacyFile = join(cwd, 'old-overlay-instructions.md');
+    await writeFile(legacyFile, '<!-- OMX:RUNTIME:START -->\nold overlay\n<!-- OMX:RUNTIME:END -->\n');
     const previous = process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
-    process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = await writeSessionModelInstructionsFile(cwd, 'sess-par', overlay);
+    process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = legacyFile;
     try {
-      const result = await dispatchCodexNativeHook({ hook_event_name: 'SessionStart', cwd, session_id: 'sess-par', source: 'startup' }, { cwd, sessionOwnerPid: 43215 });
-      const native = String((result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? '');
-      assert.deepEqual(idsOf(native), []); // the overlay already carries them
+      const native = await nativeContext(cwd, 'sess-par', 43215, 'startup');
+      assert.deepEqual(idsOf(native), ids);
+      assert.doesNotMatch(native, /NORMAL_ONE|EXPIRED/);
     } finally {
       if (previous === undefined) delete process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
       else process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = previous;

@@ -13,7 +13,10 @@ import {
 	assertSkillMirror,
 	compareSkillMirror,
 } from "../catalog/skill-mirror.js";
-import { MANAGED_HOOK_EVENTS } from "../config/codex-hooks.js";
+import {
+	CODEX_SESSION_START_HOOK_MATCHER,
+	MANAGED_HOOK_EVENTS,
+} from "../config/codex-hooks.js";
 import { buildOmxPluginMcpManifest } from "../config/omx-first-party-mcp.js";
 
 export interface SyncPluginMirrorOptions {
@@ -91,7 +94,7 @@ function pluginHookEntry(eventName: PluginHookEventName): JsonValue {
 		hooks: [commandHook(eventName === "Stop" ? 30 : undefined)],
 	};
 	if (eventName === "SessionStart") {
-		return { ...base, matcher: "startup|resume|clear|compact|fork" };
+		return { ...base, matcher: CODEX_SESSION_START_HOOK_MATCHER };
 	}
 	return base;
 }

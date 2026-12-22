@@ -17,7 +17,7 @@ Reviewed brownfield surfaces:
 - `src/modes/base.ts`
 - `src/mcp/state-server.ts`
 - `src/hud/state.ts`
-- `src/hooks/agents-overlay.ts`
+- `src/hooks/session-context.ts`
 - `src/scripts/codex-native-hook.ts`
 
 ## Current branch snapshot
@@ -30,7 +30,7 @@ Observed strengths:
 - `src/state/skill-active.ts` already persists `active_skills[]`, normalizes
   visible entries, and can sync more than one tracked workflow into the
   canonical state file.
-- `src/hud/state.ts` and `src/hooks/agents-overlay.ts` already read canonical
+- `src/hud/state.ts` and `src/hooks/session-context.ts` already read canonical
   skill-active state and are structurally closer to a peer-state model than a
   strict single-owner model.
 - `src/modes/base.ts` already preserves key standalone restrictions:
@@ -85,7 +85,7 @@ Primary gaps relative to the PRD/test-spec:
 - Needs to consume the same allowlist/error builder as every other writer so
   MCP state writes cannot permit combinations the keyword or mode path denies.
 
-### `src/hud/state.ts` and `src/hooks/agents-overlay.ts`
+### `src/hud/state.ts` and `src/hooks/session-context.ts`
 
 - These consumers already appear structurally ready for a combined active set.
 - They still depend on upstream writers to keep the canonical state valid and to
