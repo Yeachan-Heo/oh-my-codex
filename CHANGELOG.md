@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.27.7] - 2026-12-22
+
+Patch release per owner directives 2026-12-16: points the resume exit hint at the leader session, relocates AGENTS.md template rules to the docs and skills that own them, and refreshes dependencies, without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- The always-loaded `AGENTS.md` template is compacted by kind of rule (27,023 -> 19,476 bytes): team model resolution moved to `docs/shared/agent-tiers.md`, supervisor tmux handoff safety and team compositions/pipelines moved to `skills/team/SKILL.md`, and the deep-interview questioning plus `omx question` receipt details and cleanup procedure details now live only in their skills with the template pointing there; the plugin mirror, capabilities lock digest, and deep-interview contract test were updated accordingly (#4795).
+
+### Fixed
+
+- The exit resume hint now resolves an explicit or session resume id to its leader/root session using Codex rollout `session_meta` (`attached_thread`, `tui_side_chat`, `forked_from_id`, `parent_thread_id`, `session_id`) and OMX `subagent-tracking.json` leader mappings, and never guesses a leader: a side-chat or thread id with no resolvable leader mapping is labeled as such and keeps the resume command scoped to that thread, while normal sessions and the live-owner/detach path behave as before (#4797; fixes #4796).
+
+### Dependencies
+
+- Update the MCP SDK runtime dependency to 1.32.3 (#4792).
+- Update TypeScript to 7.1.2 and Biome to 2.6.11 as development dependencies (#4791, #4793).
+
+### Contributors
+
+Thanks to @dependabot and @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.6...v0.27.7
+
 ## [0.27.6] - 2026-12-22
 
 Patch release per owner directives 2026-12-16: strengthens guidance within the existing analyze skill without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
