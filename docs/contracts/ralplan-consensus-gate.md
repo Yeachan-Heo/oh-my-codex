@@ -49,6 +49,26 @@ quality gates remain Leader discretion for lane reuse. This does not change the
 independent Architect/Critic clean first-review and same-reviewer re-review
 lifecycle, or require chain-of-thought or transcript retention.
 
+## Autopilot and native Ralplan dispatch paths
+
+Two dispatch paths exist, and only the first reaches the programmatic lane guard:
+
+- **Programmatic runtime:** `omx ralplan run --task ...` enters
+  `runRalplanConsensus()` only when a `consensusExecutor` is supplied. The
+  runtime carries `reusableRoleLanes` into each iteration and applies
+  `assertRoleLaneReuse` / `assertPlannerLaneReuse` to executor results.
+- **Native skill path:** without a consensus executor, `omx ralplan run` starts
+  or reads Ralplan state and returns leader instructions. On supported native
+  Codex surfaces under `$autopilot`, the Leader follows
+  `skills/ralplan/SKILL.md` and dispatches role subagents directly through the
+  host's native tools (`spawn_agent`, and `followup_task` or another exposed
+  continuation operation). Native hooks observe those calls through
+  `PreToolUse`/`PostToolUse` tool names and track child lifecycle through
+  `SubagentStart`, `SubagentStop`, and child-scoped hook activity. That path
+  does not invoke `assertRoleLaneReuse`; lane reuse remains skill guidance and
+  descriptive lifecycle observation. A child id or role label is a handle, not
+  proof of assignment identity.
+
 ## Visible advisory behavior
 
 The Autopilot completion transition helper returns either `null` or exactly one
