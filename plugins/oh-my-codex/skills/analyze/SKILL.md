@@ -53,16 +53,16 @@ Use only relevant sections; non-causal answers need not rank explanations or use
 Brief restatement.
 
 ### Ranked synthesis
-Use only when ranking helps; rank numerically. Illustrative form:
-| Rank | Explanation | Status | Confidence |
-|------|-------------|--------|------------|
-| 1 | Candidate mechanism | Probable | Medium |
+Use only when ranking helps; rank numerically. Keep Basis concise here; expand it under Inference. Illustrative form:
+| Rank | Explanation | Status | Confidence | Basis |
+|------|-------------|--------|------------|-------|
+| 1 | Candidate mechanism | Probable | Medium | Key evidence + labeled assumptions |
 
 ### Evidence
 - `path:line-line` — direct or corroborating observation.
 
 ### Inference
-- For each candidate, begin with its **Basis**: cited Evidence plus separately labeled assumptions, used as premises—not a causal link or confidence score. Trace the inference from that Basis through each material causal link to the conclusion; explain how evidence bears on alternatives and identify unsupported links. Do not repeat the Evidence list or substitute plausibility for a missing premise.
+- For each candidate, expand its concise table **Basis** with cited Evidence and separately labeled assumptions, used as premises—not a causal link or confidence score. Trace them through each material causal link to the conclusion; explain how evidence bears on alternatives and identify unsupported links. Do not repeat the Evidence list or substitute plausibility for a missing premise.
 
 ### Unknowns / limits
 - What remains unsettled; next read-only probe, when useful.

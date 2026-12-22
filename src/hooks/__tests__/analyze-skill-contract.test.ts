@@ -57,12 +57,11 @@ describe('analyze skill contract', () => {
     assert.match(analyzeSkill, /### Question/i);
     assert.match(analyzeSkill, /### Ranked synthesis/i);
     assert.match(analyzeSkill, /use only when ranking helps; rank numerically/i);
-    assert.match(analyzeSkill, /\| Rank \| Explanation \| Status \| Confidence \|/i);
-    assert.doesNotMatch(analyzeSkill, /\| Rank \| Explanation \| Status \| Confidence \| Basis \|/i);
-    assert.match(analyzeSkill, /\| 1 \| Candidate mechanism \| Probable \| Medium \|/i);
+    assert.match(analyzeSkill, /\| Rank \| Explanation \| Status \| Confidence \| Basis \|/i);
+    assert.match(analyzeSkill, /\| 1 \| Candidate mechanism \| Probable \| Medium \| Key evidence \+ labeled assumptions \|/i);
     assert.match(analyzeSkill, /### Evidence/i);
     assert.match(analyzeSkill, /### Inference/i);
-    assert.match(normalizedAnalyzeSkill, /for each candidate, begin with its \*\*basis\*\*: cited evidence plus separately labeled assumptions, used as premises—not a causal link or confidence score\. trace the inference from that basis through each material causal link to the conclusion/i);
+    assert.match(normalizedAnalyzeSkill, /for each candidate, expand its concise table \*\*basis\*\* with cited evidence and separately labeled assumptions, used as premises—not a causal link or confidence score\. trace them through each material causal link to the conclusion/i);
     assert.match(normalizedAnalyzeSkill, /do not repeat the evidence list or substitute plausibility for a missing premise/i);
     assert.match(analyzeSkill, /### Unknowns \/ limits/i);
     assert.match(normalizedAnalyzeSkill, /mention verified upstream issues or prs when useful; choose the clearest format or omit this section/i);
