@@ -1,4 +1,5 @@
 mod lease_mutex;
+mod namespace_identity;
 
 use fs2::FileExt;
 use omx_mux::{canonical_contract_summary, MuxAdapter, MuxOperation, MuxTarget, TmuxAdapter};
@@ -141,6 +142,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         Some("lease-mutex") => lease_mutex::run(&args[1..]),
+        Some("namespace-identity") => namespace_identity::run(&args[1..]),
         Some("fs-rename-no-replace") => run_fs_rename_no_replace(&args[1..]),
         Some("process-identity") => run_process_identity(&args[1..]),
         Some("init") => {
