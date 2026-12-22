@@ -209,6 +209,12 @@ The only supported way to retire it is to remove the whole disposable workspace,
 
 Never delete, rewrite, or recreate `.omx-state-locks.identity.json` or the lock directories inside a workspace you keep using. There is no partial retirement command.
 
+## Paseo starts Codex without a native session binding
+
+In plugin mode, the hook launcher recognizes a direct Codex app-server child of `Paseo Daemon` on macOS and Linux. It checks the Paseo agent ID against the app-server launch arguments and validates the transcript and workspace. The native handler still decides who may own the session. A different process layout or unavailable process information leaves the route inactive.
+
+Before starting Ultragoal, run `omx doctor` in the agent workspace and check process identity and the session binding. If a local development build lacks the native runtime, run `npm run build:runtime` in the OMX checkout before starting a fresh test session. A successful `omx ralplan run --session <id>` alone does not establish a native binding. Never fabricate a session pointer or copy another agent's ID.
+
 ## Stale session pointer blocks state writes (`session.json is present but unusable`)
 
 State writes fail closed with `Cannot resolve writable state scope: session.json is present but unusable.` when a stale-dead selected pointer lacks a valid `OMX_SESSION_ID` binding, when a live managed Codex daemon owns the pointer but is not an OMX runtime, or when the pointer is malformed, belongs to a different working directory, or has indeterminate identity without the bounded exact-session reconciliation described below. Malformed and foreign-working-directory pointers always fail closed; identity-indeterminate pointers have only the narrow exact-session recovery path described below. Durable Ultragoal mutations (`goals.json` story/goal transitions) perform point-in-time writable-authority checks at mutation entry and after lock acquisition; a later SessionStart publication can still interleave before filesystem writes.
