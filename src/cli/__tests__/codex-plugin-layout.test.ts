@@ -758,6 +758,66 @@ describe('official Codex plugin layout', () => {
     });
   });
 
+  it('binds a Paseo root only with matching app-server, daemon and transcript', {
+    skip: process.platform !== 'darwin' && process.platform !== 'linux',
+  }, async () => {
+    const home = await mkdtemp(join(tmpdir(), 'omx-paseo-'));
+    try {
+      const marketplace = await resolvePackagedOmxMarketplace(root);
+      assert.ok(marketplace);
+      const { cacheDir } = await materializePackagedOmxPluginCache(home, marketplace);
+      assert.ok(cacheDir);
+      const cwd = join(home, 'project');
+      const transcript = join(home, 'sessions', 'root.jsonl');
+      const pointer = join(cwd, '.omx', 'state', 'session.json');
+      const agent = '12345678-1234-1234-1234-123456789abc';
+      const id = 'paseo-root';
+      await mkdir(cwd);
+      await mkdir(dirname(transcript));
+      await writeFile(transcript, JSON.stringify({
+        type: 'session_meta', payload: { id, session_id: id, cwd, originator: 'codex_cli_rs', source: 'vscode' },
+      }) + '\n');
+      // Stub only the launcher's two process queries. Keep the delegate and
+      // native owner checks real, with the test runner as the live owner.
+      const preload = join(home, 'processes.cjs');
+      await writeFile(preload, `
+        const cp = require('node:child_process');
+        const original = cp.execFileSync;
+        cp.execFileSync = (file, args, options) => {
+          if (file !== '/bin/ps' || !args.includes('ppid=,command=')) return original(file, args, options);
+          if (args.at(-1) === String(process.ppid)) return '987654 ' + process.env.TEST_SERVER;
+          if (args.at(-1) === '987654') return '1 ' + process.env.TEST_DAEMON;
+          throw new Error('unexpected PID');
+        };
+        require('node:module').syncBuiltinESMExports();
+      `);
+      const server = `/usr/bin/codex app-server -c shell_environment_policy.set.PASEO_AGENT_ID="${agent}" --enable goals`;
+      const start = (env: NodeJS.ProcessEnv = {}, session = id, source = 'startup') => {
+        const result = runPluginNativeHook(cacheDir, JSON.stringify({
+          cwd, hook_event_name: 'SessionStart', source, session_id: session,
+          session_pid: process.pid, transcript_path: transcript,
+        }), {
+          CODEX_HOME: home, OMX_ENTRY_PATH: '', OMX_CODEX_LAUNCH_ID: '', OMX_NATIVE_HOOK_COMMAND: '',
+          PASEO_AGENT_ID: agent, TEST_SERVER: server, TEST_DAEMON: 'Paseo Daemon',
+          NODE_OPTIONS: `--require="${preload}"`, ...env,
+        });
+        assert.equal(result.status, 0, result.stderr || result.stdout);
+      };
+      start({ TEST_DAEMON: 'other host' });
+      start({ TEST_SERVER: 'codex exec' });
+      start({ PASEO_AGENT_ID: agent.replace('1', '2') });
+      start({ PASEO_AGENT_ID: '' });
+      start({}, 'another-thread');
+      await assert.rejects(readFile(pointer), { code: 'ENOENT' });
+      start();
+      assert.equal((await readJson<{ native_session_id: string }>(pointer)).native_session_id, id);
+      start({}, id, 'resume');
+      assert.equal((await readJson<{ session_id: string }>(pointer)).session_id, id);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('uses the real Desktop delegate to save and reopen a direct child without taking over another chat', async () => {
     const cacheRoot = await mkdtemp(join(tmpdir(), 'omx-desktop-hook-'));
     try {
