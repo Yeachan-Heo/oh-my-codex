@@ -251,7 +251,7 @@ import { resolveVerifiedDetachedTeamContext, type VerifiedDetachedTeamContext } 
 import { ensureReusableNodeModules } from "../utils/repo-deps.js";
 import { appendGitInfoExclude } from "../utils/git-layout.js";
 import { findLatestSession } from "../session-history/search.js";
-import { extractCodexDirectoryOverride, formatResumeBlock, resolveEffectiveSessionCwd } from "./resume-hint.js";
+import { extractCodexDirectoryOverride, formatResumeBlock, resolveEffectiveSessionCwd, resolveResumeSessionTarget } from "./resume-hint.js";
 import { resolveWorktreeToolContext, worktreeToolContextEnv } from "../utils/worktree-tool-context.js";
 import {
   OMX_NOTIFY_TEMP_CONTRACT_ENV,
@@ -5905,6 +5905,22 @@ export async function launchWithHud(args: string[]): Promise<void> {
           modifiedSinceMs: resumeBlockStartedAtMs,
           cwdFilter: effectiveCwdForSession,
         });
+      const capturedSessionId = explicitResumeSessionId ?? latest?.session_id ?? null;
+      let resumeSessionTarget: { leaderSessionId: string | null; isSideChat: boolean } = {
+        leaderSessionId: null,
+        isSideChat: false,
+      };
+      if (capturedSessionId) {
+        try {
+          resumeSessionTarget = await resolveResumeSessionTarget({
+            sessionId: capturedSessionId,
+            codexHomeDirs: searchHomes,
+            cwd,
+          });
+        } catch {
+          // Resolution is best-effort; fall back to the captured id.
+        }
+      }
       // Determine if we should add --project flag: when using a worktree with a project-local home,
       // we need to preserve the home by adding --project so the resume command works from the worktree.
       const shouldAddProjectFlag = !!(ensuredLaunchWorktree?.enabled && projectLocalCodexHomeForCleanup);
@@ -5926,7 +5942,7 @@ export async function launchWithHud(args: string[]): Promise<void> {
       }
       
       process.stderr.write(formatResumeBlock({
-        sessionId: explicitResumeSessionId ?? latest?.session_id ?? null,
+        sessionId: capturedSessionId,
         launchArgs: omxArgs,
         launchCwd,
         madmaxStateDir: madmaxStateDirForResumeBlock,
@@ -5935,6 +5951,8 @@ export async function launchWithHud(args: string[]): Promise<void> {
           : undefined,
         projectLocalHome: shouldAddProjectFlag,
         ownerInfo,
+        resolvedLeaderSessionId: resumeSessionTarget.leaderSessionId,
+        isSideChatThread: resumeSessionTarget.leaderSessionId ? false : resumeSessionTarget.isSideChat,
       }));
     } catch (err) {
       logCliOperationFailure(err);

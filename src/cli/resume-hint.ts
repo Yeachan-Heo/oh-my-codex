@@ -1,7 +1,10 @@
-import { basename, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { MADMAX_FLAG, LOW_REASONING_FLAG, MEDIUM_REASONING_FLAG, HIGH_REASONING_FLAG, XHIGH_REASONING_FLAG } from './constants.js';
 import { classifySessionStateLiveness, type SessionState } from '../hooks/session.js';
 import { resolveTmuxBinaryForPlatform } from '../utils/platform-command.js';
+import { listRolloutFiles } from '../session-history/search.js';
+import { readSessionTranscriptLines } from '../session-history/transcript.js';
+import { readSubagentTrackingState } from '../subagents/tracker.js';
 
 export interface ResumeBlockInput {
   /** Codex session id, or null when none was captured. */
@@ -21,6 +24,154 @@ export interface ResumeBlockInput {
     tmuxSessionName?: string;
     state?: SessionState;
   };
+  /** Leader/root session id resolved for a side-chat/thread id. */
+  resolvedLeaderSessionId?: string | null;
+  /** True when the supplied session id is a side-chat/thread id with no resolvable leader. */
+  isSideChatThread?: boolean;
+}
+
+export interface ResumeSessionTarget {
+  leaderSessionId: string | null;
+  isSideChat: boolean;
+}
+
+interface ResumeSessionMeta {
+  id: string;
+  sessionRootId?: string;
+  forkedFromId?: string;
+  parentThreadId?: string;
+  attachedThread: boolean;
+  threadSource?: string;
+}
+
+function trimmedString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
+function recordObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined;
+}
+
+async function readResumeSessionMeta(path: string): Promise<ResumeSessionMeta | null> {
+  try {
+    for await (const line of readSessionTranscriptLines(path)) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        return null;
+      }
+      const record = recordObject(parsed);
+      if (!record || record.type !== 'session_meta') return null;
+      const payload = recordObject(record.payload);
+      const id = trimmedString(payload?.id);
+      if (!payload || !id) return null;
+      const source = recordObject(payload.source);
+      const subagent = recordObject(source?.subagent);
+      const threadSpawn = recordObject(subagent?.thread_spawn);
+      const parentThreadId = trimmedString(threadSpawn?.parent_thread_id)
+        ?? trimmedString(payload.parent_thread_id);
+      return {
+        id,
+        sessionRootId: trimmedString(payload.session_id),
+        forkedFromId: trimmedString(payload.forked_from_id),
+        parentThreadId,
+        attachedThread: payload.attached_thread === true,
+        threadSource: trimmedString(payload.thread_source),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function findResumeSessionMeta(codexHomeDirs: readonly string[], sessionId: string): Promise<ResumeSessionMeta | null> {
+  for (const home of codexHomeDirs) {
+    if (!home.trim()) continue;
+    for (const archived of [false, true]) {
+      const files = await listRolloutFiles(join(home, archived ? 'archived_sessions' : 'sessions'));
+      for (const path of files) {
+        const meta = await readResumeSessionMeta(path);
+        if (meta?.id === sessionId) return meta;
+      }
+    }
+  }
+  return null;
+}
+
+function targetFromSessionMeta(meta: ResumeSessionMeta, sessionId: string): ResumeSessionTarget {
+  const sideChat = meta.attachedThread || meta.threadSource === 'tui_side_chat';
+  const subagentThread = meta.threadSource === 'subagent' || Boolean(meta.parentThreadId);
+  const childThread = sideChat || subagentThread || Boolean(meta.forkedFromId);
+  const candidates = sideChat
+    ? [meta.sessionRootId, meta.forkedFromId, meta.parentThreadId]
+    : subagentThread
+      ? [meta.sessionRootId, meta.parentThreadId, meta.forkedFromId]
+      : [];
+  const leaderSessionId = candidates.find((value) => Boolean(value) && value !== sessionId) ?? null;
+  if (leaderSessionId) {
+    return { leaderSessionId, isSideChat: childThread };
+  }
+  if (childThread) {
+    return { leaderSessionId: null, isSideChat: true };
+  }
+  const rootId = meta.sessionRootId && meta.sessionRootId !== sessionId ? meta.sessionRootId : null;
+  return { leaderSessionId: rootId, isSideChat: false };
+}
+
+async function targetFromTracker(cwd: string, sessionId: string): Promise<ResumeSessionTarget | null> {
+  const tracking = await readSubagentTrackingState(cwd).catch(() => null);
+  if (!tracking) return null;
+  for (const session of Object.values(tracking.sessions)) {
+    const leaderThreadId = trimmedString(session.leader_thread_id);
+    if (leaderThreadId === sessionId) {
+      return { leaderSessionId: null, isSideChat: false };
+    }
+    const thread = session.threads?.[sessionId];
+    if (!thread) continue;
+    if (thread.kind === 'leader' && (!leaderThreadId || leaderThreadId === sessionId)) {
+      return { leaderSessionId: null, isSideChat: false };
+    }
+    const leaderSessionId = trimmedString(thread.direct_child_root_id)
+      ?? leaderThreadId
+      ?? trimmedString(thread.direct_child_parent_id)
+      ?? null;
+    if (leaderSessionId && leaderSessionId !== sessionId) {
+      return { leaderSessionId, isSideChat: true };
+    }
+    return { leaderSessionId: null, isSideChat: true };
+  }
+  return null;
+}
+
+/**
+ * Resolve an explicit resume session id to its leader/root session when Codex
+ * session metadata or OMX tracker state records that mapping. Never guesses:
+ * an id without a mapping is only marked as a side-chat/thread id when its
+ * metadata identifies it as one.
+ */
+export async function resolveResumeSessionTarget(options: {
+  sessionId: string;
+  codexHomeDirs: readonly string[];
+  cwd?: string;
+}): Promise<ResumeSessionTarget> {
+  const sessionId = options.sessionId.trim();
+  if (!sessionId) return { leaderSessionId: null, isSideChat: false };
+  const meta = await findResumeSessionMeta(options.codexHomeDirs, sessionId).catch(() => null);
+  const fromMeta = meta
+    ? targetFromSessionMeta(meta, sessionId)
+    : { leaderSessionId: null, isSideChat: false };
+  if (fromMeta.leaderSessionId) return fromMeta;
+  const tracked = options.cwd ? await targetFromTracker(options.cwd, sessionId) : null;
+  if (tracked?.leaderSessionId) {
+    return { leaderSessionId: tracked.leaderSessionId, isSideChat: true };
+  }
+  if (fromMeta.isSideChat) return fromMeta;
+  return tracked ?? fromMeta;
 }
 
 export function shellQuote(value: string): string {
@@ -158,14 +309,27 @@ export function formatResumeBlock(input: ResumeBlockInput): string {
   if (input.worktree) {
     lines.push(`[omx] worktree: ${input.worktree.name || basename(input.worktree.path)} (${input.worktree.path})`);
   }
-  const command = buildResumeCommand(input);
+  const resolvedLeaderSessionId = input.resolvedLeaderSessionId?.trim() || null;
+  const effectiveInput = resolvedLeaderSessionId && resolvedLeaderSessionId !== input.sessionId
+    ? { ...input, sessionId: resolvedLeaderSessionId }
+    : input;
+  const command = buildResumeCommand(effectiveInput);
   if (!command) {
     lines.push('[omx] No Codex session id was captured for this run, so there is no resume command to print.');
     lines.push('[omx] To pick up the newest session in this context, run: omx resume --last');
     return `${lines.join('\n')}\n`;
   }
-  lines.push(`[omx] Session id: ${input.sessionId}`);
-  lines.push('[omx] To resume this session, run:');
+  if (resolvedLeaderSessionId && resolvedLeaderSessionId !== input.sessionId) {
+    lines.push(`[omx] Session id: ${resolvedLeaderSessionId}`);
+    lines.push('[omx] To resume this session, run:');
+  } else if (input.isSideChatThread) {
+    lines.push(`[omx] Side-chat/thread id: ${input.sessionId}`);
+    lines.push('[omx] Leader session could not be resolved for this side-chat/thread id.');
+    lines.push('[omx] To resume this side-chat/thread, run:');
+  } else {
+    lines.push(`[omx] Session id: ${input.sessionId}`);
+    lines.push('[omx] To resume this session, run:');
+  }
   lines.push(`  ${command}`);
   return `${lines.join('\n')}\n`;
 }
