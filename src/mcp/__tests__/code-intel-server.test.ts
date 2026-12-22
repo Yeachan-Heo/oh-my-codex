@@ -1,10 +1,10 @@
 import { before, describe, it, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, type ExecFileOptions } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -23,8 +23,8 @@ before(async () => {
   }
 });
 
-async function makeProjectDirectory(t: TestContext): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), 'omx-code-intel-'));
+async function makeProjectDirectory(t: TestContext, parent = tmpdir()): Promise<string> {
+  const directory = await mkdtemp(join(parent, 'omx-code-intel-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
@@ -108,6 +108,53 @@ describe('mcp/code-intel-server module contract', () => {
 });
 
 describe('tsc diagnostics with the installed compiler', () => {
+  it('limits single-file diagnostics to the requested path and severity', async (t) => {
+    const directory = await makeProjectDirectory(t, process.cwd());
+    const a = join(directory, 'a', 'index.ts');
+    const b = join(directory, 'b', 'index.ts');
+    await mkdir(join(directory, 'a'));
+    await mkdir(join(directory, 'b'));
+    await symlink(join(directory, 'b'), join(directory, 'alias'), 'junction');
+    await writeFile(join(directory, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: { types: [], skipLibCheck: true },
+      files: ['a/index.ts', 'b/index.ts'],
+    }));
+    await writeFile(a, 'export const a = 1;');
+    await writeFile(b, 'export const b: number = "bad";');
+
+    const upper = join(directory, 'B', 'index.ts');
+    const caseInsensitive = existsSync(upper);
+    if (!caseInsensitive) {
+      await mkdir(join(directory, 'B'));
+      await writeFile(upper, 'export const other = 1;');
+    }
+
+    // Compile the relative request independently to exercise tsconfig resolution.
+    let compilation: ReturnType<typeof runInstalledTsc> | undefined;
+    const runOnce = (...args: Parameters<typeof runInstalledTsc>) => compilation ??= runInstalledTsc(...args);
+    const error = { file: b, code: 'TS2322', severity: 'error' };
+    for (const [file, severity, expected, runDiagnosticsCommand = runOnce] of [
+      [relative(process.cwd(), a), undefined, [], runInstalledTsc],
+      [a, undefined, []],
+      [b, undefined, [error]],
+      [b, 'error', [error]],
+      [b, 'warning', []],
+      [join(directory, 'alias', 'index.ts'), undefined, [error]],
+      [upper, undefined, caseInsensitive ? [error] : []],
+    ] as const) {
+      await t.test(`${file} (${severity ?? 'all'})`, async () => {
+        const result = await codeIntel.handleCodeIntelToolCall(
+          { params: { name: 'lsp_diagnostics', arguments: { file, severity } } },
+          { runDiagnosticsCommand },
+        );
+        assert.ok(!('isError' in result && result.isError), result.content[0].text);
+        const payload = JSON.parse(result.content[0].text);
+        assert.equal(payload.diagnosticCount, expected.length);
+        assert.deepEqual(payload.diagnostics.map(({ file, code, severity }: typeof error) => ({ file, code, severity })), expected);
+      });
+    }
+  });
+
   it('keeps TS5083 in single-file results without adding a file location', async (t) => {
     const directory = await makeProjectDirectory(t);
     const file = join(directory, 'index.ts');
