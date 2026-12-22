@@ -365,36 +365,50 @@ describe("deep-interview Ouroboros contract", () => {
 		assert.match(deepInterviewSkill, /one-question-per-round cadence/i);
 	});
 
-	it("mirrors the shared main-leader receipt contract in templates and coordinator docs", () => {
+	it("routes the shared main-leader receipt contract through the owning skill and keeps coordinator docs aligned", () => {
 		assert.equal(pluginTemplateAgents, templateAgents);
 		assert.match(
 			templateAgents,
-			/After a successful `omx question` structured result \(`answers\[\]`\), the main leader must give a short user-facing receipt before continuing or handing off/i,
+			/questioning and answer-receipt rules live in the `\$deep-interview` skill/i,
 		);
 		assert.match(
-			templateAgents,
-			/confirm the received option\(s\) or a faithful free-text summary/i,
+			deepInterviewSkill,
+			/After every successful `omx question` structured result \(`ok: true` with `answers\[\]`\), before asking another round or advancing the workflow, give the user a short, proportional receipt/i,
+		);
+		assert.match(deepInterviewSkill, /Confirms what was received/i);
+		assert.match(deepInterviewSkill, /States your interpretation of the answer/i);
+		assert.match(
+			deepInterviewSkill,
+			/Names the project\/workflow decision made from it, or explicitly says \*\*no decision was made\*\*/i,
 		);
 		assert.match(
-			templateAgents,
-			/name the project\/workflow decision made or explicitly say no decision was made when the answer is descriptive or insufficient/i,
+			deepInterviewSkill,
+			/Says what changes in the plan, scope, or next step as a result/i,
 		);
 		assert.match(
-			templateAgents,
-			/say what changes in the plan\/scope\/next step/i,
-		);
-		assert.match(templateAgents, /surface unresolved ambiguity or conflict/i);
-		assert.match(
-			templateAgents,
-			/For `single-answerable`, confirm the selected option; for `multi-answerable`, confirm every selected option; for free-text\/`other`, faithfully render the text/i,
+			deepInterviewSkill,
+			/Surfaces any unresolved ambiguity, contradiction, or conflict/i,
 		);
 		assert.match(
-			templateAgents,
-			/Do not acknowledge missing, cancelled, aborted, errored, or malformed results as successful answers/i,
+			deepInterviewSkill,
+			/`single-answerable` \(`kind: "option"`\): confirm the chosen label\/value/i,
 		);
 		assert.match(
-			templateAgents,
-			/Keep `answers\[\]` as the source of truth and never type answer text or Enter into a return pane\/composer/i,
+			deepInterviewSkill,
+			/`multi-answerable` \(`kind: "multi"`\): confirm every chosen label\/value/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Free-text\/`other` \(`kind: "other"` or freeform other input\): faithfully quote or summarize/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/Missing, cancelled \(`aborted`\/`superseded`\), errored, or malformed results.*not a successful answer/i,
+		);
+		assert.match(deepInterviewSkill, /keep `answers\[\]` as the source of truth/i);
+		assert.match(
+			deepInterviewSkill,
+			/Never type answer text or Enter into the return pane\/composer/i,
 		);
 		assert.match(questionCoordinatorBridgeDoc, /## Leader acknowledgement/i);
 		assert.match(
@@ -600,11 +614,12 @@ describe("cross-skill and AGENTS coherence for deep-interview", () => {
 		assert.match(templateAgents, /Socratic deep interview/i);
 	});
 
-	it("makes template AGENTS explicit about surface-aware deep-interview questioning", () => {
-		assert.match(templateAgents, /deep-interview is active in attached-tmux OMX CLI\/runtime.*`omx question`/i);
-		assert.match(templateAgents, /after launching `omx question` in a background terminal, wait for that terminal to finish and read the JSON answer before continuing/i);
-		assert.match(templateAgents, /OMX_QUESTION_RETURN_PANE=\$TMUX_PANE/i);
-		assert.match(templateAgents, /Outside tmux or native surfaces that cannot render `omx question` should use the native structured question path when available/i);
-		assert.match(templateAgents, /ask exactly one concise plain-text question and wait for the answer/i);
+	it("keeps deep-interview skill explicit about surface-aware questioning and AGENTS pointer", () => {
+		assert.match(templateAgents, /questioning and answer-receipt rules live in the `\$deep-interview` skill/i);
+		assert.match(deepInterviewSkill, /In attached-tmux Codex CLI, deep-interview uses `omx question` as the required OMX-owned structured questioning path/i);
+		assert.match(deepInterviewSkill, /If you launch `omx question` in a background terminal, immediately wait for that background terminal to finish and read its JSON answer before scoring ambiguity, asking another round, or handing off/i);
+		assert.match(deepInterviewSkill, /OMX_QUESTION_RETURN_PANE=\$TMUX_PANE/i);
+		assert.match(deepInterviewSkill, /If the current runtime is outside tmux and cannot render `omx question`, use the native structured question tool when available; otherwise ask exactly one concise plain-text question and wait for the answer/i);
+		assert.match(deepInterviewSkill, /ask exactly one concise plain-text question and wait for the answer/i);
 	});
 });

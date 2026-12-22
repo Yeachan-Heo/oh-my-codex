@@ -11,6 +11,8 @@ import { extractExplicitResumeSessionId, findResumeCodexSubcommandIndex, parseRe
 import { type SessionState } from '../../hooks/session.js';
 
 const SID = '01a1bee6-529f-7f43-bb86-e85cdc099614';
+const SIDE_CHAT_SID = '01a1bee6-529f-7f43-bb86-e85cdc099615';
+const LEADER_SID = '01a1bee6-529f-7f43-bb86-e85cdc099616';
 
 async function writeRollout(home: string, name: string, id: string, mtime: number, cwd = '/x'): Promise<void> {
   const path = join(home, 'sessions', '2026', '11', '09', `rollout-${name}.jsonl`);
@@ -548,6 +550,91 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
       const r = run(['resume', '--last'], wd, fakeBin);
       assert.match(r.stderr, new RegExp(`Session id: ${SID}`), r.stderr);
       assert.match(r.stderr, new RegExp(`omx resume ${SID}`), r.stderr);
+    } finally { await rm(wd, { recursive: true, force: true }); }
+  });
+
+  it('resumes a side-chat id through its resolved leader session in the exit hint', async () => {
+    const { wd, fakeBin } = await setup(false);
+    try {
+      const rolloutDir = join(wd, 'home', '.codex', 'sessions', '2026', '11', '09');
+      await mkdir(rolloutDir, { recursive: true });
+      await writeFile(
+        join(rolloutDir, `rollout-leader-${LEADER_SID}.jsonl`),
+        `${JSON.stringify({ type: 'session_meta', payload: { id: LEADER_SID, session_id: LEADER_SID, cwd: wd } })}\n`,
+      );
+      await writeFile(
+        join(rolloutDir, `rollout-side-${SIDE_CHAT_SID}.jsonl`),
+        `${JSON.stringify({
+          type: 'session_meta',
+          payload: {
+            id: SIDE_CHAT_SID,
+            session_id: SIDE_CHAT_SID,
+            forked_from_id: LEADER_SID,
+            attached_thread: true,
+            thread_source: 'tui_side_chat',
+            cwd: wd,
+          },
+        })}\n`,
+      );
+      const r = run(['resume', SIDE_CHAT_SID], wd, fakeBin);
+      assert.match(r.stderr, new RegExp(`Session id: ${LEADER_SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`^  omx resume ${LEADER_SID}$`, 'm'), r.stderr);
+      assert.doesNotMatch(r.stderr, new RegExp(`omx resume ${SIDE_CHAT_SID}`), r.stderr);
+    } finally { await rm(wd, { recursive: true, force: true }); }
+  });
+
+  it('resolves a tracked thread id to its leader session in the exit hint', async () => {
+    const { wd, fakeBin } = await setup(false);
+    try {
+      const stateDir = join(wd, '.omx', 'state');
+      await mkdir(stateDir, { recursive: true });
+      const now = new Date(0).toISOString();
+      await writeFile(
+        join(stateDir, 'subagent-tracking.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          sessions: {
+            'omx-session': {
+              session_id: 'omx-session',
+              leader_thread_id: LEADER_SID,
+              updated_at: now,
+              threads: {
+                [LEADER_SID]: { thread_id: LEADER_SID, kind: 'leader', first_seen_at: now, last_seen_at: now, turn_count: 1 },
+                [SIDE_CHAT_SID]: { thread_id: SIDE_CHAT_SID, kind: 'subagent', first_seen_at: now, last_seen_at: now, turn_count: 1 },
+              },
+            },
+          },
+        }),
+      );
+      const r = run(['resume', SIDE_CHAT_SID], wd, fakeBin);
+      assert.match(r.stderr, new RegExp(`Session id: ${LEADER_SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`^  omx resume ${LEADER_SID}$`, 'm'), r.stderr);
+      assert.doesNotMatch(r.stderr, new RegExp(`omx resume ${SIDE_CHAT_SID}`), r.stderr);
+    } finally { await rm(wd, { recursive: true, force: true }); }
+  });
+
+  it('labels an unresolvable side-chat id instead of presenting it as the leader session', async () => {
+    const { wd, fakeBin } = await setup(false);
+    try {
+      const rolloutDir = join(wd, 'home', '.codex', 'sessions', '2026', '11', '09');
+      await mkdir(rolloutDir, { recursive: true });
+      await writeFile(
+        join(rolloutDir, `rollout-side-${SIDE_CHAT_SID}.jsonl`),
+        `${JSON.stringify({
+          type: 'session_meta',
+          payload: {
+            id: SIDE_CHAT_SID,
+            attached_thread: true,
+            thread_source: 'tui_side_chat',
+            cwd: wd,
+          },
+        })}\n`,
+      );
+      const r = run(['resume', SIDE_CHAT_SID], wd, fakeBin);
+      assert.match(r.stderr, new RegExp(`Side-chat/thread id: ${SIDE_CHAT_SID}`), r.stderr);
+      assert.match(r.stderr, /side-chat\/thread/i, r.stderr);
+      assert.doesNotMatch(r.stderr, new RegExp(`Session id: ${SIDE_CHAT_SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`^  omx resume ${SIDE_CHAT_SID}$`, 'm'), r.stderr);
     } finally { await rm(wd, { recursive: true, force: true }); }
   });
 
