@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.27.6] - 2026-12-22
+
+Patch release per owner directives 2026-12-16: strengthens guidance within the existing analyze skill without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- The analyze skill now distinguishes causal from non-causal questions, traces causal chains with cited evidence for each material link while comparing material alternatives, calibrates findings as Established, Probable, or Unresolved, separates Evidence, Inference, and Unknown claims, limits output to relevant sections, and bounds read-only analysis with the smallest safe discriminating probe when uncertainty remains; the plugin mirror, capabilities lock digest, and skill contract test were updated accordingly (#4790).
+
+### Contributors
+
+Thanks to @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.5...v0.27.6
+
 ## [0.27.5] - 2026-12-21
 
 Patch release per owner directives 2026-12-16 and the established 0.27.x patch series precedent (v0.27.2 shipped HUD feature #4779 as a patch): refines the existing HUD native-agent presentation into an aligned table without adding a new configuration source, CLI surface, file/section, data source, or workflow capability.
