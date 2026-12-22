@@ -1065,7 +1065,7 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
     last_seen_at: timestamp,
     ...(input.nativeStarted
       ? { native_started_at: timestamp }
-      : !input.completed && existingThread?.native_started_at
+      : existingThread?.native_started_at
         ? { native_started_at: existingThread.native_started_at }
         : activityOnly && existingThread
           ? { native_started_at: existingThread.native_started_at ?? existingThread.first_seen_at }

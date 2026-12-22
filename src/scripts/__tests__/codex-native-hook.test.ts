@@ -54,7 +54,7 @@ import { executeStateOperation } from "../../state/operations.js";
 import { HUD_TMUX_HEIGHT_LINES } from "../../hud/constants.js";
 import { OMX_TMUX_HUD_OWNER_ENV } from "../../hud/reconcile.js";
 import { OMX_TMUX_HUD_LEADER_PANE_ENV } from "../../hud/tmux.js";
-import { readAllState } from "../../hud/state.js";
+import { readAllState, readHudLayoutProjection } from "../../hud/state.js";
 import { renderHud } from "../../hud/render.js";
 import {
 	getLegacyWikiDir,
@@ -5432,6 +5432,114 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const rejected = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[conflicting];
       assert.equal(rejected?.native_started_at, undefined);
       assert.equal(rejected?.direct_child_root_id, undefined);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps multiple direct native children consistent across the HUD roster, fallback IDs, completion, and session scope", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-multi-hud-"));
+    try {
+      const canonical = "omx-leader-session";
+      const root = "codex-root";
+      const foreignSession = "omx-foreign-session";
+      await writeSessionStart(cwd, canonical, { nativeSessionId: root, pid: process.pid });
+      const foreignTimestamp = new Date().toISOString();
+      await writeJson(join(cwd, ".omx", "state", "subagent-tracking.json"), {
+        schemaVersion: 1,
+        sessions: {
+          [foreignSession]: {
+            session_id: foreignSession,
+            updated_at: foreignTimestamp,
+            threads: {
+              "codex-foreign-child": {
+                thread_id: "codex-foreign-child",
+                kind: "subagent",
+                first_seen_at: foreignTimestamp,
+                last_seen_at: foreignTimestamp,
+                native_started_at: foreignTimestamp,
+                turn_count: 1,
+                agent_nickname: "Foreign Agent",
+              },
+            },
+          },
+        },
+      });
+      const children = [
+        { id: "codex-child-named-1", shape: "thread_spawn", meta: { agent_nickname: "Banach", agent_role: "planner" } },
+        { id: "codex-child-named-2", shape: "thread_spawn", meta: { agent_nickname: "Euler", agent_role: "executor" } },
+        { id: "codex-child-nested-noname", shape: "thread_spawn", meta: {} },
+        { id: "codex-child-toplevel-noname", shape: "top_level", meta: {} },
+        { id: "codex-child-completed-5", shape: "thread_spawn", meta: { agent_nickname: "Curie" } },
+        { id: "codex-child-running-fallback", shape: "top_level", meta: {} },
+      ] as const;
+      for (const child of children) {
+        const transcript = join(cwd, `${child.id}.jsonl`);
+        const payload = child.shape === "thread_spawn"
+          ? {
+              id: child.id,
+              session_id: root,
+              source: { subagent: { thread_spawn: { parent_thread_id: root, ...child.meta } } },
+            }
+          : {
+              id: child.id,
+              session_id: root,
+              parent_thread_id: root,
+              thread_source: "subagent",
+              source: { subagent: "review" },
+            };
+        await writeFile(transcript, `${JSON.stringify({ type: "session_meta", payload })}\n`);
+        await dispatchCodexNativeHook({
+          hook_event_name: "SubagentStart",
+          cwd,
+          session_id: root,
+          thread_id: root,
+          agent_id: child.id,
+          transcript_path: transcript,
+          turn_id: `start-${child.id}`,
+        }, { cwd });
+      }
+
+      const startedHud = await readAllState(cwd);
+      assert.equal(startedHud.nativeAgents?.length, 6);
+      assert.equal((await readHudLayoutProjection(cwd)).nativeAgentCount, 6);
+      assert.equal(startedHud.nativeAgents?.some((agent) => agent.name === "Foreign Agent"), false);
+      const runningFallback = startedHud.nativeAgents?.find((agent) => agent.name === "agent-fallback");
+      assert.ok(runningFallback, "missing name metadata must keep the active child with a documented ID fallback");
+      assert.equal((await readSubagentTrackingState(cwd)).sessions[foreignSession]?.threads["codex-foreign-child"]?.kind, "subagent");
+
+      const completedChildren = children.slice(0, 5);
+      for (const [index, child] of completedChildren.entries()) {
+        const childShapedStop = index === 4;
+        await dispatchCodexNativeHook({
+          hook_event_name: "SubagentStop",
+          cwd,
+          session_id: childShapedStop ? child.id : root,
+          ...(childShapedStop ? {} : { thread_id: root }),
+          agent_id: child.id,
+          turn_id: `stop-${child.id}`,
+        }, { cwd });
+      }
+
+      const completedHud = await readAllState(cwd);
+      assert.equal(completedHud.nativeAgents?.length, 1);
+      assert.equal((await readHudLayoutProjection(cwd)).nativeAgentCount, 1);
+      assert.equal(completedHud.nativeAgents?.[0]?.name, "agent-fallback");
+      assert.equal(completedHud.nativeAgents?.some((agent) => agent.name === "Banach"), false);
+      const rendered = renderHud(completedHud, "focused");
+      assert.ok(rendered.includes("agents:1"));
+      assert.ok(rendered.includes("agent-fallback"));
+
+      const finalTracking = await readSubagentTrackingState(cwd);
+      const threads = finalTracking.sessions[canonical]?.threads ?? {};
+      for (const child of completedChildren) {
+        assert.ok(threads[child.id]?.completed_at, `${child.id} must record completion`);
+        assert.equal(threads[child.id]?.status, "closed");
+        assert.ok(threads[child.id]?.native_started_at, `${child.id} must retain its start lifecycle marker`);
+      }
+      assert.equal(threads["codex-child-running-fallback"]?.completed_at, undefined);
+      assert.ok(threads["codex-child-running-fallback"]?.native_started_at);
+      assert.equal(finalTracking.sessions[foreignSession]?.threads["codex-foreign-child"]?.kind, "subagent");
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

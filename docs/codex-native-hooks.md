@@ -142,7 +142,11 @@ configuration. Re-running it is safe.
 
 Root `SessionStart` binds the native session identity. Codex releases can send
 either the root session ID or the child thread ID in `SubagentStart.session_id`.
-`agent_id` identifies the child in both formats. When `SubagentStart` also
+`agent_id` identifies the child in both formats. Child transcript `session_meta`
+may identify the parent through nested `source.subagent.thread_spawn.parent_thread_id`
+or top-level `parent_thread_id` (including `thread_source: "subagent"` review
+threads). Name, role, and path metadata are optional: the HUD falls back to
+`agent-<last-8-of-id>` without dropping an otherwise valid active child. When `SubagentStart` also
 carries a `thread_id`, it may name the spawning root or parent thread without
 conflicting with the child's `agent_id`. OMX checks the event against
 the child transcript and the bound session. For persisted reopen, the transcript
@@ -155,10 +159,12 @@ Team worker starts cannot borrow the leader's session binding. The HUD clears
 the active child on completion or after 30 minutes without an update.
 
 `SubagentStop` uses the child ID and selected session to record completion
-without creating reopen eligibility. A later child-scoped hook update carrying
-`agent_id` (tool use, prompt submit, or compact activity) marks the tracked
-native child as running again for the new turn without creating a new thread or
-counting every activity event as a turn. Earlier child `SessionStart` events retain
+without creating reopen eligibility. A trailing notify turn-complete for that
+completed native child preserves the authoritative `SubagentStop` terminal
+state instead of resurrecting it in the HUD. A later child-scoped hook update
+carrying `agent_id` (tool use, prompt submit, or compact activity) marks the
+tracked native child as running again for the new turn without creating a new
+thread or counting every activity event as a turn. Earlier child `SessionStart` events retain
 their compatibility path. A fresh `omx resume` can assign a new OMX session ID
 to the same native root. Under the tracker lock, OMX carries eligible direct
 children into the new session with the latest lifecycle state across their

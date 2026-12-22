@@ -740,21 +740,35 @@ async function main() {
     try {
       const threadId = safeString(payload['thread-id'] || payload.thread_id || '');
       const turnId = safeString(payload['turn-id'] || payload.turn_id || '');
-      if (getEffectiveSessionId() && threadId) {
-        const { recordSubagentTurnForSession } = await import('../subagents/tracker.js');
-        await recordSubagentTurnForSession(cwd, {
-          sessionId: getEffectiveSessionId(),
-          threadId,
-          ...(turnId ? { turnId } : {}),
-          timestamp: new Date().toISOString(),
-          mode: safeString(payload.mode || ''),
-          ...(isNotifyFallbackTaskComplete
-            ? {
-                completed: true,
-                completionSource: 'notify-fallback-watcher',
-              }
-            : {}),
-        });
+      const effectiveSessionId = getEffectiveSessionId();
+      if (effectiveSessionId && threadId) {
+        const { readSubagentTrackingState, recordSubagentTurnForSession } = await import('../subagents/tracker.js');
+        // Native SubagentStop completion is authoritative. A trailing notify
+        // turn-complete for the same child must not erase that terminal
+        // lifecycle or resurrect the child in the HUD; later child-scoped
+        // native hook activity reopens the thread for a new turn.
+        const existingThread = !isNotifyFallbackTaskComplete
+          ? (await readSubagentTrackingState(cwd).catch(() => null))
+            ?.sessions?.[effectiveSessionId]?.threads?.[threadId]
+          : undefined;
+        const preserveTerminalNativeChild = existingThread?.kind === 'subagent'
+          && existingThread.completed_at !== undefined
+          && existingThread.completion_source === 'native_stop_event';
+        if (!preserveTerminalNativeChild) {
+          await recordSubagentTurnForSession(cwd, {
+            sessionId: effectiveSessionId,
+            threadId,
+            ...(turnId ? { turnId } : {}),
+            timestamp: new Date().toISOString(),
+            mode: safeString(payload.mode || ''),
+            ...(isNotifyFallbackTaskComplete
+              ? {
+                  completed: true,
+                  completionSource: 'notify-fallback-watcher',
+                }
+              : {}),
+          });
+        }
       }
     } catch {
       // Non-critical: tracking must never block the hook
