@@ -85,6 +85,14 @@ updated from child lifecycle events only when already observed. These records
 never contain prompts, task text, messages, or transcripts, and are descriptive
 handles rather than proof of assignment identity.
 
+Only explicit continuation/reopen tools (`followup_task`, `resume_agent`) are
+recorded as review `continue` decisions; generic input/message tools are not
+counted as review continuation evidence. A spawn that fails before child
+correlation removes its pending decision and restores any consumed reason; a
+spawn denied before execution consumes neither. When the active run has no
+observable `started_at`, earlier same-role children are not assumed to belong to
+the current run.
+
 A replacement Architect or Critic `spawn_agent` while a prior same-role child
 exists in the same active Ralplan run and no valid replacement reason is
 observable emits a visible, non-blocking `PreToolUse` advisory through the

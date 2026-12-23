@@ -57,6 +57,7 @@ export interface TrackedSubagentThread {
 
 export const RALPLAN_LANE_REASON_CODES = ['requirements_changed', 'continuation_unavailable'] as const;
 export type RalplanLaneReasonCode = (typeof RALPLAN_LANE_REASON_CODES)[number];
+export const RALPLAN_DISPATCH_DECISION_MAX = 100;
 export type RalplanDispatchRole = 'architect' | 'critic';
 export type RalplanDispatchAction = 'spawn' | 'continue';
 export type RalplanDispatchContinuationCapability = 'available' | 'unavailable' | 'unknown';
@@ -408,6 +409,7 @@ function normalizeRalplanDispatchTrackingState(input: unknown): RalplanDispatchT
   const candidate = input as Record<string, unknown>;
   const decisions = Array.isArray(candidate.decisions)
     ? candidate.decisions.map(normalizeRalplanDispatchDecision).filter((decision): decision is RalplanDispatchDecision => decision !== null)
+      .slice(-RALPLAN_DISPATCH_DECISION_MAX)
     : [];
   const reviewCycle = normalizeRalplanDispatchReviewCycle(candidate.review_cycle);
   if (decisions.length === 0 && reviewCycle === 'unknown') return undefined;
@@ -1353,7 +1355,7 @@ export async function recordRalplanDispatchDecision(
       updated_at: decision.timestamp,
       ralplan_dispatch: {
         review_cycle: normalizeRalplanDispatchReviewCycle(input.reviewCycle),
-        decisions: [...existingDispatch.decisions, decision],
+        decisions: [...existingDispatch.decisions, decision].slice(-RALPLAN_DISPATCH_DECISION_MAX),
       },
     };
     context.assertOwnership();
@@ -1369,7 +1371,7 @@ export interface CorrelateRalplanDispatchSpawnInput {
   timestamp?: string;
 }
 
-/** Attach a SubagentStart child id to the latest matching pending Ralplan spawn decision. */
+/** Attach a SubagentStart child id to the earliest matching pending Ralplan spawn decision. */
 export async function correlateRalplanDispatchSpawn(
   cwd: string,
   input: CorrelateRalplanDispatchSpawnInput,
@@ -1387,27 +1389,33 @@ export async function correlateRalplanDispatchSpawn(
     const session = next.sessions[sessionId];
     const dispatch = session?.ralplan_dispatch;
     if (!session || !dispatch) return null;
-    for (let index = dispatch.decisions.length - 1; index >= 0; index -= 1) {
-      const candidate = dispatch.decisions[index];
-      if (!candidate || candidate.action !== 'spawn' || candidate.resulting_child_id !== 'unknown') continue;
-      if (role && candidate.role !== role) continue;
-      const updated: RalplanDispatchDecision = {
-        ...candidate,
-        resulting_child_id: childId,
-        correlated_at: timestamp,
-      };
-      const decisions = [...dispatch.decisions];
-      decisions[index] = updated;
-      next.sessions[sessionId] = {
-        ...session,
-        updated_at: timestamp,
-        ralplan_dispatch: { ...dispatch, decisions },
-      };
-      context.assertOwnership();
-      writeSubagentTrackingStateSync(cwd, next, context.publish);
-      return updated;
-    }
-    return null;
+    const pending = dispatch.decisions.filter((decision) => (
+      decision.action === 'spawn'
+      && decision.resulting_child_id === 'unknown'
+      && (!role || decision.role === role)
+    ));
+    // Without role evidence, multiple pending spawns are ambiguous (for example
+    // parallel Architect and Critic spawns); leave them unknown instead of
+    // attributing the first child to the wrong lane.
+    if (!role && pending.length !== 1) return null;
+    const candidate = pending[0];
+    if (!candidate) return null;
+    const index = dispatch.decisions.indexOf(candidate);
+    const updated: RalplanDispatchDecision = {
+      ...candidate,
+      resulting_child_id: childId,
+      correlated_at: timestamp,
+    };
+    const decisions = [...dispatch.decisions];
+    decisions[index] = updated;
+    next.sessions[sessionId] = {
+      ...session,
+      updated_at: timestamp,
+      ralplan_dispatch: { ...dispatch, decisions },
+    };
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return updated;
   });
 }
 
@@ -1418,7 +1426,7 @@ export interface CompleteRalplanDispatchChildInput {
   timestamp?: string;
 }
 
-/** Mark correlated Ralplan dispatch decisions complete when SubagentStop observes the child ending. */
+/** Mark the latest correlated Ralplan dispatch decision complete when SubagentStop observes the child ending. */
 export async function completeRalplanDispatchChild(
   cwd: string,
   input: CompleteRalplanDispatchChildInput,
@@ -1435,18 +1443,22 @@ export async function completeRalplanDispatchChild(
     const session = next.sessions[sessionId];
     const dispatch = session?.ralplan_dispatch;
     if (!session || !dispatch) return [];
-    const updatedDecisions: RalplanDispatchDecision[] = [];
-    const decisions = dispatch.decisions.map((decision) => {
-      if (decision.resulting_child_id !== childId) return decision;
-      const updated: RalplanDispatchDecision = {
-        ...decision,
-        child_completion: 'completed',
-        ...(verdict ? { child_verdict: verdict } : {}),
-      };
-      updatedDecisions.push(updated);
-      return updated;
-    });
-    if (updatedDecisions.length === 0) return [];
+    let index = -1;
+    for (let cursor = dispatch.decisions.length - 1; cursor >= 0; cursor -= 1) {
+      if (dispatch.decisions[cursor]?.resulting_child_id === childId) {
+        index = cursor;
+        break;
+      }
+    }
+    if (index < 0) return [];
+    const current = dispatch.decisions[index]!;
+    const updated: RalplanDispatchDecision = {
+      ...current,
+      child_completion: 'completed',
+      ...(verdict ? { child_verdict: verdict } : {}),
+    };
+    const decisions = [...dispatch.decisions];
+    decisions[index] = updated;
     next.sessions[sessionId] = {
       ...session,
       updated_at: timestamp,
@@ -1454,7 +1466,61 @@ export async function completeRalplanDispatchChild(
     };
     context.assertOwnership();
     writeSubagentTrackingStateSync(cwd, next, context.publish);
-    return updatedDecisions;
+    return [updated];
+  });
+}
+
+export interface RollbackRalplanDispatchSpawnInput {
+  sessionId: string;
+  decisionId?: string;
+  role?: string;
+  timestamp?: string;
+}
+
+/** Remove a failed/denied pending Ralplan spawn decision so it cannot dangle as a dispatch. */
+export async function rollbackRalplanDispatchSpawn(
+  cwd: string,
+  input: RollbackRalplanDispatchSpawnInput,
+): Promise<RalplanDispatchDecision | null> {
+  const sessionId = input.sessionId.trim();
+  if (!sessionId) return null;
+  const decisionId = input.decisionId?.trim();
+  const roleRaw = input.role?.trim().toLowerCase();
+  const role = roleRaw === 'architect' || roleRaw === 'critic' ? roleRaw : undefined;
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
+    const strict = readSubagentTrackingStateStrictSync(cwd);
+    if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
+    const next = normalizeSubagentTrackingState(strict.state);
+    const session = next.sessions[sessionId];
+    const dispatch = session?.ralplan_dispatch;
+    if (!session || !dispatch) return null;
+    let index = -1;
+    for (let cursor = dispatch.decisions.length - 1; cursor >= 0; cursor -= 1) {
+      const candidate = dispatch.decisions[cursor];
+      if (!candidate || candidate.action !== 'spawn' || candidate.resulting_child_id !== 'unknown') continue;
+      if (decisionId && candidate.decision_id !== decisionId) continue;
+      if (role && candidate.role !== role) continue;
+      index = cursor;
+      break;
+    }
+    if (index < 0) return null;
+    const removed = dispatch.decisions[index]!;
+    const decisions = dispatch.decisions.filter((_, cursor) => cursor !== index);
+    let reviewCycle: number | 'unknown' = 'unknown';
+    for (const decision of decisions) {
+      if (typeof decision.review_cycle === 'number' && decision.review_cycle > 0) {
+        reviewCycle = reviewCycle === 'unknown' ? decision.review_cycle : Math.max(reviewCycle, decision.review_cycle);
+      }
+    }
+    next.sessions[sessionId] = {
+      ...session,
+      updated_at: timestamp,
+      ralplan_dispatch: { review_cycle: reviewCycle, decisions },
+    };
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return removed;
   });
 }
 
