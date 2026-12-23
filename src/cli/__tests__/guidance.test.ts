@@ -153,6 +153,82 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('snapshots per-source scope and UTF-8 byte counts in text and JSON without writes', async () => {
+    const root = await fixture();
+    try {
+      const userContent = 'PRIVATE_USER_CONTENT_α\n';
+      const projectContent = 'PRIVATE_PROJECT_CONTENT_β\n';
+      await writeFile(join(root, 'home', '.codex', 'AGENTS.md'), userContent);
+      await writeFile(join(root, 'project', 'AGENTS.md'), projectContent);
+      const userBytes = Buffer.byteLength(userContent);
+      const projectBytes = Buffer.byteLength(projectContent);
+      const before = await snapshot(root);
+      const json = inspect(root, ['--json']);
+      const text = inspect(root, []);
+      assert.equal(json.status, 0, json.stderr);
+      assert.equal(text.status, 0, text.stderr);
+      assert.deepEqual(JSON.parse(json.stdout), {
+        schemaVersion: 1,
+        profile: 'main',
+        mode: 'observed-files',
+        setup: { scope: 'unknown', installMode: 'unknown', teamMode: 'unknown' },
+        sources: [
+          {
+            id: 'user-override', scope: 'user', channel: 'native-discovery',
+            decision: 'missing', reasonCode: 'absent', inputBytes: null,
+            contributedBytes: null, managedCopies: null, ownership: null, ownershipRecord: null,
+          },
+          {
+            id: 'user', scope: 'user', channel: 'native-discovery',
+            decision: 'observed', reasonCode: 'opaque', inputBytes: userBytes,
+            contributedBytes: null, managedCopies: 0, ownership: 'user-owned', ownershipRecord: 'missing',
+          },
+          {
+            id: 'project-override', scope: 'project', channel: 'native-discovery',
+            decision: 'missing', reasonCode: 'absent', inputBytes: null,
+            contributedBytes: null, managedCopies: null, ownership: null, ownershipRecord: null,
+          },
+          {
+            id: 'project', scope: 'project', channel: 'native-discovery',
+            decision: 'observed', reasonCode: 'opaque', inputBytes: projectBytes,
+            contributedBytes: null, managedCopies: 0, ownership: 'user-owned', ownershipRecord: 'missing',
+          },
+        ],
+        totals: {
+          includedComponentBytes: null, repeatedComponentBytes: null, generatedFileBytes: null,
+          overlayBytes: null, assemblySeparatorBytes: null, nativeDiscoveryBytes: null,
+          observedInputTokens: null,
+        },
+        cliSelection: 'unknown',
+        modelConsumption: 'unknown',
+        findings: [],
+      });
+      assert.deepEqual(text.stdout.split('\n'), [
+        'main (observed-files) | setup: unknown, unknown, team unknown',
+        'Source\tScope\tChannel\tBytes\tManaged copies\tDecision\tReason',
+        'user-override\tuser\tnative-discovery\tunknown\tunknown\tmissing\tabsent',
+        `user\tuser\tnative-discovery\t${userBytes}\t0\tobserved\topaque`,
+        'project-override\tproject\tnative-discovery\tunknown\tunknown\tmissing\tabsent',
+        `project\tproject\tnative-discovery\t${projectBytes}\t0\tobserved\topaque`,
+        'Generated file bytes: unknown',
+        'Repeated component bytes: unknown',
+        'Included component bytes: unknown',
+        'Assembly separator bytes: unknown',
+        'Native discovery bytes: unknown',
+        'Overlay bytes: unknown',
+        'Observed input tokens: unknown',
+        'CLI selection: unknown | Model consumption: unknown',
+        '',
+      ]);
+      assertPrivate(json.stdout + json.stderr + text.stdout + text.stderr, [
+        root, 'PRIVATE_USER_CONTENT', 'PRIVATE_PROJECT_CONTENT',
+      ]);
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('ignores fenced marker examples but compares original bytes inside live regions', async () => {
     const root = await fixture();
     try {

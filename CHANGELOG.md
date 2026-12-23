@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.3] - 2026-12-23
+
+Patch release per owner directives 2026-12-16: fixes literal tmux send argv encoding, watcher leader-nudge state resolution from the selected root, managed-digest policy block separator preservation, and guidance inspect source scope text output without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Direct tmux `send-keys` argv now encodes literal prompt payloads through the shared tmux literal encoder, preserving trailing `;` separators and ensuring the literal payload is passed after `--` (#4828; #4330).
+- The watcher leader nudge reads session identity from the selected root (`cwd`) and emits team nudge events under the resolved state directory, so nudges follow the selected project root (#4829; #4326).
+- Managed-digest stripping now preserves a single trailing blank line after a standalone policy block when it separates generated paragraphs, instead of dropping the separator from the following content (#4830; #4523).
+- `omx guidance inspect` text output now includes a `Scope` column for each source alongside the JSON snapshot, rendering existing per-source scope data (#4831; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.2...v0.28.3
+
 ## [0.28.2] - 2026-12-23
 
 Patch release per owner directives 2026-12-16: fixes guidance inspection, tmux separator buffering, watcher compaction cadence, managed-digest block stripping, and Team worker instruction-override warnings without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
