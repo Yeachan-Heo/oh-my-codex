@@ -2225,6 +2225,51 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('does not treat a blank-padded policy block after the managed boundary as a local edit', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-policy-after-managed-start-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const agentsPath = join(wd, 'AGENTS.md');
+      await writeFile(agentsPath, '# Existing local guidance\n');
+      const options = {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'disabled',
+        mergeAgents: true,
+      } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const generated = await readFile(agentsPath, 'utf-8');
+      const policyBlock = [
+        OMX_USER_POLICY_START_MARKER,
+        'Keep durable operator guidance.',
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\n');
+      const withPolicy = generated.replace(
+        `${OMX_MANAGED_AGENTS_START_MARKER}\n`,
+        `${OMX_MANAGED_AGENTS_START_MARKER}\n\n${policyBlock}\n\n`,
+      );
+      assert.notEqual(withPolicy, generated);
+      await writeFile(agentsPath, withPolicy);
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+
+      assert.doesNotMatch(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+      assert.match(output, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      assert.equal(refreshed, withPolicy);
+      assert.equal(countOccurrences(refreshed, OMX_USER_POLICY_START_MARKER), 1);
+      assert.match(refreshed, /Keep durable operator guidance\./);
+      assert.equal(existsSync(`${agentsPath}.bak`), false);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('preserves inserted user policy blocks in place when managed AGENTS content is unchanged', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-policy-placement-'));
     const restoreTty = setMockTty(false);
