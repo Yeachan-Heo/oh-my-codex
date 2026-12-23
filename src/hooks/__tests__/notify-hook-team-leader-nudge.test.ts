@@ -3982,4 +3982,109 @@ exit 0
       }
     });
   });
+
+  it('reads team config, mailbox, session state, and events from the selected state root', async () => {
+    await withTempWorkingDir(async (cwd) => {
+      const stateDir = join(cwd, 'selected-state');
+      const logsDir = join(cwd, 'selected-logs');
+      const teamName = 'root-scoped-team';
+      const teamDir = join(stateDir, 'team', teamName);
+      const workersDir = join(teamDir, 'workers', 'worker-1');
+      const mailboxDir = join(teamDir, 'mailbox');
+      const fakeBinDir = join(cwd, 'fake-bin');
+      const fakeTmuxPath = join(fakeBinDir, 'tmux');
+      const tmuxLogPath = join(cwd, 'tmux.log');
+      const nowIso = new Date().toISOString();
+
+      await mkdir(logsDir, { recursive: true });
+      await mkdir(workersDir, { recursive: true });
+      await mkdir(mailboxDir, { recursive: true });
+      await mkdir(fakeBinDir, { recursive: true });
+
+      await writeJson(join(stateDir, 'session.json'), { session_id: 'sess-root' });
+      await writeJson(join(stateDir, 'team-state.json'), {
+        active: true,
+        team_name: teamName,
+        current_phase: 'team-exec',
+      });
+      await writeJson(join(teamDir, 'config.json'), {
+        name: teamName,
+        tmux_session: `${teamName}:0`,
+        leader_pane_id: '',
+        leader_pane_pid: 12093,
+        workers: [{ name: 'worker-1', index: 1, pane_id: '%11' }],
+      });
+      await writeJson(join(workersDir, 'status.json'), {
+        state: 'working',
+        current_task_id: '1',
+        updated_at: nowIso,
+      });
+      await writeJson(join(mailboxDir, 'leader-fixed.json'), {
+        worker: 'leader-fixed',
+        messages: [
+          {
+            message_id: 'root-scoped-msg-1',
+            from_worker: 'worker-1',
+            to_worker: 'leader-fixed',
+            body: 'please review the root-scoped task',
+            created_at: '2026-02-14T00:00:00.000Z',
+          },
+        ],
+      });
+
+      await writeFile(fakeTmuxPath, buildFakeTmux(tmuxLogPath));
+      await chmod(fakeTmuxPath, 0o755);
+
+      await withProcessEnv({
+        PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+        OMX_TEAM_STATE_ROOT: stateDir,
+        OMX_SESSION_ID: '',
+        CODEX_SESSION_ID: '',
+        SESSION_ID: '',
+        OMX_TEAM_LEADER_NUDGE_MS: '10000',
+        OMX_TEAM_LEADER_STALE_MS: '10000',
+      }, async () => {
+        await maybeNudgeTeamLeader({
+          cwd,
+          stateDir,
+          logsDir,
+          preComputedLeaderStale: true,
+        });
+      });
+
+      const defaultRootTeamDir = join(cwd, '.omx', 'state', 'team', teamName);
+      assert.equal(
+        existsSync(join(defaultRootTeamDir, 'leader-attention.json')),
+        false,
+        'leader nudge must not write attention state under the cwd default root',
+      );
+      assert.equal(
+        existsSync(join(defaultRootTeamDir, 'events', 'events.ndjson')),
+        false,
+        'leader nudge must not write events under the cwd default root',
+      );
+
+      const attentionPath = join(teamDir, 'leader-attention.json');
+      assert.equal(existsSync(attentionPath), true, 'leader attention should be persisted under the selected state root');
+      const attention = JSON.parse(await readFile(attentionPath, 'utf-8'));
+      assert.equal(attention.team_name, teamName);
+      assert.equal(attention.leader_attention_reason, 'stale_leader_with_messages');
+
+      const eventsPath = join(teamDir, 'events', 'events.ndjson');
+      assert.equal(existsSync(eventsPath), true, 'deferred leader event should be written under the selected state root');
+      const events = (await readFile(eventsPath, 'utf-8'))
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { type?: string; reason?: string });
+      assert.ok(events.some((event) => (
+        event.type === 'leader_notification_deferred'
+        && event.reason === 'leader_pane_missing_no_injection'
+      )));
+
+      const nudgeState = JSON.parse(await readFile(join(stateDir, 'team-leader-nudge.json'), 'utf-8'));
+      assert.equal(nudgeState.last_nudged_by_team?.[teamName]?.reason, 'stale_leader_with_messages');
+      assert.equal(nudgeState.progress_by_team?.[teamName]?.signature !== undefined, true);
+    });
+  });
 });
