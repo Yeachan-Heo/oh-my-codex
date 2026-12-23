@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.4] - 2026-12-23
+
+Patch release per owner directives 2026-12-16: fixes literal payload encoding for guarded and native tmux sends, reuses the git activity cache for team progress evidence, preserves external policy projection placement on refresh, and ignores blank-padded user policy at the end of the managed digest without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Guarded and native tmux sends now route literal payloads through the shared literal argv encoder and quote `;` command separators, preserving trailing `;` payloads and passing literal text after `--` (#4833; #4330).
+- Team progress evidence reuses a short-lived per-path git activity cache when polling the same worktrees on each tick, avoiding repeated git activity reads (#4834; #4326).
+- Managed `AGENTS.md` refresh now preserves an external user policy projection located outside the managed block instead of relocating it when regenerating the managed content (#4835; #4523).
+- Managed-digest stripping now recognizes a user policy block padded with blank lines at the end of the digest and removes both surrounding separators, ignoring the blank-padded policy block (#4836; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.3...v0.28.4
+
 ## [0.28.3] - 2026-12-23
 
 Patch release per owner directives 2026-12-16: fixes literal tmux send argv encoding, watcher leader-nudge state resolution from the selected root, managed-digest policy block separator preservation, and guidance inspect source scope text output without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
