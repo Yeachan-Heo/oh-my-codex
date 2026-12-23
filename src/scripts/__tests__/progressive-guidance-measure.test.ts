@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
+import { dispatchCodexNativeHook } from '../../scripts/codex-native-hook.js';
 import {
   DIRTY_WORKTREE_GUIDANCE,
   getCompactionInstructions,
@@ -156,5 +159,79 @@ describe('progressive guidance offline measurement', () => {
       })),
       before,
     );
+  });
+
+  it('scopes fixed SessionStart fragments to root/leader sessions', async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-root-'));
+    const childDir = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-child-'));
+    try {
+      await mkdir(join(rootDir, '.omx', 'state'), { recursive: true });
+      const rootResult = await dispatchCodexNativeHook(
+        { hook_event_name: 'SessionStart', cwd: rootDir, session_id: 'root-session' },
+        { cwd: rootDir, sessionOwnerPid: process.pid },
+      );
+      const rootContext = String(
+        (rootResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? '',
+      );
+      assert.match(rootContext, /\*\*Native Subagent Routing:\*\*/);
+      assert.match(rootContext, /\*\*Compaction Protocol:\*\*/);
+
+      await mkdir(join(childDir, '.omx', 'state'), { recursive: true });
+      const transcriptPath = join(childDir, 'agent-child.jsonl');
+      await writeFile(
+        transcriptPath,
+        `${JSON.stringify({
+          type: 'session_meta',
+          payload: {
+            id: 'child-native',
+            source: {
+              subagent: {
+                thread_spawn: { parent_thread_id: 'leader-native', agent_role: 'explorer' },
+              },
+            },
+          },
+        })}\n`,
+      );
+      const childResult = await dispatchCodexNativeHook(
+        {
+          hook_event_name: 'SessionStart',
+          cwd: childDir,
+          session_id: 'child-native',
+          transcript_path: transcriptPath,
+        },
+        { cwd: childDir, sessionOwnerPid: process.pid },
+      );
+      const childContext = String(
+        (childResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? '',
+      );
+      assert.doesNotMatch(childContext, /\*\*Native Subagent Routing:\*\*/);
+      assert.doesNotMatch(childContext, /\*\*Compaction Protocol:\*\*/);
+
+      const result = runMeasure();
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const report = JSON.parse(result.stdout) as {
+        sessionContext: {
+          fixedFragments: Array<{ id: string; bytes: number; condition: string }>;
+        };
+      };
+      for (const id of [
+        'native-subagent-routing',
+        'compaction-protocol',
+        'dirty-worktree-guidance',
+        'team-orchestrator-overlay',
+      ]) {
+        const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === id);
+        assert.ok(fragment, `missing SessionStart fragment ${id}`);
+        assert.ok(
+          fragment.condition.startsWith('root/leader SessionStart'),
+          `${id} condition: ${fragment.condition}`,
+        );
+      }
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+      await rm(childDir, { recursive: true, force: true });
+    }
   });
 });
