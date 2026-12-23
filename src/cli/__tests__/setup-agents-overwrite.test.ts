@@ -2358,6 +2358,56 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('refreshes a verified managed AGENTS.md region when a standalone user policy block has no leading blank line', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-policy-leading-separator-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const previousModel = process.env.OMX_DEFAULT_FRONTIER_MODEL;
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await writeFile(join(wd, 'AGENTS.md'), '# User header\r\n\r\nKeep user guidance.  \r\n');
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled', mergeAgents: true } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const originalRecord = await readFile(recordPath, 'utf-8');
+      const heading = '# oh-my-codex - Intelligent Multi-Agent Orchestration';
+      const policyBlock = [
+        OMX_USER_POLICY_START_MARKER,
+        'Keep durable operator rule in place.',
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\r\n');
+      const withPolicy = generated.replace(
+        `${heading}\r\n\r\n`,
+        `${heading}\r\n${policyBlock}\r\n\r\n`,
+      );
+      assert.notEqual(withPolicy, generated);
+      await writeFile(agentsPath, withPolicy);
+      process.env.OMX_DEFAULT_FRONTIER_MODEL = 'policy-leading-separator-refresh-model';
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      assert.match(output, /agents_md: updated=1/);
+      assert.doesNotMatch(output, /Local edits detected inside/);
+      assert.match(refreshed, /policy-leading-separator-refresh-model/);
+      assert.equal(countOccurrences(refreshed, policyBlock), 1);
+      assert.ok(refreshed.startsWith('# User header\r\n\r\nKeep user guidance.  \r\n'));
+      assert.ok(refreshed.indexOf(policyBlock) > refreshed.indexOf(heading));
+      assert.equal(/(^|[^\r])\n/.test(refreshed), false, 'refresh should keep CRLF line endings');
+      assert.equal(existsSync(`${agentsPath}.bak`), false);
+      assert.notEqual(await readFile(recordPath, 'utf-8'), originalRecord);
+    } finally {
+      if (previousModel === undefined) delete process.env.OMX_DEFAULT_FRONTIER_MODEL;
+      else process.env.OMX_DEFAULT_FRONTIER_MODEL = previousModel;
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('preserves inline policy across repeated Team-enabled legacy refreshes', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-team-enabled-policy-')));
     const restoreTty = setMockTty(false);
