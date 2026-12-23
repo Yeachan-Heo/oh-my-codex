@@ -655,6 +655,12 @@ export async function maybeNudgeTeamLeader({
   stateDir,
   logsDir,
   preComputedLeaderStale,
+  preComputedWorkerPaneStatus = undefined as {
+    teamName: string;
+    tmuxSession: string;
+    alive: boolean;
+    paneCount: number;
+  } | undefined,
   allowFreshMailboxNudges = true,
   source = 'notify_hook',
 }) {
@@ -787,7 +793,11 @@ export async function maybeNudgeTeamLeader({
     }
     const tmuxTarget = canonicalLeaderPaneId;
     const paneStatus = tmuxSession
-      ? await checkWorkerPanesAlive(tmuxSession, workerPaneIds)
+      ? preComputedWorkerPaneStatus
+        && preComputedWorkerPaneStatus.teamName === teamName
+        && preComputedWorkerPaneStatus.tmuxSession === tmuxSession
+        ? { alive: preComputedWorkerPaneStatus.alive, paneCount: preComputedWorkerPaneStatus.paneCount }
+        : await checkWorkerPanesAlive(tmuxSession, workerPaneIds)
       : { alive: false, paneCount: 0 };
     const workerStates = workerNames.length > 0
       ? await Promise.all(workerNames.map((workerName) => readWorkerStatusState(stateDir, teamName, workerName)))
