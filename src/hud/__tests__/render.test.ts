@@ -1280,6 +1280,23 @@ describe('renderHud – session duration', () => {
     assert.ok(result.includes('session:2h2m'));
   });
 
+  it('carries rounded minutes into the hour', () => {
+    const fixedNow = 1_700_010_920_000;
+    mock.method(Date, 'now', () => fixedNow);
+    const render = (elapsedMs: number) => renderHud(
+      { ...emptyCtx(), session: { session_id: 's1', started_at: new Date(fixedNow - elapsedMs).toISOString() } },
+      'focused',
+    );
+
+    // 59m 40s and 2h 59m 40s round up to the next hour
+    assert.ok(render(3_580_000).includes('session:1h0m'));
+    assert.ok(render(10_780_000).includes('session:3h0m'));
+    assert.ok(render(3_560_000).includes('session:59m'));
+    for (let elapsedSec = 60; elapsedSec < 4 * 3600; elapsedSec += 10) {
+      assert.doesNotMatch(render(elapsedSec * 1000), /session:(\d+h)?60m/);
+    }
+  });
+
   it('omits session duration when session is null', () => {
     const result = renderHud(emptyCtx(), 'focused');
     assert.ok(!result.includes('session:'));
