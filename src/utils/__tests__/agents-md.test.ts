@@ -585,6 +585,34 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('ignores a standalone user policy block without a leading blank line in the managed digest', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      '',
+      'First generated paragraph.',
+      '',
+      'Second generated paragraph.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const withPolicyBetween = generated.replace(
+      'First generated paragraph.\n\nSecond generated paragraph.',
+      `First generated paragraph.\n${policyBlock}\n\nSecond generated paragraph.`,
+    );
+
+    assert.notEqual(withPolicyBetween, generated);
+    assert.equal(
+      managedAgentsDigest(withPolicyBetween),
+      managedAgentsDigest(generated),
+    );
+  });
+
   it('ignores fenced marker examples when classifying managed boundaries and policy', () => {
     const fenced = [
       '```md',
@@ -974,6 +1002,7 @@ describe('agents-md helpers', () => {
   it('ignores inline user policy position when verifying legacy generated baselines', () => {
     const generated = [
       OMX_GENERATED_AGENTS_MARKER,
+      '',
       '# oh-my-codex - Intelligent Multi-Agent Orchestration',
       'AGENTS.md is the top-level operating contract for the workspace.',
       '',

@@ -278,7 +278,7 @@ describe('buildSendKeysArgv', () => {
       prompt: 'continue',
       dryRun: false,
     }), {
-      typeArgv: ['send-keys', '-t', '%3', '-l', 'continue'],
+      typeArgv: ['send-keys', '-t', '%3', '-l', '--', 'continue'],
       submitArgv: [
         ['send-keys', '-t', '%3', 'Enter'],
         ['send-keys', '-t', '%3', 'Enter'],
@@ -291,7 +291,7 @@ describe('buildSendKeysArgv', () => {
       dryRun: false,
       submitKeyPresses: 1,
     }), {
-      typeArgv: ['send-keys', '-t', '%7', '-l', 'continue'],
+      typeArgv: ['send-keys', '-t', '%7', '-l', '--', 'continue'],
       submitArgv: [
         ['send-keys', '-t', '%7', 'Enter'],
       ],
@@ -312,12 +312,34 @@ describe('buildSendKeysArgv', () => {
       submitKeyPresses: 2,
       submitKey: 'C-m',
     }), {
-      typeArgv: ['send-keys', '-t', '%9', '-l', 'continue'],
+      typeArgv: ['send-keys', '-t', '%9', '-l', '--', 'continue'],
       submitArgv: [
         ['send-keys', '-t', '%9', 'C-m'],
         ['send-keys', '-t', '%9', 'C-m'],
       ],
     });
+  });
+
+  it('keeps option-like prompts and trailing semicolons literal', () => {
+    assert.deepEqual(buildSendKeysArgv({
+      paneTarget: '%3',
+      prompt: '- review this',
+      dryRun: false,
+      submitKeyPresses: 1,
+    })?.typeArgv, ['send-keys', '-t', '%3', '-l', '--', '- review this']);
+
+    for (const [prompt, encoded] of [
+      ['review;', 'review\\;'],
+      [';', '\\;'],
+      ['review\\;', 'review\\\\;'],
+    ]) {
+      assert.deepEqual(buildSendKeysArgv({
+        paneTarget: '%3',
+        prompt,
+        dryRun: false,
+        submitKeyPresses: 1,
+      })?.typeArgv, ['send-keys', '-t', '%3', '-l', '--', encoded]);
+    }
   });
 });
 
