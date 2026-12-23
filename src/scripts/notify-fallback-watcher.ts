@@ -26,6 +26,7 @@ import {
   resolveLeaderStalenessThresholdMs,
 } from './notify-hook/team-leader-nudge.js';
 import { DEFAULT_MARKER, isPaneRunningShell } from './tmux-hook-engine.js';
+import { shellEscapeSingle } from '../hud/tmux.js';
 import { isTerminalPhase } from './notify-hook/utils.js';
 import { isSessionStale, isSessionStateAuthoritativeForCwd, readSessionState } from '../hooks/session.js';
 import {
@@ -859,7 +860,10 @@ async function emitRalphContinueSteer(binding: RalphContinuePaneBinding, message
   const markedText = `${message} ${DEFAULT_MARKER}`;
   const sendKeys = (args: string[], failure: string): void => {
     const receipt = `__omx_ralph_input_${Math.random().toString(36).slice(2)}__`;
-    const success = `${args.map((arg) => `'${arg.replace(/'/g, "'\\\"'\\\"'")}'`).join(' ')} \\; display-message -p ${receipt}`;
+    // Single quotes protect the guarded payload; `--` keeps option-like text
+    // from being parsed as send-keys flags. A literal `;` starts the receipt
+    // command in tmux command-string parsing (escaped `\;` is not a separator).
+    const success = `${args.map(shellEscapeSingle).join(' ')} ; display-message -p ${receipt}`;
     const denied = 'display-message -p __omx_ralph_input_denied__';
     const { result } = spawnPlatformCommandSync(
       'tmux',
@@ -871,7 +875,7 @@ async function emitRalphContinueSteer(binding: RalphContinuePaneBinding, message
       throw new Error((result.stderr || result.stdout || '').trim() || failure);
     }
   };
-  sendKeys(['send-keys', '-t', binding.paneId, '-l', markedText], 'tmux send-keys failed');
+  sendKeys(['send-keys', '-t', binding.paneId, '-l', '--', markedText], 'tmux send-keys failed');
   await sleep(100);
   sendKeys(['send-keys', '-t', binding.paneId, 'C-m'], 'tmux send-keys C-m failed');
   await sleep(100);
