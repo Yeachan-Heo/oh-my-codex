@@ -27,6 +27,7 @@ if (!existsSync(join(distRoot, 'cli', 'setup.js'))) {
 const setup = await import(pathToFileURL(join(distRoot, 'cli', 'setup.js')).href);
 const agentsMd = await import(pathToFileURL(join(distRoot, 'utils', 'agents-md.js')).href);
 const modelTable = await import(pathToFileURL(join(distRoot, 'utils', 'agents-model-table.js')).href);
+const sessionContext = await import(pathToFileURL(join(distRoot, 'hooks', 'session-context.js')).href);
 
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const byteLength = (value) => Buffer.byteLength(value, 'utf8');
@@ -46,21 +47,20 @@ const PROPOSED_PLACEMENT = {
   'autonomy-directive': 'L0: one decision boundary for proceeding, asking and stopping',
   intro: 'L0: identity, discovery and required anchors',
   guidance_schema_contract: 'L0: retain machine markers and required anchors; move maintainer instructions to schema docs',
+  authority: 'L0: RFC 2119 terms and authority boundary; operating principles nested below',
   operating_principles: 'L0: shared principles once',
-  'working-agreements': 'L0/L1: shared principles once, refactor procedure at L1',
-  delegation_rules: 'L0/L2: mode choice and leader accountability at L0; worker details at L2',
+  roles: 'L0/L2 container: role boundaries at L0; specialist detail at L2 (child modules below)',
   child_agent_protocol: 'L0/L2: role limits at L0; worker-specific execution at L2',
-  invocation_conventions: 'L0/L1: explicit invocation at L0; interview transport and workflow prerequisites at L1',
   model_routing: 'L0/L2: concise selection summary at L0; detailed specialist guidance at L2',
   specialist_routing: 'L0/L2: concise selection summary at L0; detailed specialist guidance at L2',
   agent_catalog: 'L0/L2: concise selection summary at L0; detailed specialist guidance at L2',
+  workflows: 'L0/L1 container: workflow selection at L0; workflow procedures at L1 (child modules below)',
+  delegation_rules: 'L0/L2: mode choice and leader accountability at L0; worker details at L2',
   keyword_detection: 'L0/L1: explicit invocation, hook priority and fallback at L0; workflow prerequisites at L1',
-  skills: 'L0: skill discovery and loading boundary',
-  team_compositions: 'L1: Team skill',
-  team_pipeline: 'L1: Team skill',
-  team_model_resolution: 'Operator docs or on-demand model inspection; keep a compact pointer',
+  skills: 'L0: skill discovery and loading boundary; workflow details in installed skills',
   verification: 'L0/L1: one evidence loop at L0; stage checks at L1',
-  execution_protocols: 'L0/L1: stop, escalate and output rules at L0; cleanup and supervisor tmux procedure at L1',
+  execution_protocols: 'L0: mode selection, stop/escalate, output and continuation rules',
+  'working-agreements': 'L0/L1: shared change and cleanup principles at L0; refactor procedure at L1',
   cancellation: 'L0/L1: stop and ownership boundary at L0; cancellation procedure at L1',
   state_management: 'L0/L1: stop and ownership boundary at L0; pointer to canonical invariants',
   'durable-runtime-invariants-canonical-ssot': 'L0: keep the canonical section and anchor intact for the first experiment',
@@ -162,10 +162,39 @@ for (const scope of ['user', 'project']) {
   }
 }
 
+const teamOrchestratorOverlay = readFileSync(join(repoRoot, 'prompts', 'team-orchestrator.md'), 'utf8').trim();
+const fixedSessionContextFragments = [
+  {
+    id: 'native-subagent-routing',
+    bytes: byteLength(`**Native Subagent Routing:**\n${sessionContext.getNativeSubagentRoutingInstructions()}`),
+    condition: 'every SessionStart',
+  },
+  {
+    id: 'compaction-protocol',
+    bytes: byteLength(`**Compaction Protocol:**\n${sessionContext.getCompactionInstructions()}`),
+    condition: 'every SessionStart',
+  },
+  {
+    id: 'dirty-worktree-guidance',
+    bytes: byteLength(sessionContext.DIRTY_WORKTREE_GUIDANCE),
+    condition: 'SessionStart when the launch worktree was dirty',
+  },
+  {
+    id: 'team-orchestrator-overlay',
+    bytes: byteLength(`**Orchestration Mode:** team\n${teamOrchestratorOverlay}`),
+    condition: 'SessionStart when Team mode is active',
+  },
+];
+const templateBytes = templateBuffer.byteLength;
+const targetStatus = (minBytes, maxBytes, measuredBytes) => {
+  if (measuredBytes === null) return 'no-candidate';
+  return measuredBytes >= minBytes && measuredBytes <= maxBytes ? 'met' : 'not-met';
+};
+
 const report = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   mode: 'offline-static-measurement',
-  scope: 'Template and production-generated renders only; no model calls, task trials or runtime instrumentation.',
+  scope: 'Template, production-generated renders and fixed SessionStart fragments only; no model calls, task trials or runtime instrumentation.',
   template: {
     path: 'templates/AGENTS.md',
     bytes: templateBuffer.byteLength,
@@ -181,6 +210,32 @@ const report = {
   },
   modules: measureModules(template),
   renders,
+  sessionContext: {
+    channel: 'native SessionStart hook additionalContext (#4808); no session model_instructions_file',
+    fixedFragments: fixedSessionContextFragments,
+    unmeasured:
+      'Dynamic SessionStart sections (execution environment, active modes, directives, project memory, priority notes, Team/Ralph state, wiki, subagent state) and observed model input require a pinned runtime fixture and CLI trial.',
+  },
+  targets: {
+    canonicalBootstrap: {
+      minBytes: 15_000,
+      maxBytes: 18_000,
+      measuredBytes: templateBytes,
+      status: targetStatus(15_000, 18_000, templateBytes),
+    },
+    stagedTemplate: {
+      minBytes: 8_000,
+      maxBytes: 12_000,
+      measuredBytes: null,
+      status: targetStatus(8_000, 12_000, null),
+    },
+    l0Only: {
+      minBytes: 5_000,
+      maxBytes: 8_000,
+      measuredBytes: null,
+      status: targetStatus(5_000, 8_000, null),
+    },
+  },
 };
 
 if (json) {
@@ -200,5 +255,16 @@ if (json) {
       `rendered=${entry.renderedBytes} B\tmodel-table=${entry.generatedModelTableBytes} B\t` +
       `with-model-table=${entry.productionOutputBytes} B`,
     );
+  }
+  console.log('Targets:');
+  for (const [name, target] of Object.entries(report.targets)) {
+    console.log(
+      `  ${name}\t${target.status}\t` +
+      `target=${target.minBytes}-${target.maxBytes} B\tmeasured=${target.measuredBytes === null ? 'n/a' : `${target.measuredBytes} B`}`,
+    );
+  }
+  console.log('Fixed SessionStart fragments (additionalContext, separate from AGENTS.md):');
+  for (const fragment of report.sessionContext.fixedFragments) {
+    console.log(`  ${fragment.id}\t${fragment.bytes} B\t${fragment.condition}`);
   }
 }
