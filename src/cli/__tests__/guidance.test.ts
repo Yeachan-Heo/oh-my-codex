@@ -620,6 +620,39 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('flags an active Team worker instruction override without opening its target', async () => {
+    const root = await fixture();
+    try {
+      const privateTarget = join(root, 'PRIVATE_OVERRIDE_TARGET.md');
+      const before = await snapshot(root);
+      const result = inspect(root, workerArgs, { OMX_MODEL_INSTRUCTIONS_FILE: privateTarget });
+      assert.equal(result.status, 0, result.stderr);
+      assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_OVERRIDE_TARGET']);
+      const report = JSON.parse(result.stdout);
+      assert.deepEqual(report.findings.find((finding: { code: string }) => finding.code === 'instruction-override'), {
+        code: 'instruction-override',
+        severity: 'warning',
+        sourceIds: ['environment'],
+        nextStep: 'Check the explicit instruction override locally; its target was not inspected.',
+      });
+      const text = inspect(root, workerArgs.slice(0, -1), { OMX_MODEL_INSTRUCTIONS_FILE: privateTarget });
+      assert.equal(text.status, 0, text.stderr);
+      assert.ok(text.stdout.includes(
+        'warning: instruction-override (environment) Check the explicit instruction override locally; its target was not inspected.'));
+      assertPrivate(text.stdout + text.stderr, [root, 'PRIVATE_OVERRIDE_TARGET']);
+      const inactive = inspect(root, workerArgs, {
+        OMX_MODEL_INSTRUCTIONS_FILE: privateTarget,
+        OMX_BYPASS_DEFAULT_SYSTEM_PROMPT: '0',
+      });
+      assert.equal(inactive.status, 0, inactive.stderr);
+      assert.ok(!JSON.parse(inactive.stdout).findings.some(
+        (finding: { code: string }) => finding.code === 'instruction-override'));
+      assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('finds a session launch-context artifact under the configured OMX state root', async () => {
     const root = await fixture();
     try {
