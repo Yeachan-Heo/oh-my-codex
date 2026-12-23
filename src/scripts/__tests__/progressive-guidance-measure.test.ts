@@ -5,6 +5,11 @@ import { readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
+import {
+  DIRTY_WORKTREE_GUIDANCE,
+  getCompactionInstructions,
+  getNativeSubagentRoutingInstructions,
+} from '../../hooks/session-context.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const script = join(repoRoot, 'scripts', 'progressive-guidance', 'measure.mjs');
@@ -44,9 +49,18 @@ describe('progressive guidance offline measurement', () => {
         productionOutputBytes: number;
       }>;
       modules: Array<{ id: string; bytes: number; proposedPlacement: string }>;
+      sessionContext: {
+        channel: string;
+        fixedFragments: Array<{ id: string; bytes: number; condition: string }>;
+        unmeasured: string;
+      };
+      targets: Record<
+        string,
+        { minBytes: number; maxBytes: number; measuredBytes: number | null; status: string }
+      >;
     };
 
-    assert.equal(report.schemaVersion, 1);
+    assert.equal(report.schemaVersion, 2);
     const template = readFileSync(templatePath);
     assert.equal(report.template.bytes, template.byteLength);
     assert.equal(
@@ -82,6 +96,58 @@ describe('progressive guidance offline measurement', () => {
     );
     assert.ok(report.modules.every((entry) => entry.id.length > 0));
     assert.ok(report.modules.some((entry) => entry.proposedPlacement.includes('L0')));
+    assert.deepEqual(
+      report.modules.filter((entry) => entry.proposedPlacement === 'Unmapped').map((entry) => entry.id),
+      [],
+    );
+
+    const canonicalTarget = report.targets.canonicalBootstrap;
+    assert.ok(canonicalTarget);
+    assert.equal(canonicalTarget.measuredBytes, template.byteLength);
+    assert.equal(canonicalTarget.minBytes, 15_000);
+    assert.equal(canonicalTarget.maxBytes, 18_000);
+    assert.equal(
+      canonicalTarget.status,
+      template.byteLength >= canonicalTarget.minBytes && template.byteLength <= canonicalTarget.maxBytes
+        ? 'met'
+        : 'not-met',
+    );
+    for (const name of ['stagedTemplate', 'l0Only']) {
+      const target = report.targets[name];
+      assert.ok(target);
+      assert.equal(target.measuredBytes, null);
+      assert.equal(target.status, 'no-candidate');
+    }
+
+    assert.match(report.sessionContext.channel, /SessionStart/);
+    assert.match(report.sessionContext.unmeasured, /CLI trial/);
+    const sessionFragment = (id: string): number => {
+      const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === id);
+      assert.ok(fragment, `missing SessionStart fragment ${id}`);
+      assert.ok(fragment.bytes > 0);
+      assert.ok(fragment.condition.length > 0);
+      return fragment.bytes;
+    };
+    const teamOrchestratorOverlay = readFileSync(
+      join(repoRoot, 'prompts', 'team-orchestrator.md'),
+      'utf8',
+    ).trim();
+    assert.equal(
+      sessionFragment('native-subagent-routing'),
+      Buffer.byteLength(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`, 'utf8'),
+    );
+    assert.equal(
+      sessionFragment('compaction-protocol'),
+      Buffer.byteLength(`**Compaction Protocol:**\n${getCompactionInstructions()}`, 'utf8'),
+    );
+    assert.equal(
+      sessionFragment('dirty-worktree-guidance'),
+      Buffer.byteLength(DIRTY_WORKTREE_GUIDANCE, 'utf8'),
+    );
+    assert.equal(
+      sessionFragment('team-orchestrator-overlay'),
+      Buffer.byteLength(`**Orchestration Mode:** team\n${teamOrchestratorOverlay}`, 'utf8'),
+    );
 
     assert.deepEqual(
       watched.map((path) => ({
