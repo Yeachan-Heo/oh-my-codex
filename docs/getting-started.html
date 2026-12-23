@@ -86,13 +86,13 @@ $ultragoal "execute the approved checkout fix with checkpoint evidence"</code></
 omx --madmax --xhigh
 # /skills: add 20 unrelated skills "just in case"</code></pre>
 
-      <h2>Prompt Instruction Source</h2>
-      <p>OMX adds a session-scoped runtime instructions file by default (extends Codex behavior, does not replace/bypass Codex core system policies):</p>
-      <pre><code>-c model_instructions_file="&lt;cwd&gt;/.omx/state/sessions/&lt;session-id&gt;/AGENTS.md"</code></pre>
-      <p>That generated file contains only the OMX runtime overlay delimited by <code>&lt;!-- OMX:RUNTIME:START --&gt;</code> and <code>&lt;!-- OMX:RUNTIME:END --&gt;</code>. Durable guidance is <strong>not</strong> copied into it: <code>${CODEX_HOME}/AGENTS.md</code> and project <code>AGENTS.md</code> files are loaded once by Codex native AGENTS discovery in root-to-current-directory precedence order, so the same rules never reach the model twice. Team workers compose their own worker instructions because they also support providers without native AGENTS discovery.</p>
-      <p>Override behavior when needed:</p>
-      <pre><code>OMX_BYPASS_DEFAULT_SYSTEM_PROMPT=0 omx
-OMX_MODEL_INSTRUCTIONS_FILE=/path/to/instructions.md omx</code></pre>
+      <h2>Session Context and Instructions</h2>
+      <p>By default, OMX does <strong>not</strong> pass <code>-c model_instructions_file</code> when launching Codex. Codex keeps its own base prompt and shared background server behavior. Durable guidance remains in <code>${CODEX_HOME}/AGENTS.md</code> and project <code>AGENTS.md</code> files loaded once by Codex native AGENTS discovery in root-to-current-directory order.</p>
+      <p>Session-specific OMX context is delivered only through the trusted native <code>SessionStart</code> hook for <code>startup</code>, <code>resume</code>, <code>clear</code>, <code>compact</code>, and <code>fork</code> sources. That context includes active modes, standing directives, project memory, priority notes, native subagent routing, Team/Ralph workflow context, compaction guidance, and launch-only guidance such as dirty-worktree warnings.</p>
+      <p>If native <code>SessionStart</code> hooks are missing, disabled, incomplete, or untrusted, <code>omx</code> prints a warning that session context will be missing. It does not fall back to injecting <code>-c model_instructions_file</code>. Run <code>omx setup</code> to install or refresh the hooks and trust them in Codex if prompted.</p>
+      <p>An explicit user-supplied Codex override still passes through unchanged:</p>
+      <pre><code>omx -c 'model_instructions_file="/path/to/instructions.md"'</code></pre>
+      <p>Team workers and lightweight helper instructions remain separate and keep their own files. For leader <code>omx</code> launches, <code>OMX_MODEL_INSTRUCTIONS_FILE</code> and <code>OMX_BYPASS_DEFAULT_SYSTEM_PROMPT</code> are not honored, and <code>OMX_STARTUP_MODEL_INSTRUCTIONS_FILE</code> is retired.</p>
 
       <h2>Troubleshooting</h2>
       <table>

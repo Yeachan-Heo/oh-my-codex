@@ -54,7 +54,7 @@ import { executeStateOperation } from "../../state/operations.js";
 import { HUD_TMUX_HEIGHT_LINES } from "../../hud/constants.js";
 import { OMX_TMUX_HUD_OWNER_ENV } from "../../hud/reconcile.js";
 import { OMX_TMUX_HUD_LEADER_PANE_ENV } from "../../hud/tmux.js";
-import { readAllState } from "../../hud/state.js";
+import { readAllState, readHudLayoutProjection } from "../../hud/state.js";
 import { renderHud } from "../../hud/render.js";
 import {
 	getLegacyWikiDir,
@@ -70,7 +70,6 @@ import { getBaseStateDir } from "../../state/paths.js";
 import { readSubagentTrackingState, recordNativeSubagentAuthorityObservation } from "../../subagents/tracker.js";
 import { maybeNudgeLeaderForAllowedWorkerStop } from "../notify-hook/team-worker-stop.js";
 import { MAX_NATIVE_STDIN_JSON_BYTES } from "../hook-payload-guard.js";
-import { generateOverlay, writeSessionModelInstructionsFile } from "../../hooks/agents-overlay.js";
 import {
 	injectExecFollowup,
 	markExecFollowupsDelivered,
@@ -854,7 +853,7 @@ describe("codex native hook config", () => {
 			matcher?: string;
 			hooks?: Array<Record<string, unknown>>;
 		};
-		assert.equal(sessionStart.matcher, "startup|resume|clear");
+		assert.equal(sessionStart.matcher, "startup|resume|clear|compact|fork");
 		assert.equal(sessionStart.hooks?.[0]?.statusMessage, undefined);
 
 		const preToolUse = config.hooks.PreToolUse[0] as {
@@ -3915,7 +3914,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.equal(await neutralizeOwnedRoutingRalplan(cwd), true);
       const result = await dispatchCodexNativeHook({ hook_event_name: 'SessionStart', cwd, session_id: sessionId }, { cwd });
       const context = String((result.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)?.hookSpecificOutput?.additionalContext ?? '');
-      assert.doesNotMatch(context, /- ralplan phase:/);
+      assert.doesNotMatch(context, /- ralplan: .*phase:/);
     } finally {
       previousSessionId === undefined ? delete process.env.OMX_SESSION_ID : process.env.OMX_SESSION_ID = previousSessionId;
       await rm(cwd, { recursive: true, force: true });
@@ -5432,6 +5431,114 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const rejected = (await readSubagentTrackingState(cwd)).sessions[canonical]?.threads[conflicting];
       assert.equal(rejected?.native_started_at, undefined);
       assert.equal(rejected?.direct_child_root_id, undefined);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps multiple direct native children consistent across the HUD roster, fallback IDs, completion, and session scope", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-subagent-multi-hud-"));
+    try {
+      const canonical = "omx-leader-session";
+      const root = "codex-root";
+      const foreignSession = "omx-foreign-session";
+      await writeSessionStart(cwd, canonical, { nativeSessionId: root, pid: process.pid });
+      const foreignTimestamp = new Date().toISOString();
+      await writeJson(join(cwd, ".omx", "state", "subagent-tracking.json"), {
+        schemaVersion: 1,
+        sessions: {
+          [foreignSession]: {
+            session_id: foreignSession,
+            updated_at: foreignTimestamp,
+            threads: {
+              "codex-foreign-child": {
+                thread_id: "codex-foreign-child",
+                kind: "subagent",
+                first_seen_at: foreignTimestamp,
+                last_seen_at: foreignTimestamp,
+                native_started_at: foreignTimestamp,
+                turn_count: 1,
+                agent_nickname: "Foreign Agent",
+              },
+            },
+          },
+        },
+      });
+      const children = [
+        { id: "codex-child-named-1", shape: "thread_spawn", meta: { agent_nickname: "Banach", agent_role: "planner" } },
+        { id: "codex-child-named-2", shape: "thread_spawn", meta: { agent_nickname: "Euler", agent_role: "executor" } },
+        { id: "codex-child-nested-noname", shape: "thread_spawn", meta: {} },
+        { id: "codex-child-toplevel-noname", shape: "top_level", meta: {} },
+        { id: "codex-child-completed-5", shape: "thread_spawn", meta: { agent_nickname: "Curie" } },
+        { id: "codex-child-running-fallback", shape: "top_level", meta: {} },
+      ] as const;
+      for (const child of children) {
+        const transcript = join(cwd, `${child.id}.jsonl`);
+        const payload = child.shape === "thread_spawn"
+          ? {
+              id: child.id,
+              session_id: root,
+              source: { subagent: { thread_spawn: { parent_thread_id: root, ...child.meta } } },
+            }
+          : {
+              id: child.id,
+              session_id: root,
+              parent_thread_id: root,
+              thread_source: "subagent",
+              source: { subagent: "review" },
+            };
+        await writeFile(transcript, `${JSON.stringify({ type: "session_meta", payload })}\n`);
+        await dispatchCodexNativeHook({
+          hook_event_name: "SubagentStart",
+          cwd,
+          session_id: root,
+          thread_id: root,
+          agent_id: child.id,
+          transcript_path: transcript,
+          turn_id: `start-${child.id}`,
+        }, { cwd });
+      }
+
+      const startedHud = await readAllState(cwd);
+      assert.equal(startedHud.nativeAgents?.length, 6);
+      assert.equal((await readHudLayoutProjection(cwd)).nativeAgentCount, 6);
+      assert.equal(startedHud.nativeAgents?.some((agent) => agent.name === "Foreign Agent"), false);
+      const runningFallback = startedHud.nativeAgents?.find((agent) => agent.name === "agent-fallback");
+      assert.ok(runningFallback, "missing name metadata must keep the active child with a documented ID fallback");
+      assert.equal((await readSubagentTrackingState(cwd)).sessions[foreignSession]?.threads["codex-foreign-child"]?.kind, "subagent");
+
+      const completedChildren = children.slice(0, 5);
+      for (const [index, child] of completedChildren.entries()) {
+        const childShapedStop = index === 4;
+        await dispatchCodexNativeHook({
+          hook_event_name: "SubagentStop",
+          cwd,
+          session_id: childShapedStop ? child.id : root,
+          ...(childShapedStop ? {} : { thread_id: root }),
+          agent_id: child.id,
+          turn_id: `stop-${child.id}`,
+        }, { cwd });
+      }
+
+      const completedHud = await readAllState(cwd);
+      assert.equal(completedHud.nativeAgents?.length, 1);
+      assert.equal((await readHudLayoutProjection(cwd)).nativeAgentCount, 1);
+      assert.equal(completedHud.nativeAgents?.[0]?.name, "agent-fallback");
+      assert.equal(completedHud.nativeAgents?.some((agent) => agent.name === "Banach"), false);
+      const rendered = renderHud(completedHud, "focused");
+      assert.ok(rendered.includes("agents:1"));
+      assert.ok(rendered.includes("agent-fallback"));
+
+      const finalTracking = await readSubagentTrackingState(cwd);
+      const threads = finalTracking.sessions[canonical]?.threads ?? {};
+      for (const child of completedChildren) {
+        assert.ok(threads[child.id]?.completed_at, `${child.id} must record completion`);
+        assert.equal(threads[child.id]?.status, "closed");
+        assert.ok(threads[child.id]?.native_started_at, `${child.id} must retain its start lifecycle marker`);
+      }
+      assert.equal(threads["codex-child-running-fallback"]?.completed_at, undefined);
+      assert.ok(threads["codex-child-running-fallback"]?.native_started_at);
+      assert.equal(finalTracking.sessions[foreignSession]?.threads["codex-foreign-child"]?.kind, "subagent");
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -7308,8 +7415,8 @@ export function onHookEvent(event) {
     }
   });
 
-  for (const scenario of ["startup", "direct-codex", "resume", "unknown-source", "missing-file", "foreign-session", "omitted-sections", "changed-memory", "shortened-memory"] as const) {
-    it(`preserves startup memory delivery for ${scenario}`, async () => {
+  for (const scenario of ["startup", "direct-codex", "resume", "clear", "compact", "fork", "unknown-source", "missing-file", "changed-memory", "shortened-memory"] as const) {
+    it(`delivers session memory through native SessionStart for ${scenario}`, async () => {
       const cwd = await mkdtemp(join(tmpdir(), "omx-startup-context-"));
       const previous = process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
       const sessionId = "sess-startup-context";
@@ -7324,13 +7431,15 @@ export function onHookEvent(event) {
           notes: [{ content: "HOOK_ONLY_MEMORY_NOTE" }],
         });
         await writeFile(join(cwd, ".omx", "notepad.md"), `## PRIORITY\n${priority.replace(" Keep", "\nKeep")}\n`);
-        const overlay = scenario === "omitted-sections" ? "Runtime instructions without memory." : await generateOverlay(cwd, sessionId);
-        const instructionsPath = await writeSessionModelInstructionsFile(cwd, sessionId, overlay);
-        process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = scenario === "foreign-session"
-          ? await writeSessionModelInstructionsFile(cwd, "another-session", overlay)
-          : instructionsPath;
-        if (scenario === "direct-codex") delete process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
-        if (scenario === "missing-file") await rm(instructionsPath);
+        if (scenario === "direct-codex") {
+          delete process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
+        } else if (scenario === "missing-file") {
+          process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = join(cwd, "missing-old-overlay.md");
+        } else {
+          const legacyInstructions = join(cwd, `legacy-${scenario}-instructions.md`);
+          await writeFile(legacyInstructions, "<!-- OMX:RUNTIME:START -->\nold startup overlay\n<!-- OMX:RUNTIME:END -->\n");
+          process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE = legacyInstructions;
+        }
         if (scenario === "changed-memory") {
           await writeJson(join(cwd, ".omx", "project-memory.json"), { techStack: "UPDATED_STACK_MARKER" });
           await writeFile(join(cwd, ".omx", "notepad.md"), "## PRIORITY\nUPDATED_PRIORITY_MARKER\n");
@@ -7339,9 +7448,14 @@ export function onHookEvent(event) {
           await writeJson(join(cwd, ".omx", "project-memory.json"), { techStack: "UNIQUE_STACK_MARKER" });
           await writeFile(join(cwd, ".omx", "notepad.md"), "## PRIORITY\nUNIQUE_PRIORITY_MARKER\n");
         }
+        const source = scenario === "unknown-source"
+          ? undefined
+          : scenario === "changed-memory" || scenario === "shortened-memory" || scenario === "direct-codex" || scenario === "missing-file"
+            ? "startup"
+            : scenario;
         const result = await dispatchCodexNativeHook({
           hook_event_name: "SessionStart", cwd, session_id: sessionId,
-          ...(scenario === "unknown-source" ? {} : { source: scenario === "resume" ? "resume" : "startup" }),
+          ...(source === undefined ? {} : { source }),
         }, { cwd, sessionOwnerPid: process.pid });
         const context = JSON.stringify(result.outputJson);
         if (scenario === "changed-memory") {
@@ -7351,11 +7465,11 @@ export function onHookEvent(event) {
           assert.match(context, /UNIQUE_STACK_MARKER/);
           assert.match(context, /UNIQUE_PRIORITY_MARKER/);
         } else {
-          assert.equal(context.includes(stack), scenario !== "startup");
-          assert.equal(context.includes(priority), scenario !== "startup");
-          assert.equal(context.includes("UNIQUE_BUILD_MARKER"), scenario !== "startup");
-          assert.equal(context.includes("UNIQUE_CONVENTIONS_MARKER"), scenario !== "startup");
-          assert.equal(context.includes("UNIQUE_DIRECTIVE_MARKER"), scenario !== "startup"); // startup overlay already carries it
+          assert.equal(context.includes(stack), true, context);
+          assert.equal(context.includes(priority), true, context);
+          assert.equal(context.includes("UNIQUE_BUILD_MARKER"), true, context);
+          assert.equal(context.includes("UNIQUE_CONVENTIONS_MARKER"), true, context);
+          assert.equal(context.match(/UNIQUE_DIRECTIVE_MARKER/g)?.length, 1, context);
           assert.match(context, /HOOK_ONLY_MEMORY_NOTE/);
         }
       } finally {
@@ -7588,7 +7702,7 @@ export function onHookEvent(event) {
       assert.match(additionalContext, /Preserve durable project guidance/);
       assert.doesNotMatch(additionalContext, /stale UI rework context snapshot/);
       assert.doesNotMatch(additionalContext, /\[Subagents\]/);
-      assert.doesNotMatch(additionalContext, /ralph phase: executing/);
+      assert.doesNotMatch(additionalContext, /- ralph: .*phase: executing/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

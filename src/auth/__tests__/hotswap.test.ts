@@ -25,9 +25,6 @@ function lifecycle(overrides: Partial<HotswapLifecycle> = {}): HotswapLifecycle 
     postLaunch: async () => {},
     cleanupRuntimeCodexHome: async () => {},
     normalizeCodexLaunchArgs: (args) => args,
-    injectModelInstructionsBypassArgs: (_cwd, args) => args,
-    buildStartupModelInstructionsEnv: () => ({ OMX_STARTUP_MODEL_INSTRUCTIONS_FILE: "" }),
-    sessionModelInstructionsPath: (cwd, sessionId) => join(cwd, `${sessionId}.md`),
     resolveOmxRootForLaunch: () => undefined,
     resolveNotifyTempContract: (args) => ({
       contract: { active: false },
@@ -54,28 +51,28 @@ async function writeAuthSlot(home: string, slot = "first"): Promise<string> {
 }
 
 describe("auth hotswap pointer abort lifecycle", () => {
-  it("passes the selected startup instructions hint to the Codex child", { skip: process.platform === "win32" }, async () => {
+  it("leaves default and explicit model instructions args untouched across auth hotswap", { skip: process.platform === "win32" }, async () => {
     const home = await mkdtemp(join(tmpdir(), "omx-hotswap-startup-context-"));
-    let selected = "";
     try {
       await writeAuthSlot(home);
       const bin = join(home, "bin");
-      const output = join(home, "startup-context.txt");
+      const output = join(home, "launch-context.json");
       await mkdir(bin);
-      await writeFile(join(bin, "codex"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(output)}, process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE ?? '');\n`);
+      await writeFile(join(bin, "codex"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(output)}, JSON.stringify({ argv: process.argv.slice(2), startupHint: process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE ?? null }));\n`);
       await chmod(join(bin, "codex"), 0o755);
-      const status = await runAuthHotswap({
-        cwd: home, home, env: { PATH: bin }, argv: [],
-        lifecycle: lifecycle({
-          buildStartupModelInstructionsEnv: (cwd, _args, sessionId) => {
-            selected = join(cwd, `${sessionId}.md`);
-            return { OMX_STARTUP_MODEL_INSTRUCTIONS_FILE: selected };
-          },
-        }),
-      });
-      assert.equal(status, 0);
-      assert.ok(selected);
-      assert.equal(await readFile(output, "utf8"), selected);
+      for (const args of [
+        ["--model", "gpt-5"],
+        ["-c", 'model_instructions_file="/tmp/custom instructions.md"', "--model", "gpt-5"],
+      ]) {
+        const status = await runAuthHotswap({
+          cwd: home, home, env: { PATH: bin }, argv: args, lifecycle: lifecycle(),
+        });
+        assert.equal(status, 0);
+        assert.deepEqual(JSON.parse(await readFile(output, "utf8")), {
+          argv: args,
+          startupHint: null,
+        });
+      }
     } finally {
       await rm(home, { recursive: true, force: true });
     }

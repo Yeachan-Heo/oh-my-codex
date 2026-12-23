@@ -74,7 +74,6 @@ import {
   SPARK_FLAG,
   MADMAX_SPARK_FLAG,
   CONFIG_FLAG,
-  LONG_CONFIG_FLAG,
 } from "./constants.js";
 import {
   getBaseStateDir,
@@ -101,6 +100,7 @@ import {
   resolveCodexHomeForLaunch,
   resolveProjectLocalCodexHomeForLaunch,
 } from "./codex-home.js";
+import { warnIfNativeSessionContextHooksUnavailable } from "./native-session-context-warning.js";
 import { discoverProjectRuntimeCodexHomes } from "./project-runtime-codex-homes.js";
 import {
   readRuntimeProjectTrustBaseline,
@@ -117,7 +117,7 @@ import {
   upsertLocalOmxMarketplaceRegistration,
   upsertLocalOmxPluginEnablement,
 } from "./plugin-marketplace.js";
-import { escapeTomlString, readTopLevelTomlString, upsertTopLevelTomlString } from "../utils/toml.js";
+import { readTopLevelTomlString, upsertTopLevelTomlString } from "../utils/toml.js";
 import {
   ROOT_REASONING_EFFORTS,
   isUnsupportedRootReasoningEffort,
@@ -150,12 +150,9 @@ import { maybeCheckAndPromptUpdate, runImmediateUpdate, type UpdateChannel } fro
 import { nativeRuntimeCommand } from "./native-runtime.js";
 import { maybePromptGithubStar } from "./star-prompt.js";
 import {
-  generateOverlay,
-  removeSessionModelInstructionsFile,
-  resolveSessionOrchestrationMode,
-  sessionModelInstructionsPath,
-  writeSessionModelInstructionsFile,
-} from "../hooks/agents-overlay.js";
+  removeSessionLaunchContext,
+  writeSessionLaunchContext,
+} from "../hooks/session-context.js";
 import {
   closeLaunchSessionBindingOnce,
   establishLaunchSessionBinding,
@@ -436,11 +433,8 @@ Launch policy:
 `;
 
 const REASONING_KEY = "model_reasoning_effort";
-const MODEL_INSTRUCTIONS_FILE_KEY = "model_instructions_file";
 const TEAM_WORKER_LAUNCH_ARGS_ENV = "OMX_TEAM_WORKER_LAUNCH_ARGS";
 const TEAM_INHERIT_LEADER_FLAGS_ENV = "OMX_TEAM_INHERIT_LEADER_FLAGS";
-const OMX_BYPASS_DEFAULT_SYSTEM_PROMPT_ENV = "OMX_BYPASS_DEFAULT_SYSTEM_PROMPT";
-const OMX_MODEL_INSTRUCTIONS_FILE_ENV = "OMX_MODEL_INSTRUCTIONS_FILE";
 const OMX_INSTANCE_OPTION = "@omx_instance_id";
 const OMX_RALPH_APPEND_INSTRUCTIONS_FILE_ENV =
   "OMX_RALPH_APPEND_INSTRUCTIONS_FILE";
@@ -5648,6 +5642,9 @@ export async function launchWithAuthHotswap(args: string[]): Promise<void> {
     logCliOperationFailure(err);
   }
   await repairLaunchConfig(launchCwd);
+  if (!isCodexVersionRequest(hotswapArgs)) {
+    await warnIfNativeSessionContextHooksUnavailable(cwd, process.env);
+  }
 
   const status = await runAuthHotswap({
     cwd,
@@ -5659,9 +5656,6 @@ export async function launchWithAuthHotswap(args: string[]): Promise<void> {
       postLaunch,
       cleanupRuntimeCodexHome,
       normalizeCodexLaunchArgs,
-      injectModelInstructionsBypassArgs,
-      buildStartupModelInstructionsEnv,
-      sessionModelInstructionsPath,
       resolveOmxRootForLaunch,
       resolveNotifyTempContract,
     },
@@ -5787,6 +5781,9 @@ export async function launchWithHud(args: string[]): Promise<void> {
   // have written a config.toml with duplicate [tui] sections.  Codex CLI's
   // TOML parser rejects duplicates, so we repair before spawning the CLI.
   await repairLaunchConfig(launchCwd);
+  if (!isCodexVersionRequest(normalizedArgs)) {
+    await warnIfNativeSessionContextHooksUnavailable(cwd, process.env);
+  }
 
   const resumePrepared = isResumeCodexLaunch(normalizedArgs)
     ? await prepareResumeCodexHomeForLaunch(launchCwd, sessionId, normalizedArgs, process.env)
@@ -6073,6 +6070,9 @@ export async function execWithOverlay(args: string[]): Promise<void> {
   }
 
   await repairLaunchConfig(launchCwd);
+  if (!isCodexVersionRequest(normalizedArgs)) {
+    await warnIfNativeSessionContextHooksUnavailable(cwd, process.env);
+  }
 
   const preparedCodexHome = await prepareCodexHomeForLaunch(launchCwd, sessionId, process.env);
   const codexHomeOverride = preparedCodexHome.codexHomeOverride;
@@ -6102,12 +6102,7 @@ export async function execWithOverlay(args: string[]): Promise<void> {
     const notifyTempContractRaw = notifyTempResult.contract.active
       ? serializeNotifyTempContract(notifyTempResult.contract)
       : null;
-    const codexArgs = injectModelInstructionsBypassArgs(
-      cwd,
-      ["exec", ...normalizedArgs],
-      process.env,
-      sessionModelInstructionsPath(cwd, sessionId),
-    );
+    const codexArgs = ["exec", ...normalizedArgs];
     const omxRootOverride = resolveOmxRootForLaunch(cwd, process.env);
     const omxBin = resolveOmxCliEntryPath({ argv1: process.argv[1], cwd, env: process.env });
     if (!omxBin) throw new Error("Unable to resolve OMX launcher path for exec");
@@ -6128,7 +6123,6 @@ export async function execWithOverlay(args: string[]): Promise<void> {
       ...codexEnvBase,
       OMX_CODEX_LAUNCH_ID: pluginHookRoutingLaunchId,
       ...buildHudRuntimeEnv({ sessionId, ...hudRuntimeRoot }, "leader").env,
-      ...buildStartupModelInstructionsEnv(cwd, ["exec", ...normalizedArgs], sessionId),
       ...(notifyTempContractRaw ? { [OMX_NOTIFY_TEMP_CONTRACT_ENV]: notifyTempContractRaw } : {}),
     };
     runCodexBlocking(cwd, codexArgs, codexEnv);
@@ -6227,48 +6221,6 @@ export function resolveWorkerSparkModel(
     }
   }
   return undefined;
-}
-
-function isModelInstructionsOverride(value: string): boolean {
-  return new RegExp(`^${MODEL_INSTRUCTIONS_FILE_KEY}\\s*=`).test(value.trim());
-}
-
-function hasModelInstructionsOverride(args: string[]): boolean {
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg === CONFIG_FLAG || arg === LONG_CONFIG_FLAG) {
-      const maybeValue = args[i + 1];
-      if (
-        typeof maybeValue === "string" &&
-        isModelInstructionsOverride(maybeValue)
-      ) {
-        return true;
-      }
-      continue;
-    }
-
-    if (arg.startsWith(`${LONG_CONFIG_FLAG}=`)) {
-      const inlineValue = arg.slice(`${LONG_CONFIG_FLAG}=`.length);
-      if (isModelInstructionsOverride(inlineValue)) return true;
-    }
-  }
-  return false;
-}
-
-function shouldBypassDefaultSystemPrompt(env: NodeJS.ProcessEnv): boolean {
-  return env[OMX_BYPASS_DEFAULT_SYSTEM_PROMPT_ENV] !== "0";
-}
-
-function buildModelInstructionsOverride(
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  defaultFilePath?: string,
-): string {
-  const filePath =
-    env[OMX_MODEL_INSTRUCTIONS_FILE_ENV] ||
-    defaultFilePath ||
-    join(cwd, "AGENTS.md");
-  return `${MODEL_INSTRUCTIONS_FILE_KEY}="${escapeTomlString(filePath)}"`;
 }
 
 function tryReadGitValue(cwd: string, args: string[]): string | undefined {
@@ -6398,38 +6350,6 @@ function buildNativeHookBaseContext(
     ...(issueNumber !== undefined ? { issue_number: issueNumber } : {}),
     ...extra,
   };
-}
-
-export function buildStartupModelInstructionsEnv(
-  cwd: string,
-  args: string[],
-  sessionId: string,
-  env: NodeJS.ProcessEnv = process.env,
-): Record<string, string> {
-  const { omxArgs } = splitOmxArgsAtEndOfOptions(args);
-  return {
-    OMX_STARTUP_MODEL_INSTRUCTIONS_FILE:
-      shouldBypassDefaultSystemPrompt(env) && !env[OMX_MODEL_INSTRUCTIONS_FILE_ENV] && !hasModelInstructionsOverride(omxArgs)
-        ? sessionModelInstructionsPath(cwd, sessionId)
-        : "",
-  };
-}
-
-export function injectModelInstructionsBypassArgs(
-  cwd: string,
-  args: string[],
-  env: NodeJS.ProcessEnv = process.env,
-  defaultFilePath?: string,
-): string[] {
-  if (!shouldBypassDefaultSystemPrompt(env)) return [...args];
-  const { omxArgs, suffix } = splitOmxArgsAtEndOfOptions(args);
-  if (hasModelInstructionsOverride(omxArgs)) return [...args];
-  return [
-    ...omxArgs,
-    CONFIG_FLAG,
-    buildModelInstructionsOverride(cwd, env, defaultFilePath),
-    ...suffix,
-  ];
 }
 
 export function collectInheritableTeamWorkerArgs(
@@ -8155,7 +8075,7 @@ export type DegradedSetupOperation =
   | "derived-watcher"
   | "notification"
   | "native-lifecycle-event";
-export type MandatorySetupOperation = "overlay" | "session-instructions" | "session-metrics";
+export type MandatorySetupOperation = "launch-context" | "session-instructions" | "session-metrics";
 export type CompletionResult =
   | { kind: "success"; establishmentCleanup?: EstablishmentCleanupEvidence }
   | { kind: "degraded-success"; operations: readonly DegradedSetupOperation[]; establishmentCleanup?: EstablishmentCleanupEvidence }
@@ -8218,22 +8138,20 @@ async function completePreLaunchSetup(
     degraded.push("orphan-reaping");
     logCliOperationFailure(error);
   }
-  let instructions: string;
+  let launchAppendix: string;
   try {
-    const orchestrationMode = await resolveSessionOrchestrationMode(cwd, sessionId);
-    const overlay = await generateOverlay(cwd, sessionId, { orchestrationMode });
-    const launchAppendix = await readLaunchAppendInstructions();
-    const dirtyWorktreeGuidance = worktreeDirty
-      ? `\n\n## Session start: dirty worktree detected\n\nThis worktree has uncommitted changes that were present when the session launched.\nBefore executing the requested task, resolve the dirty state first:\n1. Review uncommitted changes with \`git status\` and \`git diff\`.\n2. Commit, stash, or discard changes as appropriate.\n3. Then proceed with the original task.`
-      : "";
-    instructions = launchAppendix.trim().length > 0 ? `${overlay}\n\n${launchAppendix}${dirtyWorktreeGuidance}` : `${overlay}${dirtyWorktreeGuidance}`;
+    launchAppendix = await readLaunchAppendInstructions();
   } catch (error) {
-    return { kind: "failure", operation: "overlay", error };
+    return { kind: "failure", operation: "launch-context", error };
   }
   try {
-    await writeSessionModelInstructionsFile(cwd, sessionId, instructions);
+    await writeSessionLaunchContext(cwd, sessionId, {
+      version: 1,
+      ...(launchAppendix.trim() ? { launchAppendix } : {}),
+      ...(worktreeDirty ? { dirtyWorktree: true } : {}),
+    });
   } catch (error) {
-    return { kind: "failure", operation: "session-instructions", error };
+    return { kind: "failure", operation: "launch-context", error };
   }
   try {
     await resetSessionMetrics(cwd, sessionId);
@@ -8316,12 +8234,7 @@ async function runCodex(
   launchControlPlane?: DetachedLaunchControlPlane,
 ): Promise<{ postLaunchHandledExternally: boolean }> {
   void preLaunchOptions;
-  const launchArgs = injectModelInstructionsBypassArgs(
-    cwd,
-    args,
-    process.env,
-    sessionModelInstructionsPath(cwd, sessionId),
-  );
+  const launchArgs = args;
   const nativeWindows = isNativeWindows();
   const omxBin = resolveOmxCliEntryPath({ argv1: process.argv[1], cwd, env: process.env });
   if (!omxBin) {
@@ -8413,7 +8326,6 @@ async function runCodex(
     OMX_CODEX_LAUNCH_ID: pluginHookRoutingLaunchId,
     ...buildHudRuntimeEnv({ sessionId }, "leader").env,
     ...launchOwnedControlPlaneEnv,
-    ...buildStartupModelInstructionsEnv(cwd, args, sessionId),
   };
   const codexEnv = workerLaunchArgs
     ? {
@@ -9602,12 +9514,12 @@ export async function postLaunch(
     );
   }
 
-  // 1. Remove session-scoped model instructions file
+  // 1. Remove session-scoped launch context artifact
   try {
-    await removeSessionModelInstructionsFile(cwd, sessionId);
+    await removeSessionLaunchContext(cwd, sessionId);
   } catch (err) {
     console.error(
-      `[omx] postLaunch: model instructions cleanup failed: ${err instanceof Error ? err.message : err}`,
+      `[omx] postLaunch: launch context cleanup failed: ${err instanceof Error ? err.message : err}`,
     );
   }
 
@@ -9711,7 +9623,7 @@ export async function runDetachedSessionPostLaunch(
   if (projectLocalCodexHomeForCleanup) {
     await strict(() => cleanCodexModelAvailabilityNuxIfNeeded(join(projectLocalCodexHomeForCleanup, "config.toml")));
   }
-  await strict(() => removeSessionModelInstructionsFile(cwd, sessionId));
+  await strict(() => removeSessionLaunchContext(cwd, sessionId));
   await strict(async () => {
     const { onSessionEnd } = await import("../wiki/lifecycle.js");
     onSessionEnd({ cwd, session_id: sessionId });

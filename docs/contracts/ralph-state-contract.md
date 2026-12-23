@@ -79,7 +79,7 @@ starting
 | `src/mcp/trace-server.ts` | Build mode timeline from authoritative scope paths resolved via state-path helpers. |
 | `scripts/notify-hook.js` | Update lifecycle counters only in the authoritative session scope (or root fallback), never all sessions. |
 | `scripts/notify-hook.js` | During notify-hook reconciliation, an active current-session Ralph may be normalized in place; otherwise a same-Codex-session continuation may migrate a single active Ralph only into an otherwise empty current authoritative session scope before later lifecycle/update/injection steps consume Ralph state. Existing current-scope Ralph files, even inactive ones, are not auto-replaced. Reconciliation stays keyed to persisted state ownership, not prompt-keyword parsing. |
-| `src/hooks/agents-overlay.ts` | Summarize active modes from scope-preferred mode files (session overrides root). |
+| `src/hooks/session-context.ts` | Summarize active modes from scope-preferred canonical skill state for SessionStart hook context (session overrides root). |
 | `src/cli/index.ts` (`status`/`cancel`) | Status and cancellation operate on scope-preferred mode files; cancellation does not mutate unrelated sessions. |
 
 ## Canonical PRD/progress sources

@@ -162,7 +162,7 @@ describe('omx exec', () => {
     }
   });
 
-  it('runs codex exec with overlay-only session instructions so durable AGENTS load once via Codex discovery', async () => {
+  it('runs codex exec without injecting model_instructions_file so Codex keeps native prompt and AGENTS discovery', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-exec-cli-'));
     try {
       const home = join(wd, 'home');
@@ -206,12 +206,11 @@ describe('omx exec', () => {
       });
 
       assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
-      assert.match(result.stdout, /fake-codex:exec --model gpt-5 say hi /);
-      assert.match(result.stdout, /instructions-path:.*\/\.omx\/state\/sessions\/omx-.*\/AGENTS\.md/);
-      assert.match(result.stdout, /<!-- OMX:RUNTIME:START -->/);
-      assert.match(result.stdout, /<!-- OMX:RUNTIME:END -->/);
-      // Codex natively discovers the durable user/project AGENTS files, so the
-      // explicit session instructions must not carry a second copy.
+      assert.match(result.stdout, /fake-codex:exec --model gpt-5 say hi/);
+      assert.doesNotMatch(result.stdout, /model_instructions_file=/);
+      assert.doesNotMatch(result.stdout, /instructions-path:|instructions-start/);
+      // Codex natively discovers the durable user/project AGENTS files; OMX
+      // must not replace the model instructions file or duplicate them.
       assert.doesNotMatch(result.stdout, /USER_AGENTS_SENTINEL/);
       assert.doesNotMatch(result.stdout, /PROJECT_AGENTS_SENTINEL/);
       assert.equal(await readFile(join(home, '.codex', 'AGENTS.md'), 'utf-8'), '# User Instructions\n\nUSER_AGENTS_SENTINEL\n');
@@ -221,7 +220,8 @@ describe('omx exec', () => {
       const sessionEntries = await readdir(sessionRoot);
       assert.equal(sessionEntries.length, 1);
       const sessionFiles = await readdir(join(sessionRoot, sessionEntries[0]));
-      assert.equal(sessionFiles.includes('AGENTS.md'), false, 'session-scoped AGENTS file should be cleaned up after exec exits');
+      assert.equal(sessionFiles.includes('AGENTS.md'), false, 'session-scoped AGENTS file must not be created');
+      assert.equal(sessionFiles.includes('launch-context.json'), false, 'session launch context should be cleaned up after exec exits');
       assert.equal(existsSync(join(wd, '.omx', 'state', 'session.json')), false);
     } finally {
       await rm(wd, { recursive: true, force: true });
@@ -282,18 +282,12 @@ describe('omx exec', () => {
 
       assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
       const capturedArgv = JSON.parse(await readFile(fakeCapturePath, 'utf-8')) as string[];
-      const firstMarkerIndex = capturedArgv.indexOf('--');
-      assert.equal(firstMarkerIndex, 5);
-      const modelInstructionsArg = capturedArgv[firstMarkerIndex - 1];
-      assert.match(modelInstructionsArg, /^model_instructions_file="[^"\n]+"$/);
-      assert.match(modelInstructionsArg, /\.omx\/state\/sessions\/omx-[^"]+\/AGENTS\.md"$/);
-      assert.equal(capturedArgv.filter((arg) => arg.startsWith('model_instructions_file=')).length, 1);
+      assert.equal(capturedArgv.indexOf('--'), 3);
+      assert.equal(capturedArgv.filter((arg) => arg.startsWith('model_instructions_file=')).length, 0);
       assert.deepEqual(capturedArgv, [
         'exec',
         '-c',
         'model_reasoning_effort=MAX',
-        '-c',
-        modelInstructionsArg,
         '--',
         '--max',
         '--ultra',
@@ -306,6 +300,52 @@ describe('omx exec', () => {
         '--',
         'after second marker',
       ]);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('passes an explicit user model_instructions_file through exec unchanged', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-exec-model-instructions-override-'));
+    try {
+      const home = join(wd, 'home');
+      const fakeBin = join(wd, 'bin');
+      const fakeCodexPath = join(fakeBin, 'codex');
+      const fakePsPath = join(fakeBin, 'ps');
+      const fakeCapturePath = join(wd, 'fake-codex-argv.json');
+      await mkdir(home, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeFile(
+        fakeCodexPath,
+        `#!/bin/sh\nexec "$NODE_BINARY" -e 'require("node:fs").writeFileSync(process.env.OMX_FAKE_CODEX_CAPTURE_PATH, JSON.stringify(process.argv.slice(1)))' -- "$@"\n`,
+      );
+      await chmod(fakeCodexPath, 0o755);
+      await writeFile(fakePsPath, '#!/bin/sh\nexit 0\n');
+      await chmod(fakePsPath, 0o755);
+      const args = [
+        'exec',
+        '-c',
+        'model_instructions_file="/tmp/custom instructions.md"',
+        '--model',
+        'gpt-5',
+        'say hi',
+      ];
+      const result = runOmx(wd, args, {
+        HOME: home,
+        NODE_OPTIONS: '',
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_HOOK_DERIVED_SIGNALS: '0',
+        OMX_MODEL_INSTRUCTIONS_FILE: '/tmp/ignored.md',
+        OMX_BYPASS_DEFAULT_SYSTEM_PROMPT: '0',
+        NODE_BINARY: process.execPath,
+        OMX_FAKE_CODEX_CAPTURE_PATH: fakeCapturePath,
+      });
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      const capturedArgv = JSON.parse(await readFile(fakeCapturePath, 'utf-8')) as string[];
+      assert.deepEqual(capturedArgv, args);
+      assert.equal(capturedArgv.filter((arg) => arg.startsWith('model_instructions_file=')).length, 1);
     } finally {
       await rm(wd, { recursive: true, force: true });
     }
@@ -564,9 +604,7 @@ describe('omx exec', () => {
       assert.equal(initialExists, false);
       assert.equal((await readdir(join(wd, '.omx', 'state', 'sessions'))).length, 1);
       const codexCall = (await readFile(capturePath, 'utf-8')).trim().split('\n');
-      assert.equal(codexCall[0], 'exec');
-      assert.equal(codexCall.at(-1), '--help');
-      assert.notDeepEqual(codexCall, ['exec', '--', '--help']);
+      assert.deepEqual(codexCall, ['exec', '--', '--help']);
     } finally {
       await rm(wd, { recursive: true, force: true });
     }

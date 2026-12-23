@@ -33,7 +33,6 @@ import {
 import {
   ensureReusableNodeModules,
 } from '../utils/repo-deps.js';
-import { escapeTomlString } from '../utils/toml.js';
 import { omxUserInstallStampPath, sameFilePath } from '../utils/paths.js';
 import { readUserInstallStamp } from './postinstall-advisory.js';
 
@@ -1989,18 +1988,13 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
       }
       const launches = readFakeCodexLaunches(capturePath);
       const launch = launches[0];
-      const expectedCodexArgs = [
-        '-c',
-        `model_instructions_file="${escapeTomlString(modelInstructionsPath)}"`,
-        ...expectedArgs,
-      ];
       if (launches.length !== 1 || !launch) {
         throw new Error(`omx must launch exactly one fake Codex process: ${JSON.stringify(launches)}`);
       }
       assert.deepStrictEqual(
         launch.argv,
-        expectedCodexArgs,
-        'omx must inject model instructions before -- and preserve exact post-marker argument boundaries',
+        expectedArgs,
+        'omx must leave Codex model instructions untouched and preserve exact post-marker argument boundaries',
       );
       assertPackedLaunchCwdPreserved(
         launchCwd,
@@ -2056,11 +2050,10 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
       if (launches.length !== 1 || !launch) {
         throw new Error(`installed image resume arity must invoke fake Codex exactly once: ${JSON.stringify(launches)}`);
       }
-      const modelInstructionsArgs = ['-c', `model_instructions_file="${escapeTomlString(modelInstructionsPath)}"`];
       assert.deepStrictEqual(
         launch.argv,
-        [...testCase.args, ...modelInstructionsArgs],
-        'installed image resume arity must preserve exact Codex argv',
+        testCase.args,
+        'installed image resume arity must preserve exact Codex argv without model instructions injection',
       );
       if (launch.hasResumeSqlite !== testCase.resumes) {
         throw new Error(`installed image resume arity mismatch for ${JSON.stringify(testCase.args)}: ${JSON.stringify(launch)}`);
@@ -2094,17 +2087,16 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
     });
     assertBoundedProbeExit('installed quota hotswap explicit-session retry', quotaResult, 0);
     const quotaLaunches = readFakeCodexLaunches(capturePath);
-    const generatedInstructions = ['-c', `model_instructions_file="${escapeTomlString(modelInstructionsPath)}"`];
     assert.deepStrictEqual(quotaLaunches.map((launch) => launch.argv), [
       [
         'resume', ...quotaSelectors,
         '--model', 'gpt-review', '--remote', 'ws://127.0.0.1:4500',
-        ...generatedInstructions, ...quotaSuffix,
+        ...quotaSuffix,
       ],
       [
         'resume', 'packed-session-123',
         '--model', 'gpt-review', '--remote', 'ws://127.0.0.1:4500',
-        ...generatedInstructions, ...quotaSuffix,
+        ...quotaSuffix,
       ],
     ], 'installed quota retry must remove resume selectors only before the marker');
 
@@ -2138,11 +2130,7 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
       throw new Error(`installed first-marker boundary launch must invoke fake Codex exactly once: ${JSON.stringify(twoMarkerLaunches)}`);
     }
     const twoMarkerLaunch = twoMarkerLaunches[0];
-    assert.deepStrictEqual(twoMarkerLaunch.argv, [
-      '-c',
-      `model_instructions_file="${escapeTomlString(modelInstructionsPath)}"`,
-      ...twoMarkerArgs.slice(1),
-    ], 'the first literal -- must terminate OMX parsing and preserve every later argv element');
+    assert.deepStrictEqual(twoMarkerLaunch.argv, twoMarkerArgs.slice(1), 'the first literal -- must terminate OMX parsing and preserve every later argv element');
     assertPackedLaunchCwdPreserved(
       launchCwd,
       twoMarkerLaunch.cwd,

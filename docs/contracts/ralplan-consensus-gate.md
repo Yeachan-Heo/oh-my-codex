@@ -49,6 +49,74 @@ quality gates remain Leader discretion for lane reuse. This does not change the
 independent Architect/Critic clean first-review and same-reviewer re-review
 lifecycle, or require chain-of-thought or transcript retention.
 
+## Autopilot and native Ralplan dispatch paths
+
+Two dispatch paths exist, and only the first reaches the programmatic lane guard:
+
+- **Programmatic runtime:** `omx ralplan run --task ...` enters
+  `runRalplanConsensus()` only when a `consensusExecutor` is supplied. The
+  runtime carries `reusableRoleLanes` into each iteration and applies
+  `assertRoleLaneReuse` / `assertPlannerLaneReuse` to executor results.
+- **Native skill path:** without a consensus executor, `omx ralplan run` starts
+  or reads Ralplan state and returns leader instructions. On supported native
+  Codex surfaces under `$autopilot`, the Leader follows
+  `skills/ralplan/SKILL.md` and dispatches role subagents directly through the
+  host's native tools (`spawn_agent`, and `followup_task` or another exposed
+  continuation operation). Native hooks observe those calls through
+  `PreToolUse`/`PostToolUse` tool names and track child lifecycle through
+  `SubagentStart`, `SubagentStop`, and child-scoped hook activity. That path
+  does not invoke `assertRoleLaneReuse`; lane reuse remains skill guidance and
+  descriptive lifecycle observation. A child id or role label is a handle, not
+  proof of assignment identity.
+
+## Native-skill dispatch telemetry and replacement advisory
+
+While Ralplan is active (standalone or as the active Autopilot phase), native
+hooks record privacy-safe dispatch decisions for Architect and Critic in the
+existing subagent tracker state (`sessions.<session>.ralplan_dispatch`) and in
+the existing `.omx/logs/omx-YYYY-MM-DD.jsonl` hook log. Each decision records
+`decision_id`, `timestamp`, `action` (`spawn`/`continue`), `dispatch_path`
+(`native-skill`), `role`, `prior_child_id`, `resulting_child_id`,
+`review_cycle`, `continuation_capability` (`available`/`unavailable`/`unknown`),
+`continuation_attempted`, `reason_code`, and prior/current child completion
+and verdict. Unobservable values are recorded as `unknown`; `resulting_child_id`
+is correlated when `SubagentStart` identifies the child, and completion is
+updated from child lifecycle events only when already observed. These records
+never contain prompts, task text, messages, or transcripts, and are descriptive
+handles rather than proof of assignment identity.
+
+Only explicit continuation/reopen tools (`followup_task`, `resume_agent`) are
+recorded as review `continue` decisions; generic input/message tools are not
+counted as review continuation evidence. A spawn that fails before child
+correlation removes its pending decision and restores any consumed reason; a
+spawn denied before execution consumes neither. When the active run has no
+observable `started_at`, earlier same-role children are not assumed to belong to
+the current run.
+
+A replacement Architect or Critic `spawn_agent` while a prior same-role child
+exists in the same active Ralplan run and no valid replacement reason is
+observable emits a visible, non-blocking `PreToolUse` advisory through the
+existing hook advisory output. The advisory names the prior child id, the
+host-exposed continuation option (for example `followup_task`), and
+`new_lane_reason`, and the spawn remains allowed. Planner spawns are exempt, an
+opaque or missing role is treated as unknown without a false warning, and
+spawns outside an active Ralplan phase produce no additional output.
+
+The Leader supplies a structured reason through the existing Ralplan state write
+surface before spawning:
+
+```sh
+omx state write --input '{"mode":"ralplan","new_lane_reason":{"role":"architect","reason_code":"continuation_unavailable"}}' --json
+```
+
+`reason_code` is one of `requirements_changed` or
+`continuation_unavailable`. A matching supplied reason is consumed once,
+recorded on the dispatch decision, and suppresses the advisory. A
+`requirements_changed` replacement starts a new review cycle without erasing
+earlier dispatch lineage. A missing, mismatched, or invalid reason still emits
+the advisory. This adds no hard gate, lock, separate ledger, state file, retry
+mechanism, or configuration.
+
 ## Visible advisory behavior
 
 The Autopilot completion transition helper returns either `null` or exactly one

@@ -39,8 +39,6 @@ import {
   upsertTopLevelTomlString,
   collectInheritableTeamWorkerArgs,
   resolveTeamWorkerLaunchArgsEnv,
-  injectModelInstructionsBypassArgs,
-  buildStartupModelInstructionsEnv,
   resolveWorkerSparkModel,
   resolveSetupInstallModeArg,
   resolveSetupRepairPluginCacheArg,
@@ -118,7 +116,7 @@ import { writeSkillActiveStateCopiesForStateDir } from '../../state/skill-active
 import { mergeConfig, repairConfigIfNeeded } from "../../config/generator.js";
 import { ensureReusableNodeModules } from "../../utils/repo-deps.js";
 import { readAllState } from "../../hud/state.js";
-import { generateOverlay } from "../../hooks/agents-overlay.js";
+import { readActiveSessionModes } from "../../hooks/session-context.js";
 import { HUD_TMUX_HEIGHT_LINES, HUD_TMUX_MIN_LAUNCH_WINDOW_HEIGHT_LINES } from "../../hud/constants.js";
 import { createHudWatchPane as createSharedHudWatchPane, listCurrentWindowHudPaneIds, hasValidHudOwnerMarker, hudPaneMatchesOwner, buildHudWatchCommand } from "../../hud/tmux.js";
 import {
@@ -2176,7 +2174,7 @@ describe("cleanupPostLaunchModeStateFiles", () => {
     }
   });
 
-  it("clears canonical skill-active entries during cleanup and hides them from HUD/overlay readers", async () => {
+  it("clears canonical skill-active entries during cleanup and hides them from HUD/session-context readers", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-postlaunch-skill-active-cleanup-"));
     const sessionId = "sess-skill-active-cleanup";
     const stateDir = join(wd, ".omx", "state");
@@ -2211,8 +2209,8 @@ describe("cleanupPostLaunchModeStateFiles", () => {
     const hudState = await readAllState(wd);
     assert.equal(hudState.autoresearch, null);
 
-    const overlay = await generateOverlay(wd, sessionId);
-    assert.equal(overlay.includes("- autoresearch:"), false);
+    const activeModes = await readActiveSessionModes(wd, sessionId);
+    assert.equal(activeModes.some((mode) => mode.skill === "autoresearch"), false);
   });
 });
 
@@ -7371,109 +7369,6 @@ describe("readTopLevelTomlString", () => {
       "model_reasoning_effort",
     );
     assert.equal(value, null);
-  });
-});
-
-describe("injectModelInstructionsBypassArgs", () => {
-  it("advertises startup instructions only when OMX injects its session file", () => {
-    const cwd = "/tmp/my-project";
-    const sessionId = "sess-startup";
-    const expected = join(cwd, ".omx", "state", "sessions", sessionId, "AGENTS.md");
-    assert.equal(buildStartupModelInstructionsEnv(cwd, [], sessionId, {}).OMX_STARTUP_MODEL_INSTRUCTIONS_FILE, expected);
-    assert.equal(buildStartupModelInstructionsEnv(cwd, ["--", "-c", 'model_instructions_file="prompt"'], sessionId, {}).OMX_STARTUP_MODEL_INSTRUCTIONS_FILE, expected);
-    for (const args of [["-c", 'model_instructions_file="custom"'], ['--config=model_instructions_file="custom"']]) {
-      assert.equal(buildStartupModelInstructionsEnv(cwd, args, sessionId, {}).OMX_STARTUP_MODEL_INSTRUCTIONS_FILE, "");
-    }
-    for (const env of [{ OMX_BYPASS_DEFAULT_SYSTEM_PROMPT: "0" }, { OMX_MODEL_INSTRUCTIONS_FILE: "custom" }]) {
-      assert.equal(buildStartupModelInstructionsEnv(cwd, [], sessionId, env).OMX_STARTUP_MODEL_INSTRUCTIONS_FILE, "");
-    }
-  });
-
-  it("appends model_instructions_file override by default", () => {
-    const args = injectModelInstructionsBypassArgs(
-      "/tmp/my-project",
-      ["--model", "gpt-5"],
-      {},
-    );
-    assert.deepEqual(args, [
-      "--model",
-      "gpt-5",
-      "-c",
-      'model_instructions_file="/tmp/my-project/AGENTS.md"',
-    ]);
-  });
-
-  it("inserts model instructions before the end-of-options marker", () => {
-    const args = injectModelInstructionsBypassArgs(
-      "/tmp/my-project",
-      ["--", "--spark", "literal"],
-      {},
-    );
-    assert.deepEqual(args, [
-      "-c",
-      'model_instructions_file="/tmp/my-project/AGENTS.md"',
-      "--",
-      "--spark",
-      "literal",
-    ]);
-  });
-
-  it("does not treat a post-marker model instructions token as an OMX override", () => {
-    const args = injectModelInstructionsBypassArgs(
-      "/tmp/my-project",
-      ["--", "-c", 'model_instructions_file="/tmp/literal.md"'],
-      {},
-    );
-    assert.deepEqual(args, [
-      "-c",
-      'model_instructions_file="/tmp/my-project/AGENTS.md"',
-      "--",
-      "-c",
-      'model_instructions_file="/tmp/literal.md"',
-    ]);
-  });
-
-  it("does not append when bypass is disabled via env", () => {
-    const args = injectModelInstructionsBypassArgs(
-      "/tmp/my-project",
-      ["--model", "gpt-5"],
-      { OMX_BYPASS_DEFAULT_SYSTEM_PROMPT: "0" },
-    );
-    assert.deepEqual(args, ["--model", "gpt-5"]);
-  });
-
-  it("does not append when model_instructions_file is already set", () => {
-    const args = injectModelInstructionsBypassArgs(
-      "/tmp/my-project",
-      ["-c", 'model_instructions_file="/tmp/custom.md"'],
-      {},
-    );
-    assert.deepEqual(args, ["-c", 'model_instructions_file="/tmp/custom.md"']);
-  });
-
-  it("respects OMX_MODEL_INSTRUCTIONS_FILE env override", () => {
-    const args = injectModelInstructionsBypassArgs("/tmp/my-project", [], {
-      OMX_MODEL_INSTRUCTIONS_FILE: "/tmp/alt instructions.md",
-    });
-    assert.deepEqual(args, [
-      "-c",
-      'model_instructions_file="/tmp/alt instructions.md"',
-    ]);
-  });
-
-  it("uses session-scoped default model_instructions_file when provided", () => {
-    const args = injectModelInstructionsBypassArgs(
-      "/tmp/my-project",
-      ["--model", "gpt-5"],
-      {},
-      "/tmp/my-project/.omx/state/sessions/session-1/AGENTS.md",
-    );
-    assert.deepEqual(args, [
-      "--model",
-      "gpt-5",
-      "-c",
-      'model_instructions_file="/tmp/my-project/.omx/state/sessions/session-1/AGENTS.md"',
-    ]);
   });
 });
 

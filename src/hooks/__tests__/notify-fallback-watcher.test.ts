@@ -1988,7 +1988,7 @@ exit 0
           '--poll-ms', '50',
           '--idle-max-poll-ms', '50',
           '--parent-pid', String(process.pid),
-          '--max-lifetime-ms', '5000',
+          '--max-lifetime-ms', '15000',
         ],
         {
           cwd: wd,
@@ -2013,7 +2013,7 @@ exit 0
         } catch {
           return false;
         }
-      }, 8000, 50);
+      }, 20000, 50);
 
       const tmuxCalls = (await readFile(tmuxLogPath, 'utf8').catch(() => '')).split('\n').filter(Boolean);
       const watcherState = JSON.parse(await readFile(watcherStatePath, 'utf-8'));

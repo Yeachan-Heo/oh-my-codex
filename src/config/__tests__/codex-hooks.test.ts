@@ -88,21 +88,53 @@ describe("codex hooks helpers", () => {
     }
   });
 
-  it("registers SessionStart for startup, resume, and clear reset sources", () => {
+  it("registers SessionStart for startup, resume, clear, compact, and fork sources", () => {
     const config = buildManagedCodexHooksConfig("/repo");
     const sessionStart = config.hooks.SessionStart[0];
 
-    assert.equal(sessionStart?.matcher, "startup|resume|clear");
-    assert.match(
-      sessionStart?.matcher ?? "",
-      /(?:^|\|)clear(?:\||$)/,
-      "Codex emits SessionStart source=clear after /clear replacement threads; OMX must keep beginning-of-session hooks active",
-    );
-    assert.match(
-      sessionStart?.matcher ?? "",
-      /(?:^|\|)startup(?:\||$)/,
-      "fresh /new thread starts remain covered by Codex's startup SessionStart source",
-    );
+    assert.equal(sessionStart?.matcher, "startup|resume|clear|compact|fork");
+    for (const [source, reason] of [
+      ["startup", "fresh /new thread starts"],
+      ["resume", "resumed sessions"],
+      ["clear", "after /clear replacement threads"],
+      ["compact", "after native context compaction"],
+      ["fork", "forked session threads"],
+    ] as const) {
+      assert.match(
+        sessionStart?.matcher ?? "",
+        new RegExp(`(?:^|\\|)${source}(?:\\||$)`),
+        `Codex emits SessionStart source=${source}; OMX must keep beginning-of-session context active for ${reason}`,
+      );
+    }
+  });
+
+  it("disables Codex hook output spilling on events that can inject OMX additional context", () => {
+    const config = buildManagedCodexHooksConfig("/repo");
+    for (const eventName of [
+      "SessionStart",
+      "PreToolUse",
+      "PostToolUse",
+      "UserPromptSubmit",
+      "SubagentStart",
+    ] as const) {
+      assert.equal(
+        config.hooks[eventName][0]?.hooks[0]?.additionalContextLimit,
+        0,
+        `${eventName} must disable Codex's 2,500-token additionalContext spill threshold`,
+      );
+    }
+    for (const eventName of [
+      "PreCompact",
+      "PostCompact",
+      "SubagentStop",
+      "Stop",
+    ] as const) {
+      assert.equal(
+        config.hooks[eventName][0]?.hooks[0]?.additionalContextLimit,
+        undefined,
+        `${eventName} cannot emit additionalContext and must not send additionalContextLimit`,
+      );
+    }
   });
 
   it("uses a PowerShell -Command-safe Windows shim command with single-quoted literals", () => {
@@ -1316,6 +1348,7 @@ describe("codex hooks helpers", () => {
       event_name: "pre_tool_use",
       hooks: [
         {
+          additionalContextLimit: 0,
           async: false,
           command,
           timeout: 600,
@@ -1327,6 +1360,7 @@ describe("codex hooks helpers", () => {
     const canonical = JSON.stringify({
       event_name: expectedIdentity.event_name,
       hooks: expectedIdentity.hooks.map((hook) => ({
+        additionalContextLimit: hook.additionalContextLimit,
         async: hook.async,
         command: hook.command,
         timeout: hook.timeout,
@@ -1355,6 +1389,7 @@ describe("codex hooks helpers", () => {
       event_name: "pre_tool_use",
       hooks: [
         {
+          additionalContextLimit: 0,
           async: false,
           command,
           timeout: 600,
@@ -1366,6 +1401,7 @@ describe("codex hooks helpers", () => {
     const canonical = JSON.stringify({
       event_name: expectedIdentity.event_name,
       hooks: expectedIdentity.hooks.map((hook) => ({
+        additionalContextLimit: hook.additionalContextLimit,
         async: hook.async,
         command: hook.command,
         timeout: hook.timeout,

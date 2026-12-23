@@ -55,12 +55,47 @@ export interface TrackedSubagentThread {
   reopen_authority_conflict_at?: string;
 }
 
+export const RALPLAN_LANE_REASON_CODES = ['requirements_changed', 'continuation_unavailable'] as const;
+export type RalplanLaneReasonCode = (typeof RALPLAN_LANE_REASON_CODES)[number];
+export const RALPLAN_DISPATCH_DECISION_MAX = 100;
+export type RalplanDispatchRole = 'architect' | 'critic';
+export type RalplanDispatchAction = 'spawn' | 'continue';
+export type RalplanDispatchContinuationCapability = 'available' | 'unavailable' | 'unknown';
+export type RalplanDispatchChildCompletion = 'completed' | 'active' | 'unknown';
+export type RalplanDispatchChildVerdict = 'approve' | 'iterate' | 'reject' | 'unknown';
+
+export interface RalplanDispatchDecision {
+  decision_id: string;
+  timestamp: string;
+  action: RalplanDispatchAction;
+  dispatch_path: 'native-skill';
+  role: RalplanDispatchRole;
+  prior_child_id: string;
+  resulting_child_id: string;
+  review_cycle: number | 'unknown';
+  continuation_capability: RalplanDispatchContinuationCapability;
+  continuation_attempted: boolean;
+  reason_code: RalplanLaneReasonCode | 'unknown';
+  prior_child_completion: RalplanDispatchChildCompletion;
+  prior_child_verdict: RalplanDispatchChildVerdict;
+  child_completion: RalplanDispatchChildCompletion;
+  child_verdict: RalplanDispatchChildVerdict;
+  correlated_at?: string;
+}
+
+export interface RalplanDispatchTrackingState {
+  review_cycle: number | 'unknown';
+  decisions: RalplanDispatchDecision[];
+}
+
 export interface TrackedSubagentSession {
   session_id: string;
   // Native lifecycle observations are descriptive only and must not grant authority.
   leader_thread_id?: string;
   updated_at: string;
   threads: Record<string, TrackedSubagentThread>;
+  /** Descriptive Ralplan native-skill dispatch telemetry; never authority evidence. */
+  ralplan_dispatch?: RalplanDispatchTrackingState;
 }
 
 export interface SubagentTrackingState {
@@ -302,6 +337,85 @@ export function isTrustedSubagentThread(session: TrackedSubagentSession | null |
   return session.threads[normalizedThreadId]?.kind === 'subagent';
 }
 
+export function isRalplanLaneReasonCode(value: unknown): value is RalplanLaneReasonCode {
+  return typeof value === 'string'
+    && (RALPLAN_LANE_REASON_CODES as readonly string[]).includes(value.trim());
+}
+
+function normalizeRalplanDispatchReviewCycle(value: unknown): number | 'unknown' {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 'unknown';
+}
+
+function normalizeRalplanDispatchId(value: unknown): string {
+  return readOptionalTrimmedString(value) ?? 'unknown';
+}
+
+function normalizeRalplanDispatchDecision(input: unknown): RalplanDispatchDecision | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const candidate = input as Record<string, unknown>;
+  const decisionId = readOptionalTrimmedString(candidate.decision_id);
+  const timestamp = readOptionalTrimmedString(candidate.timestamp);
+  const action = readOptionalTrimmedString(candidate.action);
+  const role = readOptionalTrimmedString(candidate.role)?.toLowerCase();
+  if (!decisionId || !timestamp || (action !== 'spawn' && action !== 'continue')) return null;
+  if (role !== 'architect' && role !== 'critic') return null;
+  const reasonCode = normalizeRalplanLaneReasonCode(candidate.reason_code);
+  const continuationCapability = normalizeRalplanContinuationCapability(candidate.continuation_capability);
+  const priorChildCompletion = normalizeRalplanChildCompletion(candidate.prior_child_completion);
+  const priorChildVerdict = normalizeRalplanChildVerdict(candidate.prior_child_verdict);
+  const childCompletion = normalizeRalplanChildCompletion(candidate.child_completion);
+  const childVerdict = normalizeRalplanChildVerdict(candidate.child_verdict);
+  const correlatedAt = readOptionalTrimmedString(candidate.correlated_at);
+  return {
+    decision_id: decisionId,
+    timestamp,
+    action,
+    dispatch_path: 'native-skill',
+    role,
+    prior_child_id: normalizeRalplanDispatchId(candidate.prior_child_id),
+    resulting_child_id: normalizeRalplanDispatchId(candidate.resulting_child_id),
+    review_cycle: normalizeRalplanDispatchReviewCycle(candidate.review_cycle),
+    continuation_capability: continuationCapability,
+    continuation_attempted: candidate.continuation_attempted === true,
+    reason_code: reasonCode,
+    prior_child_completion: priorChildCompletion,
+    prior_child_verdict: priorChildVerdict,
+    child_completion: childCompletion,
+    child_verdict: childVerdict,
+    ...(correlatedAt ? { correlated_at: correlatedAt } : {}),
+  };
+}
+
+function normalizeRalplanLaneReasonCode(value: unknown): RalplanLaneReasonCode | 'unknown' {
+  return isRalplanLaneReasonCode(value) ? value.trim() as RalplanLaneReasonCode : 'unknown';
+}
+
+function normalizeRalplanContinuationCapability(value: unknown): RalplanDispatchContinuationCapability {
+  return value === 'available' || value === 'unavailable' || value === 'unknown' ? value : 'unknown';
+}
+
+function normalizeRalplanChildCompletion(value: unknown): RalplanDispatchChildCompletion {
+  return value === 'completed' || value === 'active' || value === 'unknown' ? value : 'unknown';
+}
+
+function normalizeRalplanChildVerdict(value: unknown): RalplanDispatchChildVerdict {
+  return value === 'approve' || value === 'iterate' || value === 'reject' || value === 'unknown'
+    ? value
+    : 'unknown';
+}
+
+function normalizeRalplanDispatchTrackingState(input: unknown): RalplanDispatchTrackingState | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const candidate = input as Record<string, unknown>;
+  const decisions = Array.isArray(candidate.decisions)
+    ? candidate.decisions.map(normalizeRalplanDispatchDecision).filter((decision): decision is RalplanDispatchDecision => decision !== null)
+      .slice(-RALPLAN_DISPATCH_DECISION_MAX)
+    : [];
+  const reviewCycle = normalizeRalplanDispatchReviewCycle(candidate.review_cycle);
+  if (decisions.length === 0 && reviewCycle === 'unknown') return undefined;
+  return { review_cycle: reviewCycle, decisions };
+}
+
 
 
 export function normalizeSubagentTrackingState(input: unknown): SubagentTrackingState {
@@ -399,12 +513,14 @@ export function normalizeSubagentTrackingState(input: unknown): SubagentTracking
       typeof sessionCandidate.updated_at === 'string' && sessionCandidate.updated_at.trim().length > 0
         ? sessionCandidate.updated_at
         : new Date(0).toISOString();
+    const ralplanDispatch = normalizeRalplanDispatchTrackingState(sessionCandidate.ralplan_dispatch);
 
     sessions[sessionId] = {
       session_id: sessionId,
       ...(leaderThreadId ? { leader_thread_id: leaderThreadId } : {}),
       updated_at: updatedAt,
       threads,
+      ...(ralplanDispatch ? { ralplan_dispatch: ralplanDispatch } : {}),
     };
   }
 
@@ -1065,7 +1181,7 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
     last_seen_at: timestamp,
     ...(input.nativeStarted
       ? { native_started_at: timestamp }
-      : !input.completed && existingThread?.native_started_at
+      : existingThread?.native_started_at
         ? { native_started_at: existingThread.native_started_at }
         : activityOnly && existingThread
           ? { native_started_at: existingThread.native_started_at ?? existingThread.first_seen_at }
@@ -1155,6 +1271,7 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
     ...(leaderThreadId ? { leader_thread_id: leaderThreadId } : {}),
     updated_at: timestamp,
     threads,
+    ...(existingSession.ralplan_dispatch ? { ralplan_dispatch: existingSession.ralplan_dispatch } : {}),
   };
   return normalized;
 }
@@ -1203,6 +1320,207 @@ export async function recordSubagentTurnForSessionPartitions(
     context.assertOwnership();
     writeSubagentTrackingStateSync(cwd, next, context.publish);
     return next;
+  });
+}
+
+export interface RecordRalplanDispatchDecisionInput {
+  sessionId: string;
+  decision: RalplanDispatchDecision;
+  reviewCycle: number | 'unknown';
+}
+
+/** Persist one descriptive Ralplan native-skill dispatch decision under the tracker lock. */
+export async function recordRalplanDispatchDecision(
+  cwd: string,
+  input: RecordRalplanDispatchDecisionInput,
+): Promise<RalplanDispatchDecision | null> {
+  const sessionId = input.sessionId.trim();
+  const decision = normalizeRalplanDispatchDecision(input.decision);
+  if (!sessionId || !decision) return null;
+  return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
+    const strict = readSubagentTrackingStateStrictSync(cwd);
+    if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
+    const next = normalizeSubagentTrackingState(strict.state);
+    const existingSession = next.sessions[sessionId] ?? {
+      session_id: sessionId,
+      updated_at: decision.timestamp,
+      threads: {},
+    };
+    const existingDispatch = existingSession.ralplan_dispatch ?? {
+      review_cycle: 'unknown' as const,
+      decisions: [],
+    };
+    next.sessions[sessionId] = {
+      ...existingSession,
+      updated_at: decision.timestamp,
+      ralplan_dispatch: {
+        review_cycle: normalizeRalplanDispatchReviewCycle(input.reviewCycle),
+        decisions: [...existingDispatch.decisions, decision].slice(-RALPLAN_DISPATCH_DECISION_MAX),
+      },
+    };
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return decision;
+  });
+}
+
+export interface CorrelateRalplanDispatchSpawnInput {
+  sessionId: string;
+  childId: string;
+  role?: string;
+  timestamp?: string;
+}
+
+/** Attach a SubagentStart child id to the earliest matching pending Ralplan spawn decision. */
+export async function correlateRalplanDispatchSpawn(
+  cwd: string,
+  input: CorrelateRalplanDispatchSpawnInput,
+): Promise<RalplanDispatchDecision | null> {
+  const sessionId = input.sessionId.trim();
+  const childId = input.childId.trim();
+  if (!sessionId || !childId) return null;
+  const roleRaw = input.role?.trim().toLowerCase();
+  const role = roleRaw === 'architect' || roleRaw === 'critic' ? roleRaw : undefined;
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
+    const strict = readSubagentTrackingStateStrictSync(cwd);
+    if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
+    const next = normalizeSubagentTrackingState(strict.state);
+    const session = next.sessions[sessionId];
+    const dispatch = session?.ralplan_dispatch;
+    if (!session || !dispatch) return null;
+    const pending = dispatch.decisions.filter((decision) => (
+      decision.action === 'spawn'
+      && decision.resulting_child_id === 'unknown'
+      && (!role || decision.role === role)
+    ));
+    // Without role evidence, multiple pending spawns are ambiguous (for example
+    // parallel Architect and Critic spawns); leave them unknown instead of
+    // attributing the first child to the wrong lane.
+    if (!role && pending.length !== 1) return null;
+    const candidate = pending[0];
+    if (!candidate) return null;
+    const index = dispatch.decisions.indexOf(candidate);
+    const updated: RalplanDispatchDecision = {
+      ...candidate,
+      resulting_child_id: childId,
+      correlated_at: timestamp,
+    };
+    const decisions = [...dispatch.decisions];
+    decisions[index] = updated;
+    next.sessions[sessionId] = {
+      ...session,
+      updated_at: timestamp,
+      ralplan_dispatch: { ...dispatch, decisions },
+    };
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return updated;
+  });
+}
+
+export interface CompleteRalplanDispatchChildInput {
+  sessionId: string;
+  childId: string;
+  verdict?: RalplanDispatchChildVerdict;
+  timestamp?: string;
+}
+
+/** Mark the latest correlated Ralplan dispatch decision complete when SubagentStop observes the child ending. */
+export async function completeRalplanDispatchChild(
+  cwd: string,
+  input: CompleteRalplanDispatchChildInput,
+): Promise<RalplanDispatchDecision[]> {
+  const sessionId = input.sessionId.trim();
+  const childId = input.childId.trim();
+  if (!sessionId || !childId) return [];
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  const verdict = input.verdict && input.verdict !== 'unknown' ? input.verdict : undefined;
+  return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
+    const strict = readSubagentTrackingStateStrictSync(cwd);
+    if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
+    const next = normalizeSubagentTrackingState(strict.state);
+    const session = next.sessions[sessionId];
+    const dispatch = session?.ralplan_dispatch;
+    if (!session || !dispatch) return [];
+    let index = -1;
+    for (let cursor = dispatch.decisions.length - 1; cursor >= 0; cursor -= 1) {
+      if (dispatch.decisions[cursor]?.resulting_child_id === childId) {
+        index = cursor;
+        break;
+      }
+    }
+    if (index < 0) return [];
+    const current = dispatch.decisions[index]!;
+    const updated: RalplanDispatchDecision = {
+      ...current,
+      child_completion: 'completed',
+      ...(verdict ? { child_verdict: verdict } : {}),
+    };
+    const decisions = [...dispatch.decisions];
+    decisions[index] = updated;
+    next.sessions[sessionId] = {
+      ...session,
+      updated_at: timestamp,
+      ralplan_dispatch: { ...dispatch, decisions },
+    };
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return [updated];
+  });
+}
+
+export interface RollbackRalplanDispatchSpawnInput {
+  sessionId: string;
+  decisionId?: string;
+  role?: string;
+  timestamp?: string;
+}
+
+/** Remove a failed/denied pending Ralplan spawn decision so it cannot dangle as a dispatch. */
+export async function rollbackRalplanDispatchSpawn(
+  cwd: string,
+  input: RollbackRalplanDispatchSpawnInput,
+): Promise<RalplanDispatchDecision | null> {
+  const sessionId = input.sessionId.trim();
+  if (!sessionId) return null;
+  const decisionId = input.decisionId?.trim();
+  const roleRaw = input.role?.trim().toLowerCase();
+  const role = roleRaw === 'architect' || roleRaw === 'critic' ? roleRaw : undefined;
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
+    const strict = readSubagentTrackingStateStrictSync(cwd);
+    if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
+    const next = normalizeSubagentTrackingState(strict.state);
+    const session = next.sessions[sessionId];
+    const dispatch = session?.ralplan_dispatch;
+    if (!session || !dispatch) return null;
+    let index = -1;
+    for (let cursor = dispatch.decisions.length - 1; cursor >= 0; cursor -= 1) {
+      const candidate = dispatch.decisions[cursor];
+      if (!candidate || candidate.action !== 'spawn' || candidate.resulting_child_id !== 'unknown') continue;
+      if (decisionId && candidate.decision_id !== decisionId) continue;
+      if (role && candidate.role !== role) continue;
+      index = cursor;
+      break;
+    }
+    if (index < 0) return null;
+    const removed = dispatch.decisions[index]!;
+    const decisions = dispatch.decisions.filter((_, cursor) => cursor !== index);
+    let reviewCycle: number | 'unknown' = 'unknown';
+    for (const decision of decisions) {
+      if (typeof decision.review_cycle === 'number' && decision.review_cycle > 0) {
+        reviewCycle = reviewCycle === 'unknown' ? decision.review_cycle : Math.max(reviewCycle, decision.review_cycle);
+      }
+    }
+    next.sessions[sessionId] = {
+      ...session,
+      updated_at: timestamp,
+      ralplan_dispatch: { review_cycle: reviewCycle, decisions },
+    };
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return removed;
   });
 }
 

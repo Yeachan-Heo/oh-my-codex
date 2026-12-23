@@ -1,0 +1,583 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { ralplanCommand } from '../../cli/ralplan.js';
+import { writeSessionStart } from '../../hooks/session.js';
+import { executeStateOperation } from '../../state/operations.js';
+import { readSubagentTrackingState } from '../../subagents/tracker.js';
+import { dispatchCodexNativeHook } from '../codex-native-hook.js';
+
+const CANONICAL_SESSION = 'omx-autopilot-ralplan-session';
+const NATIVE_ROOT = 'codex-autopilot-ralplan-root';
+const ARCHITECT_A = 'codex-architect-a';
+const ARCHITECT_B = 'codex-architect-b';
+const CRITIC_A = 'codex-critic-a';
+const CRITIC_B = 'codex-critic-b';
+
+async function writeJson(path: string, value: unknown): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, JSON.stringify(value, null, 2));
+}
+
+async function writeAgentTranscript(
+  cwd: string,
+  childId: string,
+  filename: string,
+  role: 'architect' | 'critic',
+): Promise<string> {
+  const transcriptPath = join(cwd, filename);
+  await writeFile(
+    transcriptPath,
+    `${JSON.stringify({
+      type: 'session_meta',
+      payload: {
+        id: childId,
+        session_id: NATIVE_ROOT,
+        source: {
+          subagent: {
+            thread_spawn: {
+              parent_thread_id: NATIVE_ROOT,
+              agent_nickname: role === 'architect' ? 'Architect' : 'Critic',
+              agent_role: role,
+            },
+          },
+        },
+      },
+    })}\n`,
+  );
+  return transcriptPath;
+}
+
+async function readHookLogs(cwd: string): Promise<Record<string, unknown>[]> {
+  const logsDir = join(cwd, '.omx', 'logs');
+  if (!existsSync(logsDir)) return [];
+  const records: Record<string, unknown>[] = [];
+  for (const name of (await readdir(logsDir)).filter((entry) => /^omx-.*\.jsonl$/.test(entry))) {
+    const content = await readFile(join(logsDir, name), 'utf8');
+    for (const line of content.trim().split('\n').filter(Boolean)) {
+      records.push(JSON.parse(line) as Record<string, unknown>);
+    }
+  }
+  return records;
+}
+
+async function readRalplanState(cwd: string): Promise<Record<string, unknown>> {
+  return JSON.parse(
+    await readFile(join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION, 'ralplan-state.json'), 'utf8'),
+  ) as Record<string, unknown>;
+}
+
+function dispatchDecisions(state: Awaited<ReturnType<typeof readSubagentTrackingState>>): Record<string, unknown>[] {
+  const decisions = state.sessions[CANONICAL_SESSION]?.ralplan_dispatch?.decisions;
+  return (decisions ?? []) as unknown as Record<string, unknown>[];
+}
+
+function assertDispatchMetadataPresent(serialized: string): void {
+  for (const token of [
+    'dispatch',
+    'dispatch_path',
+    'prior_child_id',
+    'resulting_child_id',
+    'review_cycle',
+    'continuation_capability',
+    'continuation_attempted',
+    'reason_code',
+  ]) {
+    assert.equal(serialized.includes(token), true, `expected dispatch metadata token: ${token}`);
+  }
+}
+
+function assertNoPrivatePromptText(serialized: string, privatePrompts: readonly string[]): void {
+  for (const prompt of privatePrompts) {
+    assert.equal(serialized.includes(prompt), false, `private prompt leaked: ${prompt}`);
+  }
+}
+
+describe('#4809 native Ralplan Architect lane dispatch', () => {
+  let cwd: string;
+  const originalEnv = {
+    OMX_ROOT: process.env.OMX_ROOT,
+    OMX_STATE_ROOT: process.env.OMX_STATE_ROOT,
+    OMX_TEAM_STATE_ROOT: process.env.OMX_TEAM_STATE_ROOT,
+    OMX_SESSION_ID: process.env.OMX_SESSION_ID,
+    CODEX_HOME: process.env.CODEX_HOME,
+  };
+
+  beforeEach(async () => {
+    cwd = await mkdtemp(join(tmpdir(), 'omx-issue-4809-native-ralplan-'));
+    process.env.OMX_ROOT = cwd;
+    delete process.env.OMX_STATE_ROOT;
+    delete process.env.OMX_TEAM_STATE_ROOT;
+    delete process.env.OMX_SESSION_ID;
+    process.env.CODEX_HOME = join(cwd, 'codex-home');
+    await mkdir(process.env.CODEX_HOME, { recursive: true });
+  });
+
+  afterEach(async () => {
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(cwd, { recursive: true, force: true });
+  });
+
+  async function setupRalplanFixture(options: { autopilot?: boolean } = {}): Promise<void> {
+    const { autopilot = true } = options;
+    await writeSessionStart(cwd, CANONICAL_SESSION, {
+      nativeSessionId: NATIVE_ROOT,
+      pid: process.pid,
+    });
+
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    await ralplanCommand(
+      ['start', '--task', 'native ralplan review loop', '--session', CANONICAL_SESSION, '--json'],
+      {
+        cwd: () => cwd,
+        stdout: (line) => stdout.push(line),
+        stderr: (line) => stderr.push(line),
+      },
+    );
+    const output = JSON.parse(stdout[0] ?? '{}') as { state?: Record<string, unknown>; instruction?: string };
+    assert.equal(stderr.length, 0);
+    assert.match(String(output.instruction), /Planner first.*Architect approval second.*Critic approval third/s);
+    assert.equal(output.state?.active, true);
+    assert.equal(output.state?.mode, 'ralplan');
+
+    if (autopilot) {
+      await writeJson(join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION, 'autopilot-state.json'), {
+        active: true,
+        mode: 'autopilot',
+        current_phase: 'ralplan',
+        phase_cycle: ['deep-interview', 'ralplan', 'ultragoal'],
+        handoff_artifacts: { deep_interview: 'requirements.md', ralplan: null, ultragoal: null },
+        session_id: CANONICAL_SESSION,
+        thread_id: NATIVE_ROOT,
+      });
+    }
+  }
+
+  async function startAgentChild(
+    childId: string,
+    transcriptPath: string,
+    turnId: string,
+    role: 'architect' | 'critic' = 'architect',
+  ): Promise<void> {
+    const result = await dispatchCodexNativeHook({
+      hook_event_name: 'SubagentStart',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      agent_id: childId,
+      agent_type: role,
+      transcript_path: transcriptPath,
+      turn_id: turnId,
+    }, { cwd });
+    assert.equal(result.outputJson, null);
+  }
+
+  async function stopAgentChild(
+    childId: string,
+    turnId: string,
+    role: 'architect' | 'critic' = 'architect',
+  ): Promise<void> {
+    const result = await dispatchCodexNativeHook({
+      hook_event_name: 'SubagentStop',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      agent_id: childId,
+      agent_type: role,
+      turn_id: turnId,
+      last_assistant_message: 'ITERATE: plan needs another review iteration',
+    }, { cwd });
+    assert.equal(result.outputJson, null);
+  }
+
+  async function writeRalplanReplacementReason(
+    role: 'architect' | 'critic',
+    reasonCode: 'requirements_changed' | 'continuation_unavailable',
+  ): Promise<void> {
+    const response = await executeStateOperation('state_write', {
+      workingDirectory: cwd,
+      session_id: CANONICAL_SESSION,
+      mode: 'ralplan',
+      new_lane_reason: { role, reason_code: reasonCode },
+    });
+    assert.notEqual(response.isError, true, JSON.stringify(response.payload));
+  }
+
+  it('keeps the same Architect child across a second non-approve review via followup_task and records a continue decision', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'architect-a.jsonl', 'architect');
+
+    const firstSpawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_ITERATION_1_PROMPT' },
+    }, { cwd });
+    assert.equal(firstSpawn.outputJson, null);
+    await startAgentChild(ARCHITECT_A, transcriptA, 'architect-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'architect-turn-1');
+
+    const firstState = await readSubagentTrackingState(cwd);
+    const firstThread = firstState.sessions[CANONICAL_SESSION]?.threads[ARCHITECT_A];
+    assert.equal(firstThread?.mode, 'architect');
+    assert.equal(firstThread?.status, 'closed');
+    assert.ok(firstThread?.completed_at);
+
+    const followup = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.followup_task',
+      tool_input: { target: ARCHITECT_A, message: 'PRIVATE_ITERATION_2_PROMPT' },
+    }, { cwd });
+    assert.equal(followup.outputJson, null);
+
+    // Codex does not emit SubagentStart again for a continued child; the next
+    // child-scoped hook activity reopens the same tracked thread.
+    const childActivity = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      agent_id: ARCHITECT_A,
+      agent_type: 'architect',
+      tool_name: 'Read',
+      transcript_path: transcriptA,
+      turn_id: 'architect-turn-2',
+    }, { cwd });
+    assert.equal(childActivity.outputJson, null);
+
+    const secondState = await readSubagentTrackingState(cwd);
+    const session = secondState.sessions[CANONICAL_SESSION];
+    const resumed = session?.threads[ARCHITECT_A];
+    assert.ok(resumed);
+    assert.equal(resumed.mode, 'architect');
+    assert.equal(resumed.completed_at, undefined);
+    assert.equal(resumed.status, undefined);
+    assert.equal(resumed.last_turn_id, 'architect-turn-2');
+    assert.equal(resumed.turn_count, 2);
+    assert.deepEqual(
+      Object.values(session?.threads ?? {})
+        .filter((thread) => thread.kind === 'subagent')
+        .map((thread) => thread.thread_id),
+      [ARCHITECT_A],
+    );
+
+    const decisions = dispatchDecisions(secondState);
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[0]?.action, 'spawn');
+    assert.equal(decisions[0]?.role, 'architect');
+    assert.equal(decisions[0]?.prior_child_id, 'unknown');
+    assert.equal(decisions[0]?.resulting_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.action, 'continue');
+    assert.equal(decisions[1]?.dispatch_path, 'native-skill');
+    assert.equal(decisions[1]?.role, 'architect');
+    assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.review_cycle, 'unknown');
+    assert.equal(decisions[1]?.continuation_capability, 'available');
+    assert.equal(decisions[1]?.continuation_attempted, true);
+    assert.equal(decisions[1]?.reason_code, 'unknown');
+    assert.equal(decisions[1]?.prior_child_completion, 'completed');
+
+    const logs = await readHookLogs(cwd);
+    assert.ok(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'));
+    assert.ok(logs.some((entry) => entry.event === 'ralplan_dispatch_child_correlated' && entry.resulting_child_id === ARCHITECT_A));
+    const serialized = JSON.stringify({ tracker: secondState, logs, ralplanState: await readRalplanState(cwd) });
+    assertDispatchMetadataPresent(serialized);
+    assertNoPrivatePromptText(serialized, ['PRIVATE_ITERATION_1_PROMPT', 'PRIVATE_ITERATION_2_PROMPT']);
+  });
+
+  it('records a first Architect spawn on the standalone Ralplan path and correlates its child id on SubagentStart', async () => {
+    await setupRalplanFixture({ autopilot: false });
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'architect-a.jsonl', 'architect');
+
+    const spawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_type: 'architect', prompt: 'PRIVATE_FIRST_SPAWN_PROMPT' },
+    }, { cwd });
+    assert.equal(spawn.outputJson, null);
+
+    const pending = await readSubagentTrackingState(cwd);
+    const pendingDecision = dispatchDecisions(pending)[0];
+    assert.ok(pendingDecision);
+    assert.equal(pendingDecision.action, 'spawn');
+    assert.equal(pendingDecision.dispatch_path, 'native-skill');
+    assert.equal(pendingDecision.role, 'architect');
+    assert.equal(pendingDecision.prior_child_id, 'unknown');
+    assert.equal(pendingDecision.resulting_child_id, 'unknown');
+    assert.equal(pendingDecision.review_cycle, 'unknown');
+    assert.equal(pendingDecision.continuation_capability, 'unknown');
+    assert.equal(pendingDecision.continuation_attempted, false);
+    assert.equal(pendingDecision.reason_code, 'unknown');
+    assert.equal(pendingDecision.child_completion, 'unknown');
+    assert.equal(pendingDecision.child_verdict, 'unknown');
+
+    await startAgentChild(ARCHITECT_A, transcriptA, 'architect-turn-1');
+    const correlated = await readSubagentTrackingState(cwd);
+    assert.equal(dispatchDecisions(correlated)[0]?.resulting_child_id, ARCHITECT_A);
+    assert.ok(dispatchDecisions(correlated)[0]?.correlated_at);
+
+    await stopAgentChild(ARCHITECT_A, 'architect-turn-1');
+    const completed = await readSubagentTrackingState(cwd);
+    assert.equal(dispatchDecisions(completed)[0]?.child_completion, 'completed');
+
+    const logs = await readHookLogs(cwd);
+    const serialized = JSON.stringify({ tracker: completed, logs });
+    assertDispatchMetadataPresent(serialized);
+    assertNoPrivatePromptText(serialized, ['PRIVATE_FIRST_SPAWN_PROMPT']);
+  });
+
+  it('emits a visible non-blocking advisory for an unexplained replacement Architect and records the replacement decision', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'architect-a.jsonl', 'architect');
+    const transcriptB = await writeAgentTranscript(cwd, ARCHITECT_B, 'architect-b.jsonl', 'architect');
+
+    const firstSpawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_REPLACEMENT_PROMPT_1' },
+    }, { cwd });
+    assert.equal(firstSpawn.outputJson, null);
+    await startAgentChild(ARCHITECT_A, transcriptA, 'architect-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'architect-turn-1');
+
+    const replacementSpawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_REPLACEMENT_PROMPT_2' },
+    }, { cwd });
+    assert.ok(replacementSpawn.outputJson);
+    const advisory = String(replacementSpawn.outputJson.systemMessage);
+    assert.match(advisory, new RegExp(ARCHITECT_A));
+    assert.match(advisory, /followup_task/);
+    assert.match(advisory, /new_lane_reason/);
+    assert.match(advisory, /non-blocking/i);
+    assert.doesNotMatch(advisory, /proves? compliance|compliant re-review/i);
+    assert.equal(replacementSpawn.outputJson.decision, undefined);
+    assert.equal((replacementSpawn.outputJson.hookSpecificOutput as Record<string, unknown>).permissionDecision, undefined);
+    assert.equal(
+      (replacementSpawn.outputJson.hookSpecificOutput as Record<string, unknown>).additionalContext,
+      advisory,
+    );
+
+    const beforeStart = await readSubagentTrackingState(cwd);
+    const pendingReplacement = dispatchDecisions(beforeStart)[1];
+    assert.equal(pendingReplacement?.action, 'spawn');
+    assert.equal(pendingReplacement?.prior_child_id, ARCHITECT_A);
+    assert.equal(pendingReplacement?.resulting_child_id, 'unknown');
+    assert.equal(pendingReplacement?.reason_code, 'unknown');
+    assert.equal(pendingReplacement?.prior_child_completion, 'completed');
+
+    await startAgentChild(ARCHITECT_B, transcriptB, 'architect-turn-1');
+    await stopAgentChild(ARCHITECT_B, 'architect-turn-1');
+
+    const tracker = await readSubagentTrackingState(cwd);
+    const session = tracker.sessions[CANONICAL_SESSION];
+    const architectThreads = Object.values(session?.threads ?? {})
+      .filter((thread) => thread.kind === 'subagent' && thread.mode === 'architect')
+      .map((thread) => thread.thread_id)
+      .sort();
+    assert.deepEqual(architectThreads, [ARCHITECT_A, ARCHITECT_B].sort());
+    assert.ok(session?.threads[ARCHITECT_A]?.completed_at);
+    assert.ok(session?.threads[ARCHITECT_B]?.completed_at);
+    assert.equal(session?.threads[ARCHITECT_A]?.direct_child_root_id, NATIVE_ROOT);
+    assert.equal(session?.threads[ARCHITECT_B]?.direct_child_root_id, NATIVE_ROOT);
+
+    const decisions = dispatchDecisions(tracker);
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_B);
+    assert.equal(decisions[1]?.child_completion, 'completed');
+
+    const logs = await readHookLogs(cwd);
+    const serialized = JSON.stringify({ tracker, logs, ralplanState: await readRalplanState(cwd) });
+    assertDispatchMetadataPresent(serialized);
+    assertNoPrivatePromptText(serialized, ['PRIVATE_REPLACEMENT_PROMPT_1', 'PRIVATE_REPLACEMENT_PROMPT_2']);
+  });
+
+  it('suppresses the advisory when the leader records requirements_changed for a Critic replacement and starts a new review cycle without erasing lineage', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, CRITIC_A, 'critic-a.jsonl', 'critic');
+    const transcriptB = await writeAgentTranscript(cwd, CRITIC_B, 'critic-b.jsonl', 'critic');
+
+    const firstSpawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_type: 'critic', prompt: 'PRIVATE_CRITIC_PROMPT_1' },
+    }, { cwd });
+    assert.equal(firstSpawn.outputJson, null);
+    await startAgentChild(CRITIC_A, transcriptA, 'critic-turn-1', 'critic');
+    await stopAgentChild(CRITIC_A, 'critic-turn-1', 'critic');
+
+    await writeRalplanReplacementReason('critic', 'requirements_changed');
+
+    const replacementSpawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_type: 'critic', prompt: 'PRIVATE_CRITIC_PROMPT_2' },
+    }, { cwd });
+    assert.equal(replacementSpawn.outputJson, null);
+
+    await startAgentChild(CRITIC_B, transcriptB, 'critic-turn-1', 'critic');
+    await stopAgentChild(CRITIC_B, 'critic-turn-1', 'critic');
+
+    const tracker = await readSubagentTrackingState(cwd);
+    const decisions = dispatchDecisions(tracker);
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[0]?.role, 'critic');
+    assert.equal(decisions[0]?.resulting_child_id, CRITIC_A);
+    assert.equal(decisions[1]?.role, 'critic');
+    assert.equal(decisions[1]?.prior_child_id, CRITIC_A);
+    assert.equal(decisions[1]?.resulting_child_id, CRITIC_B);
+    assert.equal(decisions[1]?.reason_code, 'requirements_changed');
+    assert.equal(decisions[1]?.review_cycle, 1);
+    assert.equal(tracker.sessions[CANONICAL_SESSION]?.ralplan_dispatch?.review_cycle, 1);
+
+    const state = await readRalplanState(cwd);
+    assert.equal(state.active, true);
+    assert.equal(state.mode, 'ralplan');
+    assert.equal(state.new_lane_reason ?? null, null);
+
+    const logs = await readHookLogs(cwd);
+    const serialized = JSON.stringify({ tracker, logs, ralplanState: state });
+    assertDispatchMetadataPresent(serialized);
+    assert.equal(serialized.includes('requirements_changed'), true);
+    assertNoPrivatePromptText(serialized, ['PRIVATE_CRITIC_PROMPT_1', 'PRIVATE_CRITIC_PROMPT_2']);
+  });
+
+  it('records continuation_unavailable when explicit capability evidence reports native subagents unsupported and a replacement reason is supplied', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'architect-a.jsonl', 'architect');
+
+    const firstSpawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_UNAVAILABLE_PROMPT_1' },
+    }, { cwd });
+    assert.equal(firstSpawn.outputJson, null);
+    await startAgentChild(ARCHITECT_A, transcriptA, 'architect-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'architect-turn-1');
+
+    await writeRalplanReplacementReason('architect', 'continuation_unavailable');
+
+    const replacementSpawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_UNAVAILABLE_PROMPT_2' },
+      omx_runtime_capabilities: { native_subagents: false },
+    }, { cwd });
+    assert.equal(replacementSpawn.outputJson, null);
+
+    const tracker = await readSubagentTrackingState(cwd);
+    const decisions = dispatchDecisions(tracker);
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.reason_code, 'continuation_unavailable');
+    assert.equal(decisions[1]?.continuation_capability, 'unavailable');
+    assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
+
+    const logs = await readHookLogs(cwd);
+    const serialized = JSON.stringify({ tracker, logs });
+    assertDispatchMetadataPresent(serialized);
+    assertNoPrivatePromptText(serialized, ['PRIVATE_UNAVAILABLE_PROMPT_1', 'PRIVATE_UNAVAILABLE_PROMPT_2']);
+  });
+
+  it('treats opaque, missing, and Planner roles as non-target roles without a false replacement warning', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'architect-a.jsonl', 'architect');
+
+    const firstSpawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_OPAQUE_PROMPT_0' },
+    }, { cwd });
+    assert.equal(firstSpawn.outputJson, null);
+    await startAgentChild(ARCHITECT_A, transcriptA, 'architect-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'architect-turn-1');
+
+    for (const toolInput of [
+      { agent_role: 'opaque', prompt: 'PRIVATE_OPAQUE_PROMPT_1' },
+      { prompt: 'PRIVATE_MISSING_ROLE_PROMPT_2' },
+      { agent_type: 'planner', prompt: 'PRIVATE_PLANNER_PROMPT_3' },
+    ]) {
+      const result = await dispatchCodexNativeHook({
+        hook_event_name: 'PreToolUse',
+        cwd,
+        session_id: NATIVE_ROOT,
+        thread_id: NATIVE_ROOT,
+        tool_name: 'collaboration.spawn_agent',
+        tool_input: toolInput,
+      }, { cwd });
+      assert.equal(result.outputJson, null, JSON.stringify(toolInput));
+    }
+
+    const tracker = await readSubagentTrackingState(cwd);
+    assert.equal(dispatchDecisions(tracker).length, 1);
+    const logs = await readHookLogs(cwd);
+    const serialized = JSON.stringify({ tracker, logs });
+    assertNoPrivatePromptText(serialized, [
+      'PRIVATE_OPAQUE_PROMPT_0',
+      'PRIVATE_OPAQUE_PROMPT_1',
+      'PRIVATE_MISSING_ROLE_PROMPT_2',
+      'PRIVATE_PLANNER_PROMPT_3',
+    ]);
+  });
+
+  it('produces no dispatch output or telemetry for a non-Ralplan spawn', async () => {
+    await writeSessionStart(cwd, CANONICAL_SESSION, {
+      nativeSessionId: NATIVE_ROOT,
+      pid: process.pid,
+    });
+
+    const spawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_NON_RALPLAN_PROMPT' },
+    }, { cwd });
+    assert.equal(spawn.outputJson, null);
+
+    const tracker = await readSubagentTrackingState(cwd);
+    assert.equal(tracker.sessions[CANONICAL_SESSION]?.ralplan_dispatch, undefined);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => String(entry.event ?? '').startsWith('ralplan_dispatch')), false);
+    const serialized = JSON.stringify({ tracker, logs });
+    assertNoPrivatePromptText(serialized, ['PRIVATE_NON_RALPLAN_PROMPT']);
+  });
+});

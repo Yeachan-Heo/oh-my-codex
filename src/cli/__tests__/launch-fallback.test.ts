@@ -675,17 +675,11 @@ exit 42
       if (shouldSkipForSpawnPermissions(result.error)) return;
       assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
       const capturedArgv = JSON.parse(await readFile(fakeCapturePath, 'utf-8')) as string[];
-      const firstMarkerIndex = capturedArgv.indexOf('--');
-      assert.equal(firstMarkerIndex, 4);
-      const modelInstructionsArg = capturedArgv[firstMarkerIndex - 1];
-      assert.match(modelInstructionsArg, /^model_instructions_file="[^"\n]+"$/);
-      assert.match(modelInstructionsArg, /\.omx\/state\/sessions\/omx-[^"]+\/AGENTS\.md"$/);
-      assert.equal(capturedArgv.filter((arg) => arg.startsWith('model_instructions_file=')).length, 1);
+      assert.equal(capturedArgv.indexOf('--'), 2);
+      assert.equal(capturedArgv.filter((arg) => arg.startsWith('model_instructions_file=')).length, 0);
       assert.deepEqual(capturedArgv, [
         '-c',
         'model_reasoning_effort=MAX',
-        '-c',
-        modelInstructionsArg,
         '--',
         '--max',
         '--ultra',
@@ -698,6 +692,58 @@ exit 42
         '--',
         'after second marker',
       ]);
+    } finally {
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+
+  it('keeps an explicit user model_instructions_file and ignores legacy env overrides on leader launch', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-model-instructions-override-'));
+    try {
+      const home = join(wd, 'home');
+      const fakeBin = join(wd, 'bin');
+      const fakeCapturePath = join(wd, 'fake-codex-argv.json');
+      await mkdir(home, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeExecutable(
+        join(fakeBin, 'codex'),
+        [
+          '#!/bin/sh',
+          `exec "$NODE_BINARY" -e 'require("node:fs").writeFileSync(process.env.OMX_FAKE_CODEX_CAPTURE_PATH, JSON.stringify({ argv: process.argv.slice(1), startupHint: process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE ?? null }))' -- "$@"`,
+          '',
+        ].join('\n'),
+      );
+      await writeExecutable(join(fakeBin, 'ps'), '#!/bin/sh\nexit 0\n');
+      const args = [
+        '--direct',
+        '-c',
+        'model_instructions_file="/tmp/custom instructions.md"',
+        '--model',
+        'gpt-5',
+      ];
+      const result = runOmx(wd, args, {
+        HOME: home,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        NODE_OPTIONS: '',
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_HOOK_DERIVED_SIGNALS: '0',
+        OMX_MODEL_INSTRUCTIONS_FILE: '/tmp/ignored instructions.md',
+        OMX_BYPASS_DEFAULT_SYSTEM_PROMPT: '0',
+        NODE_BINARY: process.execPath,
+        OMX_FAKE_CODEX_CAPTURE_PATH: fakeCapturePath,
+        TMUX: '',
+        TMUX_PANE: '',
+      });
+      if (shouldSkipForSpawnPermissions(result.error)) return;
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      const captured = JSON.parse(await readFile(fakeCapturePath, 'utf-8')) as {
+        argv: string[];
+        startupHint: string | null;
+      };
+      assert.deepEqual(captured.argv, args.slice(1));
+      assert.equal(captured.argv.filter((arg) => arg.startsWith('model_instructions_file=')).length, 1);
+      assert.equal(captured.startupHint, null);
     } finally {
       await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
     }
