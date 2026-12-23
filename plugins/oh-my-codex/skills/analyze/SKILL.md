@@ -43,6 +43,8 @@ Label each material claim as one of:
 - **Inference** — concluded from cited evidence.
 - **Unknown** — unsettled by repository evidence.
 
+- Preserve source-provided names and symbolic forms verbatim—including capitalization, punctuation, modifiers, order, and qualifiers;
+
 Prefer direct paths and independent corroboration. Never present guesses as evidence/inference or overclaim certainty.
 
 ## Output contract
