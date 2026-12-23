@@ -45,9 +45,32 @@ fn session_from_handle(handle: &str) -> &str {
     handle.split(':').next().unwrap_or(handle)
 }
 
+/// Encode literal text for a direct `tmux send-keys -t <target> -l -- <text>` argv.
+///
+/// tmux parses an unescaped trailing `;` in an argument as a command separator
+/// and drops it before send-keys receives the payload. Backslash-escaping only
+/// that terminating separator preserves it, including when the payload already
+/// ends with one or more literal backslashes.
+pub(crate) fn encode_tmux_literal_text(text: &str) -> String {
+    match text.strip_suffix(';') {
+        Some(prefix) => format!("{prefix}\\;"),
+        None => text.to_string(),
+    }
+}
+
 /// Build the argument list for `tmux send-keys` with literal text.
-pub(crate) fn build_send_keys_args<'a>(target: &'a str, text: &'a str) -> Vec<&'a str> {
-    vec!["send-keys", "-t", target, "-l", text]
+///
+/// `--` keeps option-like payloads from being parsed as flags and the encoder
+/// protects a trailing tmux command separator.
+pub(crate) fn build_send_keys_args(target: &str, text: &str) -> Vec<String> {
+    vec![
+        "send-keys".to_string(),
+        "-t".to_string(),
+        target.to_string(),
+        "-l".to_string(),
+        "--".to_string(),
+        encode_tmux_literal_text(text),
+    ]
 }
 
 /// Build the argument list for `tmux send-keys` enter press.
@@ -110,6 +133,7 @@ impl TmuxAdapter {
 
         // Send the literal text
         let args = build_send_keys_args(&handle, &text);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         run_tmux(&args)?;
 
         // Send enter presses per submit policy
@@ -229,8 +253,26 @@ mod tests {
         let args = build_send_keys_args("sess:0.1", "hello world");
         assert_eq!(
             args,
-            vec!["send-keys", "-t", "sess:0.1", "-l", "hello world"]
+            ["send-keys", "-t", "sess:0.1", "-l", "--", "hello world"].map(String::from)
         );
+    }
+
+    #[test]
+    fn build_send_keys_args_keeps_option_like_payload_after_separator() {
+        let args = build_send_keys_args("sess:0.1", "- review this");
+        assert_eq!(args[4], "--");
+        assert_eq!(args[5], "- review this");
+    }
+
+    #[test]
+    fn build_send_keys_args_escapes_trailing_separator() {
+        assert_eq!(
+            build_send_keys_args("sess:0.1", "select 1;")[5],
+            "select 1\\;"
+        );
+        assert_eq!(build_send_keys_args("sess:0.1", ";")[5], "\\;");
+        assert_eq!(build_send_keys_args("sess:0.1", "end\\;")[5], "end\\\\;");
+        assert_eq!(build_send_keys_args("sess:0.1", "a;b")[5], "a;b");
     }
 
     #[test]
@@ -254,7 +296,7 @@ mod tests {
         let text = envelope.normalized_text();
         assert_eq!(text, "line1 line2");
         let args = build_send_keys_args("t:0.0", &text);
-        assert_eq!(args[4], "line1 line2");
+        assert_eq!(args[5], "line1 line2");
     }
 
     #[test]
