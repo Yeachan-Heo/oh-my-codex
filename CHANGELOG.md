@@ -2,6 +2,676 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.0] - 2026-12-23
+
+Minor release per owner directives 2026-12-16: #4808 changes user-visible launch and session-context behavior (removes default `-c model_instructions_file` injection and delivers OMX leader context solely through native `SessionStart` hooks), and #4814 adds native Ralplan dispatch telemetry with a replacement advisory and structured replacement-reason recording, alongside HUD lifecycle fixes #4815 and Ralplan test/doc waves #4811 and #4816.
+
+### Added
+
+- The native `SessionStart` hook is now the single channel for OMX leader session context across `startup`, `resume`, `clear`, `compact`, and `fork`, and launches warn when native session-context hooks are missing, disabled, incomplete, or untrusted without falling back to `-c model_instructions_file` (#4808).
+- Native Ralplan dispatch decisions are recorded privacy-safely in existing tracker state and hook logs, unexplained Architect/Critic replacements emit a non-blocking advisory naming `followup_task` continuation and `new_lane_reason`, and leaders can record `requirements_changed` or `continuation_unavailable` through `omx state write` without prompts or task text being stored (#4814, #4816).
+
+### Changed
+
+- Default `-c model_instructions_file` injection and `OMX_STARTUP_MODEL_INSTRUCTIONS_FILE` plumbing were removed from leader launch, auth hotswap, and detached launch setup so Codex keeps its base prompt and shared background server; explicit user `-c model_instructions_file=...` arguments still pass through, launch-only state persists to `.omx/state/sessions/<id>/launch-context.json`, managed hooks align to `startup|resume|clear|compact|fork` with `additionalContextLimit: 0` on context-capable events, and the session timestamp/codebase map were dropped from model-facing context (#4808).
+- Ralplan skill text and the consensus-gate contract document the authoritative native Autopilot/Ralplan dispatch route and continued-lane expectations (#4811).
+
+### Fixed
+
+- HUD native child lifecycle now stays in sync with the tracker roster: `SubagentStart` accepts top-level and nested parent-thread transcript metadata with `agent-<last-8-of-id>` fallback, completion preserves `native_started_at`, and trailing notify turn-complete events no longer resurrect completed native children (#4815; fixes #4813).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.9...v0.28.0
+
+## [0.27.9] - 2026-12-22
+
+Patch release per owner directives 2026-12-16: strengthens the existing analyze skill's causal research workflow and bounds its causal loop and candidate labels, respects file paths and severity in single-file code-intel diagnostics, keeps APFS lease namespace identity stable across reboots, and propagates Docs Check whitespace failures, without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- The analyze skill now generates candidate mechanisms with explicit refutation criteria, distinguishes material alternatives, ranks explanations with a Basis column when ranking helps, and separates candidate labels; the plugin mirror, capabilities lock digest, and analyze skill contract test were updated accordingly (#4803, #4807; closes #4806).
+
+### Fixed
+
+- Single-file `code-intel` diagnostics now filter by the requested file path and severity, preserve diagnostics reported under aliases of the same file, and handle symlinked or case-variant paths by stable file identity (#4802).
+- APFS lease namespace identity now remains stable across reboots by deriving durable evidence from the inherited directory descriptor through the `omx-runtime namespace-identity` helper, while preserving existing mode-binding lease behavior (#4805).
+- The Docs Check workflow now propagates `git diff --check` whitespace failures instead of masking them, and fetches enough history to diff the change against its parent commit (#4801).
+
+### Contributors
+
+Thanks to @kasparsj, @wufei-png, Valeriy Pavlovich, and Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.8...v0.27.9
+
+## [0.27.8] - 2026-12-22
+
+Patch release per owner directives 2026-12-16: fixes plugin-mode native OMX session initialization for Paseo-managed Codex agents without adding a new user-facing capability, configuration source, CLI surface, data source, or workflow capability.
+
+### Fixed
+
+- In plugin mode, the hook launcher now recognizes a direct `codex app-server` child of `Paseo Daemon` on macOS and Linux, verifies the Paseo agent ID against the app-server launch arguments, and validates the transcript and workspace before routing the hook through the existing native session checks; the native handler still decides session ownership, and a different process layout or unavailable process information leaves the route inactive (#4800; fixes #4799).
+
+### Documentation
+
+- Added troubleshooting guidance for Paseo-managed Codex agents that start without a native session binding, including `omx doctor`, `npm run build:runtime` for local development builds, and a warning not to fabricate session pointers (#4800).
+
+### Contributors
+
+Thanks to @kasparsj.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.7...v0.27.8
+
+## [0.27.7] - 2026-12-22
+
+Patch release per owner directives 2026-12-16: points the resume exit hint at the leader session, relocates AGENTS.md template rules to the docs and skills that own them, and refreshes dependencies, without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- The always-loaded `AGENTS.md` template is compacted by kind of rule (27,023 -> 19,476 bytes): team model resolution moved to `docs/shared/agent-tiers.md`, supervisor tmux handoff safety and team compositions/pipelines moved to `skills/team/SKILL.md`, and the deep-interview questioning plus `omx question` receipt details and cleanup procedure details now live only in their skills with the template pointing there; the plugin mirror, capabilities lock digest, and deep-interview contract test were updated accordingly (#4795).
+
+### Fixed
+
+- The exit resume hint now resolves an explicit or session resume id to its leader/root session using Codex rollout `session_meta` (`attached_thread`, `tui_side_chat`, `forked_from_id`, `parent_thread_id`, `session_id`) and OMX `subagent-tracking.json` leader mappings, and never guesses a leader: a side-chat or thread id with no resolvable leader mapping is labeled as such and keeps the resume command scoped to that thread, while normal sessions and the live-owner/detach path behave as before (#4797; fixes #4796).
+
+### Dependencies
+
+- Update the MCP SDK runtime dependency to 1.32.3 (#4792).
+- Update TypeScript to 7.1.2 and Biome to 2.6.11 as development dependencies (#4791, #4793).
+
+### Contributors
+
+Thanks to @dependabot and @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.6...v0.27.7
+
+## [0.27.6] - 2026-12-22
+
+Patch release per owner directives 2026-12-16: strengthens guidance within the existing analyze skill without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- The analyze skill now distinguishes causal from non-causal questions, traces causal chains with cited evidence for each material link while comparing material alternatives, calibrates findings as Established, Probable, or Unresolved, separates Evidence, Inference, and Unknown claims, limits output to relevant sections, and bounds read-only analysis with the smallest safe discriminating probe when uncertainty remains; the plugin mirror, capabilities lock digest, and skill contract test were updated accordingly (#4790).
+
+### Contributors
+
+Thanks to @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.5...v0.27.6
+
+## [0.27.5] - 2026-12-21
+
+Patch release per owner directives 2026-12-16 and the established 0.27.x patch series precedent (v0.27.2 shipped HUD feature #4779 as a patch): refines the existing HUD native-agent presentation into an aligned table without adding a new configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- HUD native agent rows now render as an aligned table with name, type, elapsed time, tracked agent path, optional scope, and `turns:<N>` columns; compact single-row output is preserved when no optional metadata is present, optional columns are omitted when no agent needs them, trailing optional columns are dropped and cells ellipsized to respect `maxWidth`, and missing middle cells use a placeholder so later columns stay aligned while sanitization and short-nickname de-duplication are preserved (#4788).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.4...v0.27.5
+
+## [0.27.4] - 2026-12-21
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- Native subagent tracking now reopens a previously completed native child when later child-scoped hook activity carries its `agent_id`, so continued subagent threads (such as Ralplan lane reuse) reappear in the HUD for later turns without creating duplicate threads or counting each tool event as a turn; the original `native_started_at` lifecycle anchor is preserved (#4786).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.3...v0.27.4
+
+## [0.27.3] - 2026-12-21
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- The tmux question pane no longer expands its minimum height to 60% of available terminal height on tall terminals; the minimum large-pane height is now capped at 18 lines (or the available maximum when smaller), so adaptive question sizing renders at the requested content height above the 18-line floor (#4780).
+
+### Contributors
+
+Thanks to @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.2...v0.27.3
+
+## [0.27.2] - 2026-12-20
+
+Patch release per owner directives 2026-12-16: extends the existing HUD native subagent line with path and turn-count metadata without adding a new configuration source, CLI surface, file/section, or workflow capability.
+
+### Changed
+
+- HUD native subagent lines now include the subagent's tracked agent path (with the `/root/` prefix shortened) and a `turns:<N>` indicator once the subagent has run more than one turn; native hook `thread_spawn` metadata is persisted as `agent_path` in the subagent tracker and omitted from HUD output when unavailable (#4779).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.1...v0.27.2
+
+## [0.27.1] - 2026-12-20
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- `omx session compare` now shares turn-boundary matching with `omx session turns`, so unrelated start and end IDs can no longer cancel each other out; unmatched, duplicate, ambiguous, and malformed turn boundaries are surfaced as assessment gaps while preserving the existing fallback for missing IDs and avoiding rescanning prior starts on each duplicate (#4773).
+- `omx session friction` now counts mirrored transcript messages once by matching legacy message events to response items in either order, preserving repeated requests, accounting for multipart messages and ordered images, and bounding pending fingerprints for older transcripts (#4774).
+- `omx session friction` now includes custom tool calls and outputs in existing tool rankings, ratio, and risk thresholds without exposing input or output bodies (#4775).
+- `SubagentStart` events that carry the spawning root or parent thread in `thread_id` no longer conflict with the child `agent_id`, so direct native subagent children (including Planner) are tracked and retained in the HUD native agent roster for that parent thread while foreign thread aliases remain rejected (#4776).
+
+### Contributors
+
+Thanks to @shenyankm and @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.0...v0.27.1
+
+## [0.27.0] - 2026-12-20
+
+Minor release per owner directives 2026-12-16: includes user-facing capability #4767 (structured question answer receipts in leader and deep-interview guidance) alongside documentation-only #4766 (Arabic README translation).
+
+### Added
+
+- After a successful `omx question` structured result (`answers[]`), Codex native-hook execution guidance, deep-interview skill guidance, and AGENTS templates now require the main leader to give a short user-facing receipt before continuing or handing off: confirm the received option(s) or faithfully summarize free-text input, state the interpretation, name the project/workflow decision made (or explicitly say no decision was made for descriptive or insufficient answers), state what changes in plan/scope/next step, and surface unresolved ambiguity or conflict; missing, cancelled, aborted, errored, or malformed results must not be acknowledged as successful, and `answers[]` remains the source of truth (#4767).
+
+### Documentation
+
+- Added an Arabic README translation (`docs/readme/README.ar.md`) and linked it from the root README, language index, and translated READMEs (#4766).
+
+### Contributors
+
+Thanks to @Yeachan-Heo and @moamen-ui.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.26.2...v0.27.0
+
+## [0.26.2] - 2026-12-20
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- The Codex native PreToolUse hook now emits the `omx question` leader-pane return-target warning only for invocations that launch the question renderer; help-only (`--help`, `-h`, `help`), bare, and non-renderer `--answer-question-id` invocations no longer trigger the warning, while renderer invocations (`--ui` or question input payloads) still require `OMX_QUESTION_RETURN_PANE` (#4763).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.26.1...v0.26.2
+
+## [0.26.1] - 2026-12-19
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- Codex native Stop hooks now suppress identical `in_progress` team worker Stop replay loops, including same-turn replays, while still re-blocking fresh turns and task-state changes; live-task progress is tracked per session with a turn-aware signature, stale progress is cleared when the live guard no longer applies, and repeated unchanged fresh turns escalate to the team leader after the third attempt (#4760).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.26.0...v0.26.1
+
+## [0.26.0] - 2026-12-19
+
+Minor release per owner directives 2026-12-16: includes user-facing capability #4731 (Throng read-only advisor) alongside test-only CI teardown fix #4758.
+
+### Added
+
+- `omx ask` now supports `throng` as a read-only provider advisor alongside Claude and Gemini: `omx ask throng "<prompt>"` runs a local Throng binary in plan mode with the prompt on stdin so option-like task text cannot change Throng flags, and `omx ask throng --via-mise "<prompt>"` explicitly fetches and runs pinned Throng 0.5.20 via mise/Aqua with project mise config disabled; both paths preserve `--agent-prompt` role resolution, provider exit status, and local prompt/output artifacts (#4731).
+
+### Fixed
+
+- Dispatcher caller test fixture cleanup now removes the `fixture-active` marker, waits for tracked runner, intermediate, and descendant heartbeat PIDs to exit (SIGKILL fallback), and retries directory removal so descendant heartbeats cannot race recursive deletion on CI (#4758).
+
+### Contributors
+
+Thanks to @Yeachan-Heo and @Mattbusel.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.25.3...v0.26.0
+
+## [0.25.3] - 2026-12-19
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- Plugin-mode `AGENTS.md` defaults refresh now preserves a user-authored wrapper around standalone OMX-owned sections (a managed model table and a verified `OMX:USER-POLICY:PROJECTION`), refreshing the owned sections in place without introducing `OMX:AGENTS` markers (#4749).
+- Plugin-mode setup now preserves the user wrapper around a detached `OMX:MODELS` managed table during defaults refresh, keeping surrounding repository guidance, inline policy blocks, and footer intact while re-applying external policy projections (#4751).
+- `omx hud --tmux` now resolves the matching verified session owner id before registering resize hooks in both the new-split and existing-HUD reuse paths, so verified session aliases receive resize and layout hooks instead of being treated as a mismatched leader (#4750).
+- `omx ralph` now limits PRD detection, cleanup opt-out, and Ralph flag filtering to arguments before the first standalone `--` end-of-options marker, so literal tasks such as `omx ralph -- --prd` and `omx ralph -- --no-deslop` are passed to Codex as task text while model, directory, and image option values remain intact (#4754).
+- macOS test fixtures now forward PID-specific process identity queries in the watcher fixture, verify doctor guidance against the reported warning/failure summary, and count HUD session pointer reads across canonical path aliases and sync/async reads (#4755).
+
+### Contributors
+
+Thanks to @Yeachan-Heo and @shenyankm.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.25.2...v0.25.3
+
+## [0.25.2] - 2026-12-19
+
+Patch release per owner directives 2026-12-16: fixes to setup refresh and HUD tmux focus plus documentation-only research tooling, with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- Legacy setup now refreshes generated Team guidance when Team mode is enabled after a Team-disabled install: model-table-only refresh is restricted to user-authored files that have neither a generated marker nor an `OMX:AGENTS` boundary, so generated and bounded `AGENTS.md` files go through the shared managed-content and ownership-plan path and repeat non-interactive setup reports up to date instead of falling through to the overwrite prompt (#4746).
+- `omx hud --tmux` now creates its new HUD split detached with `-d` through the shared `buildTmuxSplitArgs` argv, so tmux keeps the user in the leader pane instead of switching focus to the watcher pane, matching the other HUD pane creation paths (#4747).
+
+### Changed
+
+- Added the offline, read-only progressive `AGENTS.md` loading measurement script (`scripts/progressive-guidance/measure.mjs`), its static baseline results (`scripts/progressive-guidance/RESULTS.md`), and an execution test; no runtime path, default delivery channel, dependency, or ownership behavior changed (#4745).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.25.1...v0.25.2
+
+## [0.25.1] - 2026-12-19
+
+Patch release per owner directives 2026-12-16: fixes-only release with no new user-facing capability, configuration source, CLI surface, or file/section.
+
+### Fixed
+
+- `omx doctor` no longer reports `Local edits detected inside an OMX-managed AGENTS.md file` for a wrapper-only `AGENTS.md` whose `OMX:USER-POLICY:PROJECTION` region exactly matches its `$CODEX_HOME/omx/user-policy.md` source and has no ownership baseline; the legacy pristine check is skipped when no generated marker, managed region, or model table is present, so verified projection-only wrappers fall through to the normal missing-contract diagnostic while unverified projections still report the unverified-projection conflict (#4740).
+- Plugin-mode `AGENTS.md` defaults refresh now updates only the explicit `OMX:AGENTS` managed block when the existing file has a managed layout, preserving surrounding user text such as wrappers and footers, while honoring conflict/force backup behavior and keeping whole-file replacement for unmarked plugin defaults (#4742).
+- `omx hud --tmux` now registers its bounded resize hook on the newly split HUD pane at the resolved launch height, matching the reused-pane and inside-tmux paths, so later client resizes are corrected back to the active HUD height (#4741).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.25.0...v0.25.1
+
+## [0.25.0] - 2026-12-19
+
+Minor release per owner directives 2026-12-16: includes user-facing capability #4733 (opt-in isolated state roots for standard launches) alongside fixes #4728, #4729, #4730, #4738 and documentation update #4737.
+
+### Added
+
+- Standard `omx` and `omx launch` sessions can opt in to isolated state roots by setting `[omx.stateIsolation] parent = "~/.omx/instances"` in project `.omx/config.toml`, `omx.toml`, or user `~/.omx/config.toml`; each new interactive conversation allocates a unique child root and prints the selected root with state path and cleanup guidance, while explicit `OMX_ROOT`/`OMX_STATE_ROOT`, resume, nested/session-scoped, worktree, and Madmax launches keep their existing routing (#4733).
+
+### Fixed
+
+- `omx uninstall` now removes a verified external `OMX:USER-POLICY:PROJECTION` section from an `AGENTS.md` without an ownership baseline, including wrapper-only and projection-only files, while unverified projections still skip (#4728).
+- Detached `--tmux` launches re-resolve HUD height after the detached leader pane is captured and apply it to the bootstrap split and finalize resize hooks, probing window geometry when the pane snapshot lacks it, so active team/native-agent rosters get the bounded taller split instead of the 3-line fallback (#4730).
+- `omx guidance inspect` now reports a persisted ownership baseline written for another scope as `scope-mismatch` with `ownership-record-scope-mismatch` recovery guidance instead of a generic invalid record, matching the shared change planner (#4729).
+- Team and Ralph automatic agent discovery now exposes only the 18 catalog-installable roles while preserving explicitly requested legacy roles and custom prompts; Team output and saved state share one staffing plan and resume honors saved worker roles (#4738).
+- The public agent reference now matches `AGENT_DEFINITIONS` default reasoning efforts for all installable agents, labels the columns "Default reasoning effort", and shows `N/A` for `team-orchestrator` (#4737).
+
+### Contributors
+
+Thanks to @Yeachan-Heo and @shenyankm.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.20...v0.25.0
+
+## [0.24.20] - 2026-12-18
+
+### Fixed
+
+- Detached tmux launches now reuse the launch-time HUD height resolver for the initial HUD split and finalize resize hooks, so active ultragoal/team/native-agent state gets the bounded taller split instead of the hardcoded 2-line default (#4725).
+- Legacy `AGENTS.md` inspection and `omx uninstall` now recognize a pristine standalone `OMX:MODELS` managed table without an ownership record as known-pristine guidance, so uninstall removes the managed table while preserving user guidance and malformed or locally edited tables remain conservatively skipped or reported (#4724).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.19...v0.24.20
+
+## [0.24.19] - 2026-12-18
+
+### Fixed
+
+- `omx guidance inspect --profile worker --team <name> --worker` now applies the same read-only ownership-record, unverified-projection, and legacy-edit checks to `worker-input` sources that main and native-child inspection already reported, so Team worker `AGENTS.md` inputs expose ownership mismatches and missing records without writing files or echoing local edit text (#4719).
+- `omx guidance inspect` now warns on a baseline-less managed `OMX:AGENTS` block that does not match a known pristine rendering by sharing the refresh/doctor managed-section check, while projection-only files remain handled by the existing policy-projection warning (#4720).
+- Launch-time HUD height now derives from the active ultragoal/team/native-agent layout, matching `omx hud --tmux`, and the same bounded height is applied when resizing or re-registering a reused HUD pane, so an active ultragoal launch gets a 3-line split instead of the hardcoded 2-line split (#4721).
+- Team now routes ordinary review and lint tasks to `code-reviewer`, matching the catalog and security review path, uses `code-reviewer` in verification guidance and as the follow-up fallback after `test-engineer` and `verifier`, and leaves explicit role selection and legacy prompt files unchanged (#4723).
+
+### Contributors
+
+Thanks to @Yeachan-Heo and @shenyankm.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.18...v0.24.19
+
+## [0.24.18] - 2026-12-18
+
+### Fixed
+
+- Recordless legacy `AGENTS.md` model-table edits are now detected by `omx guidance inspect`, `omx doctor`, and `omx uninstall`, so edited legacy model tables are flagged and skipped during uninstall instead of being treated as pristine baseline-less files (#4716).
+- Setup now reports an `unverified-projection` conflict instead of silently overwriting a locally edited external policy projection in a recordless `AGENTS.md`, preserving the file, keeping the `.bak` backup, and printing the recovery command across plugin-merge, plugin-default, and legacy paths (#4715).
+- Prompt-submit HUD reconciliation now reaps explicitly owned HUD panes with malformed leader metadata while preserving another session's HUD panes, preventing duplicate HUD strips beside stale panes (#4717).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.17...v0.24.18
+
+## [0.24.17] - 2026-12-18
+
+### Fixed
+
+- HUD watch ownership now resolves verified session aliases before comparing leader pane ownership, keeping reused same-leader HUD panes alive and using the canonical owner id for leader-owner probes, hook health, mutation authority, and repair children (#4711).
+- Setup refresh now recognizes pristine legacy `AGENTS.md` files without an ownership baseline and refreshes them on upstream guidance changes instead of reporting a false local-edit conflict, while edited model tables and unverified external policy projections still conflict (#4712).
+- Model-table-only legacy `AGENTS.md` files without an ownership baseline now preserve local edits during setup refresh and report the `legacy-guidance-unverified` warning in `omx guidance inspect`, while older hand-migrated table shapes remain refreshable (#4713).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.16...v0.24.17
+
+## [0.24.16] - 2026-12-18
+
+### Fixed
+
+- `omx guidance inspect` now reports a `legacy-guidance-unverified` warning for baseline-less legacy generated `AGENTS.md` files whose content no longer matches a known pristine rendering, mirroring doctor, setup, and uninstall while keeping pristine files warning-free, remaining read-only, and never echoing local edit bytes (#4707).
+- Setup refresh now preserves the `GuidanceChangePlan` across plugin-merge, plugin-default, and legacy `AGENTS.md` conflict paths and reports the actual conflict reason for `invalid-record`, `scope-mismatch`, and `unverified-projection` cases instead of the generic local-edits warning when incoming content also changed (#4708).
+- Notify hook structured logs now resolve through `omxLogsDir(cwd)` instead of `<cwd>/.omx/logs`, keeping logs under the selected `OMX_ROOT`/`OMX_STATE_ROOT` for isolated sessions without materializing an unselected project log directory, including the fatal-error fallback logger (#4709).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.15...v0.24.16
+
+## [0.24.15] - 2026-12-18
+
+### Fixed
+
+- `omx guidance inspect` now reports a `policy-projection-unverified` warning for baseline-less external policy projections that do not match their current source, mirroring doctor, setup, and uninstall while remaining read-only and not echoing policy bytes (#4704).
+- HUD reconcile now reaps Windows (PowerShell) owned HUD panes whose `OMX_TMUX_HUD_LEADER_PANE` assignment is empty by normalizing empty ownership values to missing, matching POSIX parsing and preventing duplicate HUD panes (#4703).
+- `omx doctor` now warns on recordless legacy `AGENTS.md` files with local edits and no ownership baseline, sharing the pristine legacy classification with setup and uninstall and printing the `omx setup --scope <scope> --force` recovery path (#4705).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.14...v0.24.15
+
+## [0.24.14] - 2026-12-18
+
+### Fixed
+
+- Notify-hook's non-OMX project guard now also recognizes the selected state root (`OMX_ROOT` / `OMX_STATE_ROOT`) when the cwd has no local `.omx` markers, so root-isolated sessions update `hud-state.json` and `metrics.json` under the selected root while unmanaged projects remain skipped (#4699).
+- AGENTS.md refresh now preserves `USER:OMX:POLICY` block placement relative to its nearest unchanged generated line anchor when regenerated content changes, keeping exact block bytes and order instead of appending them at the end (#4700).
+- Uninstall now skips recordless legacy `AGENTS.md` content with `unverified-legacy` unless it matches a known pristine rendering after removing user policy blocks, projections, and variable model cells, preserving locally edited files without an ownership baseline (#4701).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.13...v0.24.14
+
+## [0.24.13] - 2026-12-18
+
+### Fixed
+
+- Setup refresh now preserves the bytes and placement of inline `USER:OMX:POLICY` blocks in an otherwise unchanged managed `AGENTS.md` instead of relocating them to the end of the file (#4695).
+- Model table refresh now ignores fenced, indented, and inline `OMX:MODELS` / `OMX:AGENTS` marker examples in user-authored `AGENTS.md` content, updating only live managed markers and choosing model-table-only refresh from the live managed block (#4696).
+- HUD metrics reading and notify-hook metrics writing now resolve `metrics.json` through the selected OMX root (`OMX_ROOT` / `OMX_STATE_ROOT`), matching session metric resets for root-isolated sessions (#4697).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.12...v0.24.13
+
+## [0.24.12] - 2026-12-18
+
+### Fixed
+
+- Uninstall now preserves CRLF line endings for retained inline `USER:OMX:POLICY` blocks in standalone `AGENTS.md` files, using the target file's detected line ending for separators and the trailing newline (#4691).
+- HUD reconcile now reaps sessionless, explicitly owned HUD panes whose recorded leader pane is no longer live, preventing dead-leader HUD strips from stacking alongside a fresh HUD (#4693).
+- `omx doctor` now warns on unverified external policy projections when the AGENTS.md ownership baseline is missing or the external source is invalid, matching setup and uninstall guard behavior (#4692).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.11...v0.24.12
+
+## [0.24.11] - 2026-12-17
+
+### Fixed
+
+- Uninstall now verifies an `OMX:USER-POLICY:PROJECTION` block against its external source when the AGENTS.md ownership baseline is missing, skipping removal when the source is unreadable or the projection differs, while still removing pristine verified projections (#4687).
+- External policy projection now normalizes the source line endings to the target AGENTS.md file's detected line ending before rendering the projection block, preventing mixed line endings while preserving the external source byte-for-byte (#4688).
+- HUD reconcile now reaps sessionless, leaderless owned HUD panes before HUD selection, matching launch-time cleanup and preventing duplicate HUD panes from accumulating (#4689).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.10...v0.24.11
+
+## [0.24.10] - 2026-12-17
+
+### Fixed
+
+- Managed AGENTS section digests now strip only the structural line ending at each marker boundary, so whitespace and formatting edits made by users inside a managed section remain part of the digest and are detected instead of being trimmed away (#4684).
+- Guidance baseline normalization now rebases legacy model table regions onto the sliced managed section body before normalizing, preventing legacy model cell normalization from shifting or mismatching the managed body digest (#4685).
+- HUD launch now expands verified session aliases from the canonical session binding, reusing a healthy same-leader HUD tagged with a verified native Codex alias instead of reaping and recreating it (#4683).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.9...v0.24.10
+
+## [0.24.9] - 2026-12-17
+
+### Fixed
+
+- Setup rechecks AGENTS.md file identity (device, inode, size, mode, mtime, ctime, and link count) before backup or replacement, and treats a missing planned AGENTS.md as a snapshot so a file created after planning is preserved instead of overwritten (#4679).
+- Repeated Team-enabled legacy setup refresh preserves inline `USER:OMX:POLICY` blocks: a managed AGENTS.md that is already current apart from preserved policy is treated as unchanged, forced rewrites still preserve inline policy blocks, and the recorded baseline hash matches the written content (#4680).
+- HUD reconciliation expands verified session aliases from the canonical session binding when an owned HUD session tag is not in the supplied set, preserving same-leader HUD panes tagged with a verified native Codex alias during watcher self-repair instead of reaping and recreating them (#4681).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.8...v0.24.9
+
+## [0.24.8] - 2026-12-17
+
+### Fixed
+
+- Setup refresh preserves an edited or moved external policy projection when no ownership baseline exists instead of stripping it from the comparison and overwriting the local edits (#4675).
+- Merging AGENTS guidance removes detached OMX-owned model tables before wrapping generated guidance, preventing a second `OMX:MODELS` block from being created (#4677).
+- HUD owner liveness checks stay active when the watch loop observes live leader and HUD panes: the observed snapshot only skips the whole-server tmux probe, so orphaned HUD watchers with a stale session owner are still reaped (#4676).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.7...v0.24.8
+
+## [0.24.7] - 2026-12-17
+
+### Fixed
+
+- Uninstall removes the stale AGENTS guidance ownership baseline after an interrupted rewrite, preventing stale baseline state from surviving the uninstall (#4670).
+- Guidance refresh preserves edited legacy AGENTS model tables when no ownership baseline exists instead of overwriting the local edits (#4671).
+- HUD owner liveness checks match verified session aliases from session binding fields, keeping owned HUD watchers tied correctly to their session (#4672).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.6...v0.24.7
+
+## [0.24.6] - 2026-12-17
+
+### Fixed
+
+- Uninstall preserves CRLF line endings in surviving user AGENTS.md content when removing OMX-managed sections (#4665).
+- Setup dry-run with `--force` predicts the forced AGENTS.md conflict refresh and reports the backup path and warning it would write instead of stopping at the local-edit conflict (#4667).
+- Owned HUD watchers without a session id now close when their leader pane exits instead of remaining alive indefinitely (#4669).
+- Oversized `PostToolUse` hook payloads above the 1 MiB retained stdin cap return an empty hook response in both the native CLI and routed plugin wrapper instead of requesting a stop, while `PreToolUse` denial and unknown-event handling stay unchanged (#4668).
+
+### Contributors
+
+Thanks to @Yeachan-Heo, @wangxingzhen.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.5...v0.24.6
+
+## [0.24.5] - 2026-12-17
+
+### Fixed
+
+- Uninstall preserves the AGENTS.md ownership baseline (`agents-guidance.json`) when purging an existing `.omx/` cache directory, keeping the baseline intact across uninstall (#4660).
+- Merging AGENTS guidance preserves CRLF user text in existing AGENTS.md content instead of normalizing it to LF (#4662).
+- HUD pane owner parsing strips the exact generated bash/zsh rc-source wrapper emitted when `OMX_TMUX_SOURCE_SHELL_RC=1`, including nested shell `-c` arguments, so owned HUD panes remain matched by reconcile and reaping (#4663).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.4...v0.24.5
+
+## [0.24.4] - 2026-12-17
+
+### Fixed
+
+- Tmux literal sends now escape a trailing `;` in direct argv payloads and pass option-safe `--` arguments across hooks, notifications, and team sends, so payloads ending in `;` or starting with `-` arrive intact (#4601).
+- The notify fallback watcher reads its state from the selected team/state root instead of the runtime `.omx/state` directory, keeping watcher state aligned with the selected root (#4654).
+- Setup detects local edits inside an OMX-managed legacy AGENTS.md block before refreshing without an ownership baseline and routes merged refresh output through the change plan, preventing silent overwrites (#4655).
+- Setup rejects an external user policy source that contains live OMX ownership delimiter markers, leaving AGENTS.md unchanged and reporting only the source path while still allowing marker examples inside fenced or inline code (#4656).
+- Setup reports the source path and fails clearly when an external user policy source cannot be verified or read, instead of silently dropping the projected policy (#4657).
+- Legacy AGENTS.md baseline comparison ignores the placement of user OMX policy blocks, preventing spurious conflicts when the projection block moves (#4658).
+- HUD reconciliation reaps session-less owned HUD panes on the current leader before recreating a HUD, preventing duplicate HUD panes when the previous owner has no session id (#4659).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.3...v0.24.4
+
+## [0.24.3] - 2026-12-17
+
+### Fixed
+
+- Inside-tmux HUD launches reap stale-session HUD panes on the current leader pane before choosing a keeper, matching the explicit `omx hud --tmux` launch path so a HUD left by a previous session no longer survives beside a new split (#4650).
+- Setup refresh strips a stale `OMX:USER-POLICY:PROJECTION` block from the refresh base before applying merges or model-table updates when `$CODEX_HOME/omx/user-policy.md` is removed, so the external source stays the single policy source (#4651).
+- Setup treats local edits in an OMX-managed legacy AGENTS.md file without an ownership baseline as a conflict (`unverified-legacy`) instead of overwriting them, preserving the edited file and producing a conflict backup (#4652).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.2...v0.24.3
+
+## [0.24.2] - 2026-12-16
+
+### Fixed
+
+- `omx doctor` routes AGENTS.md checks through the shared `classifyAgentsFile` / `planGuidanceChange` contract, warns on malformed external user policy projections and ambiguous guidance boundaries without echoing user text, and warns when managed content differs from its recorded ownership baseline (#4647).
+- HUD reapers reap owner-tagged HUD panes whose leader pane identity is missing or empty, preventing stale HUD panes from accumulating while leaving legacy untagged and unowned watcher panes untouched (#4648).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.1...v0.24.2
+
+## [0.24.1] - 2026-12-16
+
+### Fixed
+
+- Uninstall removes the projected external user policy block (`OMX:USER-POLICY:PROJECTION`) together with managed and model sections while skipping overlapping regions and preserving user content (#4638).
+- HUD launch reconciles stale-session HUD panes before reusing an existing HUD pane for tmux launches (#4639).
+- `omx guidance inspect` warns when setup preferences cannot be parsed instead of silently reporting unknown values (#4640).
+- HUD orphan reaping no longer treats HUD panes as live leaders, so orphan HUD panes whose recorded leader is another HUD pane are reaped (#4642).
+- `omx guidance inspect` withholds managed and projected copy counts when the policy projection is ambiguous (#4644).
+- Uninstall re-checks the AGENTS.md snapshot before rewriting or removing the file, preserving concurrent edits (#4643).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.24.0...v0.24.1
+
+## [0.24.0] - 2026-12-16
+
+Minor release per owner directive 2026-12-16: includes user-facing capability #4634 (external user policy source projected into AGENTS.md) alongside fixes #4636 and #4633.
+
+### Fixed
+
+- Setup projects an optional operator-owned external policy source at `$CODEX_HOME/omx/user-policy.md` into one delimited `OMX:USER-POLICY:PROJECTION` block in user-scope `$CODEX_HOME/AGENTS.md`; edits to the projected copy are reported as baseline conflicts, malformed projection delimiters skip writes, and uninstall preserves the external source (#4634).
+- HUD cleanup reaps owner-tagged and same-session dead HUD panes before leader-liveness and dedupe checks, so panes retained after exit behind dead leaders no longer block a live HUD (#4636).
+- AGENTS.md classification and shared Markdown visibility helpers mask inline code spans, so marker examples in inline code no longer trigger malformed or duplicate-delimiter classifications (#4633).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.2...v0.24.0
+
+## [0.23.2] - 2026-12-16
+
+### Fixed
+
+- Guidance classification respects `allowMultipleManagedRegions` for worker guidance, so multiple complete OMX:AGENTS regions no longer report a spurious duplicate-delimiter error and inspect reports `omx-managed-block` (#4626).
+- Setup preserves the existing AGENTS.md guidance baseline when content is unchanged, reporting invalid-record or scope-mismatch conflicts instead of silently rewriting the baseline, and backs up local edits before a forced refresh (#4627).
+- HUD orphan reaping treats panes retained by `remain-on-exit` as dead, so orphaned HUD panes behind dead leaders are reaped (#4629).
+- Managed-region and legacy digests mask policy markers inside fenced and indented Markdown code examples using the same mask as classification, so edits inside documented examples no longer bypass refresh conflict detection (#4630).
+- Uninstall removes all verified managed and model-table AGENTS.md sections while preserving surrounding user content and unowned policy blocks (#4631).
+- Team HUD spawns forward all configured root overrides (`OMX_ROOT`, `OMX_STATE_ROOT`, `OMX_TEAM_STATE_ROOT`) instead of only `OMX_ROOT` (#4632).
+
+### Changed
+
+- README adds Star History rank and trending badges (#4628).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.1...v0.23.2
+
+## [0.23.1] - 2026-12-16
+
+### Fixed
+
+- Plugin-mode setup prompts for AGENTS.md defaults only when the rendered content differs from the existing file, avoiding unnecessary overwrite prompts and preserving guidance records when unchanged (#4621).
+- `omx guidance inspect` reports unreadable AGENTS.md ownership records as inspection errors with remediation guidance instead of silently treating them as missing or invalid (#4622).
+- AGENTS.md and guidance-record writes now go through an atomic temp-file rename, and a failed write preserves the previously recorded ownership baseline (#4623).
+- HUD layout reconcile hooks forward the observed leader owner as `OMX_SESSION_ID` instead of dropping it when the launch environment omits the variable (#4624).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.23.0...v0.23.1
+
+## [0.23.0] - 2026-12-16
+
+### Added
+
+- Shared AGENTS.md ownership classifier and versioned per-section guidance records (`schemaVersion`, `generatorVersion`, `scope`, `managedSections`) replace the legacy v1 single-digest baseline; setup refresh, uninstall verification/removal, and read-only `omx guidance inspect` all use the shared classifier and change plan, and inspect reports source `ownership`/`ownershipRecord` status and diagnostics without writing (#4611).
+
+### Fixed
+
+- AGENTS.md boundary classification, user policy extraction, digest boundary lookup, and managed-block upsert ignore marker examples inside fenced Markdown code blocks, so documented `<!-- OMX:AGENTS:START -->` examples no longer trigger malformed/duplicate delimiter reports or cause setup/uninstall to target fenced examples (#4615).
+- The shared AGENTS.md classifier also masks marker examples in Markdown indented code blocks (4+ spaces or a tab), so documented examples are no longer classified as live OMX boundaries by inspect, setup, or managed-block upsert (#4619).
+- HUD prompt-submit reconciliation resolves `hud-reconcile.lock` under the selected state root (`OMX_ROOT` / `OMX_STATE_ROOT` / `OMX_TEAM_STATE_ROOT`) instead of always `<cwd>/.omx/state`, preventing contention between isolated state roots and avoiding materializing an unselected state directory (#4614).
+- HUD launch and reconcile forward every configured root override (`OMX_ROOT`, `OMX_STATE_ROOT`, `OMX_TEAM_STATE_ROOT`) verbatim instead of selecting only one, so downstream consumers such as the notify-fallback watcher keep their configured runtime root (#4620).
+- Legacy single-digest `{version: 1, sha256}` AGENTS.md guidance records from `<= 0.22.73` remain accepted at read/parse time (scoped to the owning path scope), so untouched generated files do not conflict on setup refresh, get skipped by uninstall, or report `ownership-record-invalid`; the next setup refresh rewrites them into the versioned per-section schema (#4618).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.22.73...v0.23.0
+
 ## [0.22.73] - 2026-12-16
 
 ### Changed

@@ -419,9 +419,11 @@ function renderSessionDuration(ctx: HudRenderContext): string | null {
   const diffSec = Math.max(0, Math.round((now - startedAt) / 1000));
 
   if (diffSec < 60) return dim(`session:${diffSec}s`);
-  if (diffSec < 3600) return dim(`session:${Math.round(diffSec / 60)}m`);
-  const hours = Math.floor(diffSec / 3600);
-  const mins = Math.round((diffSec % 3600) / 60);
+  // Round to minutes once, then split, so 59m 40s reads 1h0m rather than 60m
+  const totalMin = Math.round(diffSec / 60);
+  if (totalMin < 60) return dim(`session:${totalMin}m`);
+  const hours = Math.floor(totalMin / 60);
+  const mins = totalMin % 60;
   return dim(`session:${hours}h${mins}m`);
 }
 
