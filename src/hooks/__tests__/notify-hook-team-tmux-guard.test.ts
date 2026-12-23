@@ -17,6 +17,9 @@ function isolatedChildEnv(fakeBinDir: string): NodeJS.ProcessEnv {
     TMP: process.env.TMP,
     SystemRoot: process.env.SystemRoot,
     WINDIR: process.env.WINDIR,
+    LANG: process.env.LANG,
+    LC_ALL: process.env.LC_ALL,
+    LC_CTYPE: process.env.LC_CTYPE,
   };
 }
 
@@ -83,6 +86,35 @@ function runSendPaneInputInChild(params: {
     process.env.PATH = ${JSON.stringify('__CHILD_PATH__')};
     const { sendPaneInput } = await import(${JSON.stringify(params.moduleUrl)});
     const result = await sendPaneInput(input);
+    process.stdout.write(JSON.stringify(result));
+  `.replace('__CHILD_PATH__', `${params.fakeBinDir}:${process.env.PATH ?? ''}`);
+  return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    encoding: 'utf-8',
+    env: isolatedChildEnv(params.fakeBinDir),
+  });
+}
+
+function runQueuePaneInputInChild(params: {
+  fakeBinDir: string;
+  moduleUrl: string;
+  paneTarget: string;
+  prompt: string;
+  submitDelayMs?: number;
+  exactPaneId?: string;
+}) {
+  const payload = JSON.stringify({
+    paneTarget: params.paneTarget,
+    prompt: params.prompt,
+    submitDelayMs: params.submitDelayMs ?? 0,
+    tmuxBin: join(params.fakeBinDir, 'tmux'),
+    exactPaneId: params.exactPaneId,
+  });
+  const script = `
+    const input = ${payload};
+    process.env.OMX_TEST_TMUX_BIN = input.tmuxBin;
+    process.env.PATH = ${JSON.stringify('__CHILD_PATH__')};
+    const { queuePaneInput } = await import(${JSON.stringify(params.moduleUrl)});
+    const result = await queuePaneInput(input);
     process.stdout.write(JSON.stringify(result));
   `.replace('__CHILD_PATH__', `${params.fakeBinDir}:${process.env.PATH ?? ''}`);
   return spawnSync(process.execPath, ['--input-type=module', '-e', script], {
@@ -1030,6 +1062,160 @@ if [ "$1" = "display-message" ]; then echo foreign-command; exit 0; fi
     const log = await readFile(tmuxLogPath, 'utf8');
     assert.doesNotMatch(log, /display-message|send-keys|paste-buffer/);
   } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it('escapes trailing tmux command separators in set-buffer payloads for send and queue paths', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'omx-team-tmux-guard-semicolon-'));
+  const fakeBinDir = join(cwd, 'fake-bin');
+  const tmuxLogPath = join(cwd, 'tmux.log');
+  const promptPath = join(cwd, 'prompt.txt');
+  try {
+    await mkdir(fakeBinDir, { recursive: true });
+    await writeFile(
+      join(fakeBinDir, 'tmux'),
+      `#!/usr/bin/env bash
+set -eu
+${liveExactPaneProof()}
+
+printf '[%s]' "$@" >> "${tmuxLogPath}"
+printf '\n' >> "${tmuxLogPath}"
+cmd="$1"
+shift || true
+if [[ "$cmd" == "show-buffer" ]]; then
+  cat "${promptPath}"
+  exit 0
+fi
+exit 0
+`,
+    );
+    await chmod(join(fakeBinDir, 'tmux'), 0o755);
+    const moduleUrl = new URL('../../../dist/scripts/notify-hook/team-tmux-guard.js', import.meta.url).href;
+
+    const cases = [
+      { kind: 'send', prompt: 'review;', encoded: 'review\\;' },
+      { kind: 'send', prompt: ';', encoded: '\\;' },
+      { kind: 'queue', prompt: 'queued;', encoded: 'queued\\;' },
+    ] as const;
+    for (const testCase of cases) {
+      await writeFile(promptPath, testCase.prompt);
+      await writeFile(tmuxLogPath, '');
+      const result = testCase.kind === 'send'
+        ? runSendPaneInputInChild({
+          fakeBinDir,
+          moduleUrl,
+          paneTarget: '%42',
+          exactPaneId: '%42',
+          prompt: testCase.prompt,
+          submitKeyPresses: 0,
+          typePrompt: true,
+        })
+        : runQueuePaneInputInChild({
+          fakeBinDir,
+          moduleUrl,
+          paneTarget: '%42',
+          exactPaneId: '%42',
+          prompt: testCase.prompt,
+          submitDelayMs: 0,
+        });
+      assert.equal(result.status, 0, result.stderr);
+      const parsed = JSON.parse(result.stdout);
+      assert.equal(parsed.ok, true, JSON.stringify(parsed));
+      assert.equal(parsed.reason, testCase.kind === 'send' ? 'sent' : 'queued');
+
+      const lines = (await readFile(tmuxLogPath, 'utf8')).trim().split('\n').filter(Boolean);
+      const setBufferLine = lines.find((line) => line.startsWith('[set-buffer]'));
+      assert.ok(setBufferLine, `missing set-buffer for ${JSON.stringify(testCase.prompt)}`);
+      assert.ok(
+        setBufferLine.endsWith(`[--][${testCase.encoded}]`),
+        `expected encoded payload for ${JSON.stringify(testCase.prompt)}: ${setBufferLine}`,
+      );
+      if (testCase.kind === 'queue') {
+        const tabIndex = lines.findIndex((line) => line === '[send-keys][-t][%42][Tab]');
+        const enterIndex = lines.findIndex((line) => line === '[send-keys][-t][%42][Enter]');
+        assert.ok(tabIndex >= 0 && enterIndex > tabIndex, lines.join('\n'));
+      }
+    }
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+it('preserves trailing semicolons through a real tmux named-buffer send and queue', {
+  skip: spawnSync('tmux', ['-V']).status !== 0,
+}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'omx-team-tmux-guard-realtmux-1050-'));
+  const fakeBinDir = join(cwd, 'bin');
+  const socketPath = join(cwd, 'tmux.sock');
+  try {
+    const realTmux = spawnSync('sh', ['-c', 'command -v tmux'], { encoding: 'utf-8' }).stdout.trim();
+    assert.ok(realTmux, 'tmux path unavailable');
+    await mkdir(fakeBinDir, { recursive: true });
+    await writeFile(
+      join(fakeBinDir, 'tmux'),
+      `#!/usr/bin/env bash\nexec "${realTmux}" -S "${socketPath}" "$@"\n`,
+    );
+    await chmod(join(fakeBinDir, 'tmux'), 0o755);
+    const tmux = (args: string[]) => spawnSync(join(fakeBinDir, 'tmux'), args, { encoding: 'utf-8' });
+    const created = tmux(['new-session', '-d', '-s', 'guard', '-x', '120', '-y', '20', 'cat']);
+    assert.equal(created.status, 0, created.stderr);
+    const pane = tmux(['display-message', '-p', '-t', 'guard', '#{pane_id}']);
+    assert.equal(pane.status, 0, pane.stderr);
+    const paneId = pane.stdout.trim();
+    assert.match(paneId, /^%\d+$/);
+    const moduleUrl = new URL('../../../dist/scripts/notify-hook/team-tmux-guard.js', import.meta.url).href;
+
+    const review = runSendPaneInputInChild({
+      fakeBinDir,
+      moduleUrl,
+      paneTarget: paneId,
+      exactPaneId: paneId,
+      prompt: 'review;',
+      submitKeyPresses: 1,
+      typePrompt: true,
+    });
+    assert.equal(review.status, 0, review.stderr);
+    assert.equal(JSON.parse(review.stdout).ok, true, review.stdout);
+
+    const lone = runSendPaneInputInChild({
+      fakeBinDir,
+      moduleUrl,
+      paneTarget: paneId,
+      exactPaneId: paneId,
+      prompt: ';',
+      submitKeyPresses: 1,
+      typePrompt: true,
+    });
+    assert.equal(lone.status, 0, lone.stderr);
+    assert.equal(JSON.parse(lone.stdout).ok, true, lone.stdout);
+
+    const queued = runQueuePaneInputInChild({
+      fakeBinDir,
+      moduleUrl,
+      paneTarget: paneId,
+      exactPaneId: paneId,
+      prompt: 'queued;',
+      submitDelayMs: 0,
+    });
+    assert.equal(queued.status, 0, queued.stderr);
+    const queuedParsed = JSON.parse(queued.stdout);
+    assert.equal(queuedParsed.ok, true, queued.stdout);
+    assert.equal(queuedParsed.reason, 'queued');
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const captured = tmux(['capture-pane', '-p', '-t', paneId]);
+    assert.equal(captured.status, 0, captured.stderr);
+    assert.match(captured.stdout, /review;/);
+    assert.match(captured.stdout, /queued;/);
+    assert.ok(
+      captured.stdout.split('\n').some((line) => line.trim() === ';'),
+      captured.stdout,
+    );
+  } finally {
+    try {
+      spawnSync(join(fakeBinDir, 'tmux'), ['kill-server'], { encoding: 'utf-8' });
+    } catch {}
     await rm(cwd, { recursive: true, force: true });
   }
 });
