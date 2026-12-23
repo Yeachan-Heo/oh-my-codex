@@ -9,6 +9,7 @@ import {
   readLatestLeaderActivityMsFromStateDir,
   recordLeaderRuntimeActivity,
 } from '../leader-activity.js';
+import { readLatestTeamProgressEvidenceMs } from '../progress-evidence.js';
 
 async function withWindowsPlatform(run: () => Promise<void> | void): Promise<void> {
   const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
@@ -181,6 +182,36 @@ describe('leader runtime activity', () => {
 
       process.env.PATH = '/definitely-missing-for-omx-test';
       const second = await readLatestLeaderActivityMsFromStateDir(stateDir);
+      assert.equal(second, first);
+    } finally {
+      if (originalPath === undefined) {
+        delete process.env.PATH;
+      } else {
+        process.env.PATH = originalPath;
+      }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses cached git activity for team progress evidence', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-progress-evidence-cache-'));
+    const originalPath = process.env.PATH;
+    try {
+      execFileSync('git', ['init'], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test User'], { cwd, stdio: 'ignore' });
+      await writeFile(join(cwd, 'README.md'), 'hello\n', 'utf-8');
+      execFileSync('git', ['add', 'README.md'], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd, stdio: 'ignore' });
+
+      const stateDir = join(cwd, '.omx', 'state');
+      await mkdir(stateDir, { recursive: true });
+
+      const first = await readLatestTeamProgressEvidenceMs(cwd, 'alpha', stateDir);
+      assert.equal(Number.isFinite(first), true);
+
+      process.env.PATH = '/definitely-missing-for-omx-test';
+      const second = await readLatestTeamProgressEvidenceMs(cwd, 'alpha', stateDir);
       assert.equal(second, first);
     } finally {
       if (originalPath === undefined) {
