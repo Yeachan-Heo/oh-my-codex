@@ -179,6 +179,65 @@ describe("external user policy source projection", () => {
     }
   });
 
+  it("refreshes a projection in place inside a CRLF user wrapper without moving wrapper content", async () => {
+    const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-wrapper-placement-"));
+    try {
+      await withIsolatedHome(wd, async (codexHome) => {
+        const sourcePath = agentsUserPolicySourcePath(codexHome);
+        await mkdir(dirname(sourcePath), { recursive: true });
+        await writeFile(sourcePath, "Rule from external source.\n");
+
+        const pluginOptions = {
+          ...TEST_CODEX_PROBES,
+          installMode: "plugin" as const,
+          scope: "user" as const,
+          teamMode: "disabled" as const,
+          pluginDeveloperInstructionsPrompt: async () => false,
+          pluginAgentsMdPrompt: async () => true,
+        };
+        await runSetupWithOptions(wd, pluginOptions);
+
+        const agentsPath = join(codexHome, "AGENTS.md");
+        const generated = await readFile(agentsPath, "utf8");
+        const modelBlock = generated.match(
+          new RegExp(`${OMX_MODELS_START_MARKER}[\\s\\S]*?${OMX_MODELS_END_MARKER}`),
+        )?.[0];
+        assert.ok(modelBlock);
+        const existing = [
+          "# Custom user wrapper",
+          "",
+          "Keep this user wrapper.",
+          "",
+          modelBlock.replace(/\r?\n/g, "\r\n"),
+          "",
+          OMX_USER_POLICY_PROJECTION_START_MARKER,
+          "Rule from external source.",
+          OMX_USER_POLICY_PROJECTION_END_MARKER,
+          "",
+          "Footer guidance.",
+          "",
+        ].join("\r\n");
+        await writeFile(agentsPath, existing);
+        const recordPath = agentsGuidanceRecordPath(agentsPath);
+        await mkdir(dirname(recordPath), { recursive: true });
+        const baseline = serializeAgentsGuidanceRecord(existing, "user");
+        assert.ok(baseline);
+        await writeFile(recordPath, baseline);
+
+        await writeFile(sourcePath, "Updated external rule.\n");
+        await runSetupWithOptions(wd, pluginOptions);
+
+        const refreshed = await readFile(agentsPath, "utf8");
+        assert.equal(
+          refreshed,
+          existing.replace("Rule from external source.", "Updated external rule."),
+        );
+      });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it("removes the projected section when the external source is deleted", async () => {
     const wd = await mkdtemp(join(await realpath(tmpdir()), "omx-user-policy-delete-"));
     try {

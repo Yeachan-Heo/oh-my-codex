@@ -5517,7 +5517,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			);
 			const modelTableDefinitions =
 				getAgentsModelTableDefinitionsForTeamMode(resolvedTeamMode);
-			let rewritten = upsertAgentsModelTable(
+			const generatedAgentsContent = upsertAgentsModelTable(
 				addGeneratedAgentsMarker(
 					renderAgentsTemplate(content, resolvedScope.scope, "plugin", resolvedTeamMode).markdown,
 				),
@@ -5525,6 +5525,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				modelTableDefinitions,
 				{ codexHomeOverride: scopeDirs.codexHomeDir },
 			);
+			let rewritten = generatedAgentsContent;
 			if (externalUserPolicySource !== undefined) {
 				rewritten = upsertExternalPolicyProjection(rewritten, externalUserPolicySource);
 			}
@@ -5542,10 +5543,27 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						classification.delimiterError ??
 						managedAgentsDelimiterError(existing) ??
 						userPolicyDelimiterError(existing);
-					const mergedAgentsContent = upsertManagedAgentsBlock(
-						removeDetachedModelTableSections(removeExternalPolicyProjection(existing)),
-						rewritten,
+					const projectionOutsideManaged =
+						externalUserPolicySource !== undefined &&
+						classification.externalPolicyRegions.length === 1 &&
+						!classification.managedRegions.some((region) => {
+							const projection = classification.externalPolicyRegions[0];
+							return projection.start >= region.start && projection.end <= region.end;
+						});
+					let mergedAgentsContent = upsertManagedAgentsBlock(
+						removeDetachedModelTableSections(
+							projectionOutsideManaged
+								? existing
+								: removeExternalPolicyProjection(existing),
+						),
+						projectionOutsideManaged ? generatedAgentsContent : rewritten,
 					);
+					if (projectionOutsideManaged) {
+						mergedAgentsContent = upsertExternalPolicyProjection(
+							mergedAgentsContent,
+							externalUserPolicySource!,
+						);
+					}
 					const canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 					let guidanceBoundaryError: string | undefined;
 					let localEditsConflict = false;
@@ -5665,18 +5683,36 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 					!preservesManagedPluginLayout &&
 					(Boolean(pluginClassification?.modelRegions.length) ||
 						Boolean(pluginClassification?.externalPolicyRegions.length));
+				const pluginProjectionOutsideManaged =
+					pluginAgentsMdExists &&
+					externalUserPolicySource !== undefined &&
+					pluginClassification?.externalPolicyRegions.length === 1 &&
+					!pluginClassification.managedRegions.some((region) => {
+						const projection = pluginClassification.externalPolicyRegions[0];
+						return projection.start >= region.start && projection.end <= region.end;
+					});
+				const pluginBaseAgentsMd = pluginProjectionOutsideManaged
+					? existingPluginAgentsMd
+					: removeExternalPolicyProjection(existingPluginAgentsMd);
 				const pluginAgentsMdContent = pluginAgentsMdExists
 					? preservesManagedPluginLayout
-						? upsertManagedAgentsBlock(
-							removeDetachedModelTableSections(
-								removeExternalPolicyProjection(existingPluginAgentsMd),
-							),
-							rewritten,
-						)
+						? (() => {
+							let refreshed = upsertManagedAgentsBlock(
+								removeDetachedModelTableSections(pluginBaseAgentsMd),
+								pluginProjectionOutsideManaged ? generatedAgentsContent : rewritten,
+							);
+							if (pluginProjectionOutsideManaged) {
+								refreshed = upsertExternalPolicyProjection(
+									refreshed,
+									externalUserPolicySource!,
+								);
+							}
+							return refreshed;
+						})()
 						: preservesStandalonePluginLayout
 							? (() => {
 								let refreshed = upsertAgentsModelTable(
-									removeExternalPolicyProjection(existingPluginAgentsMd),
+									pluginBaseAgentsMd,
 									modelTableContext,
 									modelTableDefinitions,
 									{ codexHomeOverride: scopeDirs.codexHomeDir },
@@ -5877,7 +5913,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 			});
 			const modelTableDefinitions =
 				getAgentsModelTableDefinitionsForTeamMode(resolvedTeamMode);
-			let rewritten = upsertAgentsModelTable(
+			const generatedAgentsContent = upsertAgentsModelTable(
 				addGeneratedAgentsMarker(
 					renderAgentsTemplate(content, resolvedScope.scope, "legacy", resolvedTeamMode).markdown,
 				),
@@ -5885,6 +5921,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				modelTableDefinitions,
 				{ codexHomeOverride: scopeDirs.codexHomeDir },
 			);
+			let rewritten = generatedAgentsContent;
 			if (externalUserPolicySource !== undefined) {
 				rewritten = upsertExternalPolicyProjection(rewritten, externalUserPolicySource);
 			}
@@ -5930,12 +5967,27 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						`  Repair safely with "omx setup ${scopeFlag} --merge-agents" to preserve local guidance, or "omx setup ${scopeFlag} --force" to replace it after backup.`,
 					);
 				}
-				const refreshBase = removeExternalPolicyProjection(existing);
+				const projectionOutsideManaged =
+					externalUserPolicySource !== undefined &&
+					classification.externalPolicyRegions.length === 1 &&
+					!classification.managedRegions.some((region) => {
+						const projection = classification.externalPolicyRegions[0];
+						return projection.start >= region.start && projection.end <= region.end;
+					});
+				const refreshBase = projectionOutsideManaged
+					? existing
+					: removeExternalPolicyProjection(existing);
 				if (effectiveMergeAgents) {
 					mergedAgentsContent = upsertManagedAgentsBlock(
 						removeDetachedModelTableSections(refreshBase),
-						rewritten,
+						projectionOutsideManaged ? generatedAgentsContent : rewritten,
 					);
+					if (projectionOutsideManaged) {
+						mergedAgentsContent = upsertExternalPolicyProjection(
+							mergedAgentsContent,
+							externalUserPolicySource!,
+						);
+					}
 					canApplyManagedAgentsMerge = mergedAgentsContent !== existing;
 				} else {
 					if (hasOmxManagedAgentsSections(existing)) {
@@ -5952,7 +6004,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							)
 							: upsertManagedAgentsBlock(
 								removeDetachedModelTableSections(refreshBase),
-								rewritten,
+								projectionOutsideManaged ? generatedAgentsContent : rewritten,
 							);
 						if (externalUserPolicySource !== undefined) {
 							managedRefreshContent = upsertExternalPolicyProjection(

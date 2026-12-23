@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { readBranchGitActivityMsForPath } from './leader-activity.js';
+import { readBranchGitActivityMsForPathCached } from './leader-activity.js';
 import { getBaseStateDir } from '../mcp/state-paths.js';
 
 function safeString(value: unknown): string {
@@ -73,7 +73,7 @@ export async function readLatestTeamProgressEvidenceMs(
   const worktreePaths = await readTeamWorktreePaths(cwd, teamName, stateDir);
   const [nudgeProgressMs, gitActivityMs, baselineMs] = await Promise.all([
     readTeamNudgeProgressMs(stateDir, teamName),
-    Promise.all(worktreePaths.map((worktreePath) => readBranchGitActivityMsForPath(worktreePath))),
+    Promise.all(worktreePaths.map((worktreePath) => readBranchGitActivityMsForPathCached(worktreePath))),
     Promise.all(worktreePaths.map((worktreePath) => readCurrentTaskBaselineMs(worktreePath))),
   ]);
 
