@@ -1,10 +1,12 @@
 /**
- * Encode literal text for a direct `tmux send-keys -t <target> -l -- <text>` argv.
+ * Encode literal text for a direct tmux argv such as
+ * `tmux send-keys -t <target> -l -- <text>` or
+ * `tmux set-buffer -b <name> -- <text>`.
  *
  * tmux parses an unescaped trailing `;` in an argument as a command separator
- * and drops it before send-keys receives the payload. Backslash-escaping only
- * that terminating separator preserves it, including when the payload already
- * ends with one or more literal backslashes.
+ * and drops it before the target command receives the payload. Backslash-escaping
+ * only that terminating separator preserves it, including when the payload
+ * already ends with one or more literal backslashes.
  *
  * This encoding applies to direct argv calls only: payloads embedded in a
  * single-quoted tmux command string (for example `if-shell`) are already

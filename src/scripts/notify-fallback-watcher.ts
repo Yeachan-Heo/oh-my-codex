@@ -420,6 +420,8 @@ let lastFallbackAutoNudge: FallbackAutoNudgeState = {
   last_nudged_signature: '',
   last_nudged_at: '',
 };
+const DELIVERY_COMPACTION_INTERVAL_MS = 60 * 60 * 1000;
+let lastDeliveryCompactionAt = 0;
 let adaptivePollState: AdaptivePollState = {
   enabled: true,
   base_ms: pollMs,
@@ -2203,10 +2205,17 @@ async function pumpTeamControlPlaneTick(): Promise<CycleActivitySummary> {
 }
 
 
-async function runWatcherCycle(): Promise<number> {
+async function compactNotifyFallbackDeliveriesWhenDue(): Promise<void> {
+  const now = Date.now();
+  if (lastDeliveryCompactionAt > 0 && now - lastDeliveryCompactionAt < DELIVERY_COMPACTION_INTERVAL_MS) return;
+  lastDeliveryCompactionAt = now;
   await compactNotifyFallbackDeliveries(stateDir).catch(async (error) => {
     await eventLog({ type: 'fallback_notify_claim', reason: 'compaction_io_skip', error: error instanceof Error ? error.message : String(error) });
   });
+}
+
+async function runWatcherCycle(): Promise<number> {
+  await compactNotifyFallbackDeliveriesWhenDue();
   let processedRolloutCount = 0;
   if (authorityOnly) {
     const authorityBackoff = await resolveAuthorityPrimaryWatcherHealth();

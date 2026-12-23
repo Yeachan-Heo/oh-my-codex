@@ -1,30 +1,53 @@
 # Progressive guidance static baseline
 
-Read-only offline measurement for #4524 / epic #4578, slice S6. This is a
-static byte inventory only. It makes no model calls, runs no task trials, adds
-no runtime path, and does not change the default guidance delivery channel.
+Read-only offline measurement for #4524 / epic #4578, slice S6, rebased onto
+current `dev` after template compaction (#4795) and native `SessionStart`
+session-context delivery (#4808). This is a static byte inventory only. It
+makes no model calls, runs no task trials, adds no runtime path, and does not
+change the default guidance delivery channel.
 
 ## Reproduction
 
 ```bash
 npm run build
 node scripts/progressive-guidance/measure.mjs --json
+node --test dist/scripts/__tests__/progressive-guidance-measure.test.js
 ```
 
 The script imports production `renderAgentsTemplate`, generated-marker and
-model-table rendering from `dist/`, then measures `templates/AGENTS.md` and
-all eight `scope x installMode x teamMode` production renders. It uses empty
-`config.toml` input, an empty environment override, and a nonexistent
-`codexHome` path for deterministic built-in model defaults. It only reads files.
+model-table rendering from `dist/`, measures `templates/AGENTS.md`, all eight
+`scope x installMode x teamMode` production renders, and the fixed fragments
+delivered by the native `SessionStart` hook (`dist/hooks/session-context.js`).
+It uses empty `config.toml` input, an empty environment override, and a
+nonexistent `codexHome` path for deterministic built-in model defaults. It only
+reads files and reports.
 
-## Baseline (`dev` `c57a42666e7365be28c42ef46eb9d62bcf7d7546`, 2026-12-19)
+## Baseline (`dev` `8ad67e6aa778abd01467aa0e0cc5d73feac3c5c1`, 2026-12-23)
 
-- `templates/AGENTS.md`: **26,192 bytes**, 268 lines, sha256
-  `5da497bf18a83f09d44f3ce575c606fd16febd7d2c39faf9869cafe2a6699870`.
+- `templates/AGENTS.md`: **19,476 bytes** (19.476 KB), 207 lines, sha256
+  `f728fa47fb2681754c1f173712615aa459b7434b83259d47b713be53093a4333`.
 - Plugin mirror: byte-identical.
-- Provisional #4524 targets: 15–18 KB canonical bootstrap template, 8–12 KB
-  staged template, and 5–8 KB L0 only as a separately verified risk case.
-  The current canonical template is above the 18 KB upper target.
+- #4795 reduced the canonical template from 26,192 bytes at
+  `c57a42666e7365be28c42ef46eb9d62bcf7d7546` by 6,716 bytes (-25.6%) and moved
+  Team model-resolution, composition and pipeline detail into
+  `docs/shared/agent-tiers.md` and the installed Team skill.
+
+### #4524 provisional targets
+
+The issue defines 1 KB as 1,000 bytes. `measure.mjs` reports these target
+statuses from the canonical template only; a target with no candidate yet is
+`no-candidate`, not a pass.
+
+| Target | Range | Measured | Status |
+| --- | --- | ---: | --- |
+| Canonical bootstrap template | 15–18 KB (15,000–18,000 B) | 19,476 B | **Not met** — 1,476 B above the 18 KB upper bound |
+| Staged template after workflow/role activation | 8–12 KB (8,000–12,000 B) | none | **Blocked / no candidate** |
+| L0 core alone (subset) | 5–8 KB (5,000–8,000 B) | none | **Blocked / no candidate** |
+
+For context, the production render before the generated marker/model table is
+15,561–17,770 B (inside the 15–18 KB range for rendered outputs), but the
+canonical template itself is 19,476 B and the full production output with the
+model table is 18,223–20,562 B. Byte targets alone do not decide acceptance.
 
 ### Production renders
 
@@ -34,54 +57,99 @@ and live model table. `output` is the setup-shaped result after
 
 | Scope | Install | Team | Rendered bytes | Model-table bytes | Output bytes |
 | --- | --- | --- | ---: | ---: | ---: |
-| user | legacy | enabled | 24,313 | 2,845 | 27,105 |
-| user | legacy | disabled | 20,390 | 2,715 | 23,052 |
-| user | plugin | enabled | 24,341 | 2,845 | 27,133 |
-| user | plugin | disabled | 20,418 | 2,715 | 23,080 |
-| project | legacy | enabled | 24,313 | 2,845 | 27,105 |
-| project | legacy | disabled | 20,390 | 2,715 | 23,052 |
-| project | plugin | enabled | 24,407 | 2,845 | 27,199 |
-| project | plugin | disabled | 20,484 | 2,715 | 23,146 |
+| user | legacy | enabled | 17,597 | 2,845 | 20,389 |
+| user | legacy | disabled | 15,561 | 2,715 | 18,223 |
+| user | plugin | enabled | 17,704 | 2,845 | 20,496 |
+| user | plugin | disabled | 15,668 | 2,715 | 18,330 |
+| project | legacy | enabled | 17,597 | 2,845 | 20,389 |
+| project | legacy | disabled | 15,561 | 2,715 | 18,223 |
+| project | plugin | enabled | 17,770 | 2,845 | 20,562 |
+| project | plugin | disabled | 15,734 | 2,715 | 18,396 |
 
 ### Current template module bytes
 
 The script partitions the template by top-level XML sections, `##` headings,
-and the autonomy directive; trailing blank separators stay with the preceding
-module so the partition sums to the template size. Placement prose follows the
-#4524 migration map and does not split mixed sections.
+and the autonomy directive; trailing blank separators and closing wrapper tags
+stay with the preceding module so the partition sums to the template size.
+`roles` and `workflows` are container markers whose children are measured
+separately. Placement prose follows the #4524 migration map and does not split
+mixed sections.
 
 | Module | Bytes | Proposed placement |
 | --- | ---: | --- |
-| autonomy-directive | 566 | L0: one decision boundary |
-| intro | 1,317 | L0: identity, discovery and required anchors |
-| guidance_schema_contract | 431 | L0 markers/anchors; maintainer prose to schema docs |
-| operating_principles | 3,346 | L0: shared principles once |
-| working-agreements | 828 | L0/L1: shared principles; refactor procedure at L1 |
-| delegation_rules | 2,844 | L0/L2: mode choice and leader accountability; worker detail at L2 |
-| child_agent_protocol | 641 | L0/L2: role limits; worker execution at L2 |
-| invocation_conventions | 203 | L0/L1: invocation; interview transport/prerequisites at L1 |
-| model_routing | 413 | L0/L2: concise selection summary; detail at L2 |
-| specialist_routing | 2,212 | L0/L2: concise selection summary; detail at L2 |
-| agent_catalog | 236 | L0/L2: concise selection summary; detail at L2 |
-| keyword_detection | 2,387 | L0/L1: invocation/hook/fallback; workflow prerequisites at L1 |
-| skills | 280 | L0: skill discovery and loading boundary |
-| team_compositions | 213 | L1: Team skill |
-| team_pipeline | 221 | L1: Team skill |
-| team_model_resolution | 1,572 | Operator docs or on-demand model inspection |
-| verification | 1,082 | L0/L1: evidence loop; stage checks at L1 |
-| execution_protocols | 3,092 | L0/L1: stop/escalate/output; cleanup and tmux handoff at L1 |
-| cancellation | 241 | L0/L1: stop and ownership boundary; procedure at L1 |
-| state_management | 197 | L0/L1: ownership boundary; canonical-invariants pointer |
-| durable-runtime-invariants-canonical-ssot | 3,768 | L0: keep canonical section and anchor intact for the first experiment |
+| autonomy-directive | 566 | L0: one decision boundary for proceeding, asking and stopping |
+| intro | 1,238 | L0: identity, discovery and required anchors |
+| guidance_schema_contract | 366 | L0: retain machine markers and required anchors; move maintainer instructions to schema docs |
+| authority | 474 | L0: RFC 2119 terms and authority boundary; operating principles nested below |
+| operating_principles | 2,153 | L0: shared principles once |
+| roles | 8 | L0/L2 container: role boundaries at L0; specialist detail at L2 (child modules below) |
+| child_agent_protocol | 640 | L0/L2: role limits at L0; worker-specific execution at L2 |
+| model_routing | 323 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
+| specialist_routing | 1,698 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
+| agent_catalog | 245 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
+| workflows | 12 | L0/L1 container: workflow selection at L0; workflow procedures at L1 (child modules below) |
+| delegation_rules | 2,823 | L0/L2: mode choice and leader accountability at L0; worker details at L2 |
+| keyword_detection | 1,070 | L0/L1: explicit invocation, hook priority and fallback at L0; workflow prerequisites at L1 |
+| skills | 637 | L0: skill discovery and loading boundary; workflow details in installed skills |
+| verification | 997 | L0/L1: one evidence loop at L0; stage checks at L1 |
+| execution_protocols | 465 | L0: mode selection, stop/escalate, output and continuation rules |
+| working-agreements | 1,453 | L0/L1: shared change and cleanup principles at L0; refactor procedure at L1 |
+| cancellation | 241 | L0/L1: stop and ownership boundary at L0; cancellation procedure at L1 |
+| state_management | 197 | L0/L1: stop and ownership boundary at L0; pointer to canonical invariants |
+| durable-runtime-invariants-canonical-ssot | 3,768 | L0: keep the canonical section and anchor intact for the first experiment |
 | setup | 102 | Operator docs or a short discovery pointer |
+
+## SessionStart session-context delivery (#4808)
+
+`dev` no longer injects a session-scoped `model_instructions_file` or writes
+the old generated agents overlay. Ordinary-session context that the durable
+template cannot own is assembled by the native `SessionStart` hook and
+returned as `hookSpecificOutput.additionalContext`; launch-only state is
+persisted once and replayed on startup/resume/clear/compact/fork. This is a
+separate delivery channel from the installed `AGENTS.md` measured above.
+
+Fixed fragments measured from production `dist/hooks/session-context.js` and
+`prompts/team-orchestrator.md` (byte counts include the delivered section
+headers):
+
+| Fragment | Bytes | Condition |
+| --- | ---: | --- |
+| native-subagent-routing | 709 | every SessionStart |
+| compaction-protocol | 384 | every SessionStart |
+| dirty-worktree-guidance | 350 | SessionStart when the launch worktree was dirty |
+| team-orchestrator-overlay | 713 | SessionStart when Team mode is active |
+
+The full `SessionStart` `additionalContext` also includes dynamic sections
+(execution environment, active modes, standing directives, project memory,
+priority notes, Team/Ralph state, wiki context, subagent state, launch
+appendix) and depends on live session/workspace state. It is not included in
+the byte totals above and is not statically measurable.
 
 ## Not yet measured
 
-A design decision still needs a fixed corpus, pinned model/CLI version/role
-settings/install profile/fixture, repeated trial variance, routing errors, task
-success, missing verification, retrieval calls, time to first useful action,
-end-to-end latency, and observed input tokens. Run the eight setup combinations
-from #4522 and preserve anchor resolution, approval boundaries, claim-before-work,
-cancellation scope, and evidence requirements. Agree acceptable task-success and
-retrieval-cost differences before any trial; byte targets alone do not decide
-acceptance. The delivery-channel question remains in #4310.
+The remaining #4524 acceptance criteria are still open and blocked on runtime
+experiments outside this static slice:
+
+- Fixed corpus covering simple lookup, debugging, ambiguous requests, explicit
+  workflows, native delegation, Team claim/completion, cancellation, recovery
+  and unavailable hooks: **not run**.
+- Pin model, CLI version, role settings, install profile and fixture; repeat
+  trials and report variance for routing errors, task success, missing
+  verification, retrieval calls, time to first useful action, end-to-end
+  latency and actual input tokens: **not run**. Observed model input tokens and
+  full session/worker delivery are unobserved here.
+- Separate template, installed, session, worker and observed model input
+  totals: template, eight static production renders and fixed SessionStart
+  fragments are measured; live session, worker and observed model input totals
+  are **not measured**.
+- Run the eight setup combinations from #4522 and preserve anchor resolution,
+  approval boundaries, claim-before-work, cancellation scope and evidence
+  requirements: only the eight static renders are measured; no runtime
+  invariant verification has run.
+- Agree acceptable task-success and retrieval-cost differences before trials:
+  **not decided**. Byte targets alone do not decide acceptance.
+
+The staged (8–12 KB) and L0-only (5–8 KB) candidates do not exist yet; they
+depend on generation, ownership and worker-duplication decisions in #4522,
+#4523 and #4521. The ordinary-session delivery channel changed in #4808, and
+the broader channel question remains tracked in #4310.

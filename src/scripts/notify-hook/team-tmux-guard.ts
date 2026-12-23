@@ -13,6 +13,7 @@ import {
   paneLooksReady,
 } from '../tmux-hook-engine.js';
 import { readExactPaneProof } from '../../team/exact-pane.js';
+import { encodeTmuxLiteralText } from '../../utils/tmux-literal.js';
 
 export const EXACT_PANE_UNAVAILABLE_REASON = 'exact_pane_unavailable';
 const EXACT_PANE_ID_RE = /^%\d+$/;
@@ -180,7 +181,7 @@ function buildSafePasteArgv(target: string, prompt: string): {
   const bufferName = `omx-pane-input-${process.pid}-${Date.now()}-${nextTmuxBufferId}`;
   return {
     bufferName,
-    setBufferArgv: ['set-buffer', '-b', bufferName, '--', prompt],
+    setBufferArgv: ['set-buffer', '-b', bufferName, '--', encodeTmuxLiteralText(prompt)],
     showBufferArgv: ['show-buffer', '-b', bufferName],
     clearComposerArgv: ['send-keys', '-t', target, 'C-u'],
     pasteBufferArgv: ['paste-buffer', '-t', target, '-b', bufferName, '-p', '-d'],
