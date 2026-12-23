@@ -333,7 +333,7 @@ async function syncScopedTeamStateFromPhase(teamStatePath, teamName, phaseSnapsh
   }
 }
 
-async function resolveCurrentSessionId(stateDir) {
+async function resolveCurrentSessionId(cwd) {
   const fromEnv = safeString(
     process.env.OMX_SESSION_ID
     || process.env.CODEX_SESSION_ID
@@ -342,7 +342,7 @@ async function resolveCurrentSessionId(stateDir) {
   ).trim();
   const envSessionId = normalizeValidSessionId(fromEnv);
   if (envSessionId) return envSessionId;
-  return normalizeValidSessionId((await readUsableSessionState(resolve(stateDir, '..', '..')))?.session_id);
+  return normalizeValidSessionId((await readUsableSessionState(cwd))?.session_id);
 }
 
 async function readWorkerStatusSnapshot(stateDir, teamName, workerName) {
@@ -604,8 +604,8 @@ async function getAckWithoutStartEvidence(stateDir, teamName, msg) {
   };
 }
 
-export async function emitTeamNudgeEvent(cwd, teamName, reason, orchestrationIntent, nowIso) {
-  const eventsDir = join(cwd, '.omx', 'state', 'team', teamName, 'events');
+export async function emitTeamNudgeEvent(stateDir, teamName, reason, orchestrationIntent, nowIso) {
+  const eventsDir = join(stateDir, 'team', teamName, 'events');
   const eventsPath = join(eventsDir, 'events.ndjson');
   try {
     await mkdir(eventsDir, { recursive: true });
@@ -624,8 +624,8 @@ export async function emitTeamNudgeEvent(cwd, teamName, reason, orchestrationInt
   }
 }
 
-async function emitLeaderNudgeDeferredEvent(cwd, teamName, reason, orchestrationIntent, nowIso, { tmuxSession = '', leaderPaneId = '', paneCurrentCommand = '', sourceType = 'leader_nudge' } = {}) {
-  const eventsDir = join(cwd, '.omx', 'state', 'team', teamName, 'events');
+async function emitLeaderNudgeDeferredEvent(stateDir, teamName, reason, orchestrationIntent, nowIso, { tmuxSession = '', leaderPaneId = '', paneCurrentCommand = '', sourceType = 'leader_nudge' } = {}) {
+  const eventsDir = join(stateDir, 'team', teamName, 'events');
   const eventsPath = join(eventsDir, 'events.ndjson');
   try {
     await mkdir(eventsDir, { recursive: true });
@@ -662,7 +662,6 @@ export async function maybeNudgeTeamLeader({
   const idleCooldownMs = resolveLeaderAllIdleNudgeCooldownMs();
   const nowMs = Date.now();
   const nowIso = new Date().toISOString();
-  const omxDir = join(cwd, '.omx');
   const nudgeStatePath = join(stateDir, 'team-leader-nudge.json');
 
   let nudgeState = await readJsonIfExists(nudgeStatePath, null);
@@ -680,7 +679,7 @@ export async function maybeNudgeTeamLeader({
   }
 
   const candidateTeamNames = new Set();
-  const currentSessionId = await resolveCurrentSessionId(stateDir);
+  const currentSessionId = await resolveCurrentSessionId(cwd);
   const deepInterviewActive = currentSessionId
     ? await isDeepInterviewStateActive(stateDir, currentSessionId).catch(() => false)
     : await isDeepInterviewStateActive(stateDir, undefined).catch(() => false);
@@ -739,8 +738,8 @@ export async function maybeNudgeTeamLeader({
     let leaderPanePid;
     let tmuxPaneOwnerId = '';
     try {
-      const manifestPath = join(omxDir, 'state', 'team', teamName, 'manifest.v2.json');
-      const configPath = join(omxDir, 'state', 'team', teamName, 'config.json');
+      const manifestPath = join(stateDir, 'team', teamName, 'manifest.v2.json');
+      const configPath = join(stateDir, 'team', teamName, 'config.json');
       const srcPath = existsSync(manifestPath) ? manifestPath : configPath;
       if (existsSync(srcPath)) {
         const raw = JSON.parse(await readFile(srcPath, 'utf-8'));
@@ -758,7 +757,7 @@ export async function maybeNudgeTeamLeader({
     if (currentSessionId && ownerSessionId && ownerSessionId !== currentSessionId) continue;
     let mailbox = null;
     try {
-      const mailboxPath = join(omxDir, 'state', 'team', teamName, 'mailbox', 'leader-fixed.json');
+      const mailboxPath = join(stateDir, 'team', teamName, 'mailbox', 'leader-fixed.json');
       mailbox = await readJsonIfExists(mailboxPath, null);
     } catch {
       mailbox = null;
@@ -804,7 +803,7 @@ export async function maybeNudgeTeamLeader({
     const previousTurnCounts = readPreviousWorkerTurnCounts(previousSignature);
     const workerTurnProgress = hasWorkerTurnProgress(progressSnapshot.workerSnapshot, previousTurnCounts);
     const progressChanged = !previousSignature || previousSignature !== progressSnapshot.signature || workerTurnProgress;
-    const extraProgressEvidenceMs = await readLatestTeamProgressEvidenceMs(cwd, teamName).catch(() => Number.NaN);
+    const extraProgressEvidenceMs = await readLatestTeamProgressEvidenceMs(cwd, teamName, stateDir).catch(() => Number.NaN);
     const effectiveProgressAtMs = progressChanged || !Number.isFinite(previousProgressAtMs)
       ? nowMs
       : previousProgressAtMs;
@@ -1064,7 +1063,7 @@ export async function maybeNudgeTeamLeader({
       if (!(await persistLeaderNudgeBookkeeping({ orchestrationIntent, recordLastNudged: true }))) {
         continue;
       }
-      await emitLeaderNudgeDeferredEvent(cwd, teamName, LEADER_PANE_MISSING_NO_INJECTION_REASON, orchestrationIntent, nowIso, {
+      await emitLeaderNudgeDeferredEvent(stateDir, teamName, LEADER_PANE_MISSING_NO_INJECTION_REASON, orchestrationIntent, nowIso, {
         tmuxSession,
         leaderPaneId,
         sourceType: 'leader_nudge',
@@ -1120,7 +1119,7 @@ export async function maybeNudgeTeamLeader({
       if (!(await persistLeaderNudgeBookkeeping({ orchestrationIntent, recordLastNudged: true }))) {
         continue;
       }
-      await emitLeaderNudgeDeferredEvent(cwd, teamName, deferredReason, orchestrationIntent, nowIso, {
+      await emitLeaderNudgeDeferredEvent(stateDir, teamName, deferredReason, orchestrationIntent, nowIso, {
         tmuxSession,
         leaderPaneId,
         paneCurrentCommand: paneGuard.paneCurrentCommand,
@@ -1166,7 +1165,7 @@ export async function maybeNudgeTeamLeader({
       if (!(await persistLeaderNudgeBookkeeping({ orchestrationIntent, recordLastNudged: true }))) {
         continue;
       }
-      await emitTeamNudgeEvent(cwd, teamName, nudgeReason, orchestrationIntent, nowIso);
+      await emitTeamNudgeEvent(stateDir, teamName, nudgeReason, orchestrationIntent, nowIso);
 
       try {
         await logTmuxHookEvent(logsDir, {
@@ -1263,7 +1262,7 @@ export async function maybeNudgeTeamLeader({
         if (!(await persistLeaderNudgeBookkeeping({ orchestrationIntent, recordLastNudged: true }))) {
           continue;
         }
-        await emitTeamNudgeEvent(cwd, teamName, nudgeReason, orchestrationIntent, nowIso);
+        await emitTeamNudgeEvent(stateDir, teamName, nudgeReason, orchestrationIntent, nowIso);
       } else {
         await recordShutdownSuppression(orchestrationIntent);
         continue;

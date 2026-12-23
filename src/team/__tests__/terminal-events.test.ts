@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, test, type TestContext } from 'node:test';
 import { monitorTeam } from '../runtime.js';
 import { emitTeamNudgeEvent } from '../../scripts/notify-hook/team-leader-nudge.js';
+import { getBaseStateDir } from '../../mcp/state-paths.js';
 import {
   appendTeamEvent, claimTask, cleanupTeamState, createTask, initTeamState,
   readMonitorSnapshot, readTask, teamEventLogPath, transitionTaskStatus, updateTask,
@@ -593,7 +594,7 @@ for (const partial of ['truncated', 'without-newline'] as const) {
     const before = await readTeamEvents(team, cwd, { type, taskId: task.id });
     assert.equal(before.length, partial === 'truncated' ? 0 : 1);
     // Hook and state writers can both append before the next monitor pass.
-    await emitTeamNudgeEvent(cwd, team, 'fixture nudge', 'done-review-or-shutdown', new Date().toISOString());
+    await emitTeamNudgeEvent(getBaseStateDir(cwd), team, 'fixture nudge', 'done-review-or-shutdown', new Date().toISOString());
     const ordinary = await cursorEvent(cwd);
     assert.deepEqual(await readTeamEvents(team, cwd, { type, taskId: task.id }), before);
     const [nudge] = await readTeamEvents(team, cwd, { afterEventId: cursor, type: 'team_leader_nudge' });

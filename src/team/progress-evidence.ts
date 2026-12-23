@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { readBranchGitActivityMsForPath } from './leader-activity.js';
+import { getBaseStateDir } from '../mcp/state-paths.js';
 
 function safeString(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -31,8 +32,8 @@ async function statMsIfExists(path: string): Promise<number> {
   }
 }
 
-async function readTeamWorktreePaths(cwd: string, teamName: string): Promise<string[]> {
-  const teamRoot = join(cwd, '.omx', 'state', 'team', teamName);
+async function readTeamWorktreePaths(cwd: string, teamName: string, stateDir: string): Promise<string[]> {
+  const teamRoot = join(stateDir, 'team', teamName);
   const manifestPath = join(teamRoot, 'manifest.v2.json');
   const configPath = join(teamRoot, 'config.json');
   const sourcePath = existsSync(manifestPath) ? manifestPath : configPath;
@@ -51,8 +52,8 @@ async function readTeamWorktreePaths(cwd: string, teamName: string): Promise<str
   return [...candidates];
 }
 
-async function readTeamNudgeProgressMs(cwd: string, teamName: string): Promise<number> {
-  const nudgeState = await readJsonIfExists(join(cwd, '.omx', 'state', 'team-leader-nudge.json'));
+async function readTeamNudgeProgressMs(stateDir: string, teamName: string): Promise<number> {
+  const nudgeState = await readJsonIfExists(join(stateDir, 'team-leader-nudge.json'));
   const progressByTeam = nudgeState?.progress_by_team;
   if (!progressByTeam || typeof progressByTeam !== 'object') return Number.NaN;
   const teamProgress = (progressByTeam as Record<string, unknown>)[teamName];
@@ -67,10 +68,11 @@ async function readCurrentTaskBaselineMs(worktreePath: string): Promise<number> 
 export async function readLatestTeamProgressEvidenceMs(
   cwd: string,
   teamName: string,
+  stateDir: string = getBaseStateDir(cwd),
 ): Promise<number> {
-  const worktreePaths = await readTeamWorktreePaths(cwd, teamName);
+  const worktreePaths = await readTeamWorktreePaths(cwd, teamName, stateDir);
   const [nudgeProgressMs, gitActivityMs, baselineMs] = await Promise.all([
-    readTeamNudgeProgressMs(cwd, teamName),
+    readTeamNudgeProgressMs(stateDir, teamName),
     Promise.all(worktreePaths.map((worktreePath) => readBranchGitActivityMsForPath(worktreePath))),
     Promise.all(worktreePaths.map((worktreePath) => readCurrentTaskBaselineMs(worktreePath))),
   ]);
