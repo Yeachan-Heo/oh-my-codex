@@ -8,6 +8,7 @@ import { createHookPluginTmuxApi } from '../../hooks/extensibility/sdk/tmux.js';
 import { sendToWorker } from '../../team/tmux-session.js';
 import { isTmuxAvailable, readReplyPaneIdentity, sendToPane } from '../tmux-detector.js';
 import { queuePaneInput, sendPaneInput } from '../../scripts/notify-hook/team-tmux-guard.js';
+import { buildSendKeysArgv } from '../../scripts/tmux-hook-engine.js';
 
 const requiresTmux = {
   skip: process.platform !== 'linux' || !isTmuxAvailable() ? 'requires Linux and tmux' : false,
@@ -102,6 +103,20 @@ it('idle worker sends a literal bullet with one Claude submit vs two Codex submi
     await sendToWorker('probe', 1, 'a;', pane, 'claude', pid, 'probe');
   });
   assert.equal(bytes, '- review; now\r- review; now\r\ra;\rEND');
+});
+
+it('tmux hook literal argv keeps option-like prompts and trailing semicolons', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane, root) => {
+    const tmux = (...args: string[]) => execFileSync('tmux', ['-S', join(root, 'socket'), ...args], {
+      encoding: 'utf8', timeout: 3000,
+    });
+    for (const text of ['- review this', 'review;']) {
+      const argvs = buildSendKeysArgv({ paneTarget: pane, prompt: text, dryRun: false });
+      assert.ok(argvs);
+      for (const argv of [argvs.typeArgv, ...argvs.submitArgv]) tmux(...argv);
+    }
+  });
+  assert.equal(bytes, '- review this\r\rreview;\r\rEND');
 });
 
 it('hook SDK marks each insertion but submits only the second payload', requiresTmux, async () => {

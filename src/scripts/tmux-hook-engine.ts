@@ -1,6 +1,7 @@
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
 import { resolveTmuxBinaryForPlatform } from '../utils/platform-command.js';
+import { buildTmuxLiteralSendKeysArgv } from '../utils/tmux-literal.js';
 
 export const DEFAULT_ALLOWED_MODES = ['ralph', 'ultrawork', 'team'];
 export const DEFAULT_MARKER = '[OMX_TMUX_INJECT]';
@@ -368,7 +369,7 @@ export function buildSendKeysArgv({ paneTarget, prompt, dryRun, submitKeyPresses
   // Use a 2-step send for reliability:
   // 1) literal prompt bytes, 2) named Enter submit.
   return {
-    typeArgv: ['send-keys', '-t', paneTarget, '-l', prompt],
+    typeArgv: buildTmuxLiteralSendKeysArgv(paneTarget, prompt),
     // Codex generally prefers two presses; Claude typically needs one.
     submitArgv,
   };
