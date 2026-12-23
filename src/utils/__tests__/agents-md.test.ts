@@ -641,6 +641,34 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('ignores blank-line padding around a standalone user policy block at the start of managed guidance', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      '',
+      'First generated paragraph.',
+      '',
+      'Second generated paragraph.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const withPolicyAfterStart = generated.replace(
+      `${OMX_MANAGED_AGENTS_START_MARKER}\n# Managed guidance`,
+      `${OMX_MANAGED_AGENTS_START_MARKER}\n\n${policyBlock}\n\n# Managed guidance`,
+    );
+
+    assert.notEqual(withPolicyAfterStart, generated);
+    assert.equal(
+      managedAgentsDigest(withPolicyAfterStart),
+      managedAgentsDigest(generated),
+    );
+  });
+
   it('ignores fenced marker examples when classifying managed boundaries and policy', () => {
     const fenced = [
       '```md',
