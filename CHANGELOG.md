@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.0] - 2026-12-23
+
+Minor release per owner directives 2026-12-16: #4808 changes user-visible launch and session-context behavior (removes default `-c model_instructions_file` injection and delivers OMX leader context solely through native `SessionStart` hooks), and #4814 adds native Ralplan dispatch telemetry with a replacement advisory and structured replacement-reason recording, alongside HUD lifecycle fixes #4815 and Ralplan test/doc waves #4811 and #4816.
+
+### Added
+
+- The native `SessionStart` hook is now the single channel for OMX leader session context across `startup`, `resume`, `clear`, `compact`, and `fork`, and launches warn when native session-context hooks are missing, disabled, incomplete, or untrusted without falling back to `-c model_instructions_file` (#4808).
+- Native Ralplan dispatch decisions are recorded privacy-safely in existing tracker state and hook logs, unexplained Architect/Critic replacements emit a non-blocking advisory naming `followup_task` continuation and `new_lane_reason`, and leaders can record `requirements_changed` or `continuation_unavailable` through `omx state write` without prompts or task text being stored (#4814, #4816).
+
+### Changed
+
+- Default `-c model_instructions_file` injection and `OMX_STARTUP_MODEL_INSTRUCTIONS_FILE` plumbing were removed from leader launch, auth hotswap, and detached launch setup so Codex keeps its base prompt and shared background server; explicit user `-c model_instructions_file=...` arguments still pass through, launch-only state persists to `.omx/state/sessions/<id>/launch-context.json`, managed hooks align to `startup|resume|clear|compact|fork` with `additionalContextLimit: 0` on context-capable events, and the session timestamp/codebase map were dropped from model-facing context (#4808).
+- Ralplan skill text and the consensus-gate contract document the authoritative native Autopilot/Ralplan dispatch route and continued-lane expectations (#4811).
+
+### Fixed
+
+- HUD native child lifecycle now stays in sync with the tracker roster: `SubagentStart` accepts top-level and nested parent-thread transcript metadata with `agent-<last-8-of-id>` fallback, completion preserves `native_started_at`, and trailing notify turn-complete events no longer resurrect completed native children (#4815; fixes #4813).
+
+### Contributors
+
+Thanks to @Yeachan-Heo.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.27.9...v0.28.0
+
 ## [0.27.9] - 2026-12-22
 
 Patch release per owner directives 2026-12-16: strengthens the existing analyze skill's causal research workflow and bounds its causal loop and candidate labels, respects file paths and severity in single-file code-intel diagnostics, keeps APFS lease namespace identity stable across reboots, and propagates Docs Check whitespace failures, without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
