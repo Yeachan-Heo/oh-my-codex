@@ -155,6 +155,25 @@ export async function readBranchGitActivityMsForPath(cwd: string): Promise<numbe
   return candidates.length > 0 ? Math.max(...candidates) : Number.NaN;
 }
 
+/** Reuse git activity for callers that poll the same worktrees every tick. */
+export async function readBranchGitActivityMsForPathCached(
+  cwd: string,
+  nowMs: number = Date.now(),
+): Promise<number> {
+  const cacheKey = resolve(cwd);
+  const cached = gitActivityCache.get(cacheKey);
+  if (cached && cached.expiresAt > nowMs) {
+    return cached.value;
+  }
+
+  const value = await readBranchGitActivityMsForPath(cwd);
+  gitActivityCache.set(cacheKey, {
+    value,
+    expiresAt: nowMs + MAX_GIT_ACTIVITY_CACHE_TTL_MS,
+  });
+  return value;
+}
+
 async function readLeaderBranchGitActivityMs(stateDir: string): Promise<number> {
   return await readBranchGitActivityMsForPath(stateDirToProjectRoot(stateDir));
 }
