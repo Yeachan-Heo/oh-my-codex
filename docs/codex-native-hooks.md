@@ -18,6 +18,7 @@ installs and older Codex versions that do not report `plugin_hooks`:
 
 - `.codex/config.toml` → enables the installed-Codex hook flag (`[features].hooks = true`, or legacy `[features].codex_hooks = true` when that is the only reported feature) and `[features].goals = true`
 - `.codex/hooks.json` → registers the OMX-managed native hook command while preserving non-OMX hook entries already in the file
+- Managed context-emitting hook handlers set `additionalContextLimit: 0` so Codex does not spill large `SessionStart` context (standing directives, project memory, Team/Ralph overlays, and launch guidance) to temporary files under its default 2,500-token hook output threshold
 - `.codex/config.toml` → also records `hooks.state."<hooks.json>:<event>:<group>:<handler>".trusted_hash` for the OMX-owned wrappers so recent Codex releases do not require a manual `/hooks` review for setup-managed hooks
 
 Compatibility note: Codex CLI 0.129/0.130 treats `hooks` as the canonical stable feature key and keeps `codex_hooks` only as a legacy alias. Some public hook examples may still show `[features].codex_hooks = true`; OMX-generated fallback config intentionally emits `[features].hooks = true` while setup/uninstall migration paths still accept and normalize older `codex_hooks` entries so existing user configs do not lose hook enablement.
@@ -113,7 +114,7 @@ configuration. Re-running it is safe.
 
 | OMC / OMX surface | Native Codex source | OMX runtime target | Status | Notes |
 | --- | --- | --- | --- | --- |
-| `session-start` | `SessionStart` | `session-start` | native | Native adapter refreshes leader session bookkeeping, preserves the canonical leader scope when a native subagent `SessionStart` is detected from rollout `session_meta`, restores startup developer context, and ensures `.omx/` is gitignored at the repo root |
+| `session-start` | `SessionStart` | `session-start` | native | Native adapter refreshes leader session bookkeeping, preserves the canonical leader scope when a native subagent `SessionStart` is detected from rollout `session_meta`, delivers OMX session context on `startup`, `resume`, `clear`, `compact`, and `fork` (active modes, standing directives, project memory, priority notes, subagent routing, Team/Ralph context, compaction guidance, and launch guidance), and ensures `.omx/` is gitignored at the repo root |
 | wiki startup context | `SessionStart` | `session-start` | native | Wiki session-start context can append a compact `omx_wiki/` summary when wiki pages exist; startup writes stay config-gated |
 | `keyword-detector` | `UserPromptSubmit` | `keyword-detector` | native | Persists skill activation state and can add prompt-side developer context for top-level prompts; native subagent prompt text is treated as delegated task text, so literal workflow keywords inside a child prompt do not activate nested workflow state; `$ralph` is a removed skill: the sunset resolver answers it with `$ultragoal` and it never launches `omx ralph --prd ...` (the `omx ralph` CLI and its persistence runtime are unaffected) |
 | ultragoal bounded steering | `UserPromptSubmit` | `ultragoal` artifacts | native | Only explicit structured directives such as `OMX_ULTRAGOAL_STEER: { ... }`, `omx.ultragoal.steer: { ... }`, or `omx ultragoal steer: { ... }` are parsed; accepted/rejected/deduped attempts route through `steerUltragoal`, append `.omx/ultragoal/ledger.jsonl`, and add advisory context without changing keyword precedence |
@@ -142,7 +143,11 @@ configuration. Re-running it is safe.
 
 Root `SessionStart` binds the native session identity. Codex releases can send
 either the root session ID or the child thread ID in `SubagentStart.session_id`.
-`agent_id` identifies the child in both formats. When `SubagentStart` also
+`agent_id` identifies the child in both formats. Child transcript `session_meta`
+may identify the parent through nested `source.subagent.thread_spawn.parent_thread_id`
+or top-level `parent_thread_id` (including `thread_source: "subagent"` review
+threads). Name, role, and path metadata are optional: the HUD falls back to
+`agent-<last-8-of-id>` without dropping an otherwise valid active child. When `SubagentStart` also
 carries a `thread_id`, it may name the spawning root or parent thread without
 conflicting with the child's `agent_id`. OMX checks the event against
 the child transcript and the bound session. For persisted reopen, the transcript
@@ -155,10 +160,12 @@ Team worker starts cannot borrow the leader's session binding. The HUD clears
 the active child on completion or after 30 minutes without an update.
 
 `SubagentStop` uses the child ID and selected session to record completion
-without creating reopen eligibility. A later child-scoped hook update carrying
-`agent_id` (tool use, prompt submit, or compact activity) marks the tracked
-native child as running again for the new turn without creating a new thread or
-counting every activity event as a turn. Earlier child `SessionStart` events retain
+without creating reopen eligibility. A trailing notify turn-complete for that
+completed native child preserves the authoritative `SubagentStop` terminal
+state instead of resurrecting it in the HUD. A later child-scoped hook update
+carrying `agent_id` (tool use, prompt submit, or compact activity) marks the
+tracked native child as running again for the new turn without creating a new
+thread or counting every activity event as a turn. Earlier child `SessionStart` events retain
 their compatibility path. A fresh `omx resume` can assign a new OMX session ID
 to the same native root. Under the tracker lock, OMX carries eligible direct
 children into the new session with the latest lifecycle state across their
@@ -323,7 +330,7 @@ The approved OMX-native wiki backport keeps lifecycle ownership intentionally na
 
 - **Storage** lives under repository `omx_wiki/`, not ignored `.omx/wiki/` runtime state and not `.omc/wiki/`.
 - **SessionStart** may surface bounded wiki context from `omx_wiki/` when the wiki already exists, limited by both `maxContextLines` and 3,500 characters. Character truncation keeps complete index lines and a retrieval hint; stored pages are unchanged. Startup writes stay read-mostly and must not block the native hook path on expensive writes or index rebuilds.
-- OMX launches advertise their automatically selected session instruction file through `OMX_STARTUP_MODEL_INSTRUCTIONS_FILE`. On `source=startup`, the native adapter omits project-memory fields and priority notes only when the exact content is already present in that session file. Custom instruction overrides, unavailable files, omitted or changed content, and resume events retain hook delivery. This environment hint is only for duplicate context suppression, not session authority.
+- OMX leader launches no longer inject `-c model_instructions_file`, so Codex keeps its base prompt and shared background server. The native `SessionStart` hook is the sole leader session-context channel and covers `startup|resume|clear|compact|fork`. It delivers active modes, standing directives, project memory, priority notes, native subagent routing, Team/Ralph context, compaction guidance, and launch-only context on every source without duplicate startup injection. If native hooks are missing, disabled, incomplete, or untrusted, `omx` warns clearly rather than falling back to `-c model_instructions_file`. Explicit user-supplied `-c model_instructions_file=...` passes through untouched. `OMX_MODEL_INSTRUCTIONS_FILE` and `OMX_BYPASS_DEFAULT_SYSTEM_PROMPT` remain internal Team worker/bootstrap surfaces and are ignored for leader `omx` launches; `OMX_STARTUP_MODEL_INSTRUCTIONS_FILE` is retired.
 - **SessionEnd** remains a runtime/notify-path responsibility for best-effort, non-blocking session capture into `omx_wiki/`.
 - **PreCompact** and **PostCompact** are native and no-stdout by default: they record the lifecycle seams without emitting advisory `additionalContext` that Codex rejects for compact hook events.
 - **Routing should stay explicit**: prefer `$wiki` or task verbs like `wiki query` / `wiki add`, and avoid implicit bare `wiki` noun activation.

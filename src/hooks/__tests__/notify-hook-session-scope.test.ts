@@ -7,6 +7,9 @@ import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { VISUAL_NEXT_ACTIONS_LIMIT } from '../../visual/constants.js';
+import { writeSessionStart } from '../session.js';
+import { readAllState } from '../../hud/state.js';
+import { readSubagentTrackingState, recordSubagentTurnForSession, recordNativeSubagentAuthorityObservation } from '../../subagents/tracker.js';
 
 function runNotifyHook(payload: Record<string, unknown>, env: NodeJS.ProcessEnv = {}) {
   const testDir = dirname(fileURLToPath(import.meta.url));
@@ -614,6 +617,53 @@ esac
       assert.equal(rootMetrics.total_turns, 1);
       assert.equal(rootMetrics.session_turns, 1);
       assert.equal(existsSync(join(wd, '.omx', 'metrics.json')), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves native SubagentStop completion when a trailing child turn-complete notify arrives', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-native-child-terminal-'));
+    try {
+      const sessionId = 'sess-native-child-terminal';
+      const root = 'codex-root';
+      const child = 'codex-child';
+      await writeSessionStart(wd, sessionId, { nativeSessionId: root, pid: process.pid });
+      recordNativeSubagentAuthorityObservation(wd, {
+        sessionIds: [sessionId],
+        childThreadId: child,
+        parentThreadId: root,
+        rootNativeSessionId: root,
+        authorityEvidence: 'valid',
+        nativeStart: { turnId: 'child-turn-1' },
+      });
+      await recordSubagentTurnForSession(wd, {
+        sessionId,
+        threadId: child,
+        turnId: 'child-turn-1',
+        completed: true,
+        completionSource: 'native_stop_event',
+      });
+      const before = (await readSubagentTrackingState(wd)).sessions[sessionId]?.threads[child];
+      assert.ok(before?.completed_at);
+      assert.equal(before?.status, 'closed');
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        session_id: root,
+        thread_id: child,
+        turn_id: 'child-turn-1',
+        input_messages: [],
+        last_assistant_message: 'done',
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+
+      const after = (await readSubagentTrackingState(wd)).sessions[sessionId]?.threads[child];
+      assert.equal(after?.completed_at, before.completed_at);
+      assert.equal(after?.status, 'closed');
+      assert.equal(after?.native_started_at, before.native_started_at);
+      assert.equal((await readAllState(wd)).nativeAgents?.some((agent) => agent.name === child), false);
     } finally {
       await rm(wd, { recursive: true, force: true });
     }

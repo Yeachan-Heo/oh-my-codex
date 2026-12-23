@@ -5,7 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\""
+            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\"",
+            "additionalContextLimit": 0
           }
         ],
         "matcher": "startup|resume|clear|compact|fork"
@@ -16,7 +17,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\""
+            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\"",
+            "additionalContextLimit": 0
           }
         ]
       }
@@ -26,7 +28,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\""
+            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\"",
+            "additionalContextLimit": 0
           }
         ]
       }
@@ -36,7 +39,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\""
+            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\"",
+            "additionalContextLimit": 0
           }
         ]
       }
@@ -66,7 +70,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\""
+            "command": "node \"${PLUGIN_ROOT}/hooks/codex-native-hook.mjs\"",
+            "additionalContextLimit": 0
           }
         ]
       }

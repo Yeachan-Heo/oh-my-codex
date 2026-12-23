@@ -1306,6 +1306,7 @@ describe('subagents/tracker', () => {
       timestamp: '2026-05-28T18:00:00.000Z',
     });
     assert.equal(state.sessions['sess-ralplan']?.threads['thread-planner']?.status, 'closed');
+    assert.equal(state.sessions['sess-ralplan']?.threads['thread-planner']?.native_started_at, '2026-05-28T17:59:40.000Z');
     assert.equal(state.sessions['sess-ralplan']?.threads['thread-planner']?.turn_count, 2);
 
     state = recordSubagentTurn(state, {

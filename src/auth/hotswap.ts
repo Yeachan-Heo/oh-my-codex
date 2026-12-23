@@ -43,9 +43,6 @@ export interface HotswapLifecycle {
   ) => Promise<void>;
   cleanupRuntimeCodexHome: (runtimeCodexHome?: string, projectCodexHome?: string) => Promise<void>;
   normalizeCodexLaunchArgs: (args: string[]) => string[];
-  injectModelInstructionsBypassArgs: (cwd: string, args: string[], env: NodeJS.ProcessEnv, defaultFilePath?: string) => string[];
-  buildStartupModelInstructionsEnv: (cwd: string, args: string[], sessionId: string, env: NodeJS.ProcessEnv) => Record<string, string>;
-  sessionModelInstructionsPath: (cwd: string, sessionId: string) => string;
   resolveOmxRootForLaunch: (cwd: string, env: NodeJS.ProcessEnv) => string | undefined;
   resolveNotifyTempContract: (args: string[], env: NodeJS.ProcessEnv) => {
     contract: unknown;
@@ -318,21 +315,13 @@ export async function runAuthHotswap(options: HotswapOptions): Promise<number> {
     if (omxRoot) baseEnv.OMX_ROOT = omxRoot;
 
     for (let attempt = 0; attempt < plan.order.length; attempt++) {
-      const attemptArgs = lifecycle.injectModelInstructionsBypassArgs(
-        cwd,
-        resumeArgs ?? normalizedArgs,
-        baseEnv,
-        lifecycle.sessionModelInstructionsPath(cwd, sessionId),
-      );
+      const attemptArgs = resumeArgs ?? normalizedArgs;
       // Emit JetBrains scroll diagnostic only once at the first attempt
       if (attempt === 0 && shouldEmitJetBrainsScrollDiagnostic(attemptArgs, baseEnv)) {
         emitJetBrainsScrollDiagnostic();
       }
       process.stderr.write(`[omx auth] using slot ${currentSlot}\n`);
-      const result = await runCodexDirect(cwd, attemptArgs, {
-        ...baseEnv,
-        ...lifecycle.buildStartupModelInstructionsEnv(cwd, resumeArgs ?? normalizedArgs, sessionId, baseEnv),
-      });
+      const result = await runCodexDirect(cwd, attemptArgs, baseEnv);
       if (result.status === 0) return 0;
       const authInvalid = isAuthInvalidationError(result.stderr);
       const quota = isQuotaError({ status: result.status, signal: result.signal, stderr: result.stderr }, config);

@@ -30,10 +30,3 @@ export function isSimpleExplorationPrompt(text: string): boolean {
   if (NON_EXPLORATION_PATTERNS.some((pattern) => pattern.test(trimmed))) return false;
   return SIMPLE_EXPLORATION_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
-
-export function buildExploreRoutingGuidance(): string {
-  return [
-    '**Repository Lookup Routing:** use normal Codex repository inspection tools/subagents as the default surface for simple read-only repository lookup and implementation context.',
-    '- Use `omx sparkshell -- <command>` only for explicit shell-native read-only evidence or `--tmux-pane` summaries; it does not replace raw evidence capture.',
-  ].join("\n");
-}

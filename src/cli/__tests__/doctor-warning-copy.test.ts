@@ -537,10 +537,10 @@ command = "node"
 				res.stdout,
 				/\[XX\] AGENTS\.md: persistent AGENTS\.md is missing in plugin mode/,
 			);
-			assert.match(
-				res.stdout,
-				/session-scoped AGENTS\.md can carry runtime overlay only/,
-			);
+      assert.match(
+        res.stdout,
+        /native SessionStart hooks deliver only session runtime context/,
+      );
 			assert.match(
 				res.stdout,
 				/Run "omx setup --scope user --force" and accept AGENTS\.md defaults/,

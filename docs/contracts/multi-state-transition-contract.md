@@ -106,8 +106,8 @@ re-inventing their own precedence rules:
   correctly and remove only the cleared member
 - `src/hud/state.ts` — HUD rendering must show approved combined states even
   when legacy top-level metadata is non-authoritative
-- `src/hooks/agents-overlay.ts` — AGENTS overlay active-mode reporting must list
-  every active approved member
+- `src/hooks/session-context.ts` — SessionStart hook active-mode reporting must
+  list every active approved member
 - `src/scripts/codex-native-hook.ts` — Stop/continuation logic must respect the
   combined state and stop blocking when the relevant member is cleared
 

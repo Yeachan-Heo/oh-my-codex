@@ -10,7 +10,7 @@ import {
   writeTeamWorkerInstructionsFile,
   writeWorkerRoleInstructionsFile,
 } from '../../team/worker-bootstrap.js';
-import { writeSessionModelInstructionsFile } from '../../hooks/agents-overlay.js';
+import { sessionLaunchContextPath, writeSessionLaunchContext } from '../../hooks/session-context.js';
 import { OMX_MODELS_END_MARKER, OMX_MODELS_START_MARKER } from '../../utils/agents-model-table.js';
 import {
   addGeneratedAgentsMarker,
@@ -571,7 +571,7 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
-  it('distinguishes local session cleanup from native override discovery', async () => {
+  it('distinguishes local session launch-context cleanup and no longer treats the legacy env override as active', async () => {
     const root = await fixture();
     try {
       const project = join(root, 'project');
@@ -582,7 +582,11 @@ describe('omx guidance inspect CLI', () => {
       }));
       await writeFile(join(project, 'AGENTS.md'), 'private-base');
       await writeFile(join(project, 'AGENTS.override.md'), 'private-override');
-      await writeFile(join(dir, 'AGENTS.md'), '秘密');
+      await writeSessionLaunchContext(project, 'private-session', {
+        version: 1,
+        launchAppendix: '秘密',
+      });
+      const artifactBytes = Buffer.byteLength(await readFile(sessionLaunchContextPath(project, 'private-session'), 'utf8'));
       const args = ['--profile', 'native-child', '--session', 'private-session', '--scope', 'project', '--json'];
       const before = await snapshot(root);
       const result = inspect(root, args, { OMX_MODEL_INSTRUCTIONS_FILE: 'private-path' });
@@ -591,18 +595,19 @@ describe('omx guidance inspect CLI', () => {
       const report = JSON.parse(result.stdout);
       assert.deepEqual(report.setup, { scope: 'user', teamMode: 'disabled', installMode: 'plugin' });
       assert.deepEqual(report.sources.map((s: { decision: string }) => s.decision), ['observed', 'shadowed', 'observed']);
-      assert.equal(report.totals.overlayBytes, 6);
-      assert.equal(report.findings[0].code, 'instruction-override');
+      assert.equal(report.totals.overlayBytes, artifactBytes);
+      assert.equal(report.totals.generatedFileBytes, artifactBytes);
+      assert.ok(!report.findings.some((finding: { code: string }) => finding.code === 'instruction-override'));
       const text = inspect(root, args.slice(0, -1), { OMX_MODEL_INSTRUCTIONS_FILE: 'private-path' });
       assert.equal(text.status, 0, text.stderr);
       assertPrivate(text.stdout, ['private-', '秘密', root]);
       assert.deepEqual(text.stdout.split('\n').slice(5, 12), [
-        'Generated file bytes: 6',
+        `Generated file bytes: ${artifactBytes}`,
         'Repeated component bytes: unknown',
         'Included component bytes: unknown',
         'Assembly separator bytes: unknown',
         'Native discovery bytes: unknown',
-        'Overlay bytes: 6',
+        `Overlay bytes: ${artifactBytes}`,
         'Observed input tokens: unknown',
       ]);
       assert.deepEqual(await snapshot(root), before);
@@ -615,7 +620,7 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
-  it('finds a session overlay under the configured OMX state root', async () => {
+  it('finds a session launch-context artifact under the configured OMX state root', async () => {
     const root = await fixture();
     try {
       const project = join(root, 'project');
@@ -627,8 +632,12 @@ describe('omx guidance inspect CLI', () => {
       delete process.env.OMX_STATE_ROOT;
       delete process.env.OMX_TEAM_STATE_ROOT;
       process.env.OMX_ROOT = stateRoot;
+      let artifactPath = '';
       try {
-        await writeSessionModelInstructionsFile(project, 'private-session', 'PRIVATE_OVERLAY');
+        artifactPath = await writeSessionLaunchContext(project, 'private-session', {
+          version: 1,
+          launchAppendix: 'PRIVATE_OVERLAY',
+        });
       } finally {
         if (savedOmxRoot === undefined) delete process.env.OMX_ROOT;
         else process.env.OMX_ROOT = savedOmxRoot;
@@ -645,8 +654,9 @@ describe('omx guidance inspect CLI', () => {
       const report = JSON.parse(result.stdout);
       const session = report.sources.find((source: { id: string }) => source.id === 'session');
       assert.equal(session.decision, 'observed');
-      assert.equal(report.totals.overlayBytes, Buffer.byteLength('PRIVATE_OVERLAY\n'));
-      assert.equal(report.totals.generatedFileBytes, Buffer.byteLength('PRIVATE_OVERLAY\n'));
+      const artifactBytes = Buffer.byteLength(await readFile(artifactPath, 'utf8'));
+      assert.equal(report.totals.overlayBytes, artifactBytes);
+      assert.equal(report.totals.generatedFileBytes, artifactBytes);
       assert.ok(!report.findings.some((finding: { code: string }) => finding.code === 'artifact-absent'));
       assertPrivate(result.stdout + result.stderr, [root, 'PRIVATE_OVERLAY', 'private-session']);
       assert.deepEqual(await snapshot(root), before);

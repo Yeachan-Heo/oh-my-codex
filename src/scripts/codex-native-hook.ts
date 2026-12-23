@@ -3,7 +3,7 @@ import { readDirectiveLines } from "../utils/directives.js";
 import { accessSync, closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync } from "fs";
 import { appendFile, lstat, mkdir, open, readFile, readdir, realpath, stat, unlink, writeFile } from "fs/promises";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "path";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 
 import { fileURLToPath, pathToFileURL } from "url";
 import { promisify } from "util";
@@ -24,16 +24,29 @@ import {
   forceGlobalAuthorityDenial,
   consumeDirectChildReopenContext,
   SILVER_RULE_GUIDANCE,
+  isRalplanLaneReasonCode,
   isTrustedSubagentThread,
   readSubagentSessionSummary,
   readSubagentTrackingState,
   recordNativeSubagentAuthorityObservation,
+  recordRalplanDispatchDecision,
   recordSubagentTurnForSession,
   recordSubagentTurnForSessionPartitions,
+  correlateRalplanDispatchSpawn,
+  completeRalplanDispatchChild,
+  rollbackRalplanDispatchSpawn,
   repairPersistedRootIdentity,
   quarantinePersistedRootAuthority,
   revokeNativeSubagentAuthorities,
   resolveInstalledRoleName,
+  type RalplanDispatchChildCompletion,
+  type RalplanDispatchChildVerdict,
+  type RalplanDispatchContinuationCapability,
+  type RalplanDispatchDecision,
+  type RalplanDispatchRole,
+  type RalplanLaneReasonCode,
+  type SubagentTrackingState,
+  type TrackedSubagentThread,
 } from "../subagents/tracker.js";
 
 import { readRoleRoutingMarker, writeRoleRoutingMarker } from "../subagents/role-routing-marker.js";
@@ -94,7 +107,6 @@ import { parseTeamNoticeLedgerPrompt, reconcileTeamNoticeLedger } from "../team/
 import {
   canonicalizeComparablePath,
   omxLogsDir,
-  omxNotepadPath,
   resolveProjectMemoryPath,
   sameFilePath,
 } from "../utils/paths.js";
@@ -134,6 +146,7 @@ import {
   hasAnyPattern,
 } from "./codex-native-pre-post.js";
 import {
+  buildAdvisoryPreToolUseOutput,
   TEAM_TMUX_CAPABILITY_WARNING
 } from "../hooks/native/capability-warnings.js";
 import { sanitizeNativeHookOutput, toAdvisoryOrCancelPreToolUseOutput } from "../hooks/native/pre-tool-use-advisory.js";
@@ -156,7 +169,18 @@ import {
   onPreCompact as buildWikiPreCompactContext,
   onSessionStart as buildWikiSessionStartContext,
 } from "../wiki/lifecycle.js";
-import { sessionModelInstructionsPath } from "../hooks/agents-overlay.js";
+import {
+  DIRTY_WORKTREE_GUIDANCE,
+  formatActiveSessionModes,
+  getCompactionInstructions,
+  getNativeSubagentRoutingInstructions,
+  isRalphActive,
+  readActiveSessionModes,
+  readNotepadPriority,
+  readRalphPlanningArtifacts,
+  readSessionLaunchContext,
+  readTeamOrchestratorOverlay,
+} from "../hooks/session-context.js";
 import { readAutoresearchCompletionStatus, readAutoresearchModeStateForActiveDecision } from "../autoresearch/skill-validation.js";
 import { deriveAutopilotChildPhase, normalizeAutopilotPhase } from "../autopilot/fsm.js";
 import {
@@ -170,6 +194,7 @@ import {
   buildRoleRoutingUnavailableGuidance,
   canonicalizeNativeCollaborationToolName,
   classifyConductorArtifactKind,
+  isNativeSubagentSpawnToolName,
   parseNativeSubagentResultDisposition,
   resolveNativeSubagentSupportStatus,
   type NativeSubagentUnsupportedReason
@@ -463,7 +488,14 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
     const source = safeObject(payload.source);
     const subagent = safeObject(source.subagent);
     const threadSpawn = safeObject(subagent.thread_spawn);
-    const parentThreadId = safeString(threadSpawn.parent_thread_id).trim();
+    // Codex has emitted both nested `thread_spawn.parent_thread_id` and
+    // top-level `parent_thread_id` (with `thread_source: "subagent"` or a
+    // string `source.subagent`) session metadata. Missing name metadata must
+    // still yield a descriptive child observation (fallback HUD ID), not drop
+    // an otherwise valid active child.
+    const parentThreadId = safeString(threadSpawn.parent_thread_id).trim()
+      || safeString(subagent.parent_thread_id).trim()
+      || safeString(payload.parent_thread_id).trim();
     if (!parentThreadId) return null;
 
     const agentNickname = safeString(
@@ -2420,22 +2452,6 @@ async function buildSessionStartContext(
 ): Promise<string | null> {
   const sections: string[] = [];
 
-  let startupInstructions = "";
-  const startupFile = process.env.OMX_STARTUP_MODEL_INSTRUCTIONS_FILE;
-  if (readSessionStartSource(options.payload) === "startup" && startupFile
-    && resolve(startupFile) === sessionModelInstructionsPath(cwd, sessionId)) {
-    try {
-      startupInstructions = await readFile(startupFile, "utf-8");
-    } catch {
-      // Missing launch evidence must preserve hook-delivered memory.
-    }
-  }
-  const startupMemory = startupInstructions.match(/(?:^|\n)\*\*Project Context:\*\*\r?\n([\s\S]*?)(?=\r?\n\r?\n|$)/)?.[1] ?? "";
-  const alreadyInStartupInstructions = (label: string, value: string): boolean =>
-    startupMemory.split(/\r?\n/).some(line => line.trim().replace(/\s+/g, " ") === `- ${label}: ${value}`);
-  const startupPriority = startupInstructions.match(/(?:^|\n)\*\*Priority Notes:\*\*\r?\n([\s\S]*?)(?=\r?\n\r?\n|$)/)?.[1]
-    .replace(/\s+/g, " ").trim();
-
   sections.push(buildExecutionEnvironmentSection(cwd, {
     hookEventName: options.hookEventName,
     payload: options.payload,
@@ -2448,25 +2464,17 @@ async function buildSessionStartContext(
     sections.push(`Added .omx/ to ${localIgnoreResult.excludePath} to keep local OMX state out of source control without mutating tracked repo ignores.`);
   }
 
-  const modeSummaries: string[] = [];
-  for (const mode of ["ralph", "autopilot", "ultrawork", "ultraqa", "ralplan", "deep-interview", "team"] as const) {
-    const state = await readModeStateForSession(mode, sessionId, cwd);
-    if (state?.active !== true || !isNonTerminalPhase(state.current_phase)) continue;
-    if (mode === "team") {
-      const teamName = safeString(state.team_name).trim();
-      if (teamName) {
-        const phase = await readTeamPhase(teamName, cwd);
-        const canonicalPhase = phase?.current_phase ?? state.current_phase;
-        if (isNonTerminalPhase(canonicalPhase)) {
-          modeSummaries.push(`- team (${teamName}) phase: ${formatPhase(canonicalPhase)}`);
-        }
-        continue;
-      }
-    }
-    modeSummaries.push(`- ${mode} phase: ${formatPhase(state.current_phase)}`);
+  const activeModes = await readActiveSessionModes(cwd, sessionId);
+  const activeModeSummary = formatActiveSessionModes(activeModes);
+  if (activeModeSummary) {
+    sections.push(["[Active OMX modes]", activeModeSummary].join("\n"));
   }
-  if (modeSummaries.length > 0) {
-    sections.push(["[Active OMX modes]", ...modeSummaries].join("\n"));
+
+  sections.push(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`);
+
+  const directiveLines = await readDirectiveLines(cwd);
+  if (directiveLines.length > 0) {
+    sections.push(["**Standing Directives:**", ...directiveLines].join("\n"));
   }
 
   const projectMemoryPath = resolveProjectMemoryPath(cwd);
@@ -2479,11 +2487,9 @@ async function buildSessionStartContext(
     const summary: string[] = [];
     const relativeMemoryPath = relative(cwd, projectMemoryPath).replace(/\\/g, "/");
     summary.push(`- source: ${relativeMemoryPath === "project-memory.json" ? "project-memory.json" : ".omx/project-memory.json"}`);
-    if (techStack && !alreadyInStartupInstructions("Stack", techStack)) summary.push(`- stack: ${techStack}`);
-    if (conventions && !alreadyInStartupInstructions("Conventions", conventions)) summary.push(`- conventions: ${conventions}`);
-    if (build && !alreadyInStartupInstructions("Build", build)) summary.push(`- build: ${build}`);
-    // Same reader as the AGENTS overlay; skip lines the startup overlay already carries.
-    summary.push(...(await readDirectiveLines(cwd)).filter(line => !startupInstructions.includes(line)));
+    if (techStack) summary.push(`- stack: ${techStack}`);
+    if (conventions) summary.push(`- conventions: ${conventions}`);
+    if (build) summary.push(`- build: ${build}`);
     if (notes.length > 0) {
       const firstNote = notes[0] as Record<string, unknown>;
       const note = safeContextSnippet(firstNote.content);
@@ -2494,29 +2500,38 @@ async function buildSessionStartContext(
     }
   }
 
-  if (existsSync(omxNotepadPath(cwd))) {
-    try {
-      const notepad = await readFile(omxNotepadPath(cwd), "utf-8");
-      const header = "## PRIORITY";
-      const idx = notepad.indexOf(header);
-      if (idx >= 0) {
-        const nextHeader = notepad.indexOf("\n## ", idx + header.length);
-        const section = (
-          nextHeader < 0
-            ? notepad.slice(idx + header.length)
-            : notepad.slice(idx + header.length, nextHeader)
-        )
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .join(" ");
-        if (section && startupPriority !== section.replace(/\s+/g, " ")) {
-          sections.push(`[Priority notes]\n- ${section.slice(0, 220)}`);
-        }
-      }
-    } catch {
-      // best effort only
+  const priorityNote = await readNotepadPriority(cwd);
+  if (priorityNote) {
+    sections.push(`[Priority notes]\n- ${priorityNote}`);
+  }
+
+  if (activeModes.some((mode) => mode.skill === "team")) {
+    const teamOverlay = await readTeamOrchestratorOverlay();
+    if (teamOverlay) {
+      sections.push(`**Orchestration Mode:** team\n${teamOverlay}`);
     }
+  }
+
+  if (await isRalphActive(cwd, sessionId)) {
+    const planningArtifacts = await readRalphPlanningArtifacts(cwd);
+    const gateStatus = planningArtifacts.complete ? "UNLOCKED" : "BLOCKED";
+    const missing: string[] = [];
+    if (!planningArtifacts.hasPrd) missing.push("`prd-*.md`");
+    if (!planningArtifacts.hasTestSpec) missing.push("`test-spec-*.md`");
+    const details = missing.length > 0
+      ? `Missing: ${missing.join(", ")}`
+      : "Planning artifacts present: PRD + test spec";
+    sections.push(`**Ralph Ralplan-First Gate:** ${gateStatus}\n- Requirement: complete planning artifacts before implementation/tool execution.\n- ${details}\n- Path: \`.omx/plans/\``);
+  }
+
+  sections.push(`**Compaction Protocol:**\n${getCompactionInstructions()}`);
+
+  const launchContext = await readSessionLaunchContext(cwd, sessionId);
+  if (launchContext?.launchAppendix?.trim()) {
+    sections.push(launchContext.launchAppendix.trim());
+  }
+  if (launchContext?.dirtyWorktree) {
+    sections.push(DIRTY_WORKTREE_GUIDANCE);
   }
 
   const wikiContext = buildWikiSessionStartContext({ cwd });
@@ -22176,6 +22191,649 @@ async function recordNativeSubagentHookActivity(
   }).catch(() => {});
 }
 
+// Generic input/message tools can carry non-review traffic, so only explicit
+// continuation/reopen tools count as review continuation evidence.
+const RALPLAN_CONTINUATION_TOOL_PATTERN = /(?:^|\.)(?:followup_task|resume_agent)$/;
+
+function isRalplanContinuationToolName(name: string): boolean {
+  const canonical = canonicalizeNativeCollaborationToolName(name.trim());
+  return RALPLAN_CONTINUATION_TOOL_PATTERN.test(canonical)
+    || canonical === "collaborationfollowup_task"
+    || canonical === "collaborationresume_agent";
+}
+
+function normalizeRalplanDispatchRole(value: unknown): RalplanDispatchRole | null {
+  const raw = safeString(value).trim().toLowerCase();
+  return raw === "architect" || raw === "critic" ? raw : null;
+}
+
+function readRalplanDispatchRoleFromToolInput(payload: CodexHookPayload): RalplanDispatchRole | null {
+  const input = safeObject(payload.tool_input ?? payload.toolInput);
+  const raw = safeString(
+    input?.agent_role
+      ?? input?.agentRole
+      ?? input?.agent_type
+      ?? input?.agentType,
+  ).trim().toLowerCase();
+  if (raw) return normalizeRalplanDispatchRole(raw);
+  return normalizeRalplanDispatchRole(readPayloadAgentRole(payload));
+}
+
+function readRalplanContinuationTarget(payload: CodexHookPayload): string {
+  const input = safeObject(payload.tool_input ?? payload.toolInput);
+  return safeString(
+    input?.target
+      ?? input?.agent_id
+      ?? input?.agentId
+      ?? input?.thread_id
+      ?? input?.threadId
+      ?? input?.child_id
+      ?? input?.childId,
+  ).trim();
+}
+
+function findTrackedThreadForChild(
+  trackingState: SubagentTrackingState,
+  sessionId: string,
+  childId: string,
+): TrackedSubagentThread | null {
+  const direct = trackingState.sessions[sessionId]?.threads[childId];
+  if (direct?.kind === "subagent") return direct;
+  for (const session of Object.values(trackingState.sessions)) {
+    if (session.session_id === sessionId) continue;
+    const thread = session.threads[childId];
+    if (thread?.kind === "subagent") return thread;
+  }
+  return null;
+}
+
+function resolveTrackedRalplanRole(
+  trackingState: SubagentTrackingState,
+  sessionId: string,
+  childId: string,
+): RalplanDispatchRole | null {
+  const thread = findTrackedThreadForChild(trackingState, sessionId, childId);
+  if (!thread) return null;
+  return normalizeRalplanDispatchRole(thread.role) ?? normalizeRalplanDispatchRole(thread.mode);
+}
+
+function findPriorRalplanRoleChild(
+  trackingState: SubagentTrackingState,
+  sessionId: string,
+  role: RalplanDispatchRole,
+  runStartedAt: string | undefined,
+): TrackedSubagentThread | null {
+  const session = trackingState.sessions[sessionId];
+  if (!session) return null;
+  const startedAtMs = runStartedAt ? Date.parse(runStartedAt) : Number.NaN;
+  if (!Number.isFinite(startedAtMs)) return null;
+  const candidates = Object.values(session.threads).filter((thread) => {
+    if (thread.kind !== "subagent") return false;
+    const threadRole = normalizeRalplanDispatchRole(thread.role) ?? normalizeRalplanDispatchRole(thread.mode);
+    if (threadRole !== role) return false;
+    const firstSeenMs = Date.parse(thread.first_seen_at);
+    if (!Number.isFinite(firstSeenMs) || firstSeenMs < startedAtMs) return false;
+    return true;
+  });
+  if (candidates.length === 0) return null;
+  candidates.sort((left, right) => {
+    const lastSeen = (Date.parse(right.last_seen_at) || 0) - (Date.parse(left.last_seen_at) || 0);
+    if (lastSeen !== 0) return lastSeen;
+    return (Date.parse(right.first_seen_at) || 0) - (Date.parse(left.first_seen_at) || 0);
+  });
+  return candidates[0] ?? null;
+}
+
+function resolveRalplanDispatchChildCompletion(
+  thread: TrackedSubagentThread | null | undefined,
+): RalplanDispatchChildCompletion {
+  if (!thread) return "unknown";
+  if (thread.completed_at || thread.status === "closed") return "completed";
+  if (thread.status === "unavailable") return "unknown";
+  return "active";
+}
+
+function normalizeRalplanDispatchChildVerdict(value: unknown): RalplanDispatchChildVerdict {
+  const raw = safeString(value).trim().toLowerCase();
+  return raw === "approve" || raw === "iterate" || raw === "reject" ? raw : "unknown";
+}
+
+function readRalplanChildVerdict(
+  state: Record<string, unknown> | null,
+  role: RalplanDispatchRole,
+  childId: string,
+): RalplanDispatchChildVerdict {
+  if (!state || !childId) return "unknown";
+  const history = Array.isArray(state.review_history) ? state.review_history : [];
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const entry = safeObject(history[index]);
+    const review = safeObject(role === "architect" ? entry?.architect_review : entry?.critic_review);
+    if (safeString(review?.thread_id).trim() !== childId) continue;
+    const verdict = normalizeRalplanDispatchChildVerdict(review?.verdict);
+    if (verdict !== "unknown") return verdict;
+  }
+  const gate = safeObject(state.ralplan_consensus_gate);
+  const gateReview = safeObject(role === "architect"
+    ? gate?.ralplan_architect_review ?? gate?.architect_review
+    : gate?.ralplan_critic_review ?? gate?.critic_review);
+  if (safeString(gateReview?.thread_id).trim() === childId) {
+    return normalizeRalplanDispatchChildVerdict(gateReview?.verdict);
+  }
+  return "unknown";
+}
+
+function normalizePositiveReviewCycleValue(value: unknown): number | null {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+  if (typeof value === "string" && /^[1-9]\d*$/.test(value.trim())) return Number.parseInt(value.trim(), 10);
+  return null;
+}
+
+function readRalplanPositiveReviewCycle(state: Record<string, unknown> | null): number | "unknown" {
+  if (!state) return "unknown";
+  const mode = safeString(state.mode).trim();
+  const keys = mode === "autopilot"
+    ? (["review_cycle"] as const)
+    : (["review_cycle", "iteration"] as const);
+  for (const key of keys) {
+    const cycle = normalizePositiveReviewCycleValue(state[key]);
+    if (cycle !== null) return cycle;
+  }
+  const history = Array.isArray(state.review_history) ? state.review_history : [];
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const entry = safeObject(history[index]);
+    const cycle = normalizePositiveReviewCycleValue(entry?.review_cycle ?? entry?.iteration);
+    if (cycle !== null) return cycle;
+  }
+  return "unknown";
+}
+
+function resolveRalplanReviewCycle(
+  ralplanState: Record<string, unknown> | null,
+  activeState: Record<string, unknown> | null,
+  storedCycle: number | "unknown" | undefined,
+): number | "unknown" {
+  const stateCycle = isActiveRalplanPhase(ralplanState)
+    ? readRalplanPositiveReviewCycle(ralplanState)
+    : readRalplanPositiveReviewCycle(activeState);
+  let cycle: number | "unknown" = stateCycle;
+  if (typeof storedCycle === "number" && storedCycle > 0 && (cycle === "unknown" || storedCycle > cycle)) {
+    cycle = storedCycle;
+  }
+  return cycle;
+}
+
+function hasPriorRalplanContinuationAttempt(
+  dispatchState: { decisions: RalplanDispatchDecision[] } | undefined,
+  role: RalplanDispatchRole,
+  runStartedAt: string | undefined,
+): boolean {
+  if (!dispatchState) return false;
+  const startedAtMs = runStartedAt ? Date.parse(runStartedAt) : Number.NaN;
+  return dispatchState.decisions.some((decision) => {
+    if (decision.role !== role || decision.action !== "continue") return false;
+    if (!Number.isFinite(startedAtMs)) return true;
+    const decisionMs = Date.parse(decision.timestamp);
+    return !Number.isFinite(decisionMs) || decisionMs >= startedAtMs;
+  });
+}
+
+function parseRalplanLaneReasonValue(value: unknown, role: RalplanDispatchRole): RalplanLaneReasonCode | null {
+  if (isRalplanLaneReasonCode(value)) return value.trim() as RalplanLaneReasonCode;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const candidate = value as Record<string, unknown>;
+  const reasonCodeRaw = candidate.reason_code ?? candidate.reasonCode ?? candidate.new_lane_reason;
+  if (!isRalplanLaneReasonCode(reasonCodeRaw)) return null;
+  const targetRoleRaw = safeString(candidate.role).trim().toLowerCase();
+  if (targetRoleRaw && targetRoleRaw !== role) return null;
+  return reasonCodeRaw.trim() as RalplanLaneReasonCode;
+}
+
+function readSuppliedRalplanLaneReason(
+  ralplanState: Record<string, unknown> | null,
+  activeState: Record<string, unknown> | null,
+  role: RalplanDispatchRole,
+): { reasonCode: RalplanLaneReasonCode; mode: "ralplan" | "autopilot" } | null {
+  if (isActiveRalplanPhase(ralplanState)) {
+    const reasonCode = parseRalplanLaneReasonValue(ralplanState?.new_lane_reason, role);
+    if (reasonCode) return { reasonCode, mode: "ralplan" };
+  }
+  if (activeState) {
+    const activeMode = safeString(activeState.mode).trim();
+    const reasonCode = parseRalplanLaneReasonValue(activeState.new_lane_reason, role);
+    if (reasonCode) return { reasonCode, mode: activeMode === "autopilot" ? "autopilot" : "ralplan" };
+  }
+  return null;
+}
+
+async function clearSuppliedRalplanLaneReason(
+  mode: "ralplan" | "autopilot",
+  cwd: string,
+  sessionId: string,
+): Promise<void> {
+  try {
+    await updateModeState(mode, { new_lane_reason: null }, cwd, sessionId);
+  } catch {
+    // A failed best-effort cleanup must not change the hook decision.
+  }
+}
+
+function resolveRalplanContinuationCapability(
+  payload: CodexHookPayload,
+  stateDir: string,
+  cwd: string,
+  sessionId: string,
+  action: "spawn" | "continue",
+  toolName: string,
+): RalplanDispatchContinuationCapability {
+  const persistedSupportBlocker = readJsonSyncIfExists(nativeSubagentSupportBlockerPath(stateDir));
+  const payloadSessionId = normalizeSessionId(safeString(payload.session_id ?? payload.sessionId).trim());
+  const supportScopes = [sessionId, payloadSessionId]
+    .filter((value): value is string => Boolean(value));
+  let support = null as ReturnType<typeof resolveNativeSubagentSupportStatus> | null;
+  for (const scope of supportScopes.length > 0 ? supportScopes : [""]) {
+    const candidate = resolveNativeSubagentSupportStatus({
+      payload,
+      persistedSupportBlocker,
+      persistedRoleRoutingMarker: readRoleRoutingMarker(stateDir, { cwd, sessionId: scope }),
+      cwd,
+      sessionId: scope,
+    });
+    if (candidate.status === "unsupported") {
+      support = candidate;
+      break;
+    }
+    support ??= candidate;
+  }
+  if (support?.status === "unsupported") return "unavailable";
+  const toolsValue = payload.available_tools ?? payload.availableTools ?? payload.tools;
+  const tools = Array.isArray(toolsValue) ? toolsValue : [];
+  const toolNames = tools
+    .map((tool) => {
+      if (typeof tool === "string") return tool;
+      const record = safeObject(tool);
+      return safeString(record?.name ?? record?.tool_name ?? record?.toolName);
+    })
+    .filter(Boolean);
+  if (toolNames.some(isRalplanContinuationToolName)) return "available";
+  if (action === "continue" && isRalplanContinuationToolName(toolName)) return "available";
+  return "unknown";
+}
+
+function resolveRalplanDispatchRunStartedAt(
+  ralplanState: Record<string, unknown> | null,
+  activeState: Record<string, unknown> | null,
+): string | undefined {
+  const ralplanStartedAt = safeString(ralplanState?.started_at).trim();
+  if (isActiveRalplanPhase(ralplanState) && ralplanStartedAt) return ralplanStartedAt;
+  const activeStartedAt = safeString(activeState?.started_at).trim();
+  return activeStartedAt || undefined;
+}
+
+function mergePreToolUseAdvisory(
+  outputJson: Record<string, unknown> | null,
+  message: string,
+): Record<string, unknown> {
+  const advisory = buildAdvisoryPreToolUseOutput(message);
+  if (!outputJson) return advisory;
+  const existingMessage = safeString(outputJson.systemMessage).trim();
+  const existingHookOutput = safeObject(outputJson.hookSpecificOutput);
+  const existingContext = safeString(existingHookOutput?.additionalContext).trim();
+  return {
+    ...outputJson,
+    systemMessage: [existingMessage, message].filter(Boolean).join("\n\n"),
+    hookSpecificOutput: {
+      ...existingHookOutput,
+      hookEventName: "PreToolUse",
+      additionalContext: [existingContext, message].filter(Boolean).join("\n\n"),
+    },
+  };
+}
+
+async function evaluateRalplanNativeSkillDispatch(input: {
+  payload: CodexHookPayload;
+  cwd: string;
+  policyCwd: string;
+  stateDir: string;
+  sessionId: string;
+  threadId: string;
+}): Promise<string | null> {
+  const { payload, cwd, policyCwd, stateDir, sessionId, threadId } = input;
+  if (!sessionId) return null;
+  const canonicalTool = canonicalizeNativeCollaborationToolName(
+    safeString(payload.tool_name ?? payload.toolName).trim(),
+  );
+  if (!canonicalTool) return null;
+  const action: "spawn" | "continue" | null = isNativeSubagentSpawnToolName(canonicalTool)
+    ? "spawn"
+    : isRalplanContinuationToolName(canonicalTool)
+      ? "continue"
+      : null;
+  if (!action) return null;
+
+  let role = readRalplanDispatchRoleFromToolInput(payload);
+  if (action === "spawn" && !role) return null;
+
+  const activeState = await readActiveRalplanStateForPreToolUse(
+    policyCwd,
+    stateDir,
+    sessionId,
+    threadId,
+  ).catch(() => null);
+  if (!activeState) return null;
+
+  const ralplanState = await readStopSessionPinnedState("ralplan-state.json", policyCwd, sessionId, stateDir)
+    .catch(() => null);
+  const trackingState = await readSubagentTrackingState(cwd).catch(() => null);
+  if (!trackingState) return null;
+
+  let continuationTarget = "";
+  if (action === "continue") {
+    continuationTarget = readRalplanContinuationTarget(payload);
+    if (!role && continuationTarget) {
+      role = resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
+    }
+    if (!role) return null;
+  }
+  if (!role) return null;
+
+  const runStartedAt = resolveRalplanDispatchRunStartedAt(ralplanState, activeState);
+  const priorThread = action === "spawn"
+    ? findPriorRalplanRoleChild(trackingState, sessionId, role, runStartedAt)
+    : (continuationTarget ? findTrackedThreadForChild(trackingState, sessionId, continuationTarget) : null);
+  const priorChildId = action === "continue"
+    ? (continuationTarget || "unknown")
+    : (priorThread?.thread_id || "unknown");
+  const resultingChildId = action === "continue" ? priorChildId : "unknown";
+
+  let reasonCode: RalplanLaneReasonCode | "unknown" = "unknown";
+  let suppliedReasonMode: "ralplan" | "autopilot" | null = null;
+  if (action === "spawn" && priorThread) {
+    const supplied = readSuppliedRalplanLaneReason(ralplanState, activeState, role);
+    if (supplied) {
+      reasonCode = supplied.reasonCode;
+      suppliedReasonMode = supplied.mode;
+    }
+  }
+
+  const dispatchState = trackingState.sessions[sessionId]?.ralplan_dispatch;
+  let reviewCycle = resolveRalplanReviewCycle(ralplanState, activeState, dispatchState?.review_cycle);
+  if (reasonCode === "requirements_changed") {
+    const currentCycle = typeof reviewCycle === "number"
+      ? reviewCycle
+      : typeof dispatchState?.review_cycle === "number"
+        ? dispatchState.review_cycle
+        : null;
+    reviewCycle = currentCycle !== null ? currentCycle + 1 : 1;
+  }
+
+  const continuationCapability = resolveRalplanContinuationCapability(
+    payload,
+    stateDir,
+    policyCwd,
+    sessionId,
+    action,
+    canonicalTool,
+  );
+  const continuationAttempted = action === "continue"
+    || (action === "spawn" && Boolean(priorThread) && hasPriorRalplanContinuationAttempt(dispatchState, role, runStartedAt));
+  const verdictState = isActiveRalplanPhase(ralplanState) ? ralplanState : activeState;
+  const toolUseId = safeString(payload.tool_use_id ?? payload.toolUseId).trim();
+  const decision: RalplanDispatchDecision = {
+    decision_id: toolUseId || randomUUID(),
+    timestamp: new Date().toISOString(),
+    action,
+    dispatch_path: "native-skill",
+    role,
+    prior_child_id: priorChildId,
+    resulting_child_id: resultingChildId,
+    review_cycle: reviewCycle,
+    continuation_capability: continuationCapability,
+    continuation_attempted: continuationAttempted,
+    reason_code: reasonCode,
+    prior_child_completion: resolveRalplanDispatchChildCompletion(priorThread),
+    prior_child_verdict: priorThread
+      ? readRalplanChildVerdict(verdictState, role, priorThread.thread_id)
+      : "unknown",
+    child_completion: action === "continue"
+      ? resolveRalplanDispatchChildCompletion(priorThread)
+      : "unknown",
+    child_verdict: action === "continue"
+      ? readRalplanChildVerdict(verdictState, role, resultingChildId)
+      : "unknown",
+  };
+
+  await recordRalplanDispatchDecision(cwd, { sessionId, decision, reviewCycle }).catch(() => {});
+  await appendToLog(cwd, {
+    event: "ralplan_dispatch_decision",
+    session_id: sessionId,
+    non_authoritative: true,
+    ...decision,
+  }).catch(() => {});
+  if (suppliedReasonMode) {
+    await clearSuppliedRalplanLaneReason(suppliedReasonMode, policyCwd, sessionId);
+  }
+
+  if (action === "spawn" && priorThread && reasonCode === "unknown") {
+    return [
+      `Ralplan lane replacement advisory: spawning a replacement ${role} while prior ${role} child ${priorThread.thread_id} exists in this Ralplan run.`,
+      "Continue that prior child with followup_task or another host-exposed continuation tool when available, or record a structured new_lane_reason (requirements_changed or continuation_unavailable) through the existing Ralplan state write before spawning.",
+      "This advisory is visible and non-blocking; child ids and role labels are handles, not proof of assignment identity.",
+    ].join(" ");
+  }
+  return null;
+}
+
+async function correlateRalplanDispatchChildFromStart(
+  cwd: string,
+  sessionId: string,
+  childId: string,
+  roleRaw: unknown,
+): Promise<void> {
+  const role = normalizeRalplanDispatchRole(roleRaw) ?? undefined;
+  try {
+    const updated = await correlateRalplanDispatchSpawn(cwd, {
+      sessionId,
+      childId,
+      ...(role ? { role } : {}),
+      timestamp: new Date().toISOString(),
+    });
+    if (!updated) return;
+    await appendToLog(cwd, {
+      event: "ralplan_dispatch_child_correlated",
+      session_id: sessionId,
+      decision_id: updated.decision_id,
+      action: updated.action,
+      dispatch_path: updated.dispatch_path,
+      role: updated.role,
+      prior_child_id: updated.prior_child_id,
+      resulting_child_id: updated.resulting_child_id,
+      review_cycle: updated.review_cycle,
+      non_authoritative: true,
+      timestamp: updated.correlated_at ?? new Date().toISOString(),
+    }).catch(() => {});
+  } catch {
+    // Telemetry correlation is descriptive and must not fail child lifecycle tracking.
+  }
+}
+
+function resolveRalplanDispatchRoleForChild(
+  trackingState: SubagentTrackingState | null,
+  sessionId: string,
+  childId: string,
+): RalplanDispatchRole | null {
+  const decisions = trackingState?.sessions[sessionId]?.ralplan_dispatch?.decisions ?? [];
+  for (let index = decisions.length - 1; index >= 0; index -= 1) {
+    const decision = decisions[index];
+    if (decision?.resulting_child_id === childId) return decision.role;
+  }
+  return null;
+}
+
+async function completeRalplanDispatchChildFromStop(
+  cwd: string,
+  sessionId: string,
+  childId: string,
+  roleRaw: unknown,
+): Promise<void> {
+  try {
+    const ralplanState = await readStopSessionPinnedState("ralplan-state.json", cwd, sessionId).catch(() => null);
+    const role = normalizeRalplanDispatchRole(roleRaw)
+      ?? resolveRalplanDispatchRoleForChild(await readSubagentTrackingState(cwd).catch(() => null), sessionId, childId)
+      ?? undefined;
+    const verdict = role ? readRalplanChildVerdict(ralplanState, role, childId) : undefined;
+    const updated = await completeRalplanDispatchChild(cwd, {
+      sessionId,
+      childId,
+      timestamp: new Date().toISOString(),
+      ...(verdict && verdict !== "unknown" ? { verdict } : {}),
+    });
+    for (const decision of updated) {
+      await appendToLog(cwd, {
+        event: "ralplan_dispatch_child_completed",
+        session_id: sessionId,
+        decision_id: decision.decision_id,
+        action: decision.action,
+        dispatch_path: decision.dispatch_path,
+        role: decision.role,
+        prior_child_id: decision.prior_child_id,
+        resulting_child_id: decision.resulting_child_id,
+        review_cycle: decision.review_cycle,
+        child_completion: decision.child_completion,
+        child_verdict: decision.child_verdict,
+        non_authoritative: true,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
+    }
+  } catch {
+    // Telemetry completion is descriptive and must not fail child lifecycle tracking.
+  }
+}
+
+function readNativeToolResponseExplicitFailure(value: unknown): boolean {
+  if (value === undefined || value === null || Array.isArray(value)) return false;
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (record.success === false || record.ok === false || record.is_error === true || record.isError === true) return true;
+    const error = record.error;
+    if (error !== undefined && error !== null) {
+      if (typeof error === "string") {
+        if (error.trim()) return true;
+      } else if (typeof error === "object" && Object.keys(error as Record<string, unknown>).length > 0) {
+        return true;
+      } else if (typeof error !== "object") {
+        return true;
+      }
+    }
+    return ["error", "failed", "failure", "unsupported", "unavailable"].includes(
+      safeString(record.status).trim().toLowerCase(),
+    );
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        return readNativeToolResponseExplicitFailure(JSON.parse(trimmed));
+      } catch {
+        // Fall through to text failure detection.
+      }
+    }
+    return /^(?:error|failed|failure)\b/i.test(trimmed);
+  }
+  return false;
+}
+
+function isFailedNativeSubagentToolCall(payload: CodexHookPayload): boolean {
+  const disposition = nativeSubagentResultDisposition(payload);
+  if (disposition.kind === "unsupported" || disposition.kind === "capacity") return true;
+  const value = payload.tool_response ?? payload.response ?? payload.error ?? payload.message;
+  return readNativeToolResponseExplicitFailure(value);
+}
+
+async function restoreRalplanLaneReason(input: {
+  policyCwd: string;
+  stateDir: string;
+  sessionId: string;
+  threadId: string;
+  role: RalplanDispatchRole;
+  reasonCode: RalplanLaneReasonCode;
+}): Promise<void> {
+  try {
+    const ralplanState = await readStopSessionPinnedState("ralplan-state.json", input.policyCwd, input.sessionId, input.stateDir)
+      .catch(() => null);
+    const activeState = await readActiveRalplanStateForPreToolUse(
+      input.policyCwd,
+      input.stateDir,
+      input.sessionId,
+      input.threadId,
+    ).catch(() => null);
+    const mode: "ralplan" | "autopilot" = isActiveRalplanPhase(ralplanState)
+      ? "ralplan"
+      : safeString(activeState?.mode).trim() === "autopilot"
+        ? "autopilot"
+        : "ralplan";
+    const currentState = mode === "ralplan" ? ralplanState : activeState;
+    if (currentState && parseRalplanLaneReasonValue(currentState.new_lane_reason, input.role)) return;
+    await updateModeState(mode, {
+      new_lane_reason: { role: input.role, reason_code: input.reasonCode },
+    }, input.policyCwd, input.sessionId);
+  } catch {
+    // Restoring a failed spawn's consumed reason is best-effort and never changes the hook decision.
+  }
+}
+
+async function rollbackFailedRalplanSpawnFromPostToolUse(input: {
+  payload: CodexHookPayload;
+  cwd: string;
+  policyCwd: string;
+  stateDir: string;
+  sessionId: string;
+  threadId: string;
+}): Promise<void> {
+  const canonicalTool = canonicalizeNativeCollaborationToolName(
+    safeString(input.payload.tool_name ?? input.payload.toolName).trim(),
+  );
+  if (!isNativeSubagentSpawnToolName(canonicalTool)) return;
+  if (!isFailedNativeSubagentToolCall(input.payload)) return;
+  const role = readRalplanDispatchRoleFromToolInput(input.payload) ?? undefined;
+  const toolUseId = safeString(input.payload.tool_use_id ?? input.payload.toolUseId).trim();
+  try {
+    const removed = await rollbackRalplanDispatchSpawn(input.cwd, {
+      sessionId: input.sessionId,
+      ...(toolUseId ? { decisionId: toolUseId } : {}),
+      ...(role ? { role } : {}),
+      timestamp: new Date().toISOString(),
+    });
+    if (!removed) return;
+    const restoredReason = removed.reason_code !== "unknown";
+    await appendToLog(input.cwd, {
+      event: "ralplan_dispatch_spawn_failed",
+      session_id: input.sessionId,
+      decision_id: removed.decision_id,
+      action: removed.action,
+      dispatch_path: removed.dispatch_path,
+      role: removed.role,
+      prior_child_id: removed.prior_child_id,
+      review_cycle: removed.review_cycle,
+      reason_code: removed.reason_code,
+      restored_reason: restoredReason,
+      non_authoritative: true,
+      timestamp: new Date().toISOString(),
+    }).catch(() => {});
+    if (removed.reason_code !== "unknown") {
+      await restoreRalplanLaneReason({
+        policyCwd: input.policyCwd,
+        stateDir: input.stateDir,
+        sessionId: input.sessionId,
+        threadId: input.threadId,
+        role: removed.role,
+        reasonCode: removed.reason_code,
+      });
+    }
+  } catch {
+    // A failed rollback is best-effort; the original tool result remains authoritative for execution.
+  }
+}
+
 async function recordNativeSubagentHookStart(
   cwd: string,
   payload: CodexHookPayload,
@@ -22226,6 +22884,7 @@ async function recordNativeSubagentHookStart(
     if (!rootContext.ok) return;
     await recordNativeSubagentSessionStart(cwd, rootContext.sessionId, agentId, { ...metadata, agentRole: mode },
       transcriptPath, rootContext.rootNativeSessionId, "valid", [], { turnId });
+    await correlateRalplanDispatchChildFromStart(cwd, rootContext.sessionId, agentId, mode);
     return;
   }
 
@@ -22246,6 +22905,7 @@ async function recordNativeSubagentHookStart(
     agentPath: metadata.agentPath,
     nativeStarted: true,
   }).catch(() => {});
+  await correlateRalplanDispatchChildFromStart(cwd, state.session_id, agentId, mode);
 }
 
 export async function dispatchCodexNativeHook(
@@ -22332,6 +22992,12 @@ export async function dispatchCodexNativeHook(
         await logNativeHookCliError(cwd, "native_subagent_completion_tracking_error", error, payload, { agent_id: agentId });
         return { hookEventName, omxEventName, skillState: null, outputJson: null };
       }
+      await completeRalplanDispatchChildFromStop(
+        cwd,
+        sessionId,
+        agentId,
+        safeString(payload.agent_type ?? payload.agentType).trim(),
+      );
       if (!shouldSuppressSubagentLifecycleHookDispatch()) {
         try {
           await dispatchHookEventRuntime({
@@ -23225,10 +23891,33 @@ export async function dispatchCodexNativeHook(
         outputJson = buildNativePreToolUseOutput(payload);
       }
     }
+    if (allowImplicitSessionSideEffects && sessionBinding.valid) {
+      const dispatchAdvisory = await evaluateRalplanNativeSkillDispatch({
+        payload,
+        cwd,
+        policyCwd,
+        stateDir,
+        sessionId: sessionBinding.canonicalSessionId,
+        threadId,
+      }).catch(() => null);
+      if (dispatchAdvisory) {
+        outputJson = mergePreToolUseAdvisory(outputJson, dispatchAdvisory);
+      }
+    }
   } else if (hookEventName === "PostToolUse") {
     if (allowImplicitSessionSideEffects) {
       await recordNativeSubagentCapacityBlocker(cwd, stateDir, payload).catch(() => {});
       await recordNativeSubagentSupportBlocker(cwd, stateDir, payload).catch(() => {});
+      if (canonicalSessionId) {
+        await rollbackFailedRalplanSpawnFromPostToolUse({
+          payload,
+          cwd,
+          policyCwd,
+          stateDir,
+          sessionId: canonicalSessionId,
+          threadId,
+        });
+      }
       if (detectMcpTransportFailure(payload)) {
         await markTeamTransportFailure(cwd, payload);
       }
