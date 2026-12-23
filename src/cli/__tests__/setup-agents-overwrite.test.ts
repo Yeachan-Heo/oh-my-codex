@@ -2408,6 +2408,45 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  for (const scope of ['project', 'user'] as const) {
+    it(`does not treat trailing blank-line padding around a ${scope}-scope user policy block as a managed edit`, async () => {
+      const wd = await realpath(await mkdtemp(join(tmpdir(), `omx-setup-${scope}-policy-end-padding-`)));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const options = { scope, installMode: 'legacy', teamMode: 'disabled' } as const;
+        await runSetupWithCapturedLogs(wd, options);
+        const agentsPath = scope === 'project'
+          ? join(wd, 'AGENTS.md')
+          : join(home, '.codex', 'AGENTS.md');
+        const generated = await readFile(agentsPath, 'utf-8');
+        const policyBlock = [
+          OMX_USER_POLICY_START_MARKER,
+          'Keep durable operator guidance.',
+          OMX_USER_POLICY_END_MARKER,
+        ].join('\n');
+        const withPolicy = `${generated}\n${policyBlock}\n\n`;
+        assert.notEqual(withPolicy, generated);
+        await writeFile(agentsPath, withPolicy);
+
+        const output = await runSetupWithCapturedLogs(wd, options);
+
+        assert.equal(await readFile(agentsPath, 'utf-8'), withPolicy);
+        assert.doesNotMatch(output, /Local edits detected inside/);
+        assert.doesNotMatch(output, /Saved conflicted AGENTS\.md backup/);
+        assert.match(output, /agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0/);
+        assert.equal(countOccurrences(await readFile(agentsPath, 'utf-8'), policyBlock), 1);
+        assert.equal(existsSync(`${agentsPath}.bak`), false);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('preserves inline policy across repeated Team-enabled legacy refreshes', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-team-enabled-policy-')));
     const restoreTty = setMockTty(false);

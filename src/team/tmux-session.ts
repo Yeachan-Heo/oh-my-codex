@@ -3334,7 +3334,7 @@ export async function evaluateStartupDirectTriggerSafety(
 function acceptClaudeBypassPermissionsPrompt(resolveTarget: () => string | null): boolean {
   const literalTarget = resolveTarget();
   if (!literalTarget) return false;
-  runTmux(['send-keys', '-t', literalTarget, '-l', '--', '2']);
+  runTmux(buildTmuxLiteralSendKeysArgv(literalTarget, '2'));
   sleepFractionalSeconds(0.12);
   const submitTarget = resolveTarget();
   if (!submitTarget) return false;
@@ -3359,7 +3359,7 @@ async function dismissClaudeBypassPermissionsPromptIfPresentAsync(
 
   const literalTarget = await resolveTarget();
   if (!literalTarget) return false;
-  const literalSend = await runTmuxAsync(['send-keys', '-t', literalTarget, '-l', '--', '2']);
+  const literalSend = await runTmuxAsync(buildTmuxLiteralSendKeysArgv(literalTarget, '2'));
   if (!literalSend.ok) return false;
   await sleep(120);
 

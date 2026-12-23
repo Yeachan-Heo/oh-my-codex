@@ -204,7 +204,7 @@ function runScalePaneTransaction(
 ): boolean {
   const result = spawnSync('tmux', [
     'if-shell', '-F', '-t', pane.paneId, buildScalePaneAuthorityCondition(pane),
-    `${effect} \\; display-message -p ${quoteTmuxCommand(receipt)}`,
+    `${effect} ; display-message -p ${quoteTmuxCommand(receipt)}`,
     "display-message -p ''",
   ], { encoding: 'utf-8' });
   return result.status === 0 && hasExactScaleReceipt(result.stdout || '', receipt);
@@ -222,7 +222,7 @@ function tagScalePaneWithAuthority(pane: ScalePaneBirth, teamOwnerId: string): S
   const receipt = scaleTransactionReceipt();
   const result = spawnSync('tmux', [
     'if-shell', '-F', '-t', pane.paneId, condition,
-    `set-option -p -t ${pane.paneId} @omx_team_pane_owner_id ${quoteTmuxCommand(teamOwnerId)} \\; display-message -p ${quoteTmuxCommand(receipt)}`,
+    `set-option -p -t ${pane.paneId} @omx_team_pane_owner_id ${quoteTmuxCommand(teamOwnerId)} ; display-message -p ${quoteTmuxCommand(receipt)}`,
     "display-message -p ''",
   ], { encoding: 'utf-8' });
   if (result.status !== 0 || !hasExactScaleReceipt(result.stdout || '', receipt)) return null;
@@ -548,7 +548,7 @@ function resolveScaleUpWorktreeMode(config: TeamConfig): WorktreeMode {
   }
 }
 
-async function notifyWorkerPaneOutcome(
+export async function notifyWorkerPaneOutcome(
   sessionName: string,
   message: string,
   paneId?: string,
@@ -571,7 +571,7 @@ async function notifyWorkerPaneOutcome(
     };
     if (!runScalePaneTransaction(
       pane,
-      `send-keys -t ${paneId} -l ${quoteTmuxCommand(message)} \\; send-keys -t ${paneId} Enter`,
+      `send-keys -t ${paneId} -l -- ${quoteTmuxCommand(message)} ; send-keys -t ${paneId} Enter`,
     )) {
       throw new Error(`scale_up_final_send_authority_lost:${paneId}`);
     }
