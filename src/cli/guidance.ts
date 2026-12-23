@@ -262,6 +262,13 @@ async function inspect({ profile, scope, session, team, worker }: ReturnType<typ
     if (sessionDir) generated = await observe('session', 'session', 'session-hook-context', sessionLaunchContextPath(cwd, session));
   }
   if (generated?.decision === 'missing') note(generated.id, 'artifact-absent', 'Check the selector and whether cleanup already ran.');
+  if (
+    profile === 'worker' &&
+    process.env.OMX_MODEL_INSTRUCTIONS_FILE &&
+    process.env.OMX_BYPASS_DEFAULT_SYSTEM_PROMPT !== '0'
+  ) {
+    note('environment', 'instruction-override', 'Check the explicit instruction override locally; its target was not inspected.');
+  }
   return {
     schemaVersion: 1, profile, mode: 'observed-files', setup, sources,
     totals: { includedComponentBytes: null, repeatedComponentBytes, generatedFileBytes: generated?.inputBytes ?? null,
