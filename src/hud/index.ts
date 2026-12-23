@@ -566,8 +566,10 @@ export async function runWatchMode(
       const authorityDue = Date.now() >= nextAuthorityAt;
       if (ownedWatcher && hookHealth !== 'owner_mismatch' && (authorityDue || repairInFlight
         || assessment?.status === 'repair_needed' || hookHealth === 'repair_needed')) {
-        // A dead session can still have a matching tmux owner option.
-        const stillAlive = await dependencies.isOwnerAliveFn(frameCwd);
+        // A dead session can still have a matching tmux owner option. Reuse this
+        // tick's validated pane snapshot for the tmux half of the check; the
+        // probe still re-reads session owner state.
+        const stillAlive = await dependencies.isOwnerAliveFn(frameCwd, panes);
         if (stopped) return;
         let frameOwner: 'current' | 'mismatch' | 'unknown' = 'mismatch';
         if (stillAlive) {
