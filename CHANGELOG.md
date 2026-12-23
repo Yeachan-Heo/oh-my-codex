@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.1] - 2026-12-23
+
+Patch release per owner directives 2026-12-16: fixes existing HUD session duration rounding display without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- HUD session duration now rounds elapsed time to whole minutes once before splitting into hours and minutes, so 59m40s renders `session:1h0m` instead of `session:60m` and 2h59m40s renders `session:3h0m` instead of `session:2h60m` (#4819).
+
+### Contributors
+
+Thanks to @SwastikTripathi.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.0...v0.28.1
+
 ## [0.28.0] - 2026-12-23
 
 Minor release per owner directives 2026-12-16: #4808 changes user-visible launch and session-context behavior (removes default `-c model_instructions_file` injection and delivers OMX leader context solely through native `SessionStart` hooks), and #4814 adds native Ralplan dispatch telemetry with a replacement advisory and structured replacement-reason recording, alongside HUD lifecycle fixes #4815 and Ralplan test/doc waves #4811 and #4816.
