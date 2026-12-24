@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.7] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: keeps CR/LF out of direct tmux literal send argv, matches managed baselines containing multiple padded policy blocks, skips the idle team dispatch lock preflight, and checks static render invariants in the progressive-guidance measurement harness without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Direct tmux `send-keys` literal argv now replaces CR, LF, and CRLF with spaces before encoding so newlines cannot act as submit keypresses (#4853; #4330).
+- Managed baseline matching now handles files containing multiple independently padded user policy blocks by raising the bounded standalone-block variant state limit (#4854; #4523).
+- Team dispatch now skips the locked preflight for idle teams when there are no runtime finalizations, no dispatch lock, and no pending local dispatch requests (#4855; #4326).
+- Progressive-guidance measurement now records static render invariants for rendered output and reads the team orchestrator overlay through the session context (#4856; #4524).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.6...v0.28.7
+
 ## [0.28.6] - 2026-12-24
 
 Patch release per owner directives 2026-12-16: corrects progressive-guidance measurement attribution for canonical-session subagent `SessionStart` fragments and reuses the read-only process observation cache in the notify fallback watcher without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
