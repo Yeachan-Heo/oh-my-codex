@@ -86,14 +86,31 @@ impl InputEnvelope {
 
     pub fn normalized_text(&self) -> String {
         if self.replace_newlines_with_spaces {
-            self.literal_text
-                .chars()
-                .map(|ch| if ch == '\r' || ch == '\n' { ' ' } else { ch })
-                .collect()
+            normalize_newlines_to_spaces(&self.literal_text)
         } else {
             self.literal_text.clone()
         }
     }
+}
+
+/// Replace CR, LF, and CRLF sequences with a single space, matching the
+/// TypeScript direct-literal composer transport (`/\r\n?|\n/g`).
+pub(crate) fn normalize_newlines_to_spaces(text: &str) -> String {
+    let mut normalized = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                normalized.push(' ');
+            }
+            '\n' => normalized.push(' '),
+            _ => normalized.push(ch),
+        }
+    }
+    normalized
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

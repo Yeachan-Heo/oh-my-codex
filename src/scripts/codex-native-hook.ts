@@ -1855,6 +1855,21 @@ function tryReadGitValue(cwd: string, args: string[]): string | null {
   }
 }
 
+function readCurrentWorktreeDirty(cwd: string): boolean | null {
+  if (tryReadGitValue(cwd, ["rev-parse", "--is-inside-work-tree"]) !== "true") return null;
+  try {
+    const status = execFileSync("git", ["status", "--porcelain"], {
+      cwd,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    return status.trim() !== "";
+  } catch {
+    return null;
+  }
+}
+
 interface SloppyFallbackDiffFinding {
   path: string;
   line: string;
@@ -2448,6 +2463,7 @@ async function buildSessionStartContext(
     payload?: CodexHookPayload;
     canonicalSessionId?: string;
     nativeSessionId?: string;
+    isSubagentSessionStart?: boolean;
   } = {},
 ): Promise<string | null> {
   const sections: string[] = [];
@@ -2530,7 +2546,12 @@ async function buildSessionStartContext(
   if (launchContext?.launchAppendix?.trim()) {
     sections.push(launchContext.launchAppendix.trim());
   }
-  if (launchContext?.dirtyWorktree) {
+  if (
+    launchContext?.dirtyWorktree
+    && readCurrentWorktreeDirty(cwd) !== false
+    && options.isSubagentSessionStart !== true
+    && readSessionStartSource(options.payload) === "startup"
+  ) {
     sections.push(DIRTY_WORKTREE_GUIDANCE);
   }
 
@@ -23767,6 +23788,7 @@ export async function dispatchCodexNativeHook(
         payload,
         canonicalSessionId,
         nativeSessionId: resolvedNativeSessionId || nativeSessionId,
+        isSubagentSessionStart,
       }), advisoryAdditionalContext].filter((entry): entry is string => Boolean(entry)).join("\n\n") || null
       : isSubagentPromptSubmit
         ? null

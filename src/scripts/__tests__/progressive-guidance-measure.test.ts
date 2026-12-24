@@ -20,8 +20,8 @@ import { syncCanonicalSkillStateForMode } from '../../state/skill-active.js';
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const script = join(repoRoot, 'scripts', 'progressive-guidance', 'measure.mjs');
 
-function runMeasure(): { status: number | null; stdout: string; stderr: string } {
-  const result = spawnSync(process.execPath, [script, '--json'], {
+function runMeasure(extraArgs: string[] = []): { status: number | null; stdout: string; stderr: string } {
+  const result = spawnSync(process.execPath, [script, '--json', ...extraArgs], {
     cwd: repoRoot,
     encoding: 'utf8',
     timeout: 30_000,
@@ -195,6 +195,43 @@ describe('progressive guidance offline measurement', () => {
     }
   });
 
+  it('reports a broken durable-runtime anchor when the target heading is missing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-anchor-'));
+    try {
+      const templatePath = join(repoRoot, 'templates', 'AGENTS.md');
+      const template = readFileSync(templatePath, 'utf8');
+      const broken = template.replace(
+        '\n## Durable Runtime Invariants (canonical SSOT)\n',
+        '\n',
+      );
+      assert.notEqual(broken, template, 'fixture must remove the canonical anchor heading');
+      const fixturePath = join(root, 'AGENTS.md');
+      await writeFile(fixturePath, broken);
+
+      const result = runMeasure(['--template', fixturePath]);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const report = JSON.parse(result.stdout) as {
+        renders: Array<{
+          scope: string;
+          installMode: string;
+          teamMode: string;
+          invariants: { anchorResolution: boolean };
+        }>;
+      };
+      assert.equal(report.renders.length, 8);
+      for (const entry of report.renders) {
+        const label = `${entry.scope}/${entry.installMode}/${entry.teamMode}`;
+        assert.equal(
+          entry.invariants.anchorResolution,
+          false,
+          `anchorResolution must fail when the target heading is missing in ${label}`,
+        );
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('scopes fixed SessionStart fragments to root/leader sessions', async () => {
     const rootDir = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-root-'));
     const childDir = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-child-'));
@@ -309,6 +346,7 @@ describe('progressive guidance offline measurement', () => {
           hook_event_name: 'SessionStart',
           cwd: root,
           session_id: 'child-native',
+          source: 'startup',
           transcript_path: transcriptPath,
         },
         { cwd: root, sessionOwnerPid: process.pid },
@@ -339,8 +377,8 @@ describe('progressive guidance offline measurement', () => {
       for (const observation of observations) {
         assert.equal(
           observation.delivered,
-          true,
-          `canonical-session subagent SessionStart currently receives ${observation.id}`,
+          observation.id !== 'dirty-worktree-guidance',
+          `canonical-session subagent SessionStart ${observation.id} delivery`,
         );
       }
 
