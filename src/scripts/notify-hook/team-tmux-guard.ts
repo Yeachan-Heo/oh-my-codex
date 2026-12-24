@@ -451,7 +451,8 @@ export async function sendPaneInput({
   const normalizedSubmitKeyPresses = Number.isFinite(submitKeyPresses)
     ? Math.max(0, Math.floor(submitKeyPresses))
     : 2;
-  const literalPrompt = safeString(prompt);
+  // tmux paste-buffer emits LF as CR; keep CRLF from arriving as two line breaks.
+  const literalPrompt = safeString(prompt).replace(/\r\n/g, '\n');
   const submitArgv = normalizedSubmitKeyPresses === 0
     ? [] as string[][]
     : buildSendKeysArgv({
