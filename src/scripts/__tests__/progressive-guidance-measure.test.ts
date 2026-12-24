@@ -443,7 +443,7 @@ describe('progressive guidance offline measurement', () => {
       for (const observation of observations) {
         assert.equal(
           observation.delivered,
-          observation.id !== 'dirty-worktree-guidance',
+          observation.id === 'native-subagent-routing' || observation.id === 'compaction-protocol',
           `canonical-session subagent SessionStart ${observation.id} delivery`,
         );
       }
@@ -459,7 +459,7 @@ describe('progressive guidance offline measurement', () => {
         const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === observation.id);
         assert.ok(fragment, `missing SessionStart fragment ${observation.id}`);
         assert.equal(
-          fragment.condition.includes('subagent'),
+          fragment.condition.includes('native subagent'),
           observation.delivered,
           `${observation.id} condition must match canonical-session subagent delivery: ${fragment.condition}`,
         );

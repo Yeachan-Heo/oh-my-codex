@@ -215,7 +215,7 @@ const fixedSessionContextFragments = [
   {
     id: 'team-orchestrator-overlay',
     bytes: byteLength(`**Orchestration Mode:** team\n${teamOrchestratorOverlay}`),
-    condition: 'root/leader SessionStart, and belonging native subagent SessionStart, when Team mode is active for the session',
+    condition: 'root/leader SessionStart, when Team mode is active for the session',
   },
 ];
 const templateBytes = templateBuffer.byteLength;

@@ -2521,7 +2521,10 @@ async function buildSessionStartContext(
     sections.push(`[Priority notes]\n- ${priorityNote}`);
   }
 
-  if (activeModes.some((mode) => mode.skill === "team")) {
+  if (
+    activeModes.some((mode) => mode.skill === "team")
+    && options.isSubagentSessionStart !== true
+  ) {
     const teamOverlay = await readTeamOrchestratorOverlay();
     if (teamOverlay) {
       sections.push(`**Orchestration Mode:** team\n${teamOverlay}`);
