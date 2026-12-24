@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.6] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: corrects progressive-guidance measurement attribution for canonical-session subagent `SessionStart` fragments and reuses the read-only process observation cache in the notify fallback watcher without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance measurement now attributes `SessionStart` fragments delivered to belonging native subagent sessions to the canonical leader session, and `RESULTS.md` documents that delivery condition (#4850; #4524).
+- The notify fallback watcher now enables the read-only process observation cache at startup, reusing matching live process observations across cycles for the 30s TTL instead of re-running platform process-identity probes every tick (#4851; #4326).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.5...v0.28.6
+
 ## [0.28.5] - 2026-12-24
 
 Patch release per owner directives 2026-12-16: updates the analyze skill to preserve source-provided forms verbatim, fixes HUD/watcher leader-activity and pane-probe reuse, fixes progressive-guidance measurement attribution, normalizes lone CR in tmux composer insertion, and ignores padded user policy blocks in the managed digest and baselines without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

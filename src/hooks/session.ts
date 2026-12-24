@@ -659,7 +659,7 @@ function cacheKey(pid: number, identity: Pick<ProcessIdentity, 'platform' | 'bir
 /** Cache for process observations, keyed by pid + recorded identity. Opt-in only. */
 const processObservationCache = new Map<string, CachedProcessObservation>();
 
-/** Whether to use the process observation cache (opt-in for HUD read path). */
+/** Whether to use the process observation cache (opt-in for read-only HUD/watcher paths). */
 let processObservationCacheEnabled = false;
 
 /** TTL for cached observations (30 seconds). */

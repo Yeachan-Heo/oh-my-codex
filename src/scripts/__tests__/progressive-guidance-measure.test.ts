@@ -237,6 +237,101 @@ describe('progressive guidance offline measurement', () => {
     }
   });
 
+  it('reports canonical-session subagent SessionStart fragment delivery accurately', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-subagent-'));
+    try {
+      await mkdir(join(root, '.omx', 'state'), { recursive: true });
+      await dispatchCodexNativeHook(
+        { hook_event_name: 'SessionStart', cwd: root, session_id: 'root-native' },
+        { cwd: root, sessionOwnerPid: process.pid },
+      );
+      await writeSessionLaunchContext(root, 'root-native', {
+        version: 1,
+        dirtyWorktree: true,
+      });
+      await syncCanonicalSkillStateForMode({
+        cwd: root,
+        mode: 'team',
+        active: true,
+        sessionId: 'root-native',
+        currentPhase: 'executing',
+      });
+
+      const transcriptPath = join(root, 'agent-child.jsonl');
+      await writeFile(
+        transcriptPath,
+        `${JSON.stringify({
+          type: 'session_meta',
+          payload: {
+            id: 'child-native',
+            source: {
+              subagent: {
+                thread_spawn: { parent_thread_id: 'root-native', agent_role: 'explorer' },
+              },
+            },
+          },
+        })}\n`,
+      );
+      const childResult = await dispatchCodexNativeHook(
+        {
+          hook_event_name: 'SessionStart',
+          cwd: root,
+          session_id: 'child-native',
+          transcript_path: transcriptPath,
+        },
+        { cwd: root, sessionOwnerPid: process.pid },
+      );
+      const childContext = String(
+        (childResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? '',
+      );
+      const observations = [
+        {
+          id: 'native-subagent-routing',
+          delivered: childContext.includes(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`),
+        },
+        {
+          id: 'compaction-protocol',
+          delivered: childContext.includes(`**Compaction Protocol:**\n${getCompactionInstructions()}`),
+        },
+        {
+          id: 'dirty-worktree-guidance',
+          delivered: childContext.includes(DIRTY_WORKTREE_GUIDANCE),
+        },
+        {
+          id: 'team-orchestrator-overlay',
+          delivered: childContext.includes('**Orchestration Mode:** team'),
+        },
+      ];
+      for (const observation of observations) {
+        assert.equal(
+          observation.delivered,
+          true,
+          `canonical-session subagent SessionStart currently receives ${observation.id}`,
+        );
+      }
+
+      const result = runMeasure();
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const report = JSON.parse(result.stdout) as {
+        sessionContext: {
+          fixedFragments: Array<{ id: string; condition: string }>;
+        };
+      };
+      for (const observation of observations) {
+        const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === observation.id);
+        assert.ok(fragment, `missing SessionStart fragment ${observation.id}`);
+        assert.equal(
+          fragment.condition.includes('subagent'),
+          observation.delivered,
+          `${observation.id} condition must match canonical-session subagent delivery: ${fragment.condition}`,
+        );
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reports verified Team-worker SessionStart fragment delivery accurately', async () => {
     const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-worker-'));
     const envKeys = [

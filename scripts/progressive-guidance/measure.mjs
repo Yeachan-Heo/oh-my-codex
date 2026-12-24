@@ -167,22 +167,22 @@ const fixedSessionContextFragments = [
   {
     id: 'native-subagent-routing',
     bytes: byteLength(`**Native Subagent Routing:**\n${sessionContext.getNativeSubagentRoutingInstructions()}`),
-    condition: 'root/leader SessionStart and verified Team-worker SessionStart',
+    condition: 'root/leader SessionStart, verified Team-worker SessionStart, and belonging native subagent SessionStart',
   },
   {
     id: 'compaction-protocol',
     bytes: byteLength(`**Compaction Protocol:**\n${sessionContext.getCompactionInstructions()}`),
-    condition: 'root/leader SessionStart and verified Team-worker SessionStart',
+    condition: 'root/leader SessionStart, verified Team-worker SessionStart, and belonging native subagent SessionStart',
   },
   {
     id: 'dirty-worktree-guidance',
     bytes: byteLength(sessionContext.DIRTY_WORKTREE_GUIDANCE),
-    condition: 'root/leader SessionStart when the launch worktree was dirty',
+    condition: 'root/leader SessionStart, and belonging native subagent SessionStart, when the session launch worktree was dirty',
   },
   {
     id: 'team-orchestrator-overlay',
     bytes: byteLength(`**Orchestration Mode:** team\n${teamOrchestratorOverlay}`),
-    condition: 'root/leader SessionStart when Team mode is active',
+    condition: 'root/leader SessionStart, and belonging native subagent SessionStart, when Team mode is active for the session',
   },
 ];
 const templateBytes = templateBuffer.byteLength;

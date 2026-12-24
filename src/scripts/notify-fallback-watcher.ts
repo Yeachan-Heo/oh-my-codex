@@ -28,7 +28,7 @@ import {
 import { DEFAULT_MARKER, isPaneRunningShell } from './tmux-hook-engine.js';
 import { shellEscapeSingle } from '../hud/tmux.js';
 import { isTerminalPhase } from './notify-hook/utils.js';
-import { isSessionStale, isSessionStateAuthoritativeForCwd, readSessionState } from '../hooks/session.js';
+import { enableReadOnlyProcessObservationCache, isSessionStale, isSessionStateAuthoritativeForCwd, readSessionState } from '../hooks/session.js';
 import {
   DEFAULT_SUBAGENT_ACTIVE_WINDOW_MS,
   readSubagentSessionSummary,
@@ -2281,6 +2281,10 @@ async function main(): Promise<void> {
   if (process.env.NODE_ENV === 'test' && process.env.OMX_NOTIFY_FALLBACK_TEST_FATAL === '1') {
     throw new Error('test fatal notify fallback failure');
   }
+  // This process only classifies session liveness while polling; reuse matching
+  // process observations across ticks like the HUD watch path instead of
+  // re-running platform process-identity probes every cycle.
+  enableReadOnlyProcessObservationCache();
   await mkdir(logsDir, { recursive: true }).catch(() => {});
   await mkdir(stateDir, { recursive: true }).catch(() => {});
   if (!existsSync(notifyScript)) {
