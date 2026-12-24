@@ -143,6 +143,18 @@ it('hook SDK marks each insertion but submits only the second payload', requires
   assert.equal(bytes, 'draft; [OMX_TMUX_INJECT]review this [OMX_TMUX_INJECT]\r\rEND');
 });
 
+it('keeps LF and lone CR out of hook SDK direct drafts without submitting', requiresTmux, async () => {
+  const bytes = await recordInput(async (paneId, cwd) => {
+    const sdk = createHookPluginTmuxApi({
+      cwd, pluginName: 'composer-probe', sideEffectsEnabled: true,
+      event: { schema_version: '1', event: 'session-start', timestamp: new Date().toISOString(), source: 'native', context: {} },
+    });
+    const draft = await sdk.sendKeys({ paneId, text: 'sdk\rdraft\nline\r\nend', submit: false, cooldownMs: 0 });
+    assert.ok(draft.ok, draft.error ?? draft.reason);
+  });
+  assert.equal(bytes, 'sdk draft line end [OMX_TMUX_INJECT]END');
+});
+
 it('hook SDK never submits a pending draft alone when inserting a Markdown bullet', requiresTmux, async () => {
   const bytes = await recordInput(async (paneId, cwd) => {
     const sdk = createHookPluginTmuxApi({
