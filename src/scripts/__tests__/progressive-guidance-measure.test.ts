@@ -530,6 +530,13 @@ describe('progressive guidance offline measurement', () => {
         pid: process.pid,
         cwd: leaderCwd,
       });
+      process.env.TMUX = '1';
+      process.env.TMUX_PANE = paneId;
+      process.env.OMX_TEAM_INTERNAL_WORKER = `${teamName}/${workerName}`;
+      process.env.OMX_TEAM_WORKER = `${teamName}/${workerName}`;
+      process.env.OMX_TEAM_STATE_ROOT = stateRoot;
+      process.env.OMX_TEAM_LEADER_CWD = leaderCwd;
+
       await writeSessionLaunchContext(leaderCwd, leaderSessionId, {
         version: 1,
         dirtyWorktree: true,
@@ -541,13 +548,18 @@ describe('progressive guidance offline measurement', () => {
         sessionId: leaderSessionId,
         currentPhase: 'executing',
       });
-
-      process.env.TMUX = '1';
-      process.env.TMUX_PANE = paneId;
-      process.env.OMX_TEAM_INTERNAL_WORKER = `${teamName}/${workerName}`;
-      process.env.OMX_TEAM_WORKER = `${teamName}/${workerName}`;
-      process.env.OMX_TEAM_STATE_ROOT = stateRoot;
-      process.env.OMX_TEAM_LEADER_CWD = leaderCwd;
+      await writeFile(join(workerCwd, 'worker-dirty.txt'), 'worker change\n');
+      await writeSessionLaunchContext(workerCwd, 'worker-native-1', {
+        version: 1,
+        dirtyWorktree: true,
+      });
+      await syncCanonicalSkillStateForMode({
+        cwd: workerCwd,
+        mode: 'team',
+        active: true,
+        sessionId: 'worker-native-1',
+        currentPhase: 'executing',
+      });
 
       const workerResult = await dispatchCodexNativeHook(
         { hook_event_name: 'SessionStart', cwd: workerCwd, session_id: 'worker-native-1' },
@@ -589,12 +601,12 @@ describe('progressive guidance offline measurement', () => {
       assert.equal(
         observations.find((entry) => entry.id === 'dirty-worktree-guidance')?.delivered,
         false,
-        'leader launch-context is session-scoped and is not delivered to a Team-worker SessionStart',
+        'dirty-worktree guidance is scoped to root/leader SessionStart and is not delivered to a Team-worker SessionStart even with worker-scoped launch state',
       );
       assert.equal(
         observations.find((entry) => entry.id === 'team-orchestrator-overlay')?.delivered,
         false,
-        'leader active Team state is session-scoped and is not delivered to a Team-worker SessionStart',
+        'Team orchestrator overlay is scoped to root/leader SessionStart and is not delivered to a Team-worker SessionStart even with worker-scoped Team state',
       );
 
       const result = runMeasure();
