@@ -218,6 +218,16 @@ it('Team keeps a multiline draft inside paste brackets without submitting', requ
   assert.equal(bytes, '\x15\x1b[200~one\rtwo\x1b[201~END');
 });
 
+it('Team collapses CRLF into one line break inside paste brackets', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const draft = await sendPaneInput({
+      paneTarget: pane, exactPaneId: pane, prompt: 'one\r\ntwo', submitKeyPresses: 0,
+    });
+    assert.ok(draft.ok, draft.error ?? draft.reason);
+  }, { bracketedPaste: true });
+  assert.equal(bytes, '\x15\x1b[200~one\rtwo\x1b[201~END');
+});
+
 it('Team clears and pastes each prompt but sends Tab only for queued input', requiresTmux, async () => {
   const bytes = await recordInput(async (pane) => {
     const target = { paneTarget: pane, exactPaneId: pane };
