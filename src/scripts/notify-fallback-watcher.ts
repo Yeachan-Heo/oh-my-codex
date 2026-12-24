@@ -277,6 +277,7 @@ interface ActiveTeamResult {
   state: Record<string, unknown> | null;
   team_name: string;
   pane_count: number;
+  tmux_session?: string;
 }
 
 interface FallbackAutoNudgeState {
@@ -758,6 +759,7 @@ async function resolveActiveTeamState(): Promise<ActiveTeamResult> {
       state: parsed,
       team_name: teamName,
       pane_count: paneStatus.paneCount,
+      tmux_session: tmuxSession,
     };
   }
 
@@ -795,6 +797,7 @@ async function resolveActiveTeamState(): Promise<ActiveTeamResult> {
       },
       team_name: teamName,
       pane_count: paneStatus.paneCount,
+      tmux_session: tmuxSession,
     };
   }
 
@@ -2099,6 +2102,14 @@ async function runLeaderNudgeTick(): Promise<boolean> {
       stateDir,
       logsDir,
       preComputedLeaderStale,
+      preComputedWorkerPaneStatus: activeTeam.tmux_session
+        ? {
+          teamName: activeTeam.team_name,
+          tmuxSession: activeTeam.tmux_session,
+          alive: true,
+          paneCount: activeTeam.pane_count,
+        }
+        : undefined,
       allowFreshMailboxNudges: false,
       source: 'notify_fallback_watcher',
     });
