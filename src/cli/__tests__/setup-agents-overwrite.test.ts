@@ -871,6 +871,76 @@ describe('omx setup AGENTS refresh behavior', () => {
     });
   }
 
+  it('refreshes generated-only plugin AGENTS model-table drift without prompting while user edits still prompt', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-plugin-agents-model-drift-'));
+    const restoreTty = setMockTty(true);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    const codexAgentsPath = join(home, '.codex', 'AGENTS.md');
+    const configPath = join(home, '.codex', 'config.toml');
+    const recordPath = agentsGuidanceRecordPath(codexAgentsPath);
+    const baseOptions = {
+      scope: 'user' as const,
+      installMode: 'plugin' as const,
+      persistedSetupReviewPrompt: async () => 'keep' as const,
+      pluginDeveloperInstructionsPrompt: async () => false,
+    };
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      await mkdir(join(home, '.codex'), { recursive: true });
+      await writeFile(configPath, 'model_reasoning_effort = "xhigh"\n');
+      await runSetupWithCapturedLogs(wd, {
+        ...baseOptions,
+        pluginAgentsMdPrompt: async () => true,
+      });
+      const generated = await readFile(codexAgentsPath, 'utf-8');
+      assert.match(generated, /\| Leader\/main session \| config\.toml root \| `[^`]+` \| xhigh \|/);
+
+      await writeFile(configPath, 'model_reasoning_effort = "high"\n');
+      let promptCalls = 0;
+      const refreshOutput = await runSetupWithCapturedLogs(wd, {
+        ...baseOptions,
+        pluginAgentsMdPrompt: async () => {
+          promptCalls += 1;
+          return false;
+        },
+      });
+      const refreshed = await readFile(codexAgentsPath, 'utf-8');
+      const outsideModelTable = (content: string) =>
+        content.replace(/<!-- OMX:MODELS:START -->[\s\S]*?<!-- OMX:MODELS:END -->/, '<model-table>');
+
+      assert.equal(promptCalls, 0);
+      assert.match(refreshOutput, /Refreshed plugin-mode AGENTS\.md model capability table in/);
+      assert.match(refreshOutput, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
+      assert.match(refreshed, /\| Leader\/main session \| config\.toml root \| `[^`]+` \| high \|/);
+      assert.doesNotMatch(refreshed, /\| Leader\/main session \| config\.toml root \| `[^`]+` \| xhigh \|/);
+      assert.equal(outsideModelTable(refreshed), outsideModelTable(generated));
+
+      const edited = `${refreshed}\nCustom user guidance stays.\n`;
+      await writeFile(codexAgentsPath, edited);
+      const editedRecord = serializeAgentsGuidanceRecord(edited, 'user');
+      assert.ok(editedRecord);
+      await writeFile(recordPath, editedRecord);
+      await writeFile(configPath, 'model_reasoning_effort = "medium"\n');
+      const editedOutput = await runSetupWithCapturedLogs(wd, {
+        ...baseOptions,
+        pluginAgentsMdPrompt: async () => {
+          promptCalls += 1;
+          return false;
+        },
+      });
+
+      assert.equal(promptCalls, 1);
+      assert.equal(await readFile(codexAgentsPath, 'utf-8'), edited);
+      assert.match(editedOutput, /Plugin-mode AGENTS\.md defaults not selected/);
+      assert.match(editedOutput, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('discloses replacement, keeps Enter=yes, and rejects malformed plugin-default answers', async () => {
     for (const { answer, accepted } of [
       { answer: '\n', accepted: true },

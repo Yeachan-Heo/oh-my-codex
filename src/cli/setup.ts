@@ -5691,6 +5691,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						const projection = pluginClassification.externalPolicyRegions[0];
 						return projection.start >= region.start && projection.end <= region.end;
 					});
+				const generatedPluginModelTableOnlyDrift =
+					pluginAgentsMdExists &&
+					!delimiterError &&
+					!preservesManagedPluginLayout &&
+					!preservesStandalonePluginLayout &&
+					isOmxGeneratedAgentsMd(existingPluginAgentsMd) &&
+					isKnownPristineLegacyAgentsGuidance(existingPluginAgentsMd, [rewritten]);
 				const pluginBaseAgentsMd = pluginProjectionOutsideManaged
 					? existingPluginAgentsMd
 					: removeExternalPolicyProjection(existingPluginAgentsMd);
@@ -5709,10 +5716,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							}
 							return refreshed;
 						})()
-						: preservesStandalonePluginLayout
+						: preservesStandalonePluginLayout || generatedPluginModelTableOnlyDrift
 							? (() => {
 								let refreshed = upsertAgentsModelTable(
-									pluginBaseAgentsMd,
+									preservesStandalonePluginLayout
+										? pluginBaseAgentsMd
+										: existingPluginAgentsMd,
 									modelTableContext,
 									modelTableDefinitions,
 									{ codexHomeOverride: scopeDirs.codexHomeDir },
@@ -5796,7 +5805,11 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 								: `  Plugin-mode AGENTS.md defaults already up to date in ${scopeDirs.codexHomeDir}.`,
 						);
 					}
-				} else if (preservesManagedPluginLayout || preservesStandalonePluginLayout) {
+				} else if (
+					preservesManagedPluginLayout ||
+					preservesStandalonePluginLayout ||
+					generatedPluginModelTableOnlyDrift
+				) {
 					if (localEditsConflict) {
 						await backupAgentsEditsBeforeForcedRefresh(pluginAgentsMdDst, {
 							dryRun,
@@ -5817,9 +5830,13 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 							scope: resolvedScope.scope,
 						});
 						console.log(
-							resolvedScope.scope === "project"
-								? "  Refreshed plugin-mode OMX-managed AGENTS.md sections in project root."
-								: `  Refreshed plugin-mode OMX-managed AGENTS.md sections in ${scopeDirs.codexHomeDir}.`,
+							generatedPluginModelTableOnlyDrift
+								? resolvedScope.scope === "project"
+									? "  Refreshed plugin-mode AGENTS.md model capability table in project root."
+									: `  Refreshed plugin-mode AGENTS.md model capability table in ${scopeDirs.codexHomeDir}.`
+								: resolvedScope.scope === "project"
+									? "  Refreshed plugin-mode OMX-managed AGENTS.md sections in project root."
+									: `  Refreshed plugin-mode OMX-managed AGENTS.md sections in ${scopeDirs.codexHomeDir}.`,
 						);
 					}
 				} else {
