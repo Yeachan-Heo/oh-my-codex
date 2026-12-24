@@ -2265,6 +2265,54 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('does not treat a padded policy block between adjacent generated lines as a local edit', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-policy-adjacent-lines-'));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled' } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const generated = await readFile(agentsPath, 'utf-8');
+      assert.ok(generated.includes('<guidance_schema_contract>\nCanonical guidance schema:'));
+      assert.ok(generated.includes('<authority>\nRFC 2119 terms:'));
+      const policyBlock = [
+        OMX_USER_POLICY_START_MARKER,
+        'Keep durable operator guidance.',
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\n');
+      const withPolicy = generated.replace(
+        '<guidance_schema_contract>\nCanonical guidance schema:',
+        `<guidance_schema_contract>\n\n${policyBlock}\n\nCanonical guidance schema:`,
+      );
+      assert.notEqual(withPolicy, generated);
+      await writeFile(agentsPath, withPolicy);
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+
+      assert.doesNotMatch(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+      assert.equal(existsSync(`${agentsPath}.bak`), false);
+      assert.equal(await readFile(agentsPath, 'utf-8'), withPolicy);
+
+      const movedPolicy = generated.replace(
+        '<authority>\nRFC 2119 terms:',
+        `<authority>\n\n${policyBlock}\n\nRFC 2119 terms:`,
+      );
+      await writeFile(agentsPath, movedPolicy);
+      const movedOutput = await runSetupWithCapturedLogs(wd, options);
+
+      assert.doesNotMatch(movedOutput, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+      assert.equal(existsSync(`${agentsPath}.bak`), false);
+      assert.equal(await readFile(agentsPath, 'utf-8'), movedPolicy);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('does not treat a blank-padded policy block after the managed boundary as a local edit', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-policy-after-managed-start-')));
     const restoreTty = setMockTty(false);
