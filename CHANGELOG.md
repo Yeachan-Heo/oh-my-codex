@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.10] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: fixes AGENTS ask-boundary rendering, unchanged leader nudge bookkeeping writes in the notify watcher, root-only SessionStart fragment delivery to Team workers, CRLF handling in Team paste composer payloads, and pristine model-table provider-note drift without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- AGENTS renders now share a single ask boundary across managed and legacy guidance surfaces (#4878; #4863).
+- The notify watcher now skips unchanged leader nudge bookkeeping writes (#4879; #4326).
+- Root-only `SessionStart` fragments are now withheld from Team workers (#4880; #4524).
+- Team paste composer payloads now collapse CRLF line endings (#4881; #4330).
+- Pristine model-table provider-note drift is now refreshed (#4882; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.9...v0.28.10
+
 ## [0.28.9] - 2026-12-24
 
 Patch release per owner directives 2026-12-16: fixes progressive-guidance measurement documentation, lock-free canonical team reads in the notify watcher, CR/LF handling in guarded tmux literal composer payloads, padded policy block handling in pristine legacy guidance checks, and Team orchestrator overlay delivery to native subagents without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
