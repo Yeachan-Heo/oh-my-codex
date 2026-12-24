@@ -81,8 +81,6 @@ const PROMPT_SURFACE_DIRS = [
 ];
 
 const MARKERS = [
-  '<!-- OMX:RUNTIME:START -->',
-  '<!-- OMX:RUNTIME:END -->',
   '<!-- OMX:TEAM:WORKER:START -->',
   '<!-- OMX:TEAM:WORKER:END -->',
   '<!-- OMX:MODELS:START -->',

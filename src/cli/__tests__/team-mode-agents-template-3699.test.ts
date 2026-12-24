@@ -356,7 +356,7 @@ describe("#4522 setup guidance matrix", () => {
       assert.equal(included.includes("plugin-skills-project"), installMode === "plugin" && scope === "project");
       assert.ok(!markdown.includes("{{"));
       assert.ok(!markdown.includes("OMX:OPTION:"));
-      for (const marker of ["GUIDANCE:OPERATING", "GUIDANCE:VERIFYSEQ", "MODELS", "RUNTIME"]) {
+      for (const marker of ["GUIDANCE:OPERATING", "GUIDANCE:VERIFYSEQ", "MODELS"]) {
         assert.equal(markdown.split(`<!-- OMX:${marker}:START -->`).length - 1, 1, `${cellId} ${marker} START`);
         assert.equal(markdown.split(`<!-- OMX:${marker}:END -->`).length - 1, 1, `${cellId} ${marker} END`);
       }
@@ -538,10 +538,10 @@ describe("#4522 setup guidance reference validation", () => {
 
   it("rejects duplicate markers and Team markers in Team-disabled renders", async () => {
     const template = await readFile(packagedTemplatePath, "utf-8");
-    const duplicated = `${template}\n<!-- OMX:RUNTIME:START -->\n<!-- OMX:RUNTIME:END -->\n`;
+    const duplicated = `${template}\n<!-- OMX:GUIDANCE:OPERATING:START -->\n<!-- OMX:GUIDANCE:OPERATING:END -->\n`;
     assert.throws(
       () => renderAgentsTemplate(duplicated, "user", "legacy", "disabled"),
-      /Invalid AGENTS\.md marker reference: RUNTIME/,
+      /Invalid AGENTS\.md marker reference: GUIDANCE:OPERATING/,
     );
     const leakedTeamMarker = `${template}\n<!-- OMX:TEAM:WORKER:START -->\n<!-- OMX:TEAM:WORKER:END -->\n`;
     assert.throws(

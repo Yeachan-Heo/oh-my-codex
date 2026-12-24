@@ -49,7 +49,7 @@ describe('prompt inventory', () => {
       await writeFile(join(root, 'AGENTS.md'), `# Root\n${repeated}\n<!-- omx:generated:agents-md -->\n`);
       await writeFile(
         join(root, 'templates', 'AGENTS.md'),
-        `# Template\nMUST preserve markers.\n${repeated}\n<!-- OMX:RUNTIME:START -->\n<!-- OMX:RUNTIME:END -->\n`,
+        `# Template\nMUST preserve markers.\n${repeated}\n<!-- OMX:TEAM:WORKER:START -->\n<!-- OMX:TEAM:WORKER:END -->\n`,
       );
       await writeFile(join(root, 'prompts', 'executor.md'), `# Executor\nDO NOT stop early.\n${repeated}\n`);
       await writeFile(join(root, 'skills', 'worker', 'SKILL.md'), '# Worker\nALWAYS claim tasks.\n');
@@ -79,10 +79,9 @@ describe('prompt inventory', () => {
       assert.ok(report.totals.lines > 0);
       assert.ok(report.totals.approximateTokens > 0);
       assert.equal(report.totals.absoluteDirectiveCount, 6);
-      assert.equal(
-        report.surfaces.find((surface) => surface.path === 'templates/AGENTS.md')?.markers['<!-- OMX:RUNTIME:START -->'],
-        1,
-      );
+      const templateMarkers = report.surfaces.find((surface) => surface.path === 'templates/AGENTS.md')?.markers;
+      assert.equal(templateMarkers?.['<!-- OMX:TEAM:WORKER:START -->'], 1);
+      assert.equal(Object.hasOwn(templateMarkers ?? {}, '<!-- OMX:RUNTIME:START -->'), false);
       assert.equal(report.duplicateFragmentFamilies[0]?.count, 3);
       assert.match(renderPromptInventoryMarkdown(report), /# Prompt Inventory/);
     } finally {
