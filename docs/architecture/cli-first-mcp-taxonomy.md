@@ -64,6 +64,24 @@ A surface marked canonical should provide:
 | Shared MCP registry sync | Setup-time integration config | `omx setup` with explicit MCP compatibility mode/preferences | Optional setup integration | `omx setup --mcp compat` when MCP sync is desired | No-MCP setup mode should omit first-party MCP blocks while preserving user-authored MCP servers. |
 | First-party MCP servers | Optional integration | `omx mcp-serve <target>` for explicitly enabled clients | Optional compatibility/integration | Matching CLI/JSON command for durable operations | Keep servers available for opt-in clients; do not make them required for runtime-critical recovery. |
 
+## Opt-in user-authored shared MCP registry (`~/.omx/mcp-registry.json`)
+
+When running `omx setup --mcp compat`, OMX reads `~/.omx/mcp-registry.json` (`loadUnifiedMcpRegistry` in `src/config/mcp-registry.ts`) and syncs user-authored `stdio` entries into Codex `config.toml` and `~/.claude/settings.json` (`planClaudeCodeMcpSettingsSync`). Default no-MCP setup (`--mcp none`) skips registry sync.
+
+For example, to register [Claude-Mem](https://github.com/thedotmack/claude-mem) for cross-session persistent memory in an opt-in disabled state (local SQLite/FTS5 MCP reads require no API key, and Node `^20.19.0 || >=22.12.0` + Bun `>=1.2.16` are only needed when enabled):
+
+```json
+{
+  "claude-mem": {
+    "command": "npx",
+    "args": ["-y", "claude-mem@17.18.1", "mcp"],
+    "enabled": false
+  }
+}
+```
+
+Then run `omx setup --mcp compat` to sync `[mcp_servers.claude-mem]` (with automatic launcher `startup_timeout_sec` backfill), and set `"enabled": true` when you want to activate it.
+
 ## Setup and migration posture
 
 Current safe sequencing is:
