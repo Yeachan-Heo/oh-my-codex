@@ -1129,7 +1129,12 @@ async function resolveAuthorityPrimaryWatcherHealth(now = Date.now()): Promise<A
   }
 
   const lastTickMs = parseIsoMillis(lastTickAt);
-  const primaryPollMs = Math.max(50, asNumber(persistedState.poll_ms as string | number | undefined, 250));
+  // Idle adaptive polling stretches the primary's cycle up to effective_poll_ms;
+  // judging freshness by the base poll interval marks a healthy idle watcher stale.
+  const primaryPollMs = Math.max(50, asNumber(
+    (persistedState.effective_poll_ms ?? persistedState.poll_ms) as string | number | undefined,
+    250,
+  ));
   const thresholdMs = Math.max(1_000, primaryPollMs * 4);
   if (lastTickMs === null) {
     return createAuthorityBackoffState('tick_invalid', {

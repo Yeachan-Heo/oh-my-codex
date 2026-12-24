@@ -634,4 +634,78 @@ describe('progressive guidance offline measurement', () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+
+  it('keeps the RESULTS.md baseline aligned with the current measurement', () => {
+    const result = runMeasure();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout) as {
+      template: { bytes: number; lines: number; sha256: string };
+      renders: Array<{
+        scope: string;
+        installMode: string;
+        teamMode: string;
+        renderedBytes: number;
+        generatedModelTableBytes: number;
+        productionOutputBytes: number;
+      }>;
+      modules: Array<{ id: string; bytes: number }>;
+      sessionContext: {
+        fixedFragments: Array<{ id: string; bytes: number }>;
+      };
+      targets: {
+        canonicalBootstrap: { measuredBytes: number };
+      };
+    };
+    const results = readFileSync(
+      join(repoRoot, 'scripts', 'progressive-guidance', 'RESULTS.md'),
+      'utf8',
+    );
+    const comma = (value: number): string => value.toLocaleString('en-US');
+
+    const baseline = results.match(
+      /- `templates\/AGENTS\.md`: \*\*([\d,]+) bytes\*\* \(([\d.]+) KB\), (\d+) lines, sha256\n  `([0-9a-f]{64})`\./,
+    );
+    assert.ok(baseline, 'RESULTS.md must record the canonical template baseline');
+    assert.equal(comma(report.template.bytes), baseline[1]);
+    assert.equal((report.template.bytes / 1000).toFixed(3), baseline[2]);
+    assert.equal(report.template.lines, Number(baseline[3]));
+    assert.equal(report.template.sha256, baseline[4]);
+
+    const canonicalTarget = results.match(
+      /\| Canonical bootstrap template \| 15–18 KB \(15,000–18,000 B\) \| ([\d,]+) B \|/,
+    );
+    assert.ok(canonicalTarget, 'RESULTS.md must record the canonical bootstrap target');
+    assert.equal(comma(report.targets.canonicalBootstrap.measuredBytes), canonicalTarget[1]);
+    assert.ok(
+      results.includes(
+        `**Not met** — ${comma(report.template.bytes - 18_000)} B above the 18 KB upper bound`,
+      ),
+      'RESULTS.md canonical target prose must match the measured template size',
+    );
+
+    for (const module of report.modules) {
+      const row = results.match(new RegExp(`^\\| ${module.id} \\| ([\\d,]+) \\|`, 'm'));
+      assert.ok(row, `RESULTS.md is missing module row ${module.id}`);
+      assert.equal(row[1], comma(module.bytes), `RESULTS.md module row stale for ${module.id}`);
+    }
+
+    for (const entry of report.renders) {
+      const row = results.match(
+        new RegExp(
+          `^\\| ${entry.scope} \\| ${entry.installMode} \\| ${entry.teamMode} \\| ([\\d,]+) \\| ([\\d,]+) \\| ([\\d,]+) \\|`,
+          'm',
+        ),
+      );
+      assert.ok(row, `RESULTS.md is missing render row for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
+      assert.equal(row[1], comma(entry.renderedBytes), `rendered bytes stale for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
+      assert.equal(row[2], comma(entry.generatedModelTableBytes), `model-table bytes stale for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
+      assert.equal(row[3], comma(entry.productionOutputBytes), `output bytes stale for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
+    }
+
+    for (const fragment of report.sessionContext.fixedFragments) {
+      const row = results.match(new RegExp(`^\\| ${fragment.id} \\| ([\\d,]+) \\|`, 'm'));
+      assert.ok(row, `RESULTS.md is missing SessionStart fragment row ${fragment.id}`);
+      assert.equal(row[1], comma(fragment.bytes), `RESULTS.md fragment bytes stale for ${fragment.id}`);
+    }
+  });
 });

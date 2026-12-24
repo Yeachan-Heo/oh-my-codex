@@ -3460,6 +3460,60 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('refreshes and migrates a legacy single-digest baseline when a padded user policy block sits between adjacent generated lines', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-record-policy-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = {
+        scope: 'project',
+        installMode: 'legacy',
+        teamMode: 'enabled',
+      } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const recordPath = join(wd, '.omx', 'agents-guidance.json');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const digest = managedAgentsDigest(generated);
+      assert.ok(digest);
+      await writeFile(recordPath, JSON.stringify({ version: 1, sha256: digest }) + '\n');
+
+      const firstLine = 'You are running with oh-my-codex (OMX), a coordination layer for Codex CLI.';
+      const anchor = 'This AGENTS.md is the top-level operating contract for the workspace.';
+      const policyBlock = [
+        OMX_USER_POLICY_START_MARKER,
+        'Keep durable operator guidance.',
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\n');
+      const withPolicy = generated.replace(
+        `${firstLine}\n${anchor}`,
+        `${firstLine}\n\n${policyBlock}\n\n${anchor}`,
+      );
+      assert.notEqual(withPolicy, generated);
+      await writeFile(agentsPath, withPolicy);
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      assert.doesNotMatch(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+      assert.match(output, /AGENTS\.md already up to date/);
+      assert.equal(existsSync(`${agentsPath}.bak`), false);
+      assert.equal(refreshed, withPolicy);
+      assert.equal(countOccurrences(refreshed, policyBlock), 1);
+      const record = JSON.parse(await readFile(recordPath, 'utf-8')) as Record<string, unknown>;
+      assert.equal(record.schemaVersion, 1);
+      assert.equal(record.scope, 'project');
+      assert.ok(Array.isArray(record.managedSections) && record.managedSections.length > 0);
+      assert.equal(record.version, undefined);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('preserves a user edit made while an AGENTS.md overwrite prompt is open', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-concurrent-overwrite-')));
     const restoreTty = setMockTty(false);

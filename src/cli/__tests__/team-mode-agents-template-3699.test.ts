@@ -87,15 +87,15 @@ describe("#3699 disabling Team keeps non-Team AGENTS.md guidance intact", () => 
     const edited = template.replace(" THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "\nTeam is also available.");
     const enabled = renderAgentsTemplate(edited, "user", "legacy", "enabled").markdown;
     const disabled = renderAgentsTemplate(edited, "user", "legacy", "disabled").markdown;
-    assert.ok(enabled.includes("THROUGHPUT.\nTeam is also available.\n<!-- END AUTONOMY DIRECTIVE -->"));
-    assert.ok(disabled.includes("THROUGHPUT.\n<!-- END AUTONOMY DIRECTIVE -->"));
+    assert.ok(enabled.includes("SINGLE DELEGATION STATEMENT IN <workflows>.\nTeam is also available.\n<!-- END AUTONOMY DIRECTIVE -->"));
+    assert.ok(disabled.includes("SINGLE DELEGATION STATEMENT IN <workflows>.\n<!-- END AUTONOMY DIRECTIVE -->"));
   });
 
   it("#4522 preserves native delegation when the Team sentence changes", async () => {
     const template = await readFile(packagedTemplatePath, "utf-8");
     const edited = template.replace("THIS IS COMPLEMENTARY TO OMX TEAM MODE.", "OMX TEAM MODE\nIS ALSO AVAILABLE!");
     const disabled = renderAgentsTemplate(edited, "user", "legacy", "disabled").markdown;
-    assert.ok(disabled.includes("USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS"));
+    assert.ok(disabled.includes("USE CODEX NATIVE SUBAGENTS ONLY UNDER THE SINGLE DELEGATION STATEMENT IN <workflows>"));
     assert.ok(!disabled.includes("IS ALSO AVAILABLE!"));
     assert.ok(renderAgentsTemplate(edited, "user", "legacy", "enabled").markdown.includes("IS ALSO AVAILABLE!"));
   });
@@ -104,12 +104,12 @@ describe("#3699 disabling Team keeps non-Team AGENTS.md guidance intact", () => 
     const disabled = await renderTeamDisabledTemplate();
     assert.match(
       disabled,
-      /USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES THROUGHPUT\./,
+      /USE CODEX NATIVE SUBAGENTS ONLY UNDER THE SINGLE DELEGATION STATEMENT IN <workflows>\./,
     );
     assert.doesNotMatch(disabled, /COMPLEMENTARY TO OMX TEAM MODE/i);
     assert.match(
       disabled,
-      /- Within one Codex session, use Codex native subagents for independent, bounded subtasks/,
+      /- Delegate under the single statement in <delegation_rules>\./,
     );
   });
 
@@ -380,9 +380,9 @@ describe("#4522 setup guidance matrix", () => {
         }
       }
 
-      assert.ok(markdown.includes("USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS"));
+      assert.ok(markdown.includes("USE CODEX NATIVE SUBAGENTS ONLY UNDER THE SINGLE DELEGATION STATEMENT"));
       assert.ok(markdown.includes("use `executor`"));
-      assert.ok(markdown.includes("Codex native subagents for bounded implementation"));
+      assert.ok(markdown.includes("Codex native subagents for independent, bounded implementation"));
       for (const role of [
         "explore", "researcher", "dependency-expert", "planner", "architect",
         "debugger", "executor", "test-engineer", "verifier", "critic",
@@ -432,7 +432,7 @@ describe("#4522 setup guidance matrix", () => {
         .replace("Role prompts under", "Rôles disponibles\ndans")
         .replace("For prompt-side `$team`,", "Desde el chat,\npara `$team`…")
         .replace("Registered Codex plugin marketplace surfaces", "Plugin surfaces\nfrom the marketplace")
-        .replace("USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES THROUGHPUT.", "USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS — WHEN THAT IMPROVES THROUGHPUT!")
+        .replace("USE CODEX NATIVE SUBAGENTS ONLY UNDER THE SINGLE DELEGATION STATEMENT IN <workflows>.", "USE CODEX NATIVE SUBAGENTS ONLY UNDER THE SINGLE DELEGATION STATEMENT IN <workflows>!")
         .replace("Rules: max 6 concurrent child agents;", "Rules — max 6 concurrent child agents;");
       assert.notEqual(paraphrased, template);
       const oldOutput = capabilityRender(template, cell);

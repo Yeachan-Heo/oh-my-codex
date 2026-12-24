@@ -312,7 +312,7 @@ describe('omx agents-init', () => {
       const rootAgents = await readFile(join(wd, 'AGENTS.md'), 'utf-8');
       assert.doesNotMatch(rootAgents, /\$team|### Team protocol|Reserve `worker`/);
       assert.ok(!rootAgents.includes('OMX:OPTION:'));
-      assert.ok(rootAgents.includes('USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS'));
+      assert.ok(rootAgents.includes('USE CODEX NATIVE SUBAGENTS ONLY UNDER THE SINGLE DELEGATION STATEMENT'));
       assert.ok(rootAgents.includes('Outside active `swarm` mode, use `executor`'));
       assert.ok(rootAgents.includes('<!-- OMX:AGENTS-INIT:MANUAL:START -->'));
     } finally {
