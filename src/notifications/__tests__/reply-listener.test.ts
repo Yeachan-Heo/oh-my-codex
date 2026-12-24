@@ -147,6 +147,7 @@ describe('sanitizeReplyInput', () => {
   it('replaces newlines with spaces', () => {
     assert.equal(sanitizeReplyInput('line1\nline2'), 'line1 line2');
     assert.equal(sanitizeReplyInput('line1\r\nline2'), 'line1 line2');
+    assert.equal(sanitizeReplyInput('line1\rline2'), 'line1 line2');
   });
 
   it('escapes backslashes', () => {

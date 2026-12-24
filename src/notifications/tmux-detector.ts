@@ -126,9 +126,9 @@ export function buildSendPaneArgvs(
   pressEnter: boolean = true,
   options: { encodeLiteral?: boolean } = {},
 ): string[][] {
-  // Replace newlines with spaces so they cannot act as submit keypresses when the text
-  // is delivered byte-for-byte via -l (literal) mode.
-  const safe = text.replace(/\r?\n/g, ' ');
+  // Replace CR/LF newlines with spaces so they cannot act as submit keypresses when
+  // the text is delivered byte-for-byte via -l (literal) mode.
+  const safe = text.replace(/\r\n?|\n/g, ' ');
 
   // Use -l (literal) so tmux key names inside the text are never interpreted
   // as key presses. Use -- to prevent text starting with '-' from being

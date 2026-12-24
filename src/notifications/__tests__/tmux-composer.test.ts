@@ -63,12 +63,21 @@ it('keeps LF and CRLF out of guarded and direct notification drafts without subm
   const bytes = await recordInput(async (pane) => {
     const expectedIdentity = readReplyPaneIdentity(pane, 'probe');
     assert.ok(expectedIdentity);
-    // #4330 probe: shortening each CRLF below to CR leaves a raw CR in both
-    // drafts on tmux 3.2a. Don't encode that as the intended draft contract.
     assert.equal(sendToPane(pane, 'guarded\r\none\ntwo', false, { expectedIdentity }), true);
     assert.equal(sendToPane(pane, '|direct\none\r\ntwo', false), true);
   });
   assert.equal(bytes, 'guarded one two|direct one twoEND');
+});
+
+it('keeps lone CR out of guarded and direct notification drafts without submitting', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane) => {
+    const expectedIdentity = readReplyPaneIdentity(pane, 'probe');
+    assert.ok(expectedIdentity);
+    // A lone CR is a submit key in a raw TUI composer, not literal draft text.
+    assert.equal(sendToPane(pane, 'guarded\rone', false, { expectedIdentity }), true);
+    assert.equal(sendToPane(pane, '|direct\rtwo', false), true);
+  });
+  assert.equal(bytes, 'guarded one|direct twoEND');
 });
 
 it('preserves trailing semicolons in direct and guarded notification drafts', requiresTmux, async () => {
