@@ -25,11 +25,9 @@ import {
 export const DIRTY_WORKTREE_GUIDANCE = [
   "## Session start: dirty worktree detected",
   "",
-  "This worktree has uncommitted changes that were present when the session launched.",
-  "Before executing the requested task, resolve the dirty state first:",
-  "1. Review uncommitted changes with `git status` and `git diff`.",
-  "2. Commit, stash, or discard changes as appropriate.",
-  "3. Then proceed with the original task.",
+  "This worktree had uncommitted changes before this session started. Treat them as the user's existing work.",
+  "Review them with `git status` and `git diff`, and ask the user before committing, stashing, or discarding them.",
+  "Do not commit, stash, or discard these changes on your own.",
 ].join("\n");
 
 export interface ActiveSessionMode {
