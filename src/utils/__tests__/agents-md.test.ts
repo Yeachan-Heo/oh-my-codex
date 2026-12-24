@@ -669,6 +669,59 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('matches a managed baseline when a padded user policy block sits between adjacent generated lines', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '<section>',
+      'Section body.',
+      '<second>',
+      'Second body.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const record = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(generated, 'project') ?? '',
+      'project',
+    );
+    assert.notEqual(record, 'invalid');
+    if (record === 'invalid') return;
+
+    const withPolicy = generated.replace(
+      '<section>\nSection body.',
+      `<section>\n\n${policyBlock}\n\nSection body.`,
+    );
+    assert.notEqual(withPolicy, generated);
+    const plan = planGuidanceChange({
+      operation: 'refresh',
+      existing: withPolicy,
+      incoming: generated,
+      record,
+      scope: 'project',
+    });
+    assert.notEqual(plan.action, 'conflict');
+
+    const policyRecord = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(withPolicy, 'project') ?? '',
+      'project',
+    );
+    assert.notEqual(policyRecord, 'invalid');
+    if (policyRecord === 'invalid') return;
+    const movedPolicy = generated.replace(
+      '<second>\nSecond body.',
+      `<second>\n\n${policyBlock}\n\nSecond body.`,
+    );
+    assert.notEqual(movedPolicy, withPolicy);
+    assert.equal(
+      guidanceSectionsMatch(classifyAgentsFile(movedPolicy), policyRecord),
+      true,
+    );
+  });
+
   it('ignores multiple blank lines around a standalone user policy block in the managed digest', () => {
     const generated = [
       OMX_MANAGED_AGENTS_START_MARKER,
