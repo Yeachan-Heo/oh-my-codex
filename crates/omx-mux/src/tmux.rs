@@ -2,7 +2,10 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-use crate::types::{MuxAdapter, MuxError, MuxOperation, MuxOutcome, MuxTarget, SubmitPolicy};
+use crate::types::{
+    normalize_newlines_to_spaces, MuxAdapter, MuxError, MuxOperation, MuxOutcome, MuxTarget,
+    SubmitPolicy,
+};
 
 /// Run a tmux command with the given arguments. Returns stdout on success.
 fn run_tmux(args: &[&str]) -> Result<String, MuxError> {
@@ -63,13 +66,15 @@ pub(crate) fn encode_tmux_literal_text(text: &str) -> String {
 /// `--` keeps option-like payloads from being parsed as flags and the encoder
 /// protects a trailing tmux command separator.
 pub(crate) fn build_send_keys_args(target: &str, text: &str) -> Vec<String> {
+    // Direct `send-keys -l` without bracketed paste treats CR/LF as submit keys.
+    let safe = normalize_newlines_to_spaces(text);
     vec![
         "send-keys".to_string(),
         "-t".to_string(),
         target.to_string(),
         "-l".to_string(),
         "--".to_string(),
-        encode_tmux_literal_text(text),
+        encode_tmux_literal_text(&safe),
     ]
 }
 
@@ -129,7 +134,7 @@ impl TmuxAdapter {
         envelope: &crate::types::InputEnvelope,
     ) -> Result<MuxOutcome, MuxError> {
         let handle = resolve_target_handle(target)?;
-        let text = envelope.normalized_text();
+        let text = normalize_newlines_to_spaces(&envelope.normalized_text());
 
         // Send the literal text
         let args = build_send_keys_args(&handle, &text);
@@ -254,6 +259,18 @@ mod tests {
         assert_eq!(
             args,
             ["send-keys", "-t", "sess:0.1", "-l", "--", "hello world"].map(String::from)
+        );
+    }
+
+    #[test]
+    fn build_send_keys_args_keeps_cr_lf_out_of_direct_literal_argv() {
+        assert_eq!(
+            build_send_keys_args("sess:0.1", "line1\rline2\nline3\r\nline4")[5],
+            "line1 line2 line3 line4"
+        );
+        assert_eq!(
+            build_send_keys_args("sess:0.1", "line1\r\nline2;")[5],
+            "line1 line2\\;"
         );
     }
 
