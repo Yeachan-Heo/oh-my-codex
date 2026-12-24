@@ -948,6 +948,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
             submitKeyPresses,
             submitKey: 'Enter',
             typePrompt: false,
+            queueFirstSubmit: leaderTargeted,
           });
           if (!retrySend.ok && retrySend.reason === EXACT_PANE_UNAVAILABLE_REASON) {
             return exactPaneFailure({ reason: retrySend.reason, proof: retrySend.exactPaneProof }, true);
