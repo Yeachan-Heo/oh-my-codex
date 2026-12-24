@@ -669,6 +669,45 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('ignores multiple blank lines around a standalone user policy block in the managed digest', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      '',
+      'First generated paragraph.',
+      '',
+      'Second generated paragraph.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const variants = [
+      generated.replace(
+        `${OMX_MANAGED_AGENTS_START_MARKER}\n# Managed guidance`,
+        `${OMX_MANAGED_AGENTS_START_MARKER}\n\n\n${policyBlock}\n\n\n# Managed guidance`,
+      ),
+      generated.replace(
+        'First generated paragraph.\n\nSecond generated paragraph.',
+        `First generated paragraph.\n\n\n${policyBlock}\n\n\nSecond generated paragraph.`,
+      ),
+      generated.replace(
+        `Second generated paragraph.\n${OMX_MANAGED_AGENTS_END_MARKER}`,
+        `Second generated paragraph.\n\n\n${policyBlock}\n\n\n${OMX_MANAGED_AGENTS_END_MARKER}`,
+      ),
+    ];
+    for (const content of variants) {
+      assert.notEqual(content, generated);
+      assert.equal(
+        managedAgentsDigest(content),
+        managedAgentsDigest(generated),
+      );
+    }
+  });
+
   it('ignores fenced marker examples when classifying managed boundaries and policy', () => {
     const fenced = [
       '```md',

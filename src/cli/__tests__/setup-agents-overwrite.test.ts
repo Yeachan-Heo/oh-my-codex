@@ -2225,6 +2225,46 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('does not treat a multi-blank-padded policy block inside managed content as a local edit', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-policy-multi-blank-'));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled' } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const heading = '# oh-my-codex - Intelligent Multi-Agent Orchestration';
+      const policyBlock = [
+        OMX_USER_POLICY_START_MARKER,
+        'Keep durable operator guidance.',
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\n');
+      const withPolicy = generated.replace(
+        `${heading}\n\n`,
+        `${heading}\n\n\n${policyBlock}\n\n\n`,
+      );
+      assert.notEqual(withPolicy, generated);
+      await writeFile(agentsPath, withPolicy);
+
+      const output = await runSetupWithCapturedLogs(wd, options);
+
+      assert.doesNotMatch(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+      assert.match(output, /AGENTS\.md already up to date in project root\./);
+      const refreshed = await readFile(agentsPath, 'utf-8');
+      assert.equal(refreshed, withPolicy);
+      assert.equal(countOccurrences(refreshed, OMX_USER_POLICY_START_MARKER), 1);
+      assert.match(refreshed, /Keep durable operator guidance\./);
+      assert.equal(existsSync(`${agentsPath}.bak`), false);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('does not treat a blank-padded policy block after the managed boundary as a local edit', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-policy-after-managed-start-')));
     const restoreTty = setMockTty(false);
