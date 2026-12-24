@@ -12,7 +12,9 @@ import {
   DIRTY_WORKTREE_GUIDANCE,
   getCompactionInstructions,
   getNativeSubagentRoutingInstructions,
+  writeSessionLaunchContext,
 } from '../../hooks/session-context.js';
+import { syncCanonicalSkillStateForMode } from '../../state/skill-active.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const script = join(repoRoot, 'scripts', 'progressive-guidance', 'measure.mjs');
@@ -296,6 +298,17 @@ describe('progressive guidance offline measurement', () => {
         pid: process.pid,
         cwd: leaderCwd,
       });
+      await writeSessionLaunchContext(leaderCwd, leaderSessionId, {
+        version: 1,
+        dirtyWorktree: true,
+      });
+      await syncCanonicalSkillStateForMode({
+        cwd: leaderCwd,
+        mode: 'team',
+        active: true,
+        sessionId: leaderSessionId,
+        currentPhase: 'executing',
+      });
 
       process.env.TMUX = '1';
       process.env.TMUX_PANE = paneId;
@@ -340,6 +353,16 @@ describe('progressive guidance offline measurement', () => {
         true,
         'verified Team-worker SessionStart currently receives canonical fragments',
       );
+      assert.equal(
+        observations.find((entry) => entry.id === 'dirty-worktree-guidance')?.delivered,
+        false,
+        'leader launch-context is session-scoped and is not delivered to a Team-worker SessionStart',
+      );
+      assert.equal(
+        observations.find((entry) => entry.id === 'team-orchestrator-overlay')?.delivered,
+        false,
+        'leader active Team state is session-scoped and is not delivered to a Team-worker SessionStart',
+      );
 
       const result = runMeasure();
       assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -348,12 +371,13 @@ describe('progressive guidance offline measurement', () => {
           fixedFragments: Array<{ id: string; condition: string }>;
         };
       };
-      for (const observation of observations.filter((entry) => entry.delivered)) {
+      for (const observation of observations) {
         const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === observation.id);
         assert.ok(fragment, `missing SessionStart fragment ${observation.id}`);
-        assert.ok(
+        assert.equal(
           fragment.condition.includes('Team-worker'),
-          `${observation.id} condition must report verified Team-worker delivery: ${fragment.condition}`,
+          observation.delivered,
+          `${observation.id} condition must match verified Team-worker delivery: ${fragment.condition}`,
         );
       }
     } finally {
