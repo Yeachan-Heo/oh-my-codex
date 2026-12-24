@@ -210,7 +210,7 @@ const fixedSessionContextFragments = [
   {
     id: 'dirty-worktree-guidance',
     bytes: byteLength(sessionContext.DIRTY_WORKTREE_GUIDANCE),
-    condition: 'root/leader SessionStart, and belonging native subagent SessionStart, when the session launch worktree was dirty',
+    condition: 'root/leader SessionStart on startup, when the session launch worktree was dirty',
   },
   {
     id: 'team-orchestrator-overlay',

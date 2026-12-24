@@ -346,6 +346,7 @@ describe('progressive guidance offline measurement', () => {
           hook_event_name: 'SessionStart',
           cwd: root,
           session_id: 'child-native',
+          source: 'startup',
           transcript_path: transcriptPath,
         },
         { cwd: root, sessionOwnerPid: process.pid },
@@ -376,8 +377,8 @@ describe('progressive guidance offline measurement', () => {
       for (const observation of observations) {
         assert.equal(
           observation.delivered,
-          true,
-          `canonical-session subagent SessionStart currently receives ${observation.id}`,
+          observation.id !== 'dirty-worktree-guidance',
+          `canonical-session subagent SessionStart ${observation.id} delivery`,
         );
       }
 
