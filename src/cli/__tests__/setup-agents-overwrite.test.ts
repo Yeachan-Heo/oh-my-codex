@@ -2265,6 +2265,49 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('does not treat whitespace-padded policy block separators as a local managed edit', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-setup-policy-whitespace-padding-'));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled' } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const heading = '# oh-my-codex - Intelligent Multi-Agent Orchestration';
+      for (const [name, eol, blankLine] of [
+        ['space', '\n', ' \n'],
+        ['tab', '\n', '\t\n'],
+        ['crlf', '\r\n', '\r\n'],
+      ] as const) {
+        const policyBlock = [
+          OMX_USER_POLICY_START_MARKER,
+          'Keep durable operator guidance.',
+          OMX_USER_POLICY_END_MARKER,
+        ].join(eol);
+        const withPolicy = generated.replace(
+          `${heading}\n\n`,
+          `${heading}\n${blankLine}${policyBlock}${eol}${blankLine}`,
+        );
+        assert.notEqual(withPolicy, generated, name);
+        await writeFile(agentsPath, withPolicy);
+
+        const output = await runSetupWithCapturedLogs(wd, options);
+
+        assert.doesNotMatch(output, /Local edits detected inside the OMX-managed AGENTS\.md region/, name);
+        assert.match(output, /AGENTS\.md already up to date in project root\./, name);
+        assert.equal(existsSync(`${agentsPath}.bak`), false, name);
+        assert.equal(await readFile(agentsPath, 'utf-8'), withPolicy, name);
+      }
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('does not treat a padded policy block between adjacent generated lines as a local edit', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-policy-adjacent-lines-'));
     const restoreTty = setMockTty(false);
