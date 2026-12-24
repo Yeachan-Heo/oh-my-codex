@@ -71,6 +71,20 @@ function slugify(value) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
 
+function renderInvariants(content) {
+  return {
+    anchorResolution: content.includes('](#durable-runtime-invariants-canonical-ssot)'),
+    approvalBoundaries: content.includes('ASK only when blocked')
+      && content.includes('Ask-vs-proceed is defined once below'),
+    claimBeforeWork: content.includes('claim before work'),
+    cancellationScope: content.includes('Cancellation parses and validates arguments before mutation'),
+    evidenceRequirements: content.includes('Verify before claiming completion')
+      && content.includes('report evidence'),
+    nativeDelegation: content.includes('Codex native subagents'),
+    teamProtocol: content.includes('### Team protocol'),
+  };
+}
+
 function measureModules(content) {
   const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const markers = [];
@@ -157,12 +171,13 @@ for (const scope of ['user', 'project']) {
         productionOutputBytes: byteLength(productionOutput),
         productionOutputLines: lineCount(productionOutput),
         productionOutputSha256: sha256(productionOutput),
+        invariants: renderInvariants(productionOutput),
       });
     }
   }
 }
 
-const teamOrchestratorOverlay = readFileSync(join(repoRoot, 'prompts', 'team-orchestrator.md'), 'utf8').trim();
+const teamOrchestratorOverlay = await sessionContext.readTeamOrchestratorOverlay();
 const fixedSessionContextFragments = [
   {
     id: 'native-subagent-routing',
