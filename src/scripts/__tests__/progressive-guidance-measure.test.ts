@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -232,6 +232,137 @@ describe('progressive guidance offline measurement', () => {
     } finally {
       await rm(rootDir, { recursive: true, force: true });
       await rm(childDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports verified Team-worker SessionStart fragment delivery accurately', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-worker-'));
+    const envKeys = [
+      'TMUX',
+      'TMUX_PANE',
+      'OMX_TEAM_INTERNAL_WORKER',
+      'OMX_TEAM_WORKER',
+      'OMX_TEAM_STATE_ROOT',
+      'OMX_TEAM_LEADER_CWD',
+    ] as const;
+    const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+    try {
+      const canonicalRoot = realpathSync(root);
+      const leaderCwd = join(canonicalRoot, 'leader');
+      const stateRoot = join(leaderCwd, '.omx', 'state');
+      const teamName = 'guidance-team';
+      const workerName = 'worker-1';
+      const paneId = '%77';
+      const workerCwd = join(leaderCwd, '.omx', 'team', teamName, 'worktrees', workerName);
+      await mkdir(workerCwd, { recursive: true });
+      await mkdir(join(stateRoot, 'sessions'), { recursive: true });
+      const teamRoot = join(stateRoot, 'team', teamName);
+      const writeJson = async (path: string, value: unknown): Promise<void> => {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, JSON.stringify(value, null, 2));
+      };
+      await writeJson(join(teamRoot, 'workers', workerName, 'identity.json'), {
+        name: workerName,
+        index: 1,
+        role: 'executor',
+        assigned_tasks: ['1'],
+        pane_id: paneId,
+        worktree_path: workerCwd,
+        team_state_root: stateRoot,
+      });
+      const metadata = {
+        name: teamName,
+        leader_cwd: leaderCwd,
+        team_state_root: stateRoot,
+        leader_pane_id: '%42',
+        workers: [{
+          name: workerName,
+          pane_id: paneId,
+          worktree_path: workerCwd,
+          team_state_root: stateRoot,
+        }],
+      };
+      await writeJson(join(teamRoot, 'manifest.v2.json'), metadata);
+      await writeJson(join(teamRoot, 'config.json'), metadata);
+      const leaderSessionId = 'omx-guidance-leader';
+      await writeJson(join(stateRoot, 'session.json'), {
+        session_id: leaderSessionId,
+        native_session_id: 'leader-native',
+        pid: process.pid,
+      });
+      await writeJson(join(stateRoot, 'sessions', leaderSessionId, 'session.json'), {
+        session_id: leaderSessionId,
+        native_session_id: 'leader-native',
+        pid: process.pid,
+        cwd: leaderCwd,
+      });
+
+      process.env.TMUX = '1';
+      process.env.TMUX_PANE = paneId;
+      process.env.OMX_TEAM_INTERNAL_WORKER = `${teamName}/${workerName}`;
+      process.env.OMX_TEAM_WORKER = `${teamName}/${workerName}`;
+      process.env.OMX_TEAM_STATE_ROOT = stateRoot;
+      process.env.OMX_TEAM_LEADER_CWD = leaderCwd;
+
+      const workerResult = await dispatchCodexNativeHook(
+        { hook_event_name: 'SessionStart', cwd: workerCwd, session_id: 'worker-native-1' },
+        { cwd: workerCwd, sessionOwnerPid: process.pid },
+      );
+      const workerContext = String(
+        (workerResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? '',
+      );
+      const observations = [
+        {
+          id: 'native-subagent-routing',
+          delivered: workerContext.includes(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`),
+        },
+        {
+          id: 'compaction-protocol',
+          delivered: workerContext.includes(`**Compaction Protocol:**\n${getCompactionInstructions()}`),
+        },
+        {
+          id: 'dirty-worktree-guidance',
+          delivered: workerContext.includes(DIRTY_WORKTREE_GUIDANCE),
+        },
+        {
+          id: 'team-orchestrator-overlay',
+          delivered: workerContext.includes('**Orchestration Mode:** team'),
+        },
+      ];
+      assert.equal(
+        observations.find((entry) => entry.id === 'native-subagent-routing')?.delivered,
+        true,
+        'verified Team-worker SessionStart currently receives canonical fragments',
+      );
+      assert.equal(
+        observations.find((entry) => entry.id === 'compaction-protocol')?.delivered,
+        true,
+        'verified Team-worker SessionStart currently receives canonical fragments',
+      );
+
+      const result = runMeasure();
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const report = JSON.parse(result.stdout) as {
+        sessionContext: {
+          fixedFragments: Array<{ id: string; condition: string }>;
+        };
+      };
+      for (const observation of observations.filter((entry) => entry.delivered)) {
+        const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === observation.id);
+        assert.ok(fragment, `missing SessionStart fragment ${observation.id}`);
+        assert.ok(
+          fragment.condition.includes('Team-worker'),
+          `${observation.id} condition must report verified Team-worker delivery: ${fragment.condition}`,
+        );
+      }
+    } finally {
+      for (const key of envKeys) {
+        const previous = previousEnv.get(key);
+        if (previous === undefined) delete process.env[key];
+        else process.env[key] = previous;
+      }
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
