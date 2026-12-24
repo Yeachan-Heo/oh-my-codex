@@ -11,9 +11,11 @@ import type { CatalogManifest } from "../../catalog/schema.js";
 import {
   composeRoleInstructionsForRole,
   generateAgentToml,
+  generateStandaloneAgentToml,
   installNativeAgentConfigs,
   isSafelyEditableNativeAgentToml,
 } from "../native-config.js";
+import { readTopLevelTomlString } from "../../utils/toml.js";
 
 function manifestWithAgents(names: string[]): CatalogManifest {
   return {
@@ -370,6 +372,72 @@ describe("agents/native-config", () => {
 
     const tripleQuoteBlocks = toml.match(/\"\"\"/g) || [];
     assert.equal(tripleQuoteBlocks.length, 2, "only TOML delimiters should remain as raw triple quotes");
+    assert.match(parsed.developer_instructions as string, /"""danger"""/);
+  });
+
+  it("escapes backslashes, line-ending backslashes, triple quotes, and control chars in generated TOML", () => {
+    const instructions = [
+      String.raw`Match regex ^\d+\.\w+\s*$ on paths like C:\Users\dev and C:\temp\notes.`,
+      "Preserve trailing backslash without line trimming:\\",
+      "  indented continuation line",
+      String.raw`Quotes: \""" and \"\"\" and """triple""" and """"quad""""`,
+      "Controls:\u0000\b\f\rEnd",
+    ].join("\n");
+
+    const toml = generateStandaloneAgentToml({
+      name: "win-regex-agent",
+      description: 'Runs C:\\temp\\tool\nwith "quotes"\tand\rCR',
+      developerInstructions: instructions,
+      model: "gpt-6.2-sol",
+      reasoningEffort: "medium",
+    });
+
+    const parsed = parseToml(toml);
+    assert.equal(parsed.name, "win-regex-agent");
+    assert.equal(parsed.description, 'Runs C:\\temp\\tool\nwith "quotes"\tand\rCR');
+    assert.equal(parsed.developer_instructions, `${instructions}\n`);
+    assert.equal(readTopLevelTomlString(toml, "developer_instructions"), `${instructions}\n`);
+    assert.equal(isSafelyEditableNativeAgentToml(toml, "win-regex-agent", true), true);
+
+    const tripleQuoteBlocks = toml.match(/"""/g) || [];
+    assert.equal(tripleQuoteBlocks.length, 2, "only TOML delimiters should remain as raw triple quotes");
+  });
+
+  it("round-trips prompts with backslashes and regexes through generateAgentToml", () => {
+    const prompt = String.raw`Inspect C:\Users\dev\notes.md and match \d+ and \t literally.`;
+    const toml = generateAgentToml(AGENT_DEFINITIONS.executor, prompt);
+    const parsed = parseToml(toml);
+    assert.ok(
+      (parsed.developer_instructions as string).startsWith(prompt),
+      "prompt backslashes must survive TOML round-trip verbatim",
+    );
+    assert.equal(isSafelyEditableNativeAgentToml(toml, "executor", true), true);
+  });
+
+  it("keeps CRLF prompts LF-normalized on disk while preserving exact CRLF content and editability", () => {
+    const prompt = "Line one\r\nLine two\r\nC:\\Users\\dev";
+    const toml = generateAgentToml(AGENT_DEFINITIONS.executor, prompt);
+    assert.equal(toml.includes("\r"), false, "generated TOML should not contain raw CR characters");
+    const parsed = parseToml(toml);
+    assert.ok((parsed.developer_instructions as string).startsWith(prompt));
+    assert.equal(
+      readTopLevelTomlString(toml, "developer_instructions"),
+      parsed.developer_instructions,
+    );
+    assert.equal(isSafelyEditableNativeAgentToml(toml, "executor", true), true);
+  });
+
+  it("escapes control characters in the header comment so names cannot inject TOML keys", () => {
+    const toml = generateStandaloneAgentToml({
+      name: "agent\ninjected = true",
+      description: "safe description",
+      developerInstructions: "stay safe",
+    });
+    const parsed = parseToml(toml);
+    assert.equal(parsed.name, "agent\ninjected = true");
+    assert.equal("injected" in parsed, false);
+    assert.equal(parsed.description, "safe description");
+    assert.equal(parsed.developer_instructions, "stay safe\n");
   });
 
   it("applies configured reasoning overrides and normalizes unsupported values", async () => {

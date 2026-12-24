@@ -32,6 +32,7 @@ import {
   type PerAgentReasoningEffort,
 } from "../config/models.js";
 import { codexAgentsDir } from "../utils/paths.js";
+import { escapeTomlString } from "../utils/toml.js";
 
 
 
@@ -385,31 +386,48 @@ export function stripFrontmatter(content: string): string {
 }
 
 /**
- * Escape content for TOML triple-quoted strings.
- * TOML """ strings only need to escape sequences of 3+ consecutive quotes.
+ * Escape content for TOML multi-line basic strings (`"""..."""`).
+ * Backslashes must be escaped first (before inserting quote escapes), along with
+ * disallowed control characters and runs of 3+ consecutive quotes.
  */
 function escapeTomlMultiline(s: string): string {
-  return s.replace(/"{3,}/g, (match) => match.split("").join("\\"));
-}
-
-function escapeTomlBasicString(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  let out = "";
+  for (let i = 0; i < s.length; i += 1) {
+    const ch = s[i]!;
+    if (ch === "\\") {
+      out += "\\\\";
+    } else if (ch === "\b") {
+      out += "\\b";
+    } else if (ch === "\f") {
+      out += "\\f";
+    } else if (ch === "\r") {
+      out += "\\r";
+    } else {
+      const code = ch.charCodeAt(0);
+      if ((code < 0x20 && code !== 0x09 && code !== 0x0a) || code === 0x7f) {
+        out += `\\u${code.toString(16).padStart(4, "0").toUpperCase()}`;
+      } else {
+        out += ch;
+      }
+    }
+  }
+  return out.replace(/"{3,}/g, (match) => match.replace(/"/g, '\\"'));
 }
 
 export function generateStandaloneAgentToml(
   config: GeneratedNativeAgentConfig,
 ): string {
   const lines = [
-    `# oh-my-codex agent: ${config.name}`,
-    `name = "${escapeTomlBasicString(config.name)}"`,
-    `description = "${escapeTomlBasicString(config.description)}"`,
+    `# oh-my-codex agent: ${escapeTomlString(config.name)}`,
+    `name = "${escapeTomlString(config.name)}"`,
+    `description = "${escapeTomlString(config.description)}"`,
   ];
 
   if (config.model) {
-    lines.push(`model = "${escapeTomlBasicString(config.model)}"`);
+    lines.push(`model = "${escapeTomlString(config.model)}"`);
   }
   if (config.modelProvider) {
-    lines.push(`model_provider = "${escapeTomlBasicString(config.modelProvider)}"`);
+    lines.push(`model_provider = "${escapeTomlString(config.modelProvider)}"`);
   }
   if (config.reasoningEffort) {
     lines.push(`model_reasoning_effort = "${config.reasoningEffort}"`);
