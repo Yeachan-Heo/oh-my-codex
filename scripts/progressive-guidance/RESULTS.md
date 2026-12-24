@@ -108,16 +108,23 @@ returned as `hookSpecificOutput.additionalContext`; launch-only state is
 persisted once and replayed on startup/resume/clear/compact/fork. This is a
 separate delivery channel from the installed `AGENTS.md` measured above.
 
+Native subagent `SessionStart` events skip canonical context
+(`skipCanonicalSessionStartContext` in `src/scripts/codex-native-hook.ts`), and
+workers use the separate worker composition path. Verified authoritative
+Team-worker `SessionStart` events currently do not set that skip flag, so the
+canonical builder still runs and delivers the fixed fragments whose conditions
+match; this static measurement does not change that runtime behavior.
+
 Fixed fragments measured from production `dist/hooks/session-context.js` and
 `prompts/team-orchestrator.md` (byte counts include the delivered section
 headers):
 
 | Fragment | Bytes | Condition |
 | --- | ---: | --- |
-| native-subagent-routing | 709 | every SessionStart |
-| compaction-protocol | 384 | every SessionStart |
-| dirty-worktree-guidance | 350 | SessionStart when the launch worktree was dirty |
-| team-orchestrator-overlay | 713 | SessionStart when Team mode is active |
+| native-subagent-routing | 709 | root/leader SessionStart and verified Team-worker SessionStart |
+| compaction-protocol | 384 | root/leader SessionStart and verified Team-worker SessionStart |
+| dirty-worktree-guidance | 350 | root/leader SessionStart when the launch worktree was dirty |
+| team-orchestrator-overlay | 713 | root/leader SessionStart when Team mode is active |
 
 The full `SessionStart` `additionalContext` also includes dynamic sections
 (execution environment, active modes, standing directives, project memory,

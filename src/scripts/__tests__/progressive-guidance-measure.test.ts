@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
+import { dispatchCodexNativeHook } from '../../scripts/codex-native-hook.js';
 import {
   DIRTY_WORKTREE_GUIDANCE,
   getCompactionInstructions,
   getNativeSubagentRoutingInstructions,
+  writeSessionLaunchContext,
 } from '../../hooks/session-context.js';
+import { syncCanonicalSkillStateForMode } from '../../state/skill-active.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const script = join(repoRoot, 'scripts', 'progressive-guidance', 'measure.mjs');
@@ -156,5 +161,232 @@ describe('progressive guidance offline measurement', () => {
       })),
       before,
     );
+  });
+
+  it('scopes fixed SessionStart fragments to root/leader sessions', async () => {
+    const rootDir = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-root-'));
+    const childDir = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-child-'));
+    try {
+      await mkdir(join(rootDir, '.omx', 'state'), { recursive: true });
+      const rootResult = await dispatchCodexNativeHook(
+        { hook_event_name: 'SessionStart', cwd: rootDir, session_id: 'root-session' },
+        { cwd: rootDir, sessionOwnerPid: process.pid },
+      );
+      const rootContext = String(
+        (rootResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? '',
+      );
+      assert.match(rootContext, /\*\*Native Subagent Routing:\*\*/);
+      assert.match(rootContext, /\*\*Compaction Protocol:\*\*/);
+
+      await mkdir(join(childDir, '.omx', 'state'), { recursive: true });
+      const transcriptPath = join(childDir, 'agent-child.jsonl');
+      await writeFile(
+        transcriptPath,
+        `${JSON.stringify({
+          type: 'session_meta',
+          payload: {
+            id: 'child-native',
+            source: {
+              subagent: {
+                thread_spawn: { parent_thread_id: 'leader-native', agent_role: 'explorer' },
+              },
+            },
+          },
+        })}\n`,
+      );
+      const childResult = await dispatchCodexNativeHook(
+        {
+          hook_event_name: 'SessionStart',
+          cwd: childDir,
+          session_id: 'child-native',
+          transcript_path: transcriptPath,
+        },
+        { cwd: childDir, sessionOwnerPid: process.pid },
+      );
+      const childContext = String(
+        (childResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? '',
+      );
+      assert.doesNotMatch(childContext, /\*\*Native Subagent Routing:\*\*/);
+      assert.doesNotMatch(childContext, /\*\*Compaction Protocol:\*\*/);
+
+      const result = runMeasure();
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const report = JSON.parse(result.stdout) as {
+        sessionContext: {
+          fixedFragments: Array<{ id: string; bytes: number; condition: string }>;
+        };
+      };
+      for (const id of [
+        'native-subagent-routing',
+        'compaction-protocol',
+        'dirty-worktree-guidance',
+        'team-orchestrator-overlay',
+      ]) {
+        const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === id);
+        assert.ok(fragment, `missing SessionStart fragment ${id}`);
+        assert.ok(
+          fragment.condition.startsWith('root/leader SessionStart'),
+          `${id} condition: ${fragment.condition}`,
+        );
+      }
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+      await rm(childDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports verified Team-worker SessionStart fragment delivery accurately', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-worker-'));
+    const envKeys = [
+      'TMUX',
+      'TMUX_PANE',
+      'OMX_TEAM_INTERNAL_WORKER',
+      'OMX_TEAM_WORKER',
+      'OMX_TEAM_STATE_ROOT',
+      'OMX_TEAM_LEADER_CWD',
+    ] as const;
+    const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+    try {
+      const canonicalRoot = realpathSync(root);
+      const leaderCwd = join(canonicalRoot, 'leader');
+      const stateRoot = join(leaderCwd, '.omx', 'state');
+      const teamName = 'guidance-team';
+      const workerName = 'worker-1';
+      const paneId = '%77';
+      const workerCwd = join(leaderCwd, '.omx', 'team', teamName, 'worktrees', workerName);
+      await mkdir(workerCwd, { recursive: true });
+      await mkdir(join(stateRoot, 'sessions'), { recursive: true });
+      const teamRoot = join(stateRoot, 'team', teamName);
+      const writeJson = async (path: string, value: unknown): Promise<void> => {
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, JSON.stringify(value, null, 2));
+      };
+      await writeJson(join(teamRoot, 'workers', workerName, 'identity.json'), {
+        name: workerName,
+        index: 1,
+        role: 'executor',
+        assigned_tasks: ['1'],
+        pane_id: paneId,
+        worktree_path: workerCwd,
+        team_state_root: stateRoot,
+      });
+      const metadata = {
+        name: teamName,
+        leader_cwd: leaderCwd,
+        team_state_root: stateRoot,
+        leader_pane_id: '%42',
+        workers: [{
+          name: workerName,
+          pane_id: paneId,
+          worktree_path: workerCwd,
+          team_state_root: stateRoot,
+        }],
+      };
+      await writeJson(join(teamRoot, 'manifest.v2.json'), metadata);
+      await writeJson(join(teamRoot, 'config.json'), metadata);
+      const leaderSessionId = 'omx-guidance-leader';
+      await writeJson(join(stateRoot, 'session.json'), {
+        session_id: leaderSessionId,
+        native_session_id: 'leader-native',
+        pid: process.pid,
+      });
+      await writeJson(join(stateRoot, 'sessions', leaderSessionId, 'session.json'), {
+        session_id: leaderSessionId,
+        native_session_id: 'leader-native',
+        pid: process.pid,
+        cwd: leaderCwd,
+      });
+      await writeSessionLaunchContext(leaderCwd, leaderSessionId, {
+        version: 1,
+        dirtyWorktree: true,
+      });
+      await syncCanonicalSkillStateForMode({
+        cwd: leaderCwd,
+        mode: 'team',
+        active: true,
+        sessionId: leaderSessionId,
+        currentPhase: 'executing',
+      });
+
+      process.env.TMUX = '1';
+      process.env.TMUX_PANE = paneId;
+      process.env.OMX_TEAM_INTERNAL_WORKER = `${teamName}/${workerName}`;
+      process.env.OMX_TEAM_WORKER = `${teamName}/${workerName}`;
+      process.env.OMX_TEAM_STATE_ROOT = stateRoot;
+      process.env.OMX_TEAM_LEADER_CWD = leaderCwd;
+
+      const workerResult = await dispatchCodexNativeHook(
+        { hook_event_name: 'SessionStart', cwd: workerCwd, session_id: 'worker-native-1' },
+        { cwd: workerCwd, sessionOwnerPid: process.pid },
+      );
+      const workerContext = String(
+        (workerResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? '',
+      );
+      const observations = [
+        {
+          id: 'native-subagent-routing',
+          delivered: workerContext.includes(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`),
+        },
+        {
+          id: 'compaction-protocol',
+          delivered: workerContext.includes(`**Compaction Protocol:**\n${getCompactionInstructions()}`),
+        },
+        {
+          id: 'dirty-worktree-guidance',
+          delivered: workerContext.includes(DIRTY_WORKTREE_GUIDANCE),
+        },
+        {
+          id: 'team-orchestrator-overlay',
+          delivered: workerContext.includes('**Orchestration Mode:** team'),
+        },
+      ];
+      assert.equal(
+        observations.find((entry) => entry.id === 'native-subagent-routing')?.delivered,
+        true,
+        'verified Team-worker SessionStart currently receives canonical fragments',
+      );
+      assert.equal(
+        observations.find((entry) => entry.id === 'compaction-protocol')?.delivered,
+        true,
+        'verified Team-worker SessionStart currently receives canonical fragments',
+      );
+      assert.equal(
+        observations.find((entry) => entry.id === 'dirty-worktree-guidance')?.delivered,
+        false,
+        'leader launch-context is session-scoped and is not delivered to a Team-worker SessionStart',
+      );
+      assert.equal(
+        observations.find((entry) => entry.id === 'team-orchestrator-overlay')?.delivered,
+        false,
+        'leader active Team state is session-scoped and is not delivered to a Team-worker SessionStart',
+      );
+
+      const result = runMeasure();
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const report = JSON.parse(result.stdout) as {
+        sessionContext: {
+          fixedFragments: Array<{ id: string; condition: string }>;
+        };
+      };
+      for (const observation of observations) {
+        const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === observation.id);
+        assert.ok(fragment, `missing SessionStart fragment ${observation.id}`);
+        assert.equal(
+          fragment.condition.includes('Team-worker'),
+          observation.delivered,
+          `${observation.id} condition must match verified Team-worker delivery: ${fragment.condition}`,
+        );
+      }
+    } finally {
+      for (const key of envKeys) {
+        const previous = previousEnv.get(key);
+        if (previous === undefined) delete process.env[key];
+        else process.env[key] = previous;
+      }
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

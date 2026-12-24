@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.5] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: updates the analyze skill to preserve source-provided forms verbatim, fixes HUD/watcher leader-activity and pane-probe reuse, fixes progressive-guidance measurement attribution, normalizes lone CR in tmux composer insertion, and ignores padded user policy blocks in the managed digest and baselines without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- The analyze skill now preserves source-provided forms verbatim (#4837).
+
+### Fixed
+
+- The notify fallback watcher reuses the active-team worker pane probe from resolved team state instead of probing panes again for leader nudges (#4839; #4326).
+- Progressive-guidance measurement scopes measured `SessionStart` fragments to root sessions (#4840; #4524).
+- Managed-digest stripping now ignores a blank-padded user policy block at the start of the digest (#4841; #4578).
+- The HUD reuses the tick's validated pane snapshot for the tmux half of the authority liveness recheck (#4842; #4326).
+- Progressive-guidance measurement now attributes Team-worker `SessionStart` fragments correctly (#4843; #4524).
+- Tmux composer insertion now normalizes lone CR (as well as LF and CRLF) to a space so carriage returns cannot act as submit keypresses in literal payloads (#4844; #4330).
+- Managed-digest stripping now ignores user policy blocks padded with multiple blank lines (#4845; #4578).
+- Progressive-guidance measurement scopes conditional `SessionStart` fragment attribution (#4846; #4524).
+- Managed baseline matching now handles policy blocks padded with blank lines (#4847; #4578).
+- Leader-activity checks now read session-scoped HUD state (`sessions/<sessionId>/hud-state.json`) before falling back to the legacy root file, preventing stale leader nudges while the leader is active (#4848; #4326).
+
+### Contributors
+
+Thanks to Bellman and Valeriy Pavlovich.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.4...v0.28.5
+
 ## [0.28.4] - 2026-12-23
 
 Patch release per owner directives 2026-12-16: fixes literal payload encoding for guarded and native tmux sends, reuses the git activity cache for team progress evidence, preserves external policy projection placement on refresh, and ignores blank-padded user policy at the end of the managed digest without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

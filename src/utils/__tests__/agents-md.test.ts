@@ -641,6 +641,126 @@ describe('agents-md helpers', () => {
     );
   });
 
+  it('ignores blank-line padding around a standalone user policy block at the start of managed guidance', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      '',
+      'First generated paragraph.',
+      '',
+      'Second generated paragraph.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const withPolicyAfterStart = generated.replace(
+      `${OMX_MANAGED_AGENTS_START_MARKER}\n# Managed guidance`,
+      `${OMX_MANAGED_AGENTS_START_MARKER}\n\n${policyBlock}\n\n# Managed guidance`,
+    );
+
+    assert.notEqual(withPolicyAfterStart, generated);
+    assert.equal(
+      managedAgentsDigest(withPolicyAfterStart),
+      managedAgentsDigest(generated),
+    );
+  });
+
+  it('matches a managed baseline when a padded user policy block sits between adjacent generated lines', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '<section>',
+      'Section body.',
+      '<second>',
+      'Second body.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const record = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(generated, 'project') ?? '',
+      'project',
+    );
+    assert.notEqual(record, 'invalid');
+    if (record === 'invalid') return;
+
+    const withPolicy = generated.replace(
+      '<section>\nSection body.',
+      `<section>\n\n${policyBlock}\n\nSection body.`,
+    );
+    assert.notEqual(withPolicy, generated);
+    const plan = planGuidanceChange({
+      operation: 'refresh',
+      existing: withPolicy,
+      incoming: generated,
+      record,
+      scope: 'project',
+    });
+    assert.notEqual(plan.action, 'conflict');
+
+    const policyRecord = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(withPolicy, 'project') ?? '',
+      'project',
+    );
+    assert.notEqual(policyRecord, 'invalid');
+    if (policyRecord === 'invalid') return;
+    const movedPolicy = generated.replace(
+      '<second>\nSecond body.',
+      `<second>\n\n${policyBlock}\n\nSecond body.`,
+    );
+    assert.notEqual(movedPolicy, withPolicy);
+    assert.equal(
+      guidanceSectionsMatch(classifyAgentsFile(movedPolicy), policyRecord),
+      true,
+    );
+  });
+
+  it('ignores multiple blank lines around a standalone user policy block in the managed digest', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '# Managed guidance',
+      '',
+      'First generated paragraph.',
+      '',
+      'Second generated paragraph.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const variants = [
+      generated.replace(
+        `${OMX_MANAGED_AGENTS_START_MARKER}\n# Managed guidance`,
+        `${OMX_MANAGED_AGENTS_START_MARKER}\n\n\n${policyBlock}\n\n\n# Managed guidance`,
+      ),
+      generated.replace(
+        'First generated paragraph.\n\nSecond generated paragraph.',
+        `First generated paragraph.\n\n\n${policyBlock}\n\n\nSecond generated paragraph.`,
+      ),
+      generated.replace(
+        `Second generated paragraph.\n${OMX_MANAGED_AGENTS_END_MARKER}`,
+        `Second generated paragraph.\n\n\n${policyBlock}\n\n\n${OMX_MANAGED_AGENTS_END_MARKER}`,
+      ),
+    ];
+    for (const content of variants) {
+      assert.notEqual(content, generated);
+      assert.equal(
+        managedAgentsDigest(content),
+        managedAgentsDigest(generated),
+      );
+    }
+  });
+
   it('ignores fenced marker examples when classifying managed boundaries and policy', () => {
     const fenced = [
       '```md',
