@@ -83,6 +83,42 @@ describe('leader runtime activity', () => {
 
 
 
+  it('reads HUD turn activity from the selected session state directory', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-leader-activity-session-hud-'));
+    const previousSessionEnv = {
+      OMX_SESSION_ID: process.env.OMX_SESSION_ID,
+      CODEX_SESSION_ID: process.env.CODEX_SESSION_ID,
+      SESSION_ID: process.env.SESSION_ID,
+    };
+    try {
+      const stateDir = join(cwd, '.omx', 'state');
+      const sessionId = 'sess-active-leader';
+      await mkdir(join(stateDir, 'sessions', sessionId), { recursive: true });
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: sessionId,
+        cwd,
+      }));
+      await writeFile(join(stateDir, 'sessions', sessionId, 'hud-state.json'), JSON.stringify({
+        last_turn_at: '2026-03-21T04:09:55.000Z',
+      }));
+      await writeFile(join(stateDir, 'leader-runtime-activity.json'), JSON.stringify({
+        last_activity_at: '2026-03-21T04:00:00.000Z',
+        last_source: 'team_status',
+      }));
+      delete process.env.OMX_SESSION_ID;
+      delete process.env.CODEX_SESSION_ID;
+      delete process.env.SESSION_ID;
+
+      assert.equal(await isLeaderRuntimeStale(stateDir, 30_000, Date.parse('2026-03-21T04:10:00.000Z')), false);
+    } finally {
+      for (const [key, value] of Object.entries(previousSessionEnv)) {
+        if (typeof value === 'string') process.env[key] = value;
+        else delete process.env[key];
+      }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('treats the leader as active when any runtime signal is still fresh', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-leader-activity-'));
     try {
