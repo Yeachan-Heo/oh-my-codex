@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { appendFile, chmod, mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { initTeamState, enqueueDispatchRequest, readDispatchRequest } from '../../team/state.js';
@@ -474,6 +475,85 @@ describe('notify-fallback watcher', () => {
     assert.match(source, /if \(currentSize < meta\.offset\) \{\s*meta\.offset = 0;\s*meta\.partial = '';/);
     assert.doesNotMatch(source, /const content = await readFile\(path, 'utf-8'\)[\s\S]*const delta = content\.slice\(meta\.offset\)/);
     assert.doesNotMatch(source, /stat\(path\)\.catch\(\(\) => \(\{ size: 0 \}\)\)/);
+  });
+
+  it('reuses a matching process observation across session-liveness checks in one watcher cycle', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-process-cache-'));
+    const tempHome = await mkdtemp(join(tmpdir(), 'omx-fallback-process-cache-home-'));
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const observeLog = join(wd, 'process-observe.log');
+      const preloadPath = join(wd, 'observe-preload.mjs');
+      await writeFile(preloadPath, [
+        "import fs from 'node:fs';",
+        "import childProcess from 'node:child_process';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        "const pid = process.env.OMX_TEST_OBSERVE_PID || '';",
+        "const logPath = process.env.OMX_TEST_OBSERVE_LOG || '';",
+        'if (pid && logPath) {',
+        '  if (process.platform === "linux") {',
+        '    const original = fs.readFileSync;',
+        '    const statPath = `/proc/${pid}/stat`;',
+        '    const cmdlinePath = `/proc/${pid}/cmdline`;',
+        '    fs.readFileSync = function patchedReadFileSync(path, ...args) {',
+        '      if (path === statPath || path === cmdlinePath) {',
+        '        if (path === statPath) fs.appendFileSync(logPath, "observe\\n");',
+        '        return path === statPath ? `${pid} (node) S ${Array(18).fill("0").join(" ")} 100\\n` : "";',
+        '      }',
+        '      return original.call(this, path, ...args);',
+        '    };',
+        '  } else {',
+        '    const original = childProcess.execFileSync;',
+        '    childProcess.execFileSync = function patchedExecFileSync(command, args, ...rest) {',
+        '      if (Array.isArray(args) && args[0] === "process-identity" && String(args[1]) === String(pid)) {',
+        '        fs.appendFileSync(logPath, "observe\\n");',
+        '        return JSON.stringify({ platform: process.platform, birth: "100" });',
+        '      }',
+        '      return original.call(this, command, args, ...rest);',
+        '    };',
+        '  }',
+        '  syncBuiltinESMExports();',
+        '}',
+        '',
+      ].join('\n'));
+      await writeFile(join(wd, '.omx', 'state', 'session.json'), JSON.stringify({
+        session_id: 'sess-process-observation-cache',
+        cwd: wd,
+        pid: process.pid,
+        identity_schema_version: 2,
+        process_identity: { platform: process.platform, birth: '100' },
+        started_at: new Date().toISOString(),
+      }, null, 2));
+
+      const watcherScript = new URL('../../../dist/scripts/notify-fallback-watcher.js', import.meta.url).pathname;
+      const notifyHook = new URL('../../../dist/scripts/notify-hook.js', import.meta.url).pathname;
+      const priorNodeOptions = process.env.NODE_OPTIONS?.trim();
+      const result = spawnSync(
+        process.execPath,
+        [watcherScript, '--once', '--cwd', wd, '--notify-script', notifyHook, '--poll-ms', '50'],
+        {
+          cwd: wd,
+          encoding: 'utf-8',
+          env: buildCleanNotifyEnv({
+            HOME: tempHome,
+            OMX_SESSION_ID: '',
+            CODEX_SESSION_ID: '',
+            SESSION_ID: '',
+            NODE_OPTIONS: `${priorNodeOptions ? `${priorNodeOptions} ` : ''}--import=${pathToFileURL(preloadPath).href}`,
+            OMX_TEST_OBSERVE_PID: String(process.pid),
+            OMX_TEST_OBSERVE_LOG: observeLog,
+          }),
+        },
+      );
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const observes = (await readFile(observeLog, 'utf-8').catch(() => ''))
+        .split('\n')
+        .filter(Boolean);
+      assert.equal(observes.length, 1, 'watcher should reuse one matching process observation per cycle');
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+      await rm(tempHome, { recursive: true, force: true });
+    }
   });
 
   it('one-shot mode forwards only recent task_complete events', async () => {
