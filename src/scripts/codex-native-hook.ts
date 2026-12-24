@@ -2464,6 +2464,7 @@ async function buildSessionStartContext(
     canonicalSessionId?: string;
     nativeSessionId?: string;
     isSubagentSessionStart?: boolean;
+    isTeamWorkerSessionStart?: boolean;
   } = {},
 ): Promise<string | null> {
   const sections: string[] = [];
@@ -2524,6 +2525,7 @@ async function buildSessionStartContext(
   if (
     activeModes.some((mode) => mode.skill === "team")
     && options.isSubagentSessionStart !== true
+    && options.isTeamWorkerSessionStart !== true
   ) {
     const teamOverlay = await readTeamOrchestratorOverlay();
     if (teamOverlay) {
@@ -2553,6 +2555,7 @@ async function buildSessionStartContext(
     launchContext?.dirtyWorktree
     && readCurrentWorktreeDirty(cwd) !== false
     && options.isSubagentSessionStart !== true
+    && options.isTeamWorkerSessionStart !== true
     && readSessionStartSource(options.payload) === "startup"
   ) {
     sections.push(DIRTY_WORKTREE_GUIDANCE);
@@ -23792,6 +23795,7 @@ export async function dispatchCodexNativeHook(
         canonicalSessionId,
         nativeSessionId: resolvedNativeSessionId || nativeSessionId,
         isSubagentSessionStart,
+        isTeamWorkerSessionStart: authoritativeTeamWorker,
       }), advisoryAdditionalContext].filter((entry): entry is string => Boolean(entry)).join("\n\n") || null
       : isSubagentPromptSubmit
         ? null
