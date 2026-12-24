@@ -87,3 +87,45 @@ it('prunes complete expired working entries and preserves the rest of the notepa
   assert.deepEqual(await call('notepad_prune', { daysOld: 7 }), { pruned: 0, remaining: 1 });
   assert.deepEqual(await call('notepad_read'), prunedNotepad);
 });
+
+it('notepad_read with schema-valid section "working" reads WORKING MEMORY without leaking heading text', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'omx-notepad-working-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await handleMemoryToolCall({
+      params: { name, arguments: { workingDirectory: cwd, ...args } },
+    });
+    assert.equal('isError' in result && result.isError, false, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+
+  await mkdir(join(cwd, '.omx'));
+  await writeFile(join(cwd, '.omx', 'notepad.md'), [
+    '## PRIORITY',
+    'Keep ## WORKING MEMORY mention in prose intact',
+    '## WORKING MEMORY',
+    '',
+    '## MANUAL',
+    'Manual note',
+    '',
+  ].join('\n'));
+
+  assert.deepEqual(await call('notepad_read', { section: 'working' }), {
+    section: 'working',
+    content: '',
+  });
+
+  await call('notepad_write_working', { content: 'Investigate flaky retry' });
+  const working = await call('notepad_read', { section: 'working' });
+  assert.equal(working.section, 'working');
+  assert.doesNotMatch(working.content, /^MEMORY\b/);
+  assert.match(working.content, /^\[[^\]]+\] Investigate flaky retry$/);
+
+  const legacyAlias = await call('notepad_read', { section: 'working memory' });
+  assert.equal(legacyAlias.content, working.content);
+
+  assert.deepEqual(await call('notepad_read', { section: 'priority' }), {
+    section: 'priority',
+    content: 'Keep ## WORKING MEMORY mention in prose intact',
+  });
+});
