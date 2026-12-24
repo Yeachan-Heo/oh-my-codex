@@ -2468,6 +2468,8 @@ async function buildSessionStartContext(
   } = {},
 ): Promise<string | null> {
   const sections: string[] = [];
+  const isLeaderSessionStart = options.isSubagentSessionStart !== true
+    && options.isTeamWorkerSessionStart !== true;
 
   sections.push(buildExecutionEnvironmentSection(cwd, {
     hookEventName: options.hookEventName,
@@ -2523,9 +2525,8 @@ async function buildSessionStartContext(
   }
 
   if (
-    activeModes.some((mode) => mode.skill === "team")
-    && options.isSubagentSessionStart !== true
-    && options.isTeamWorkerSessionStart !== true
+    isLeaderSessionStart
+    && activeModes.some((mode) => mode.skill === "team")
   ) {
     const teamOverlay = await readTeamOrchestratorOverlay();
     if (teamOverlay) {
@@ -2533,7 +2534,7 @@ async function buildSessionStartContext(
     }
   }
 
-  if (await isRalphActive(cwd, sessionId)) {
+  if (isLeaderSessionStart && await isRalphActive(cwd, sessionId)) {
     const planningArtifacts = await readRalphPlanningArtifacts(cwd);
     const gateStatus = planningArtifacts.complete ? "UNLOCKED" : "BLOCKED";
     const missing: string[] = [];
@@ -2548,14 +2549,13 @@ async function buildSessionStartContext(
   sections.push(`**Compaction Protocol:**\n${getCompactionInstructions()}`);
 
   const launchContext = await readSessionLaunchContext(cwd, sessionId);
-  if (launchContext?.launchAppendix?.trim()) {
+  if (isLeaderSessionStart && launchContext?.launchAppendix?.trim()) {
     sections.push(launchContext.launchAppendix.trim());
   }
   if (
-    launchContext?.dirtyWorktree
+    isLeaderSessionStart
+    && launchContext?.dirtyWorktree
     && readCurrentWorktreeDirty(cwd) !== false
-    && options.isSubagentSessionStart !== true
-    && options.isTeamWorkerSessionStart !== true
     && readSessionStartSource(options.payload) === "startup"
   ) {
     sections.push(DIRTY_WORKTREE_GUIDANCE);
