@@ -707,5 +707,17 @@ describe('progressive guidance offline measurement', () => {
       assert.ok(row, `RESULTS.md is missing SessionStart fragment row ${fragment.id}`);
       assert.equal(row[1], comma(fragment.bytes), `RESULTS.md fragment bytes stale for ${fragment.id}`);
     }
+
+    const renderedRange = results.match(
+      /For context, the production render before the generated marker\/model table is\n([\d,]+)–([\d,]+) B \(inside the 15–18 KB range for rendered outputs\), but the\ncanonical template itself is ([\d,]+) B and the full production output with the\nmodel table is ([\d,]+)–([\d,]+) B\./,
+    );
+    assert.ok(renderedRange, 'RESULTS.md must record the production render and output ranges');
+    const renderedBytes = report.renders.map((entry) => entry.renderedBytes);
+    const outputBytes = report.renders.map((entry) => entry.productionOutputBytes);
+    assert.equal(renderedRange[1], comma(Math.min(...renderedBytes)));
+    assert.equal(renderedRange[2], comma(Math.max(...renderedBytes)));
+    assert.equal(renderedRange[3], comma(report.template.bytes));
+    assert.equal(renderedRange[4], comma(Math.min(...outputBytes)));
+    assert.equal(renderedRange[5], comma(Math.max(...outputBytes)));
   });
 });
