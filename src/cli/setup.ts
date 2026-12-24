@@ -478,7 +478,6 @@ export function renderAgentsTemplate(
 		["plugin-skills-user", installMode === "plugin" && scope === "user" ? null : ""],
 		["plugin-skills-project", installMode === "plugin" && scope === "project" ? null : ""],
 		["worker-marker", team ? null : ""],
-		["pane", team ? null : ""],
 		["routing", team ? null : ""],
 		["executor", team ? null : ""],
 		["worker", team ? null : ""],
