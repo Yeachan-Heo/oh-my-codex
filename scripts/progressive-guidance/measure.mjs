@@ -210,12 +210,12 @@ const fixedSessionContextFragments = [
   {
     id: 'dirty-worktree-guidance',
     bytes: byteLength(sessionContext.DIRTY_WORKTREE_GUIDANCE),
-    condition: 'root/leader SessionStart on startup, when the session launch worktree was dirty',
+    condition: 'root/leader SessionStart on startup, when the session launch worktree was dirty and the current worktree is not confirmed clean',
   },
   {
     id: 'team-orchestrator-overlay',
     bytes: byteLength(`**Orchestration Mode:** team\n${teamOrchestratorOverlay}`),
-    condition: 'root/leader SessionStart, and belonging native subagent SessionStart, when Team mode is active for the session',
+    condition: 'root/leader SessionStart, when Team mode is active for the session',
   },
 ];
 const templateBytes = templateBuffer.byteLength;

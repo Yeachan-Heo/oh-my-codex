@@ -652,12 +652,16 @@ export function modelTableSectionsMatch(
     existingSections.every((section, index) => section === incomingSections[index])
 }
 
-function managedGuidanceContentForBaseline(content: string): string | undefined {
+function guidanceBaselineVariants(text: string): string[] {
+  return stripUserOmxPolicyBlocksVariants(text).map((variant) =>
+    canonicalSectionBytes(variant),
+  )
+}
+
+function managedGuidanceContentForBaseline(content: string): string[] | undefined {
   const classification = classifyAgentsFile(content)
   // Without a baseline, treat a locally edited or moved external policy
   // projection conservatively instead of stripping it from the comparison.
-  const generated = (text: string): string =>
-    canonicalSectionBytes(stripUserOmxPolicyBlocks(text))
   if (classification.managedRegions.length === 1) {
     const region = classification.managedRegions[0]
     const bodyStart = region.start + OMX_MANAGED_AGENTS_START_MARKER.length
@@ -670,10 +674,12 @@ function managedGuidanceContentForBaseline(content: string): string | undefined 
         start: model.start - bodyStart,
         end: model.end - bodyStart,
       }))
-    return generated(normalizeModelTableVariables(body, modelRegions))
+    return guidanceBaselineVariants(
+      normalizeModelTableVariables(body, modelRegions),
+    )
   }
   if (classification.hasGeneratedMarker && classification.managedRegions.length === 0) {
-    return generated(
+    return guidanceBaselineVariants(
       normalizeModelTableVariables(content, classification.modelRegions),
     )
   }
@@ -683,7 +689,7 @@ function managedGuidanceContentForBaseline(content: string): string | undefined 
 function modelOnlyGuidanceContentForBaseline(
   content: string,
   classification: AgentsFileClassification,
-): string | undefined {
+): string[] | undefined {
   if (
     classification.managedRegions.length !== 0 ||
     classification.hasGeneratedMarker ||
@@ -692,11 +698,17 @@ function modelOnlyGuidanceContentForBaseline(
   if (!hasCurrentModelTableHeader(content, classification.modelRegions[0])) {
     return undefined
   }
-  return canonicalSectionBytes(
-    stripUserOmxPolicyBlocks(
-      normalizeModelTableVariables(content, classification.modelRegions),
-    ),
+  return guidanceBaselineVariants(
+    normalizeModelTableVariables(content, classification.modelRegions),
   )
+}
+
+function guidanceBaselineVariantsMatch(
+  existing: string[],
+  incoming: string[],
+): boolean {
+  const incomingSet = new Set(incoming)
+  return existing.some((variant) => incomingSet.has(variant))
 }
 
 const PRISTINE_MODEL_BLOCK_PATTERN = new RegExp(
@@ -704,7 +716,7 @@ const PRISTINE_MODEL_BLOCK_PATTERN = new RegExp(
   'g',
 )
 
-function pristineGuidanceComparisonContent(content: string): string | undefined {
+function pristineGuidanceComparisonContents(content: string): string[] | undefined {
   const classification = classifyAgentsFile(content)
   if (classification.delimiterError || classification.issues.length > 0) {
     return undefined
@@ -724,15 +736,24 @@ function pristineGuidanceComparisonContent(content: string): string | undefined 
   } else {
     return undefined
   }
-  const stripped = stripStandaloneMarkedBlocks(
-    stripUserOmxPolicyBlocks(generated),
-    OMX_USER_POLICY_PROJECTION_START_MARKER,
-    OMX_USER_POLICY_PROJECTION_END_MARKER,
-  ).replace(
-    PRISTINE_MODEL_BLOCK_PATTERN,
-    `${OMX_MODELS_START_MARKER}${OMX_MODELS_END_MARKER}`,
-  )
-  return canonicalSectionBytes(stripped).replace(/\r\n/g, '\n')
+  const results = new Set<string>()
+  for (const withoutPolicy of stripUserOmxPolicyBlocksVariants(generated)) {
+    for (const withoutProjection of stripStandaloneMarkedBlocksVariants(
+      withoutPolicy,
+      OMX_USER_POLICY_PROJECTION_START_MARKER,
+      OMX_USER_POLICY_PROJECTION_END_MARKER,
+    )) {
+      results.add(
+        canonicalSectionBytes(
+          withoutProjection.replace(
+            PRISTINE_MODEL_BLOCK_PATTERN,
+            `${OMX_MODELS_START_MARKER}${OMX_MODELS_END_MARKER}`,
+          ),
+        ).replace(/\r\n/g, '\n'),
+      )
+    }
+  }
+  return results.size > 0 ? [...results] : undefined
 }
 
 // A legacy file without an ownership record can be removed only when its
@@ -741,10 +762,13 @@ export function isKnownPristineLegacyAgentsGuidance(
   content: string,
   knownRenderedContents: readonly string[],
 ): boolean {
-  const actual = pristineGuidanceComparisonContent(content)
+  const actual = pristineGuidanceComparisonContents(content)
   if (actual === undefined) return false
-  return knownRenderedContents.some(
-    (candidate) => pristineGuidanceComparisonContent(candidate) === actual,
+  const actualSet = new Set(actual)
+  return knownRenderedContents.some((candidate) =>
+    pristineGuidanceComparisonContents(candidate)?.some((variant) =>
+      actualSet.has(variant),
+    ) ?? false,
   )
 }
 
@@ -1248,7 +1272,7 @@ export function planGuidanceChange(
       if (
         existingManaged !== undefined &&
         incomingManaged !== undefined &&
-        existingManaged !== incomingManaged
+        !guidanceBaselineVariantsMatch(existingManaged, incomingManaged)
       ) {
         return {
           ...base,
@@ -1260,7 +1284,7 @@ export function planGuidanceChange(
       if (
         existingModelOnly !== undefined &&
         incomingModelOnly !== undefined &&
-        existingModelOnly !== incomingModelOnly
+        !guidanceBaselineVariantsMatch(existingModelOnly, incomingModelOnly)
       ) {
         return {
           ...base,

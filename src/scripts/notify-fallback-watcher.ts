@@ -27,6 +27,7 @@ import {
 } from './notify-hook/team-leader-nudge.js';
 import { DEFAULT_MARKER, isPaneRunningShell } from './tmux-hook-engine.js';
 import { shellEscapeSingle } from '../hud/tmux.js';
+import { normalizeTmuxLiteralLinebreaks } from '../utils/tmux-literal.js';
 import { isTerminalPhase } from './notify-hook/utils.js';
 import { enableReadOnlyProcessObservationCache, isSessionStale, isSessionStateAuthoritativeForCwd, readSessionState } from '../hooks/session.js';
 import {
@@ -860,7 +861,7 @@ function ralphInputAuthorityCondition(binding: RalphContinuePaneBinding): string
 }
 
 async function emitRalphContinueSteer(binding: RalphContinuePaneBinding, message: string): Promise<void> {
-  const markedText = `${message} ${DEFAULT_MARKER}`;
+  const markedText = `${normalizeTmuxLiteralLinebreaks(message)} ${DEFAULT_MARKER}`;
   const sendKeys = (args: string[], failure: string): void => {
     const receipt = `__omx_ralph_input_${Math.random().toString(36).slice(2)}__`;
     // Single quotes protect the guarded payload; `--` keeps option-like text

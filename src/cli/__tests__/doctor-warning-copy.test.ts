@@ -44,8 +44,10 @@ import {
 	agentsUserPolicySourcePath,
 	OMX_MANAGED_AGENTS_END_MARKER,
 	OMX_MANAGED_AGENTS_START_MARKER,
+	OMX_USER_POLICY_END_MARKER,
 	OMX_USER_POLICY_PROJECTION_END_MARKER,
 	OMX_USER_POLICY_PROJECTION_START_MARKER,
+	OMX_USER_POLICY_START_MARKER,
 	serializeAgentsGuidanceRecord,
 } from "../../utils/agents-md.js";
 import {
@@ -887,6 +889,17 @@ command = "node"
 					const pristineRes = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
 					assert.equal(pristineRes.status, 0, pristineRes.stderr || pristineRes.stdout);
 					assert.match(pristineRes.stdout, /\[OK\] AGENTS\.md: found OMX contract/);
+
+					const paddedPolicy = generated.replace(
+						"<guidance_schema_contract>\nCanonical guidance schema:",
+						`<guidance_schema_contract>\n\n${[OMX_USER_POLICY_START_MARKER, "Keep durable operator rule.", OMX_USER_POLICY_END_MARKER].join("\n")}\n\nCanonical guidance schema:`,
+					);
+					assert.notEqual(paddedPolicy, generated);
+					await writeFile(path, paddedPolicy);
+					const paddedRes = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+					assert.equal(paddedRes.status, 0, paddedRes.stderr || paddedRes.stdout);
+					assert.match(paddedRes.stdout, /\[OK\] AGENTS\.md: found OMX contract/);
+					assert.doesNotMatch(paddedRes.stdout, /Local edits detected inside an OMX-managed AGENTS\.md file/);
 
 					const modelEdited = generated.replace(
 						"## Model Capability Table",

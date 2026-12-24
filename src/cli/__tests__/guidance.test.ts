@@ -1290,6 +1290,23 @@ describe('omx guidance inspect CLI', () => {
           !pristineReport.findings.some((finding) => finding.code === 'legacy-guidance-unverified'),
         );
 
+        const paddedPolicy = generated.replace(
+          '<guidance_schema_contract>\nCanonical guidance schema:',
+          `<guidance_schema_contract>\n\n${[OMX_USER_POLICY_START_MARKER, 'Keep durable operator rule.', OMX_USER_POLICY_END_MARKER].join('\n')}\n\nCanonical guidance schema:`,
+        );
+        assert.notEqual(paddedPolicy, generated);
+        await writeFile(agentsPath, paddedPolicy);
+        const paddedBefore = await snapshot(root);
+        const padded = inspect(root, ['--scope', scope, '--json']);
+        assert.equal(padded.status, 0, padded.stderr);
+        const paddedReport = JSON.parse(padded.stdout) as {
+          findings: Array<{ code: string }>;
+        };
+        assert.ok(
+          !paddedReport.findings.some((finding) => finding.code === 'legacy-guidance-unverified'),
+        );
+        assert.deepEqual(await snapshot(root), paddedBefore);
+
         const modelEdited = generated.replace(
           '## Model Capability Table',
           '## Locally edited model table heading',

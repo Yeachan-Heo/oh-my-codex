@@ -306,6 +306,72 @@ describe('progressive guidance offline measurement', () => {
     }
   });
 
+  it('delivers dirty-worktree guidance only for root startup while the current worktree is dirty', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-dirty-'));
+    const dirtyFile = join(root, 'dirty.txt');
+    try {
+      const init = spawnSync('git', ['init', '-q'], { cwd: root, encoding: 'utf8' });
+      assert.equal(init.status, 0, init.stderr || init.stdout);
+      await writeFile(dirtyFile, 'local change\n');
+      await dispatchCodexNativeHook(
+        { hook_event_name: 'SessionStart', cwd: root, session_id: 'dirty-root-native' },
+        { cwd: root, sessionOwnerPid: process.pid },
+      );
+      await writeSessionLaunchContext(root, 'dirty-root-native', {
+        version: 1,
+        dirtyWorktree: true,
+      });
+
+      const contextFor = async (source: string): Promise<string> => {
+        const result = await dispatchCodexNativeHook(
+          { hook_event_name: 'SessionStart', cwd: root, session_id: 'dirty-root-native', source },
+          { cwd: root, sessionOwnerPid: process.pid },
+        );
+        return String(
+          (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+            ?.hookSpecificOutput?.additionalContext ?? '',
+        );
+      };
+
+      const dirtyStartup = await contextFor('startup');
+      assert.ok(
+        dirtyStartup.includes(DIRTY_WORKTREE_GUIDANCE),
+        'root startup with a dirty current worktree must receive guidance',
+      );
+      const resume = await contextFor('resume');
+      assert.ok(
+        !resume.includes(DIRTY_WORKTREE_GUIDANCE),
+        'resume must not repeat dirty-worktree guidance',
+      );
+
+      await rm(dirtyFile, { force: true });
+      const cleanStartup = await contextFor('startup');
+      assert.ok(
+        !cleanStartup.includes(DIRTY_WORKTREE_GUIDANCE),
+        'clean current worktree must suppress dirty-worktree guidance',
+      );
+
+      const result = runMeasure();
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const report = JSON.parse(result.stdout) as {
+        sessionContext: {
+          fixedFragments: Array<{ id: string; condition: string }>;
+        };
+      };
+      const fragment = report.sessionContext.fixedFragments.find(
+        (entry) => entry.id === 'dirty-worktree-guidance',
+      );
+      assert.ok(fragment, 'missing dirty-worktree-guidance fragment');
+      assert.ok(fragment.condition.includes('startup'), fragment.condition);
+      assert.ok(
+        fragment.condition.includes('current worktree is not confirmed clean'),
+        `dirty-worktree-guidance condition must describe the current-worktree re-check: ${fragment.condition}`,
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('reports canonical-session subagent SessionStart fragment delivery accurately', async () => {
     const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-subagent-'));
     try {
@@ -377,7 +443,7 @@ describe('progressive guidance offline measurement', () => {
       for (const observation of observations) {
         assert.equal(
           observation.delivered,
-          observation.id !== 'dirty-worktree-guidance',
+          observation.id === 'native-subagent-routing' || observation.id === 'compaction-protocol',
           `canonical-session subagent SessionStart ${observation.id} delivery`,
         );
       }
@@ -393,7 +459,7 @@ describe('progressive guidance offline measurement', () => {
         const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === observation.id);
         assert.ok(fragment, `missing SessionStart fragment ${observation.id}`);
         assert.equal(
-          fragment.condition.includes('subagent'),
+          fragment.condition.includes('native subagent'),
           observation.delivered,
           `${observation.id} condition must match canonical-session subagent delivery: ${fragment.condition}`,
         );
