@@ -89,6 +89,7 @@ import { loadRolePrompt } from './role-router.js';
 import { composeRoleInstructionsForRole } from '../agents/native-config.js';
 import { codexPromptsDir } from '../utils/paths.js';
 import { readDirectiveLines } from '../utils/directives.js';
+import { normalizeTmuxLiteralLinebreaks } from '../utils/tmux-literal.js';
 import { resolveCodexHomeForChildExport, resolveCodexHomeForLaunch } from '../cli/codex-home.js';
 import {
   parseTeamWorkerLaunchArgs,
@@ -571,7 +572,7 @@ export async function notifyWorkerPaneOutcome(
     };
     if (!runScalePaneTransaction(
       pane,
-      `send-keys -t ${paneId} -l -- ${quoteTmuxCommand(message)} ; send-keys -t ${paneId} Enter`,
+      `send-keys -t ${paneId} -l -- ${quoteTmuxCommand(normalizeTmuxLiteralLinebreaks(message))} ; send-keys -t ${paneId} Enter`,
     )) {
       throw new Error(`scale_up_final_send_authority_lost:${paneId}`);
     }
