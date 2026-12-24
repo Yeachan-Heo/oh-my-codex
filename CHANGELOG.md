@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.11] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: keeps progressive-guidance measurement baseline docs and tests in sync, matches legacy guidance baselines with padded adjacent policy blocks, consolidates AGENTS delegation and verification statements, honors adaptive poll intervals for authority health, documents opt-in shared registry stdio setup with Claude-Mem, and keeps queue-first Tab on dispatch retries without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance measurement baseline docs and tests are now kept in sync (#4883; #4524).
+- Legacy guidance baseline matching now accepts padded adjacent policy blocks (#4885; #4578).
+- AGENTS guidance now uses single delegation and verification statements (#4886; #4863).
+- The authority-health watcher now honors the adaptive poll interval (#4887; #4326).
+- Opt-in shared registry stdio setup with Claude-Mem is now documented (#4888).
+- Queue-first Tab behavior is now kept on dispatch retries (#4889; #4330).
+
+### Contributors
+
+Thanks to Bellman and AJ Green.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.10...v0.28.11
+
 ## [0.28.10] - 2026-12-24
 
 Patch release per owner directives 2026-12-16: fixes AGENTS ask-boundary rendering, unchanged leader nudge bookkeeping writes in the notify watcher, root-only SessionStart fragment delivery to Team workers, CRLF handling in Team paste composer payloads, and pristine model-table provider-note drift without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
