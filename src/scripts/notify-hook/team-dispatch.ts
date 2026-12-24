@@ -1243,12 +1243,12 @@ export async function drainPendingTeamDispatch({
           if (request.to_worker === 'leader-fixed' && !resolveLeaderPaneId(config) && !explicitPaneIdentity(request.pane_id).provided) {
             const nowIso = new Date().toISOString();
             const alreadyDeferred = safeString(request.last_reason).trim() === LEADER_PANE_MISSING_DEFERRED_REASON;
-            request.updated_at = nowIso;
-            request.last_reason = LEADER_PANE_MISSING_DEFERRED_REASON;
-            request.status = 'pending';
             skipped += 1;
-            mutated = true;
             if (!alreadyDeferred) {
+              request.updated_at = nowIso;
+              request.last_reason = LEADER_PANE_MISSING_DEFERRED_REASON;
+              request.status = 'pending';
+              mutated = true;
               await appendDispatchLog(logsDir, {
                 type: 'dispatch_deferred',
                 team: teamName,
