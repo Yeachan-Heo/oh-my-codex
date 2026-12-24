@@ -1,7 +1,7 @@
 import { existsSync } from 'fs';
 import { readdir } from 'fs/promises';
 import { join } from 'path';
-import { readTeamManifestV2, readTeamPhase } from '../../team/state.js';
+import { readTeamManifestV2Snapshot, readTeamPhase } from '../../team/state.js';
 import { resolveCanonicalTeamStateRoot } from '../../team/state-root.js';
 import { TEAM_NAME_SAFE_PATTERN } from '../../team/contracts.js';
 import { isTerminalPhase, safeString } from './utils.js';
@@ -32,7 +32,7 @@ export async function listNotifyCanonicalActiveTeams(
     if (!teamName || !TEAM_NAME_SAFE_PATTERN.test(teamName)) continue;
 
     const [manifest, phaseState] = await Promise.all([
-      readTeamManifestV2(teamName, cwd),
+      readTeamManifestV2Snapshot(teamName, cwd),
       readTeamPhase(teamName, cwd),
     ]);
     if (!manifest || !phaseState) continue;
