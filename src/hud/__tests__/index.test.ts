@@ -1243,7 +1243,9 @@ await done;
       clearIntervalFn: () => {},
     });
     await flush();
+    assert.equal(observedCalls.length, 2, 'first render checks liveness before reads and before authority work');
     assert.deepEqual(observedCalls[0], panes);
+    assert.deepEqual(observedCalls[1], panes, 'authority liveness recheck reuses the pane snapshot');
     stop?.();
     await promise;
   });
