@@ -130,7 +130,7 @@ section headers):
 | --- | ---: | --- |
 | native-subagent-routing | 709 | root/leader SessionStart, verified Team-worker SessionStart, and belonging native subagent SessionStart |
 | compaction-protocol | 384 | root/leader SessionStart, verified Team-worker SessionStart, and belonging native subagent SessionStart |
-| dirty-worktree-guidance | 321 | root/leader SessionStart on startup, when the session launch worktree was dirty |
+| dirty-worktree-guidance | 321 | root/leader SessionStart on startup, when the session launch worktree was dirty and the current worktree is not confirmed clean |
 | team-orchestrator-overlay | 713 | root/leader SessionStart, and belonging native subagent SessionStart, when Team mode is active for the session |
 
 The full `SessionStart` `additionalContext` also includes dynamic sections
