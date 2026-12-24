@@ -1855,6 +1855,21 @@ function tryReadGitValue(cwd: string, args: string[]): string | null {
   }
 }
 
+function readCurrentWorktreeDirty(cwd: string): boolean | null {
+  if (tryReadGitValue(cwd, ["rev-parse", "--is-inside-work-tree"]) !== "true") return null;
+  try {
+    const status = execFileSync("git", ["status", "--porcelain"], {
+      cwd,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    return status.trim() !== "";
+  } catch {
+    return null;
+  }
+}
+
 interface SloppyFallbackDiffFinding {
   path: string;
   line: string;
@@ -2530,7 +2545,7 @@ async function buildSessionStartContext(
   if (launchContext?.launchAppendix?.trim()) {
     sections.push(launchContext.launchAppendix.trim());
   }
-  if (launchContext?.dirtyWorktree) {
+  if (launchContext?.dirtyWorktree && readCurrentWorktreeDirty(cwd) !== false) {
     sections.push(DIRTY_WORKTREE_GUIDANCE);
   }
 
