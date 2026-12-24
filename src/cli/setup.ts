@@ -144,6 +144,7 @@ import {
 	isOmxGeneratedAgentsMd,
 	managedAgentsDelimiterError,
 	managedAgentsDigest,
+	managedAgentsDigestVariants,
 	isKnownPristineLegacyAgentsGuidance,
 	modelTableSectionsMatch,
 	planGuidanceChange,
@@ -6032,10 +6033,12 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 						canApplyManagedModelRefresh = managedRefreshContent !== existing;
 						// A preserved policy or wrapper differs from the bare template even
 						// when current. Don't fall through to a forced full-file overwrite.
-						const existingManagedDigest = managedAgentsDigest(existing);
+						const existingManagedDigests = managedAgentsDigestVariants(existing);
+						const rewrittenManagedDigest = managedAgentsDigest(rewritten);
 						const generatedGuidanceCurrent =
-							existingManagedDigest !== undefined &&
-							existingManagedDigest === managedAgentsDigest(rewritten);
+							existingManagedDigests !== undefined &&
+							rewrittenManagedDigest !== undefined &&
+							existingManagedDigests.includes(rewrittenManagedDigest);
 						managedTeamRefreshUnchanged =
 							!canApplyManagedModelRefresh &&
 							(!teamModeEnabled(resolvedTeamMode) || generatedGuidanceCurrent);

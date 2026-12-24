@@ -346,6 +346,71 @@ describe('agents-md helpers', () => {
     assert.equal(parseAgentsGuidanceRecord(legacy), 'invalid');
   });
 
+  it('matches legacy and versioned baselines when a padded policy block sits between adjacent generated lines', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      OMX_GENERATED_AGENTS_MARKER,
+      '# Managed guidance',
+      'First adjacent line.',
+      'Second adjacent line.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policyBlock = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator guidance.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const withPolicy = generated.replace(
+      'First adjacent line.\nSecond adjacent line.',
+      `First adjacent line.\n\n${policyBlock}\n\nSecond adjacent line.`,
+    );
+    assert.notEqual(withPolicy, generated);
+
+    const legacyDigest = managedAgentsDigest(generated);
+    assert.ok(legacyDigest);
+    const legacyRecord = parseAgentsGuidanceRecord(
+      JSON.stringify({ version: 1, sha256: legacyDigest }),
+      'project',
+    );
+    assert.notEqual(legacyRecord, 'invalid');
+    if (legacyRecord === 'invalid') return;
+    assert.equal(
+      guidanceSectionsMatch(classifyAgentsFile(withPolicy), legacyRecord),
+      true,
+    );
+    assert.notEqual(
+      planGuidanceChange({
+        operation: 'refresh',
+        existing: withPolicy,
+        incoming: generated,
+        record: legacyRecord,
+        scope: 'project',
+      }).action,
+      'conflict',
+    );
+    assert.equal(
+      planGuidanceChange({
+        operation: 'uninstall',
+        existing: withPolicy,
+        record: legacyRecord,
+        scope: 'project',
+      }).action,
+      'remove',
+    );
+
+    const versionedRecord = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(generated, 'project') ?? '',
+      'project',
+    );
+    assert.notEqual(versionedRecord, 'invalid');
+    if (versionedRecord === 'invalid') return;
+    assert.equal(
+      guidanceSectionsMatch(classifyAgentsFile(withPolicy), versionedRecord),
+      true,
+    );
+  });
+
   it('requires the generated marker for versioned ownership', () => {
     const withoutGeneratedMarker = [
       '# oh-my-codex - Intelligent Multi-Agent Orchestration',
