@@ -630,6 +630,79 @@ describe("native SessionStart session context", () => {
     }
   });
 
+  it("withholds leader-only ralph gate and launch appendix from native explorer children", async () => {
+    const cwd = await makeTempDir();
+    try {
+      const rootSessionId = "root-native";
+      await sessionContext(cwd, rootSessionId, "startup");
+      await writeSkillActive(cwd, rootSessionId, [
+        { skill: "team", phase: "running" },
+        { skill: "ralph", phase: "starting" },
+      ]);
+      await writeFile(
+        join(cwd, ".omx", "project-memory.json"),
+        JSON.stringify({
+          directives: [{
+            directive: "Keep leader scope",
+            priority: "high",
+            timestamp: new Date().toISOString(),
+          }],
+        }),
+      );
+      const appendix = "LEADER_ONLY_LAUNCH_APPENDIX";
+      await writeSessionLaunchContext(cwd, rootSessionId, {
+        version: 1,
+        launchAppendix: appendix,
+        dirtyWorktree: true,
+      });
+
+      const rootContext = await sessionContext(cwd, rootSessionId, "startup");
+      assert.ok(rootContext.includes(appendix));
+      assert.match(rootContext, /\*\*Ralph Ralplan-First Gate:\*\*/);
+      assert.match(rootContext, /\*\*Orchestration Mode:\*\* team/);
+
+      const transcriptPath = join(cwd, "agent-child.jsonl");
+      await writeFile(
+        transcriptPath,
+        `${JSON.stringify({
+          type: "session_meta",
+          payload: {
+            id: "child-native",
+            source: {
+              subagent: {
+                thread_spawn: { parent_thread_id: rootSessionId, agent_role: "explorer" },
+              },
+            },
+          },
+        })}\n`,
+      );
+      const childResult = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "SessionStart",
+          cwd,
+          session_id: "child-native",
+          source: "startup",
+          transcript_path: transcriptPath,
+        },
+        { cwd, sessionOwnerPid: process.pid },
+      );
+      const childContext = String(
+        (childResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? "",
+      );
+
+      assert.match(childContext, /\*\*Native Subagent Routing:\*\*/);
+      assert.match(childContext, /\*\*Standing Directives:\*\*/);
+      assert.match(childContext, /Keep leader scope/);
+      assert.equal(childContext.includes(appendix), false);
+      assert.equal(childContext.includes("Ralph Ralplan-First Gate"), false);
+      assert.equal(childContext.includes("**Orchestration Mode:** team"), false);
+      assert.equal(childContext.includes(DIRTY_WORKTREE_GUIDANCE), false);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("does not repeat stale dirty-worktree guidance after the worktree is clean", async () => {
     const cwd = await makeTempDir();
     try {

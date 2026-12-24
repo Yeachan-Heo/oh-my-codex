@@ -537,9 +537,11 @@ describe('progressive guidance offline measurement', () => {
       process.env.OMX_TEAM_STATE_ROOT = stateRoot;
       process.env.OMX_TEAM_LEADER_CWD = leaderCwd;
 
+      const leaderAppendix = 'LEADER_ONLY_WORKER_LAUNCH_APPENDIX';
       await writeSessionLaunchContext(leaderCwd, leaderSessionId, {
         version: 1,
         dirtyWorktree: true,
+        launchAppendix: leaderAppendix,
       });
       await syncCanonicalSkillStateForMode({
         cwd: leaderCwd,
@@ -548,10 +550,18 @@ describe('progressive guidance offline measurement', () => {
         sessionId: leaderSessionId,
         currentPhase: 'executing',
       });
+      await syncCanonicalSkillStateForMode({
+        cwd: leaderCwd,
+        mode: 'ralph',
+        active: true,
+        sessionId: leaderSessionId,
+        currentPhase: 'starting',
+      });
       await writeFile(join(workerCwd, 'worker-dirty.txt'), 'worker change\n');
       await writeSessionLaunchContext(workerCwd, 'worker-native-1', {
         version: 1,
         dirtyWorktree: true,
+        launchAppendix: leaderAppendix,
       });
       await syncCanonicalSkillStateForMode({
         cwd: workerCwd,
@@ -559,6 +569,13 @@ describe('progressive guidance offline measurement', () => {
         active: true,
         sessionId: 'worker-native-1',
         currentPhase: 'executing',
+      });
+      await syncCanonicalSkillStateForMode({
+        cwd: workerCwd,
+        mode: 'ralph',
+        active: true,
+        sessionId: 'worker-native-1',
+        currentPhase: 'starting',
       });
 
       const workerResult = await dispatchCodexNativeHook(
@@ -607,6 +624,16 @@ describe('progressive guidance offline measurement', () => {
         observations.find((entry) => entry.id === 'team-orchestrator-overlay')?.delivered,
         false,
         'Team orchestrator overlay is scoped to root/leader SessionStart and is not delivered to a Team-worker SessionStart even with worker-scoped Team state',
+      );
+      assert.equal(
+        workerContext.includes(leaderAppendix),
+        false,
+        'leader launch appendix is scoped to root/leader SessionStart and is not delivered to a Team-worker SessionStart',
+      );
+      assert.equal(
+        workerContext.includes('Ralph Ralplan-First Gate'),
+        false,
+        'Ralph planning gate is scoped to root/leader SessionStart and is not delivered to a Team-worker SessionStart',
       );
 
       const result = runMeasure();
@@ -707,5 +734,17 @@ describe('progressive guidance offline measurement', () => {
       assert.ok(row, `RESULTS.md is missing SessionStart fragment row ${fragment.id}`);
       assert.equal(row[1], comma(fragment.bytes), `RESULTS.md fragment bytes stale for ${fragment.id}`);
     }
+
+    const renderedRange = results.match(
+      /For context, the production render before the generated marker\/model table is\n([\d,]+)–([\d,]+) B \(inside the 15–18 KB range for rendered outputs\), but the\ncanonical template itself is ([\d,]+) B and the full production output with the\nmodel table is ([\d,]+)–([\d,]+) B\./,
+    );
+    assert.ok(renderedRange, 'RESULTS.md must record the production render and output ranges');
+    const renderedBytes = report.renders.map((entry) => entry.renderedBytes);
+    const outputBytes = report.renders.map((entry) => entry.productionOutputBytes);
+    assert.equal(renderedRange[1], comma(Math.min(...renderedBytes)));
+    assert.equal(renderedRange[2], comma(Math.max(...renderedBytes)));
+    assert.equal(renderedRange[3], comma(report.template.bytes));
+    assert.equal(renderedRange[4], comma(Math.min(...outputBytes)));
+    assert.equal(renderedRange[5], comma(Math.max(...outputBytes)));
   });
 });

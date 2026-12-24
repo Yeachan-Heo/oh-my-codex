@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs, { copyFile, mkdtemp, mkdir, readFile, readlink, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { PassThrough } from 'node:stream';
@@ -2229,6 +2230,39 @@ describe('omx setup AGENTS refresh behavior', () => {
       }
     });
   }
+
+  it('prints a shell-safe recovery command when the AGENTS.md path contains spaces', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx setup conflict ')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled' } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const edited = generated.replace(
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        '# locally edited managed guidance',
+      );
+      assert.notEqual(edited, generated);
+      await writeFile(agentsPath, edited);
+
+      const forced = await runSetupWithCapturedLogs(wd, { ...options, force: true });
+      const recoveryLine = forced.split('\n').find((line) => line.includes('Recover local edits with: '));
+      assert.ok(recoveryLine, forced);
+      const recoveryCommand = recoveryLine.slice('  Recover local edits with: '.length);
+      assert.ok(recoveryCommand.startsWith('cp '), recoveryLine);
+      const restored = spawnSync('bash', ['-c', recoveryCommand], { encoding: 'utf8' });
+      assert.equal(restored.status, 0, restored.stderr);
+      assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
 
   it('preserves local edits in the managed model table during refresh', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-model-edit-'));
