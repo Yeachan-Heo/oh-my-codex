@@ -1173,6 +1173,8 @@ export async function drainPendingTeamDispatch({
   let failed = 0;
   const issueCooldownMs = resolveIssueDispatchCooldownMs();
   const triggerCooldownMs = resolveDispatchTriggerCooldownMs();
+  const runtimeAuthorityAtStart = hasRuntimeAuthority(stateDir);
+  const resolvedCwdForPreflight = resolve(cwd);
 
   for (const teamName of teams) {
     if (processed >= maxPerTick) break;
@@ -1180,6 +1182,27 @@ export async function drainPendingTeamDispatch({
     const manifestPath = join(teamDirPath, 'manifest.v2.json');
     const configPath = join(teamDirPath, 'config.json');
     const requestsPath = join(teamDirPath, 'dispatch', 'requests.json');
+    // Local-only teams with no pending dispatch need no lock, manifest read, or
+    // cooldown reads on every watcher cycle. Runtime-authoritative teams and
+    // teams with a finalization journal still take the locked path.
+    if (
+      !runtimeAuthorityAtStart
+      && !existsSync(join(teamDirPath, 'dispatch', 'runtime-finalizations.jsonl'))
+      && !existsSync(join(teamDirPath, 'dispatch', '.lock'))
+    ) {
+      let idleTeam = false;
+      try {
+        const localRequests = await readDispatchRequests(teamName, resolvedCwdForPreflight, [], stateDir);
+        if (Array.isArray(localRequests)
+          && !localRequests.some((request) => request && typeof request === 'object' && !shouldSkipRequest(request))) {
+          skipped += localRequests.filter((request) => request && typeof request === 'object' && shouldSkipRequest(request)).length;
+          idleTeam = true;
+        }
+      } catch {
+        // Preserve the locked path's existing error surface for malformed local state.
+      }
+      if (idleTeam) continue;
+    }
     const config = await readJson(existsSync(manifestPath) ? manifestPath : configPath, {});
     const claims = [];
     let lockAcquired = false;

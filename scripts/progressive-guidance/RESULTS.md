@@ -22,7 +22,7 @@ It uses empty `config.toml` input, an empty environment override, and a
 nonexistent `codexHome` path for deterministic built-in model defaults. It only
 reads files and reports.
 
-## Baseline (`dev` `8ad67e6aa778abd01467aa0e0cc5d73feac3c5c1`, 2026-12-23)
+## Baseline (`dev` `09ae9ba0442af66fac855d51ea97b3e71d2408c6`, 2026-12-24)
 
 - `templates/AGENTS.md`: **19,476 bytes** (19.476 KB), 207 lines, sha256
   `f728fa47fb2681754c1f173712615aa459b7434b83259d47b713be53093a4333`.
@@ -53,7 +53,12 @@ model table is 18,223–20,562 B. Byte targets alone do not decide acceptance.
 
 `rendered` is `renderAgentsTemplate` output before adding the generated marker
 and live model table. `output` is the setup-shaped result after
-`addGeneratedAgentsMarker` and `upsertAgentsModelTable`.
+`addGeneratedAgentsMarker` and `upsertAgentsModelTable`. Each render entry also
+reports static `invariants` presence checks: anchor resolution, approval
+boundaries, cancellation scope, verification evidence and native delegation
+must be present in all eight outputs, while claim-before-work and the Team
+protocol appear only when Team mode is enabled. These are static content
+checks, not runtime invariant verification.
 
 | Scope | Install | Team | Rendered bytes | Model-table bytes | Output bytes |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -116,9 +121,9 @@ verified Team-worker sessions, and native subagent `SessionStart` events whose
 parent belongs to the canonical session; workers use the separate worker
 composition path.
 
-Fixed fragments measured from production `dist/hooks/session-context.js` and
-`prompts/team-orchestrator.md` (byte counts include the delivered section
-headers):
+Fixed fragments measured from production `dist/hooks/session-context.js`
+(including `readTeamOrchestratorOverlay()`; byte counts include the delivered
+section headers):
 
 | Fragment | Bytes | Condition |
 | --- | ---: | --- |
@@ -152,12 +157,12 @@ experiments outside this static slice:
   are **not measured**.
 - Run the eight setup combinations from #4522 and preserve anchor resolution,
   approval boundaries, claim-before-work, cancellation scope and evidence
-  requirements: only the eight static renders are measured; no runtime
-  invariant verification has run.
+  requirements: all eight static renders are measured and checked for static
+  presence of those markers, but no runtime invariant verification has run.
 - Agree acceptable task-success and retrieval-cost differences before trials:
   **not decided**. Byte targets alone do not decide acceptance.
 
-The staged (8–12 KB) and L0-only (5–8 KB) candidates do not exist yet; they
-depend on generation, ownership and worker-duplication decisions in #4522,
-#4523 and #4521. The ordinary-session delivery channel changed in #4808, and
-the broader channel question remains tracked in #4310.
+The staged (8–12 KB) and L0-only (5–8 KB) candidates do not exist yet and are
+not part of this slice. The generation, ownership and worker-duplication
+tickets #4522, #4523 and #4521 and the compaction/channel research #4310 are
+closed; #4524 remains the evaluation/design gate.

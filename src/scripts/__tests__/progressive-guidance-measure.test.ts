@@ -12,6 +12,7 @@ import {
   DIRTY_WORKTREE_GUIDANCE,
   getCompactionInstructions,
   getNativeSubagentRoutingInstructions,
+  readTeamOrchestratorOverlay,
   writeSessionLaunchContext,
 } from '../../hooks/session-context.js';
 import { syncCanonicalSkillStateForMode } from '../../state/skill-active.js';
@@ -30,7 +31,7 @@ function runMeasure(): { status: number | null; stdout: string; stderr: string }
 }
 
 describe('progressive guidance offline measurement', () => {
-  it('measures template, eight production renders and module bytes without writing files', () => {
+  it('measures template, eight production renders and module bytes without writing files', async () => {
     const templatePath = join(repoRoot, 'templates', 'AGENTS.md');
     const mirrorPath = join(repoRoot, 'plugins', 'oh-my-codex', 'templates', 'AGENTS.md');
     const watched = [templatePath, mirrorPath];
@@ -133,10 +134,7 @@ describe('progressive guidance offline measurement', () => {
       assert.ok(fragment.condition.length > 0);
       return fragment.bytes;
     };
-    const teamOrchestratorOverlay = readFileSync(
-      join(repoRoot, 'prompts', 'team-orchestrator.md'),
-      'utf8',
-    ).trim();
+    const teamOrchestratorOverlay = await readTeamOrchestratorOverlay();
     assert.equal(
       sessionFragment('native-subagent-routing'),
       Buffer.byteLength(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`, 'utf8'),
@@ -161,6 +159,40 @@ describe('progressive guidance offline measurement', () => {
       })),
       before,
     );
+  });
+
+  it('verifies #4524 static guidance invariants in all eight production renders', () => {
+    const result = runMeasure();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout) as {
+      renders: Array<{
+        scope: string;
+        installMode: string;
+        teamMode: string;
+        invariants?: {
+          anchorResolution?: boolean;
+          approvalBoundaries?: boolean;
+          claimBeforeWork?: boolean;
+          cancellationScope?: boolean;
+          evidenceRequirements?: boolean;
+          nativeDelegation?: boolean;
+          teamProtocol?: boolean;
+        };
+      }>;
+    };
+    assert.equal(report.renders.length, 8);
+    for (const entry of report.renders) {
+      const label = `${entry.scope}/${entry.installMode}/${entry.teamMode}`;
+      assert.ok(entry.invariants, `missing static invariant checks for ${label}`);
+      const teamEnabled = entry.teamMode === 'enabled';
+      assert.equal(entry.invariants.anchorResolution, true, `anchor resolution missing in ${label}`);
+      assert.equal(entry.invariants.approvalBoundaries, true, `approval boundary missing in ${label}`);
+      assert.equal(entry.invariants.cancellationScope, true, `cancellation scope missing in ${label}`);
+      assert.equal(entry.invariants.evidenceRequirements, true, `evidence requirement missing in ${label}`);
+      assert.equal(entry.invariants.nativeDelegation, true, `native delegation missing in ${label}`);
+      assert.equal(entry.invariants.claimBeforeWork, teamEnabled, `claim-before-work attribution wrong in ${label}`);
+      assert.equal(entry.invariants.teamProtocol, teamEnabled, `Team protocol attribution wrong in ${label}`);
+    }
   });
 
   it('scopes fixed SessionStart fragments to root/leader sessions', async () => {
@@ -285,6 +317,7 @@ describe('progressive guidance offline measurement', () => {
         (childResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
           ?.hookSpecificOutput?.additionalContext ?? '',
       );
+      const teamOrchestratorOverlay = await readTeamOrchestratorOverlay();
       const observations = [
         {
           id: 'native-subagent-routing',
@@ -300,7 +333,7 @@ describe('progressive guidance offline measurement', () => {
         },
         {
           id: 'team-orchestrator-overlay',
-          delivered: childContext.includes('**Orchestration Mode:** team'),
+          delivered: childContext.includes(`**Orchestration Mode:** team\n${teamOrchestratorOverlay}`),
         },
       ];
       for (const observation of observations) {
@@ -420,6 +453,7 @@ describe('progressive guidance offline measurement', () => {
         (workerResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
           ?.hookSpecificOutput?.additionalContext ?? '',
       );
+      const teamOrchestratorOverlay = await readTeamOrchestratorOverlay();
       const observations = [
         {
           id: 'native-subagent-routing',
@@ -435,7 +469,7 @@ describe('progressive guidance offline measurement', () => {
         },
         {
           id: 'team-orchestrator-overlay',
-          delivered: workerContext.includes('**Orchestration Mode:** team'),
+          delivered: workerContext.includes(`**Orchestration Mode:** team\n${teamOrchestratorOverlay}`),
         },
       ];
       assert.equal(

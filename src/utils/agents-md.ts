@@ -247,7 +247,10 @@ function stripStandaloneMarkedBlocks(
   return stripStandaloneMarkedBlocksVariants(content, startMarker, endMarker)[0] ?? ''
 }
 
-const MAX_STANDALONE_BLOCK_VARIANTS = 16
+// Each independently padded policy block can contribute two stripped variants
+// (separator preserved or dropped). Keep enough bounded state for realistic
+// multi-block files without allowing unbounded growth.
+const MAX_STANDALONE_BLOCK_VARIANTS = 256
 
 interface StrippedLineState {
   visible: string[]
