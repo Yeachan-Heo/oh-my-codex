@@ -22,10 +22,10 @@ It uses empty `config.toml` input, an empty environment override, and a
 nonexistent `codexHome` path for deterministic built-in model defaults. It only
 reads files and reports.
 
-## Baseline (`dev` `09ae9ba0442af66fac855d51ea97b3e71d2408c6`, 2026-12-24)
+## Baseline (`dev` `c392a6abfd7ab75b51ac7c5423ea3e9d5e9369a4`, 2026-12-24)
 
-- `templates/AGENTS.md`: **19,476 bytes** (19.476 KB), 207 lines, sha256
-  `f728fa47fb2681754c1f173712615aa459b7434b83259d47b713be53093a4333`.
+- `templates/AGENTS.md`: **19,444 bytes** (19.444 KB), 207 lines, sha256
+  `c02cc906de8b589b94fbbc3e0a5ec889d15019cc9ba4483af7a6ef751137957e`.
 - Plugin mirror: byte-identical.
 - #4795 reduced the canonical template from 26,192 bytes at
   `c57a42666e7365be28c42ef46eb9d62bcf7d7546` by 6,716 bytes (-25.6%) and moved
@@ -40,14 +40,14 @@ statuses from the canonical template only; a target with no candidate yet is
 
 | Target | Range | Measured | Status |
 | --- | --- | ---: | --- |
-| Canonical bootstrap template | 15–18 KB (15,000–18,000 B) | 19,476 B | **Not met** — 1,476 B above the 18 KB upper bound |
+| Canonical bootstrap template | 15–18 KB (15,000–18,000 B) | 19,444 B | **Not met** — 1,444 B above the 18 KB upper bound |
 | Staged template after workflow/role activation | 8–12 KB (8,000–12,000 B) | none | **Blocked / no candidate** |
 | L0 core alone (subset) | 5–8 KB (5,000–8,000 B) | none | **Blocked / no candidate** |
 
 For context, the production render before the generated marker/model table is
-15,561–17,770 B (inside the 15–18 KB range for rendered outputs), but the
-canonical template itself is 19,476 B and the full production output with the
-model table is 18,223–20,562 B. Byte targets alone do not decide acceptance.
+15,529–17,738 B (inside the 15–18 KB range for rendered outputs), but the
+canonical template itself is 19,444 B and the full production output with the
+model table is 18,191–20,530 B. Byte targets alone do not decide acceptance.
 
 ### Production renders
 
@@ -63,14 +63,14 @@ verification.
 
 | Scope | Install | Team | Rendered bytes | Model-table bytes | Output bytes |
 | --- | --- | --- | ---: | ---: | ---: |
-| user | legacy | enabled | 17,597 | 2,845 | 20,389 |
-| user | legacy | disabled | 15,561 | 2,715 | 18,223 |
-| user | plugin | enabled | 17,704 | 2,845 | 20,496 |
-| user | plugin | disabled | 15,668 | 2,715 | 18,330 |
-| project | legacy | enabled | 17,597 | 2,845 | 20,389 |
-| project | legacy | disabled | 15,561 | 2,715 | 18,223 |
-| project | plugin | enabled | 17,770 | 2,845 | 20,562 |
-| project | plugin | disabled | 15,734 | 2,715 | 18,396 |
+| user | legacy | enabled | 17,565 | 2,845 | 20,357 |
+| user | legacy | disabled | 15,529 | 2,715 | 18,191 |
+| user | plugin | enabled | 17,672 | 2,845 | 20,464 |
+| user | plugin | disabled | 15,636 | 2,715 | 18,298 |
+| project | legacy | enabled | 17,565 | 2,845 | 20,357 |
+| project | legacy | disabled | 15,529 | 2,715 | 18,191 |
+| project | plugin | enabled | 17,738 | 2,845 | 20,530 |
+| project | plugin | disabled | 15,702 | 2,715 | 18,364 |
 
 ### Current template module bytes
 
@@ -83,7 +83,7 @@ mixed sections.
 
 | Module | Bytes | Proposed placement |
 | --- | ---: | --- |
-| autonomy-directive | 566 | L0: one decision boundary for proceeding, asking and stopping |
+| autonomy-directive | 574 | L0: one decision boundary for proceeding, asking and stopping |
 | intro | 1,238 | L0: identity, discovery and required anchors |
 | guidance_schema_contract | 366 | L0: retain machine markers and required anchors; move maintainer instructions to schema docs |
 | authority | 474 | L0: RFC 2119 terms and authority boundary; operating principles nested below |
@@ -99,7 +99,7 @@ mixed sections.
 | skills | 637 | L0: skill discovery and loading boundary; workflow details in installed skills |
 | verification | 997 | L0/L1: one evidence loop at L0; stage checks at L1 |
 | execution_protocols | 465 | L0: mode selection, stop/escalate, output and continuation rules |
-| working-agreements | 1,453 | L0/L1: shared change and cleanup principles at L0; refactor procedure at L1 |
+| working-agreements | 1,413 | L0/L1: shared change and cleanup principles at L0; refactor procedure at L1 |
 | cancellation | 241 | L0/L1: stop and ownership boundary at L0; cancellation procedure at L1 |
 | state_management | 197 | L0/L1: stop and ownership boundary at L0; pointer to canonical invariants |
 | durable-runtime-invariants-canonical-ssot | 3,768 | L0: keep the canonical section and anchor intact for the first experiment |
