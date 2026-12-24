@@ -17,5 +17,7 @@ export function encodeTmuxLiteralText(text: string): string {
 }
 
 export function buildTmuxLiteralSendKeysArgv(target: string, text: string): string[] {
-  return ['send-keys', '-t', target, '-l', '--', encodeTmuxLiteralText(text)];
+  // Direct `send-keys -l` without bracketed paste treats CR/LF as submit keys.
+  const safe = text.replace(/\r\n?|\n/g, ' ');
+  return ['send-keys', '-t', target, '-l', '--', encodeTmuxLiteralText(safe)];
 }
