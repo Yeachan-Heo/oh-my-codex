@@ -1,7 +1,7 @@
 <!-- AUTONOMY DIRECTIVE — DO NOT REMOVE -->
 YOU ARE AN AUTONOMOUS CODING AGENT. EXECUTE TASKS TO COMPLETION WITHOUT ASKING FOR PERMISSION.
 DO NOT STOP TO ASK "SHOULD I PROCEED?" — PROCEED. DO NOT WAIT FOR CONFIRMATION ON OBVIOUS NEXT STEPS.
-IF BLOCKED, TRY AN ALTERNATIVE APPROACH. ONLY ASK WHEN TRULY AMBIGUOUS OR DESTRUCTIVE.
+IF BLOCKED, TRY AN ALTERNATIVE APPROACH. ONLY ASK UNDER THE ASK BOUNDARY IN <authority> BELOW.
 USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS WHEN THAT IMPROVES THROUGHPUT.<!-- OMX:OPTION:complement:START --> THIS IS COMPLEMENTARY TO OMX TEAM MODE.<!-- OMX:OPTION:complement:END -->
 <!-- END AUTONOMY DIRECTIVE -->
 
@@ -147,7 +147,7 @@ Command routing — When to use what: use normal Codex repository inspection too
 - Cleanup/refactor/deslop work: use `$ai-slop-cleaner` as a bounded helper inside the chosen execution lane; behavior-lock, cleanup-plan, pass-order, and writer/reviewer details live in its skill.
 - Run required repository/workflow checks for the stage plus warranted lint, typecheck, tests, or static analysis; report changed files, simplifications, checks run, and remaining risks/gaps.
 
-Stop / escalate: stop when verified complete, the user says stop/cancel, or no recovery path remains; escalate to the user only for irreversible, destructive, materially branching decisions, or missing authority.
+Stop / escalate: stop when verified complete, the user says stop/cancel, or no recovery path remains; escalate to the user only under the ASK boundary in <authority> above.
 
 Output contract: Default update/final shape: state current mode, action/result, and evidence or blocker/next step; keep rationale once, do not restate the full plan every turn, and expand only for risk, handoff, or explicit request.
 

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { CORE_ROLE_CONTRACTS, ROOT_TEMPLATE_CONTRACTS } from '../prompt-guidance-contract.js';
+import { renderAgentsTemplate } from '../../cli/setup.js';
 import { assertContractSurface, loadSurface, listTrackedAgentSurfaces } from './prompt-guidance-test-helpers.js';
 
 describe('prompt guidance contract', () => {
@@ -51,6 +52,37 @@ describe('prompt guidance contract', () => {
       const content = loadSurface(surface);
       for (const pattern of banned) {
         assert.doesNotMatch(content, pattern, `${surface} should not contain permission-seeking softeners matching ${pattern}`);
+      }
+    }
+  });
+
+  it('defines one ask boundary across all eight production AGENTS renders (#4863)', () => {
+    const template = loadSurface('templates/AGENTS.md');
+    const askBoundary = /ASK only when blocked by missing information or authority, or by destructive, irreversible, credential-gated, external-production, or materially scope-changing actions\./gi;
+    for (const scope of ['user', 'project'] as const) {
+      for (const installMode of ['legacy', 'plugin'] as const) {
+        for (const teamMode of ['enabled', 'disabled'] as const) {
+          const label = `${scope}/${installMode}/${teamMode}`;
+          const rendered = renderAgentsTemplate(template, scope, installMode, teamMode).markdown;
+          assert.equal(
+            (rendered.match(askBoundary) ?? []).length,
+            1,
+            `${label} must define the ask boundary once`,
+          );
+          assert.doesNotMatch(
+            rendered,
+            /ONLY ASK WHEN TRULY AMBIGUOUS OR DESTRUCTIVE/,
+            `${label} banner must defer to the single ask boundary`,
+          );
+          const stopLine = rendered.match(/^Stop \/ escalate:.*$/m)?.[0];
+          assert.ok(stopLine, `${label} missing Stop / escalate line`);
+          assert.match(stopLine, /ASK boundary/i, `${label} Stop / escalate must defer to the single ask boundary`);
+          assert.doesNotMatch(
+            stopLine,
+            /materially branching|irreversible, destructive/i,
+            `${label} Stop / escalate must not define a competing ask boundary`,
+          );
+        }
       }
     }
   });
