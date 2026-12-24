@@ -190,6 +190,24 @@ it('scaling guarded send-keys preserves leading dashes and trailing separators',
   assert.equal(bytes, '- review; now\rselect 1;\r--\r;\rEND');
 });
 
+it('scaling guarded send-keys keeps CR/LF out of the literal composer payload', requiresTmux, async () => {
+  const bytes = await recordInput(async (pane, root) => {
+    const tmux = (...args: string[]) => execFileSync('tmux', ['-S', join(root, 'socket'), ...args], {
+      encoding: 'utf8', timeout: 3000,
+    }).trim();
+    tmux('set-option', '-p', '-t', pane, '@omx_team_pane_owner_id', 'probe');
+    const [pidText, sessionName, sessionId, windowId] = tmux(
+      'display-message', '-p', '-t', pane, '#{pane_pid}\t#{session_name}\t#{session_id}\t#{window_id}',
+    ).split('\t');
+    assert.ok(pidText && sessionName && sessionId && windowId);
+    const outcome = await notifyWorkerPaneOutcome(
+      sessionName, 'first\r\nsecond\nthird\rfourth\n', pane, Number(pidText), 'probe', sessionId, windowId,
+    );
+    assert.ok(outcome.ok, outcome.reason);
+  });
+  assert.equal(bytes, 'first second third fourth \rEND');
+});
+
 it('Team keeps a multiline draft inside paste brackets without submitting', requiresTmux, async () => {
   const bytes = await recordInput(async (pane) => {
     const draft = await sendPaneInput({

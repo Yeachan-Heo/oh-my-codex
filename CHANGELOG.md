@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.9] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: fixes progressive-guidance measurement documentation, lock-free canonical team reads in the notify watcher, CR/LF handling in guarded tmux literal composer payloads, padded policy block handling in pristine legacy guidance checks, and Team orchestrator overlay delivery to native subagents without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The progressive-guidance measurement harness now describes the dirty-worktree current-check behavior in `RESULTS.md` and `measure.mjs` (#4871; #4524).
+- The notify watcher now reads canonical team manifests through lock-free snapshots so active-team discovery does not take membership locks (#4874; #4326).
+- Guarded literal tmux composer payloads now normalize CR, LF, and CRLF to spaces before sending so newlines cannot act as submit keypresses (#4875; #4330).
+- Pristine legacy guidance checks now accept files containing multiple independently padded policy blocks and compare managed/model-only baselines against all known variants (#4876; #4578).
+- The Team orchestrator session-context overlay is withheld from native subagent sessions (#4872; #4863).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.8...v0.28.9
+
 ## [0.28.8] - 2026-12-24
 
 Patch release per owner directives 2026-12-16: fixes MCP notepad section mapping, Rust direct-literal newline handling, measurement anchor verification, managed digest separator matching, leader git probe overhead, agent TOML escaping, plugin AGENTS model-table refresh, SessionStart worktree guidance, and wiki YAML flow array parsing without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

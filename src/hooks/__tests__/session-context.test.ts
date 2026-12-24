@@ -5,6 +5,7 @@ import { mkdtemp, rm, mkdir, writeFile, readFile, access } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { dispatchCodexNativeHook } from "../../scripts/codex-native-hook.js";
+import { syncCanonicalSkillStateForMode } from "../../state/skill-active.js";
 import {
   DIRTY_WORKTREE_GUIDANCE,
   formatActiveSessionModes,
@@ -125,6 +126,62 @@ describe("native SessionStart session context", () => {
 
     const defaultContext = await sessionContext(tempDir, "default-session");
     assert.doesNotMatch(defaultContext, /\*\*Orchestration Mode:\*\* team/);
+  });
+
+  it("withholds the Team orchestrator overlay from belonging native subagent SessionStart", async () => {
+    const cwd = await makeTempDir();
+    try {
+      await dispatchCodexNativeHook(
+        { hook_event_name: "SessionStart", cwd, session_id: "root-native" },
+        { cwd, sessionOwnerPid: process.pid },
+      );
+      await syncCanonicalSkillStateForMode({
+        cwd,
+        mode: "team",
+        active: true,
+        sessionId: "root-native",
+        currentPhase: "executing",
+      });
+
+      const rootContext = await sessionContext(cwd, "root-native", "startup");
+      assert.match(rootContext, /\*\*Orchestration Mode:\*\* team/);
+
+      const transcriptPath = join(cwd, "agent-child.jsonl");
+      await writeFile(
+        transcriptPath,
+        `${JSON.stringify({
+          type: "session_meta",
+          payload: {
+            id: "child-native",
+            source: {
+              subagent: {
+                thread_spawn: { parent_thread_id: "root-native", agent_role: "explorer" },
+              },
+            },
+          },
+        })}\n`,
+      );
+      const childResult = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "SessionStart",
+          cwd,
+          session_id: "child-native",
+          source: "startup",
+          transcript_path: transcriptPath,
+        },
+        { cwd, sessionOwnerPid: process.pid },
+      );
+      const childContext = String(
+        (childResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? "",
+      );
+      assert.match(childContext, /\*\*Native Subagent Routing:\*\*/);
+      assert.doesNotMatch(childContext, /\*\*Orchestration Mode:\*\* team/);
+      assert.doesNotMatch(childContext, /<team_orchestrator_brain>/);
+      assert.doesNotMatch(childContext, /You are in team orchestration mode/i);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
   });
 
   it("includes active mode iteration and phase details", async () => {
