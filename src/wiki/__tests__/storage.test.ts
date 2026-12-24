@@ -230,6 +230,54 @@ schemaVersion: 1
       expect(parsed).not.toBeNull();
       expect(parsed!.frontmatter.title).toBe('My "Special" Page');
     });
+
+    it('should roundtrip tags, sources, and links containing commas, quotes, backslashes, and newlines', () => {
+      const page = makePage({
+        frontmatter: {
+          ...makePage().frontmatter,
+          tags: ['alpha, beta', 'say "hi, there"', 'dir\\sub, 2', 'line1\nline2'],
+          sources: ['notes, v2.md', 'ref "A, B".md'],
+          links: ['page-a,b.md', 'other.md'],
+        },
+      });
+      const serialized = serializePage(page);
+      const parsed = parseFrontmatter(serialized);
+
+      expect(parsed).not.toBeNull();
+      expect(parsed!.frontmatter.tags).toEqual(page.frontmatter.tags);
+      expect(parsed!.frontmatter.sources).toEqual(page.frontmatter.sources);
+      expect(parsed!.frontmatter.links).toEqual(page.frontmatter.links);
+    });
+
+    it('should parse single-quoted, mixed, and unquoted YAML flow array items with commas and apostrophes', () => {
+      const raw = [
+        '---',
+        'title: "Mixed Arrays"',
+        "tags: ['alpha, beta', 'it''s, ok', 'C:\\dir, 1', plain\\tag, don't, \"quoted, \\\"val\\\"\"]",
+        'created: 2025-01-01T00:00:00.000Z',
+        'updated: 2025-01-01T00:00:00.000Z',
+        'sources: ["a, b", "c\\\\", "d"]',
+        'links: []',
+        'category: reference',
+        'confidence: medium',
+        'schemaVersion: 1',
+        '---',
+        '# Content',
+      ].join('\n');
+
+      const parsed = parseFrontmatter(raw);
+      expect(parsed).not.toBeNull();
+      expect(parsed!.frontmatter.tags).toEqual([
+        'alpha, beta',
+        "it's, ok",
+        'C:\\dir, 1',
+        'plain\\tag',
+        "don't",
+        'quoted, "val"',
+      ]);
+      expect(parsed!.frontmatter.sources).toEqual(['a, b', 'c\\', 'd']);
+      expect(parsed!.frontmatter.links).toEqual([]);
+    });
   });
 
   describe('writePage + readPage', () => {

@@ -159,24 +159,67 @@ function parseSimpleYaml(yaml: string): Record<string, string> {
   return result;
 }
 
+function decodeYamlArrayEntry(raw: string): string {
+  const value = raw.trim();
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    return value
+      .slice(1, -1)
+      .replace(/\\(\\|"|n|r)/g, (_, ch) => {
+        if (ch === 'n') return '\n';
+        if (ch === 'r') return '\r';
+        return ch;
+      });
+  }
+  if (value.length >= 2 && value.startsWith("'") && value.endsWith("'")) {
+    return value.slice(1, -1).replace(/''/g, "'");
+  }
+  return value;
+}
+
 function parseYamlArray(value: string | undefined): string[] {
   if (!value) return [];
   const trimmed = value.trim();
   if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-    return trimmed
-      .slice(1, -1)
-      .split(',')
-      .map((entry) =>
-        entry
-          .trim()
-          .replace(/^["']|["']$/g, '')
-          .replace(/\\(\\|"|n|r)/g, (_, ch) => {
-            if (ch === 'n') return '\n';
-            if (ch === 'r') return '\r';
-            return ch;
-          }),
-      )
-      .filter(Boolean);
+    const inner = trimmed.slice(1, -1);
+    const entries: string[] = [];
+    let current = '';
+    let quote: '"' | "'" | null = null;
+    for (let i = 0; i < inner.length; i++) {
+      const ch = inner[i];
+      if (quote === '"') {
+        if (ch === '\\' && i + 1 < inner.length) {
+          current += ch + inner[i + 1];
+          i++;
+          continue;
+        }
+        current += ch;
+        if (ch === '"') quote = null;
+        continue;
+      }
+      if (quote === "'") {
+        if (ch === "'" && inner[i + 1] === "'") {
+          current += "''";
+          i++;
+          continue;
+        }
+        current += ch;
+        if (ch === "'") quote = null;
+        continue;
+      }
+      if ((ch === '"' || ch === "'") && current.trim().length === 0) {
+        quote = ch;
+        current += ch;
+        continue;
+      }
+      if (ch === ',') {
+        entries.push(current);
+        current = '';
+        continue;
+      }
+      current += ch;
+    }
+    entries.push(current);
+    return entries.map(decodeYamlArrayEntry).filter(Boolean);
   }
   return trimmed ? [trimmed] : [];
 }
