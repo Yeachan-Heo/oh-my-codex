@@ -1,5 +1,6 @@
 import { describe, it, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, mkdir, writeFile, readFile, access } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -558,6 +559,41 @@ describe("native SessionStart session context", () => {
       assert.equal(await readSessionLaunchContext(cwd, "session-c"), null);
       await assert.rejects(access(writtenPath));
       assert.equal(await readFile(projectAgentsMd, "utf-8"), projectContent);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("does not repeat stale dirty-worktree guidance after the worktree is clean", async () => {
+    const cwd = await makeTempDir();
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+      git("init");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test User");
+
+      const sessionId = "dirty-recheck-session";
+      await writeSessionLaunchContext(cwd, sessionId, {
+        version: 1,
+        dirtyWorktree: true,
+      });
+      await writeFile(join(cwd, "tracked.txt"), "dirty change\n");
+      git("add", "tracked.txt");
+
+      const dirtyContext = await sessionContext(cwd, sessionId, "compact");
+      assert.ok(dirtyContext.includes(DIRTY_WORKTREE_GUIDANCE));
+
+      git("commit", "-m", "resolve dirty state");
+
+      for (const source of ["startup", "resume", "clear", "compact", "fork"] as const) {
+        const cleanContext = await sessionContext(cwd, sessionId, source);
+        assert.equal(cleanContext.includes(DIRTY_WORKTREE_GUIDANCE), false, source);
+        assert.equal(
+          cleanContext.includes("## Session start: dirty worktree detected"),
+          false,
+          source,
+        );
+      }
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
