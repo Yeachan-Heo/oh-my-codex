@@ -54,11 +54,12 @@ model table is 18,223–20,562 B. Byte targets alone do not decide acceptance.
 `rendered` is `renderAgentsTemplate` output before adding the generated marker
 and live model table. `output` is the setup-shaped result after
 `addGeneratedAgentsMarker` and `upsertAgentsModelTable`. Each render entry also
-reports static `invariants` presence checks: anchor resolution, approval
-boundaries, cancellation scope, verification evidence and native delegation
-must be present in all eight outputs, while claim-before-work and the Team
-protocol appear only when Team mode is enabled. These are static content
-checks, not runtime invariant verification.
+reports static `invariants` presence checks: anchor resolution (the canonical
+link plus its heading target), approval boundaries, cancellation scope,
+verification evidence and native delegation must be present in all eight
+outputs, while claim-before-work and the Team protocol appear only when Team
+mode is enabled. These are static content checks, not runtime invariant
+verification.
 
 | Scope | Install | Team | Rendered bytes | Model-table bytes | Output bytes |
 | --- | --- | --- | ---: | ---: | ---: |
