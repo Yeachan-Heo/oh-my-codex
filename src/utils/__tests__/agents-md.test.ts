@@ -9,6 +9,7 @@ import {
   hasOmxAgentsContract,
   hasOmxManagedAgentsSections,
   hasVersionedOmxAgentsOwnership,
+  isKnownPristineLegacyAgentsGuidance,
   isOmxGeneratedAgentsMd,
   managedAgentsDelimiterError,
   managedAgentsDigest,
@@ -1473,6 +1474,40 @@ describe('agents-md helpers', () => {
     })
     assert.equal(migrated.action, 'write')
     assert.equal(migrated.reason, 'refresh')
+  })
+
+  it('recognizes pristine legacy guidance with a blank-padded policy block on an adjacent line boundary', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      '<guidance_schema_contract>',
+      'Canonical guidance schema here.',
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const policy = [
+      OMX_USER_POLICY_START_MARKER,
+      'Keep durable operator rule.',
+      OMX_USER_POLICY_END_MARKER,
+    ].join('\n');
+    const padded = generated.replace(
+      'Canonical guidance schema here.',
+      `\n${policy}\n\nCanonical guidance schema here.`,
+    );
+    assert.notEqual(padded, generated);
+    assert.equal(
+      isKnownPristineLegacyAgentsGuidance(padded, [generated]),
+      true,
+    );
+
+    const plan = planGuidanceChange({
+      operation: 'refresh',
+      existing: padded,
+      incoming: generated,
+      record: 'missing',
+      scope: 'project',
+    });
+    assert.equal(plan.action, 'write');
+    assert.equal(plan.reason, 'refresh');
   })
 
   it('reports legacy refresh conflicts when a recordless file is not pristine', () => {
