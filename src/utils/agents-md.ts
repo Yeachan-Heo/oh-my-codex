@@ -245,14 +245,6 @@ function canonicalBlankSeparator(line: string, eol: string): string {
   return stripLineEnding(line).trim() === '' ? eol : line
 }
 
-function stripStandaloneMarkedBlocks(
-  content: string,
-  startMarker: string,
-  endMarker: string,
-): string {
-  return stripStandaloneMarkedBlocksVariants(content, startMarker, endMarker)[0] ?? ''
-}
-
 // Each independently padded policy block can contribute two stripped variants
 // (separator preserved or dropped). Keep enough bounded state for realistic
 // multi-block files without allowing unbounded growth.
@@ -426,14 +418,6 @@ function stripStandaloneMarkedBlocksVariants(
   return results.length > 0 ? results : ['']
 }
 
-function stripUserOmxPolicyBlocks(content: string): string {
-  return stripStandaloneMarkedBlocks(
-    content,
-    OMX_USER_POLICY_START_MARKER,
-    OMX_USER_POLICY_END_MARKER,
-  )
-}
-
 function stripUserOmxPolicyBlocksVariants(content: string): string[] {
   return stripStandaloneMarkedBlocksVariants(
     content,
@@ -498,7 +482,7 @@ export interface AgentsFileClassification {
   policyAmbiguous: boolean
   projectionAmbiguous: boolean
   sections: SectionRecord[]
-  legacyDigest: string | undefined
+  legacyDigests: string[]
 }
 
 export interface ClassifyAgentsFileOptions {
@@ -985,7 +969,7 @@ export function classifyAgentsFile(
     policyAmbiguous: ambiguousPolicy,
     projectionAmbiguous: ambiguousProjection,
     sections,
-    legacyDigest: managedAgentsDigest(content),
+    legacyDigests: managedAgentsDigestVariants(content) ?? [],
   }
 }
 
@@ -1143,7 +1127,7 @@ export function guidanceSectionsMatch(
     record.managedSections.length === 1 &&
     record.managedSections[0]?.id === AGENTS_GUIDANCE_LEGACY_SECTION_ID
   ) {
-    return classification.legacyDigest === record.managedSections[0].sha256
+    return classification.legacyDigests.includes(record.managedSections[0].sha256)
   }
   if (classification.sections.length !== record.managedSections.length) {
     return false
@@ -1377,7 +1361,7 @@ export function planGuidanceChange(
   return { ...base, action: 'remove', reason: 'verified' }
 }
 
-export function managedAgentsDigest(content: string): string | undefined {
+function managedAgentsDigestRegion(content: string): string | undefined {
   let region: string | undefined
   const visible = maskMarkdownFencedLines(content)
   const managedStart = visible.indexOf(OMX_MANAGED_AGENTS_START_MARKER)
@@ -1399,14 +1383,16 @@ export function managedAgentsDigest(content: string): string | undefined {
       )
     }
   }
-  if (region === undefined) return undefined
-  return createHash('sha256')
-    .update(
-      canonicalSectionBytes(
-        stripUserOmxPolicyBlocks(stripExternalPolicyProjections(region)),
-      ),
-    )
-    .digest('hex')
+  return region
+}
+
+export function managedAgentsDigestVariants(content: string): string[] | undefined {
+  const region = managedAgentsDigestRegion(content)
+  return region === undefined ? undefined : digestManagedRegionVariants(region)
+}
+
+export function managedAgentsDigest(content: string): string | undefined {
+  return managedAgentsDigestVariants(content)?.[0]
 }
 
 function detectLineEnding(content: string): string {

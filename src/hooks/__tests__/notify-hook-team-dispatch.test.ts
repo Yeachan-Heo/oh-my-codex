@@ -2599,6 +2599,63 @@ exit 0
     }
   });
 
+  it('keeps queue-first Tab before submit-only retries for leader-fixed dispatch', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-hook-team-dispatch-'));
+    const fakeBinDir = join(cwd, 'fake-bin');
+    const tmuxLogPath = join(cwd, 'tmux.log');
+    const captureFile = join(cwd, 'capture.txt');
+    const previousPath = process.env.PATH;
+    try {
+      await mkdir(fakeBinDir, { recursive: true });
+      await writeFile(join(fakeBinDir, 'tmux'), buildFakeTmux(tmuxLogPath));
+      await chmod(join(fakeBinDir, 'tmux'), 0o755);
+      await writeFile(captureFile, '› ready\n... ping ...');
+      process.env.PATH = `${fakeBinDir}:${previousPath || ''}`;
+      process.env.OMX_TEST_CAPTURE_FILE = captureFile;
+
+      await initTeamState('alpha', 'task', 'executor', 1, cwd);
+      const config = await readTeamConfig('alpha', cwd);
+      assert.ok(config);
+      if (!config) throw new Error('missing team config');
+      config.leader_pane_id = '%99';
+      config.leader_pane_pid = 9999;
+      bindCanonicalTeamPaneAuthority(config);
+      await saveTeamConfig(config, cwd);
+      const queued = await enqueueDispatchRequest('alpha', {
+        kind: 'inbox',
+        to_worker: 'leader-fixed',
+        trigger_message: 'ping',
+      }, cwd);
+
+      const modulePath = new URL('../../../dist/scripts/notify-hook/team-dispatch.js', import.meta.url).pathname;
+      const mod = await import(pathToFileURL(modulePath).href);
+      const result = await mod.drainPendingTeamDispatch({ cwd, maxPerTick: 5 });
+
+      assert.equal(result.processed, 0);
+      const request = await readDispatchRequest('alpha', queued.request.request_id, cwd);
+      assert.equal(request?.status, 'pending');
+      assert.equal(request?.last_reason, 'tmux_send_keys_unconfirmed');
+
+      const tmuxLog = await readFile(tmuxLogPath, 'utf8');
+      const retryTabMatches = tmuxLog.match(/send-keys -t %99 Tab/g) || [];
+      assert.equal(
+        retryTabMatches.length,
+        4,
+        `queue-first leader dispatch must send Tab on the initial attempt and each submit-only retry:\n${tmuxLog}`,
+      );
+      assert.doesNotMatch(
+        tmuxLog,
+        /send-keys -t %99 Enter\nsend-keys -t %99 Enter\nsend-keys -t %99 Enter/,
+        'each submit-only retry must lead with Tab instead of running Enters together',
+      );
+    } finally {
+      if (typeof previousPath === 'string') process.env.PATH = previousPath;
+      else delete process.env.PATH;
+      delete process.env.OMX_TEST_CAPTURE_FILE;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('retypes on every retry when trigger is not in narrow input area', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-hook-team-dispatch-'));
     const fakeBinDir = join(cwd, 'fake-bin');

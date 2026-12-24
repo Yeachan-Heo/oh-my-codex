@@ -87,6 +87,43 @@ describe('prompt guidance contract', () => {
     }
   });
 
+  it('defines single delegation and verification statements across all eight production AGENTS renders (#4863)', () => {
+    const template = loadSurface('templates/AGENTS.md');
+    const delegationStatement = /Use Codex native subagents for independent, bounded implementation, research, review, or verification subtasks when they materially improve quality, speed, correctness, or throughput; never delegate trivial work or avoid reading the code\./gi;
+    for (const scope of ['user', 'project'] as const) {
+      for (const installMode of ['legacy', 'plugin'] as const) {
+        for (const teamMode of ['enabled', 'disabled'] as const) {
+          const label = `${scope}/${installMode}/${teamMode}`;
+          const rendered = renderAgentsTemplate(template, scope, installMode, teamMode).markdown;
+          assert.equal(
+            (rendered.match(delegationStatement) ?? []).length,
+            1,
+            `${label} must state the delegation boundary once`,
+          );
+          assert.doesNotMatch(
+            rendered,
+            /USE CODEX NATIVE SUBAGENTS FOR INDEPENDENT PARALLEL SUBTASKS|- Delegate only when it materially improves/i,
+            `${label} must not restate a competing delegation boundary`,
+          );
+          const verificationBlock = rendered.match(/<verification>[\s\S]*?<\/verification>/)?.[0] ?? '';
+          const outsideVerification = rendered.replace(verificationBlock, '');
+          assert.match(verificationBlock, /Verify before claiming completion\./, `${label} verification statement`);
+          assert.match(verificationBlock, /required repository\/workflow checks/, `${label} verification checks`);
+          assert.doesNotMatch(
+            verificationBlock,
+            /do not claim completion without fresh evidence/i,
+            `${label} verification block must not repeat the claim boundary`,
+          );
+          assert.doesNotMatch(
+            outsideVerification,
+            /required repository\/workflow checks|passing tests or explicit gaps|collected verification evidence|do not claim completion without fresh evidence/i,
+            `${label} must not restate verification outside <verification>`,
+          );
+        }
+      }
+    }
+  });
+
   it('keeps AUTO-CONTINUE vs ASK autonomy steering in AGENTS.md only', () => {
     for (const surface of listTrackedAgentSurfaces()) {
       const content = loadSurface(surface);
