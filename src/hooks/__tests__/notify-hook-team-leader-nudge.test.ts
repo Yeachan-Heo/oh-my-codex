@@ -3464,6 +3464,8 @@ exit 0
       };
 
       await writeJson(join(stateDir, 'hud-state.json'), staleHud);
+      await mkdir(join(stateDir, 'sessions', 'thread-test'), { recursive: true });
+      await writeJson(join(stateDir, 'sessions', 'thread-test', 'hud-state.json'), staleHud);
       await writeJson(join(stateDir, 'team-leader-nudge.json'), {
         last_nudged_by_team: {
           [teamName]: {
@@ -3485,6 +3487,7 @@ exit 0
       }
 
       await writeJson(join(stateDir, 'hud-state.json'), staleHud);
+      await writeJson(join(stateDir, 'sessions', 'thread-test', 'hud-state.json'), staleHud);
       await writeJson(join(stateDir, 'team-leader-nudge.json'), {
         last_nudged_by_team: {
           [teamName]: {

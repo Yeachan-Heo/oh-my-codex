@@ -7,6 +7,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, posix, resolve, sep, win32 } from 'node:path';
 import { omxStateDir } from '../utils/paths.js';
 import { findGitLayout, readGitLayoutFile } from '../utils/git-layout.js';
+import { normalizeSessionId } from '../mcp/state-paths.js';
 
 const MIN_GIT_ACTIVITY_CACHE_TTL_MS = 1000;
 const MAX_GIT_ACTIVITY_CACHE_TTL_MS = 5000;
@@ -235,16 +236,43 @@ export async function recordLeaderRuntimeActivity(
   await writeFile(path, JSON.stringify(next, null, 2));
 }
 
+function readSelectedSessionId(pointer: Record<string, unknown> | null): string | undefined {
+  const pointerSessionId = normalizeSessionId(pointer?.session_id);
+  const aliases = [
+    pointer?.native_session_id,
+    pointer?.codex_session_id,
+    pointer?.previous_native_session_id,
+    pointer?.owner_omx_session_id,
+  ].map((value) => normalizeSessionId(value)).filter((value): value is string => Boolean(value));
+  const environmentCandidates = [process.env.OMX_SESSION_ID, process.env.CODEX_SESSION_ID, process.env.SESSION_ID];
+  for (const candidate of environmentCandidates) {
+    const envSessionId = normalizeSessionId(candidate);
+    if (!envSessionId) continue;
+    return pointerSessionId && aliases.includes(envSessionId) ? pointerSessionId : envSessionId;
+  }
+  return pointerSessionId;
+}
+
+async function readLeaderHudState(stateDir: string): Promise<Record<string, unknown> | null> {
+  const pointer = await readJsonIfExists(join(stateDir, 'session.json'));
+  const sessionId = readSelectedSessionId(pointer);
+  if (sessionId) {
+    const scoped = await readJsonIfExists(join(stateDir, 'sessions', sessionId, 'hud-state.json'));
+    if (scoped) return scoped;
+  }
+  const rootHudPath = join(stateDir, 'hud-state.json');
+  return existsSync(rootHudPath) ? readJsonIfExists(rootHudPath) : null;
+}
+
 export async function readLeaderRuntimeSignalStatuses(
   stateDir: string,
   thresholdMs: number,
   nowMs: number,
 ): Promise<LeaderRuntimeSignalStatus[]> {
-  const hudPath = join(stateDir, 'hud-state.json');
   const leaderActivityPath = join(stateDir, 'leader-runtime-activity.json');
 
   const [hudState, leaderActivity, leaderGitActivityMs] = await Promise.all([
-    existsSync(hudPath) ? readJsonIfExists(hudPath) : Promise.resolve(null),
+    readLeaderHudState(stateDir),
     existsSync(leaderActivityPath) ? readJsonIfExists(leaderActivityPath) : Promise.resolve(null),
     readLeaderBranchGitActivityMsCached(stateDir, thresholdMs, nowMs),
   ]);
