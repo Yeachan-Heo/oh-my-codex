@@ -4,6 +4,7 @@
  */
 
 import { appendTeamEventRecord } from '../../team/state/event-log.js';
+import { isDeepStrictEqual } from 'node:util';
 import { readFile, writeFile, mkdir, readdir, rename, unlink } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join, resolve } from 'path';
@@ -949,26 +950,37 @@ export async function maybeNudgeTeamLeader({
       };
 
       const leaderAttentionPath = join(stateDir, 'team', teamName, 'leader-attention.json');
-      try {
-        await atomicWriteJsonNoParentCreate(leaderAttentionPath, leaderAttention, {
-          beforeRename: async (tempPath) => {
-            if (leaderNudgeTestHooks.beforeLeaderAttentionRename) {
-              await leaderNudgeTestHooks.beforeLeaderAttentionRename({ stateDir, teamName, tempPath });
-            }
-            if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
-              throw new Error('team_state_gone_or_shutdown_before_leader_attention_rename');
-            }
-          },
-          afterRename: async () => {
-            if (leaderNudgeTestHooks.afterLeaderAttentionRename) {
-              await leaderNudgeTestHooks.afterLeaderAttentionRename({ stateDir, teamName, path: leaderAttentionPath });
-            }
-          },
-        });
-      } catch {
-        await unlink(leaderAttentionPath).catch(() => {});
-        await recordShutdownSuppression(orchestrationIntent);
-        return false;
+      const previousLeaderAttention = await readJsonIfExists(leaderAttentionPath, null);
+      const leaderAttentionUnchanged = previousLeaderAttention
+        && typeof previousLeaderAttention === 'object'
+        && !Array.isArray(previousLeaderAttention)
+        && (() => {
+          const { updated_at: _previousUpdatedAt, ...previousRest } = previousLeaderAttention;
+          const { updated_at: _nextUpdatedAt, ...nextRest } = leaderAttention;
+          return isDeepStrictEqual(previousRest, nextRest);
+        })();
+      if (!leaderAttentionUnchanged) {
+        try {
+          await atomicWriteJsonNoParentCreate(leaderAttentionPath, leaderAttention, {
+            beforeRename: async (tempPath) => {
+              if (leaderNudgeTestHooks.beforeLeaderAttentionRename) {
+                await leaderNudgeTestHooks.beforeLeaderAttentionRename({ stateDir, teamName, tempPath });
+              }
+              if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
+                throw new Error('team_state_gone_or_shutdown_before_leader_attention_rename');
+              }
+            },
+            afterRename: async () => {
+              if (leaderNudgeTestHooks.afterLeaderAttentionRename) {
+                await leaderNudgeTestHooks.afterLeaderAttentionRename({ stateDir, teamName, path: leaderAttentionPath });
+              }
+            },
+          });
+        } catch {
+          await unlink(leaderAttentionPath).catch(() => {});
+          await recordShutdownSuppression(orchestrationIntent);
+          return false;
+        }
       }
 
       if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
@@ -978,7 +990,8 @@ export async function maybeNudgeTeamLeader({
       }
 
       const nextNudgeState = cloneLeaderNudgeState(nudgeState);
-      nextNudgeState.progress_by_team[teamName] = {
+      const previousProgress = nudgeState.progress_by_team[teamName];
+      const nextProgress = {
         signature: progressSnapshot.signature,
         last_progress_at: effectiveProgressAtIso,
         observed_at: nowIso,
@@ -997,6 +1010,14 @@ export async function maybeNudgeTeamLeader({
         stalled_for_ms: null,
         source: source === 'notify_fallback_watcher' ? 'notify_hook' : source,
       };
+      if (previousProgress && typeof previousProgress === 'object' && !Array.isArray(previousProgress)) {
+        const { observed_at: _previousObservedAt, ...previousProgressRest } = previousProgress;
+        const { observed_at: _nextObservedAt, ...nextProgressRest } = nextProgress;
+        if (isDeepStrictEqual(previousProgressRest, nextProgressRest) && typeof previousProgress.observed_at === 'string') {
+          nextProgress.observed_at = previousProgress.observed_at;
+        }
+      }
+      nextNudgeState.progress_by_team[teamName] = nextProgress;
       if (recordLastNudged) {
         nextNudgeState.last_nudged_by_team[teamName] = {
           at: nowIso,
@@ -1013,26 +1034,28 @@ export async function maybeNudgeTeamLeader({
         }
       }
 
-      try {
-        await atomicWriteJsonNoParentCreate(nudgeStatePath, nextNudgeState, {
-          beforeRename: async (tempPath) => {
-            if (leaderNudgeTestHooks.beforeGlobalNudgeStateRename) {
-              await leaderNudgeTestHooks.beforeGlobalNudgeStateRename({ stateDir, teamName, tempPath });
-            }
-            if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
-              throw new Error('team_state_gone_or_shutdown_before_nudge_state_rename');
-            }
-          },
-          afterRename: async () => {
-            if (leaderNudgeTestHooks.afterGlobalNudgeStateRename) {
-              await leaderNudgeTestHooks.afterGlobalNudgeStateRename({ stateDir, teamName, path: nudgeStatePath });
-            }
-          },
-        });
-      } catch {
-        await cleanupTeamPersistence();
-        await recordShutdownSuppression(orchestrationIntent);
-        return false;
+      if (!isDeepStrictEqual(nextNudgeState, nudgeState)) {
+        try {
+          await atomicWriteJsonNoParentCreate(nudgeStatePath, nextNudgeState, {
+            beforeRename: async (tempPath) => {
+              if (leaderNudgeTestHooks.beforeGlobalNudgeStateRename) {
+                await leaderNudgeTestHooks.beforeGlobalNudgeStateRename({ stateDir, teamName, tempPath });
+              }
+              if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
+                throw new Error('team_state_gone_or_shutdown_before_nudge_state_rename');
+              }
+            },
+            afterRename: async () => {
+              if (leaderNudgeTestHooks.afterGlobalNudgeStateRename) {
+                await leaderNudgeTestHooks.afterGlobalNudgeStateRename({ stateDir, teamName, path: nudgeStatePath });
+              }
+            },
+          });
+        } catch {
+          await cleanupTeamPersistence();
+          await recordShutdownSuppression(orchestrationIntent);
+          return false;
+        }
       }
 
       if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
