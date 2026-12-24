@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -225,6 +225,44 @@ describe('leader runtime activity', () => {
       } else {
         process.env.PATH = originalPath;
       }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('probes leader branch git activity only when HUD and explicit activity are not fresh', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-leader-activity-lazy-git-'));
+    const fakeBin = join(cwd, 'fake-bin');
+    const gitLog = join(cwd, 'git-probes.log');
+    const originalPath = process.env.PATH;
+    const originalGitLog = process.env.OMX_TEST_FAKE_GIT_LOG;
+    try {
+      await mkdir(fakeBin, { recursive: true });
+      const fakeGit = join(fakeBin, 'git');
+      await writeFile(fakeGit, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$OMX_TEST_FAKE_GIT_LOG"\nexit 0\n`);
+      await chmod(fakeGit, 0o755);
+      process.env.PATH = `${fakeBin}:${originalPath ?? ''}`;
+      process.env.OMX_TEST_FAKE_GIT_LOG = gitLog;
+
+      const stateDir = join(cwd, '.omx', 'state');
+      await mkdir(stateDir, { recursive: true });
+      const nowMs = Date.parse('2026-12-24T12:00:00.000Z');
+      await writeFile(join(stateDir, 'hud-state.json'), JSON.stringify({
+        last_turn_at: new Date(nowMs - 1_000).toISOString(),
+      }));
+
+      assert.equal(await isLeaderRuntimeStale(stateDir, 30_000, nowMs), false);
+      await assert.rejects(readFile(gitLog, 'utf-8'), /ENOENT/);
+
+      await writeFile(join(stateDir, 'hud-state.json'), JSON.stringify({
+        last_turn_at: new Date(nowMs - 60_000).toISOString(),
+      }));
+      assert.equal(await isLeaderRuntimeStale(stateDir, 30_000, nowMs), true);
+      assert.ok((await readFile(gitLog, 'utf-8')).trim().length > 0);
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      if (originalGitLog === undefined) delete process.env.OMX_TEST_FAKE_GIT_LOG;
+      else process.env.OMX_TEST_FAKE_GIT_LOG = originalGitLog;
       await rm(cwd, { recursive: true, force: true });
     }
   });

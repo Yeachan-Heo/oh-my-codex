@@ -486,9 +486,29 @@ function text(data: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }] };
 }
 
+function normalizeNotepadSection(section: string): string {
+  const normalized = section.trim().toUpperCase();
+  return normalized === 'WORKING' ? 'WORKING MEMORY' : normalized;
+}
+
+function findSectionHeaderIndex(content: string, header: string): number {
+  let searchFrom = 0;
+  while (searchFrom <= content.length) {
+    const idx = content.indexOf(header, searchFrom);
+    if (idx < 0) return -1;
+    const atLineStart = idx === 0 || content[idx - 1] === '\n';
+    const afterIdx = idx + header.length;
+    const afterChar = content[afterIdx];
+    const atLineEnd = afterIdx === content.length || afterChar === '\n' || afterChar === '\r';
+    if (atLineStart && atLineEnd) return idx;
+    searchFrom = afterIdx;
+  }
+  return -1;
+}
+
 function extractSection(content: string, section: string): string {
-  const header = `## ${section.toUpperCase()}`;
-  const idx = content.indexOf(header);
+  const header = `## ${normalizeNotepadSection(section)}`;
+  const idx = findSectionHeaderIndex(content, header);
   if (idx < 0) return '';
   const nextHeader = content.indexOf('\n## ', idx + header.length);
   return nextHeader < 0
@@ -497,8 +517,8 @@ function extractSection(content: string, section: string): string {
 }
 
 function replaceSection(content: string, section: string, newContent: string): string {
-  const header = `## ${section}`;
-  const idx = content.indexOf(header);
+  const header = `## ${normalizeNotepadSection(section)}`;
+  const idx = findSectionHeaderIndex(content, header);
   if (idx < 0) {
     return content + `\n\n${header}\n${newContent}\n`;
   }
@@ -510,8 +530,8 @@ function replaceSection(content: string, section: string, newContent: string): s
 }
 
 function appendToSection(content: string, section: string, entry: string): string {
-  const header = `## ${section}`;
-  const idx = content.indexOf(header);
+  const header = `## ${normalizeNotepadSection(section)}`;
+  const idx = findSectionHeaderIndex(content, header);
   if (idx < 0) {
     return content + `\n\n${header}${entry}\n`;
   }

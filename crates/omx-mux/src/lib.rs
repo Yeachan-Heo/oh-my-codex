@@ -44,6 +44,8 @@ mod tests {
     fn input_envelope_normalizes_literal_text_for_typed_send() {
         let envelope = InputEnvelope::new("hello\nbridge", SubmitPolicy::enter(2, 100));
         assert_eq!(envelope.normalized_text(), "hello bridge");
+        let crlf = InputEnvelope::new("line1\r\nline2\rline3", SubmitPolicy::None);
+        assert_eq!(crlf.normalized_text(), "line1 line2 line3");
         assert_eq!(envelope.submit.presses(), 2);
         assert_eq!(
             format!("{}", envelope.submit),

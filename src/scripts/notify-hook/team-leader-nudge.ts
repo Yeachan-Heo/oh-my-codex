@@ -813,7 +813,11 @@ export async function maybeNudgeTeamLeader({
     const previousTurnCounts = readPreviousWorkerTurnCounts(previousSignature);
     const workerTurnProgress = hasWorkerTurnProgress(progressSnapshot.workerSnapshot, previousTurnCounts);
     const progressChanged = !previousSignature || previousSignature !== progressSnapshot.signature || workerTurnProgress;
-    const extraProgressEvidenceMs = await readLatestTeamProgressEvidenceMs(cwd, teamName, stateDir).catch(() => Number.NaN);
+    // Branch git activity only gates stale-leader nudges. When the precomputed
+    // signal already says the leader is fresh, skip those git probes.
+    const extraProgressEvidenceMs = await readLatestTeamProgressEvidenceMs(cwd, teamName, stateDir, {
+      includeGitActivity: leaderStale,
+    }).catch(() => Number.NaN);
     const effectiveProgressAtMs = progressChanged || !Number.isFinite(previousProgressAtMs)
       ? nowMs
       : previousProgressAtMs;

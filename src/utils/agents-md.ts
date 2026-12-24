@@ -239,6 +239,10 @@ function stripLineEnding(line: string): string {
   return line.replace(/\r?\n$/, '')
 }
 
+function canonicalBlankSeparator(line: string, eol: string): string {
+  return stripLineEnding(line).trim() === '' ? eol : line
+}
+
 function stripStandaloneMarkedBlocks(
   content: string,
   startMarker: string,
@@ -327,6 +331,12 @@ function stripStandaloneMarkedBlocksVariants(
         blankBefore(state.visible[state.visible.length - 1 - beforeBlankCount])
       ) beforeBlankCount += 1
       const hasPrevContent = state.visible.length > beforeBlankCount
+      const baseVisible = beforeBlankCount > 0
+        ? state.visible.slice(0, state.visible.length - beforeBlankCount)
+        : state.visible
+      const baseMasked = beforeBlankCount > 0
+        ? state.visibleMasked.slice(0, state.visibleMasked.length - beforeBlankCount)
+        : state.visibleMasked
       // A standalone block replaces its surrounding line separators, including
       // any blank-line padding. Keep one separator only between surrounding
       // generated content, and leave a single recovered separator blank behind.
@@ -345,28 +355,46 @@ function stripStandaloneMarkedBlocksVariants(
             masked: maskedLines[end + 1],
           }
         : undefined
-      const baseVisible = beforeBlankCount > 0
-        ? state.visible.slice(0, state.visible.length - beforeBlankCount)
-        : state.visible
-      const baseMasked = beforeBlankCount > 0
-        ? state.visibleMasked.slice(0, state.visibleMasked.length - beforeBlankCount)
-        : state.visibleMasked
-      nextStates.push({
-        visible: separator ? [...baseVisible, separator.raw] : [...baseVisible],
-        visibleMasked: separator
-          ? [...baseMasked, separator.masked]
-          : [...baseMasked],
-      })
+      const separatorVariants: Array<{ raw: string; masked: string }> = []
+      if (separator) {
+        const previousContent = baseVisible[baseVisible.length - 1] ?? ''
+        const preferredEol = previousContent.endsWith('\r\n') ? '\r\n' : '\n'
+        const normalized = {
+          raw: canonicalBlankSeparator(separator.raw, preferredEol),
+          masked: canonicalBlankSeparator(separator.masked, preferredEol),
+        }
+        separatorVariants.push(normalized)
+        if (normalized.raw !== separator.raw || normalized.masked !== separator.masked) {
+          separatorVariants.push(separator)
+        }
+      }
       const reservedForRemainingStates = states.length - 1 - stateIndex
-      if (
-        separator &&
-        nextStates.length + 1 + reservedForRemainingStates <=
-          MAX_STANDALONE_BLOCK_VARIANTS
-      ) {
+      if (separatorVariants.length === 0) {
         nextStates.push({
           visible: [...baseVisible],
           visibleMasked: [...baseMasked],
         })
+      } else {
+        for (const [variantIndex, variant] of separatorVariants.entries()) {
+          if (
+            variantIndex > 0 &&
+            nextStates.length + 1 + reservedForRemainingStates >
+              MAX_STANDALONE_BLOCK_VARIANTS
+          ) continue
+          nextStates.push({
+            visible: [...baseVisible, variant.raw],
+            visibleMasked: [...baseMasked, variant.masked],
+          })
+        }
+        if (
+          nextStates.length + 1 + reservedForRemainingStates <=
+            MAX_STANDALONE_BLOCK_VARIANTS
+        ) {
+          nextStates.push({
+            visible: [...baseVisible],
+            visibleMasked: [...baseMasked],
+          })
+        }
       }
     }
     const seenStates = new Set<string>()

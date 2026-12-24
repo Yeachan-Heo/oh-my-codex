@@ -1,5 +1,6 @@
 import { describe, it, before, after, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, mkdir, writeFile, readFile, access } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -271,8 +272,8 @@ describe("native SessionStart session context", () => {
         dirtyWorktree: true,
       });
 
-      const first = await sessionContext(cwd, sessionId);
-      const second = await sessionContext(cwd, sessionId);
+      const first = await sessionContext(cwd, sessionId, "startup");
+      const second = await sessionContext(cwd, sessionId, "startup");
 
       assert.equal(first, second);
       assert.ok(first.includes(longPriority));
@@ -508,7 +509,7 @@ describe("native SessionStart session context", () => {
     }
   });
 
-  it("delivers the same launch appendix and dirty guidance on startup, resume, clear, compact, and fork", async () => {
+  it("delivers the launch appendix on every source but dirty guidance only on startup", async () => {
     const cwd = await makeTempDir();
     try {
       const sessionId = "sources-session";
@@ -519,18 +520,27 @@ describe("native SessionStart session context", () => {
         dirtyWorktree: true,
       });
 
-      const contexts: string[] = [];
+      const contexts = new Map<string, string>();
       for (const source of ["startup", "resume", "clear", "compact", "fork"] as const) {
         const context = await sessionContext(cwd, sessionId, source);
-        contexts.push(context);
+        contexts.set(source, context);
         assert.ok(context.includes(appendix), source);
         assert.equal(context.match(/RALPH_LAUNCH_APPENDIX/g)?.length, 1, source);
         assert.equal(context.match(/\*\*Native Subagent Routing:\*\*/g)?.length, 1, source);
         assert.equal(context.match(/\*\*Compaction Protocol:\*\*/g)?.length, 1, source);
-        assert.ok(context.includes(DIRTY_WORKTREE_GUIDANCE), source);
-        assert.equal(context.match(/## Session start: dirty worktree detected/g)?.length, 1, source);
+        if (source === "startup") {
+          assert.ok(context.includes(DIRTY_WORKTREE_GUIDANCE), source);
+          assert.equal(context.match(/## Session start: dirty worktree detected/g)?.length, 1, source);
+        } else {
+          assert.equal(context.includes(DIRTY_WORKTREE_GUIDANCE), false, source);
+          assert.equal(context.match(/## Session start: dirty worktree detected/g), null, source);
+        }
       }
-      assert.ok(contexts.every((context) => context.length > 0));
+      const startupContext = contexts.get("startup") ?? "";
+      assert.match(startupContext, /ask the user before committing, stashing, or discarding/i);
+      assert.match(startupContext, /user's existing work/i);
+      assert.doesNotMatch(startupContext, /Commit, stash, or discard changes as appropriate/i);
+      assert.ok([...contexts.values()].every((context) => context.length > 0));
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -558,6 +568,41 @@ describe("native SessionStart session context", () => {
       assert.equal(await readSessionLaunchContext(cwd, "session-c"), null);
       await assert.rejects(access(writtenPath));
       assert.equal(await readFile(projectAgentsMd, "utf-8"), projectContent);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("does not repeat stale dirty-worktree guidance after the worktree is clean", async () => {
+    const cwd = await makeTempDir();
+    try {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+      git("init");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test User");
+
+      const sessionId = "dirty-recheck-session";
+      await writeSessionLaunchContext(cwd, sessionId, {
+        version: 1,
+        dirtyWorktree: true,
+      });
+      await writeFile(join(cwd, "tracked.txt"), "dirty change\n");
+      git("add", "tracked.txt");
+
+      const dirtyContext = await sessionContext(cwd, sessionId, "startup");
+      assert.ok(dirtyContext.includes(DIRTY_WORKTREE_GUIDANCE));
+
+      git("commit", "-m", "resolve dirty state");
+
+      for (const source of ["startup", "resume", "clear", "compact", "fork"] as const) {
+        const cleanContext = await sessionContext(cwd, sessionId, source);
+        assert.equal(cleanContext.includes(DIRTY_WORKTREE_GUIDANCE), false, source);
+        assert.equal(
+          cleanContext.includes("## Session start: dirty worktree detected"),
+          false,
+          source,
+        );
+      }
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

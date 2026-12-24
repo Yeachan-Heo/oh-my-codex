@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.8] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: fixes MCP notepad section mapping, Rust direct-literal newline handling, measurement anchor verification, managed digest separator matching, leader git probe overhead, agent TOML escaping, plugin AGENTS model-table refresh, SessionStart worktree guidance, and wiki YAML flow array parsing without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- `notepad_read` / notepad section operations now map `working` to the `WORKING MEMORY` heading and match Markdown section headers on whole lines (#4857).
+- Rust direct literal tmux sends now replace CR, LF, and CRLF with spaces, matching the TypeScript transport (#4858; #4330).
+- The progressive-guidance measurement harness now verifies the durable runtime invariants anchor heading target as well as the canonical link and supports a `--template` override (#4859; #4524).
+- Managed digest baseline matching now normalizes whitespace-padded policy separators into canonical blank-line variants (#4861; #4578).
+- The notify fallback watcher and leader activity checks now skip leader branch git probes when HUD or leader runtime activity is already fresh (#4862; #4326).
+- Generated native agent TOML now escapes backslashes and control characters in basic and multi-line strings (#4866).
+- Setup now auto-refreshes generated-only plugin `AGENTS.md` drift limited to the model capability table (#4867; #4865).
+- `SessionStart` now re-checks current worktree dirtiness before emitting persisted dirty-worktree guidance (#4868; #4864).
+- Dirty-worktree guidance is now scoped to root startup sessions and tells agents to preserve user changes rather than committing, stashing, or discarding them (#4869; #4863).
+- Wiki YAML flow-array parsing now respects quoted boundaries, escapes, and doubled single quotes when splitting entries (#4870).
+
+### Contributors
+
+Thanks to Bellman and 程序员青戈.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.7...v0.28.8
+
 ## [0.28.7] - 2026-12-24
 
 Patch release per owner directives 2026-12-16: keeps CR/LF out of direct tmux literal send argv, matches managed baselines containing multiple padded policy blocks, skips the idle team dispatch lock preflight, and checks static render invariants in the progressive-guidance measurement harness without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

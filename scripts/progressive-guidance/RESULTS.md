@@ -54,11 +54,12 @@ model table is 18,223–20,562 B. Byte targets alone do not decide acceptance.
 `rendered` is `renderAgentsTemplate` output before adding the generated marker
 and live model table. `output` is the setup-shaped result after
 `addGeneratedAgentsMarker` and `upsertAgentsModelTable`. Each render entry also
-reports static `invariants` presence checks: anchor resolution, approval
-boundaries, cancellation scope, verification evidence and native delegation
-must be present in all eight outputs, while claim-before-work and the Team
-protocol appear only when Team mode is enabled. These are static content
-checks, not runtime invariant verification.
+reports static `invariants` presence checks: anchor resolution (the canonical
+link plus its heading target), approval boundaries, cancellation scope,
+verification evidence and native delegation must be present in all eight
+outputs, while claim-before-work and the Team protocol appear only when Team
+mode is enabled. These are static content checks, not runtime invariant
+verification.
 
 | Scope | Install | Team | Rendered bytes | Model-table bytes | Output bytes |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -129,7 +130,7 @@ section headers):
 | --- | ---: | --- |
 | native-subagent-routing | 709 | root/leader SessionStart, verified Team-worker SessionStart, and belonging native subagent SessionStart |
 | compaction-protocol | 384 | root/leader SessionStart, verified Team-worker SessionStart, and belonging native subagent SessionStart |
-| dirty-worktree-guidance | 350 | root/leader SessionStart, and belonging native subagent SessionStart, when the session launch worktree was dirty |
+| dirty-worktree-guidance | 321 | root/leader SessionStart on startup, when the session launch worktree was dirty |
 | team-orchestrator-overlay | 713 | root/leader SessionStart, and belonging native subagent SessionStart, when Team mode is active for the session |
 
 The full `SessionStart` `additionalContext` also includes dynamic sections
