@@ -188,6 +188,7 @@ import {
 } from "./plugin-marketplace.js";
 import { resolveCodexHookFeatureSupportForCli } from "./codex-feature-probe.js";
 import { getExplicitSkillDefinition } from "../hooks/keyword-registry.js";
+import { shellQuote } from "./resume-hint.js";
 
 async function resolveStatusLinePresetForSetup(
 	projectRoot: string,
@@ -6979,7 +6980,7 @@ async function backupAgentsEditsBeforeForcedRefresh(
 	console.log(
 		`  Backed up local AGENTS.md edits to ${backupPath} before refreshing with --force.`,
 	);
-	console.log(`  Recover local edits with: cp ${backupPath} ${agentsMdDst}`);
+	console.log(`  Recover local edits with: cp ${shellQuote(backupPath)} ${shellQuote(agentsMdDst)}`);
 }
 
 async function adoptUnchangedAgentsGuidanceBaseline(
