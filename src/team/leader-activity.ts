@@ -264,41 +264,60 @@ async function readLeaderHudState(stateDir: string): Promise<Record<string, unkn
   return existsSync(rootHudPath) ? readJsonIfExists(rootHudPath) : null;
 }
 
-export async function readLeaderRuntimeSignalStatuses(
+function buildLeaderRuntimeSignalStatus(
+  source: LeaderRuntimeSignalStatus['source'],
+  at: unknown,
+  thresholdMs: number,
+  nowMs: number,
+  providedMs?: number,
+): LeaderRuntimeSignalStatus {
+  const ms = typeof providedMs === 'number' && Number.isFinite(providedMs) ? providedMs : parseIsoMs(at);
+  const valid = Number.isFinite(ms);
+  const fresh = valid && (nowMs - ms) < thresholdMs;
+  return {
+    source,
+    at: typeof at === 'string' && at.trim().length > 0 ? at : null,
+    ms,
+    valid,
+    fresh,
+  };
+}
+
+async function readLeaderActivitySignals(
   stateDir: string,
   thresholdMs: number,
   nowMs: number,
 ): Promise<LeaderRuntimeSignalStatus[]> {
   const leaderActivityPath = join(stateDir, 'leader-runtime-activity.json');
-
-  const [hudState, leaderActivity, leaderGitActivityMs] = await Promise.all([
+  const [hudState, leaderActivity] = await Promise.all([
     readLeaderHudState(stateDir),
     existsSync(leaderActivityPath) ? readJsonIfExists(leaderActivityPath) : Promise.resolve(null),
+  ]);
+  return [
+    buildLeaderRuntimeSignalStatus('hud', hudState?.last_turn_at, thresholdMs, nowMs),
+    buildLeaderRuntimeSignalStatus('leader_runtime_activity', leaderActivity?.last_activity_at, thresholdMs, nowMs),
+  ];
+}
+
+export async function readLeaderRuntimeSignalStatuses(
+  stateDir: string,
+  thresholdMs: number,
+  nowMs: number,
+): Promise<LeaderRuntimeSignalStatus[]> {
+  const [activitySignals, leaderGitActivityMs] = await Promise.all([
+    readLeaderActivitySignals(stateDir, thresholdMs, nowMs),
     readLeaderBranchGitActivityMsCached(stateDir, thresholdMs, nowMs),
   ]);
-
-  const signals: Array<{ source: LeaderRuntimeSignalStatus['source']; at: unknown; ms?: number }> = [
-    { source: 'hud', at: hudState?.last_turn_at },
-    { source: 'leader_runtime_activity', at: leaderActivity?.last_activity_at },
-    {
-      source: 'leader_branch_git_activity',
-      at: Number.isFinite(leaderGitActivityMs) ? new Date(leaderGitActivityMs).toISOString() : null,
-      ms: leaderGitActivityMs,
-    },
+  return [
+    ...activitySignals,
+    buildLeaderRuntimeSignalStatus(
+      'leader_branch_git_activity',
+      Number.isFinite(leaderGitActivityMs) ? new Date(leaderGitActivityMs).toISOString() : null,
+      thresholdMs,
+      nowMs,
+      leaderGitActivityMs,
+    ),
   ];
-
-  return signals.map(({ source, at, ms: providedMs }) => {
-    const ms = Number.isFinite(providedMs) ? Number(providedMs) : parseIsoMs(at);
-    const valid = Number.isFinite(ms);
-    const fresh = valid && (nowMs - ms) < thresholdMs;
-    return {
-      source,
-      at: typeof at === 'string' && at.trim().length > 0 ? at : null,
-      ms,
-      valid,
-      fresh,
-    };
-  });
 }
 
 export async function readLatestLeaderActivityMsFromStateDir(stateDir: string): Promise<number> {
@@ -308,7 +327,21 @@ export async function readLatestLeaderActivityMsFromStateDir(stateDir: string): 
 }
 
 export async function isLeaderRuntimeStale(stateDir: string, thresholdMs: number, nowMs: number): Promise<boolean> {
-  const statuses = await readLeaderRuntimeSignalStatuses(stateDir, thresholdMs, nowMs);
+  const activitySignals = await readLeaderActivitySignals(stateDir, thresholdMs, nowMs);
+  // A fresh HUD turn or explicit leader activity already proves the leader is
+  // active; probing the leader branch would only repeat git child processes.
+  if (activitySignals.some((status) => status.fresh)) return false;
+  const leaderGitActivityMs = await readLeaderBranchGitActivityMsCached(stateDir, thresholdMs, nowMs);
+  const statuses = [
+    ...activitySignals,
+    buildLeaderRuntimeSignalStatus(
+      'leader_branch_git_activity',
+      Number.isFinite(leaderGitActivityMs) ? new Date(leaderGitActivityMs).toISOString() : null,
+      thresholdMs,
+      nowMs,
+      leaderGitActivityMs,
+    ),
+  ];
   const validStatuses = statuses.filter((status) => status.valid);
   if (validStatuses.length === 0) return false;
   return validStatuses.every((status) => !status.fresh);
