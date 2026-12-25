@@ -30,30 +30,25 @@ export interface SessionMetadata {
   status: 'missing' | 'unusable' | 'usable';
 }
 
-async function readSessionMetadataFromBaseStateDir(baseStateDir: string): Promise<SessionMetadata> {
-  let session: any;
-  try {
-    session = JSON.parse(await readFile(join(baseStateDir, 'session.json'), 'utf-8'));
-  } catch (error: any) {
-    return { aliases: [], status: error?.code === 'ENOENT' ? 'missing' : 'unusable' };
-  }
+export function deriveSessionMetadata(session: unknown): SessionMetadata {
   if (!session || typeof session !== 'object' || Array.isArray(session)) {
     return { aliases: [], status: 'unusable' };
   }
 
   let sessionId: string | undefined;
   try {
-    sessionId = validateSessionId(session.session_id);
+    sessionId = validateSessionId((session as Record<string, unknown>).session_id);
   } catch {
     return { aliases: [], status: 'unusable' };
   }
   if (!sessionId) return { aliases: [], status: 'unusable' };
 
+  const record = session as Record<string, unknown>;
   const aliases = [
-    session.native_session_id,
-    session.codex_session_id,
-    session.previous_native_session_id,
-    session.owner_omx_session_id,
+    record.native_session_id,
+    record.codex_session_id,
+    record.previous_native_session_id,
+    record.owner_omx_session_id,
   ]
     .map((value) => safeString(value).trim())
     .filter((value) => {
@@ -64,6 +59,16 @@ async function readSessionMetadataFromBaseStateDir(baseStateDir: string): Promis
       }
     });
   return { sessionId, aliases: [...new Set(aliases)], status: 'usable' };
+}
+
+async function readSessionMetadataFromBaseStateDir(baseStateDir: string): Promise<SessionMetadata> {
+  let session: unknown;
+  try {
+    session = JSON.parse(await readFile(join(baseStateDir, 'session.json'), 'utf-8'));
+  } catch (error: any) {
+    return { aliases: [], status: error?.code === 'ENOENT' ? 'missing' : 'unusable' };
+  }
+  return deriveSessionMetadata(session);
 }
 
 export async function readNotifySessionMetadata(baseStateDir: string): Promise<SessionMetadata> {
@@ -116,19 +121,40 @@ function resolveCanonicalSessionId(candidate: string | undefined, metadata: Sess
     : candidate;
 }
 
-async function resolveBaseScopedStateDir(
+function resolveScopedStateDirsFromMetadata(
   baseStateDir: string,
+  metadata: SessionMetadata,
   explicitSessionId?: string,
-): Promise<string> {
+  options: { includeRootFallback?: boolean } = {},
+): string[] {
   const normalizedExplicit = typeof explicitSessionId === 'string' && explicitSessionId.trim()
     ? explicitSessionId.trim()
     : undefined;
   const validatedExplicit = validateSessionId(normalizedExplicit);
-  const metadata = await readSessionMetadataFromBaseStateDir(baseStateDir);
   const sessionId = resolveCanonicalSessionId(validatedExplicit, metadata)
     ?? resolveCanonicalSessionId(readSessionIdFromEnvironment(), metadata)
     ?? metadata.sessionId;
-  return sessionId ? join(baseStateDir, 'sessions', sessionId) : baseStateDir;
+  const scopedDir = sessionId ? join(baseStateDir, 'sessions', sessionId) : baseStateDir;
+  return options.includeRootFallback === true && scopedDir !== baseStateDir
+    ? [scopedDir, baseStateDir]
+    : [scopedDir];
+}
+
+export function resolveScopedStateDirsForSession(
+  baseStateDir: string,
+  session: unknown,
+  explicitSessionId?: string,
+  options: { includeRootFallback?: boolean } = {},
+): string[] {
+  return resolveScopedStateDirsFromMetadata(baseStateDir, deriveSessionMetadata(session), explicitSessionId, options);
+}
+
+async function resolveBaseScopedStateDir(
+  baseStateDir: string,
+  explicitSessionId?: string,
+): Promise<string> {
+  const metadata = await readSessionMetadataFromBaseStateDir(baseStateDir);
+  return resolveScopedStateDirsFromMetadata(baseStateDir, metadata, explicitSessionId)[0]!;
 }
 
 async function resolveBaseScopedStateDirs(
@@ -136,10 +162,8 @@ async function resolveBaseScopedStateDirs(
   explicitSessionId?: string,
   options: { includeRootFallback?: boolean } = {},
 ): Promise<string[]> {
-  const scopedDir = await resolveBaseScopedStateDir(baseStateDir, explicitSessionId);
-  return options.includeRootFallback === true && scopedDir !== baseStateDir
-    ? [scopedDir, baseStateDir]
-    : [scopedDir];
+  const metadata = await readSessionMetadataFromBaseStateDir(baseStateDir);
+  return resolveScopedStateDirsFromMetadata(baseStateDir, metadata, explicitSessionId, options);
 }
 
 
@@ -201,12 +225,12 @@ export async function readScopedJsonIfExists(
   fileName: string,
   explicitSessionId: string | undefined,
   fallback: any,
-  options: { includeRootFallback?: boolean } = {},
+  options: { includeRootFallback?: boolean; candidateDirs?: readonly string[] } = {},
 ): Promise<any> {
   if (!isSafeStateFileName(fileName)) {
     throw new Error(`unsafe state file name: ${fileName}`);
   }
-  const candidateDirs = await getScopedStateDirsForCurrentSession(
+  const candidateDirs = options.candidateDirs ?? await getScopedStateDirsForCurrentSession(
     baseStateDir,
     explicitSessionId,
     options,
