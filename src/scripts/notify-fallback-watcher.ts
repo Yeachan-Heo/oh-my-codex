@@ -2158,12 +2158,16 @@ async function runLeaderNudgeTick(cycleScope?: CycleSessionScope): Promise<boole
   }
 
   try {
-    const preComputedLeaderStale = await isLeaderStale(stateDir, staleThresholdMs, Date.now());
+    const preComputedLeaderStale = await isLeaderStale(stateDir, staleThresholdMs, Date.now(), cycleScope?.scopedDirs);
     await maybeNudgeTeamLeader({
       cwd,
       stateDir,
       logsDir,
       preComputedLeaderStale,
+      ...(cycleScope ? {
+        preComputedSessionState: cycleScope.session,
+        preComputedScopedStateDirs: cycleScope.scopedDirs,
+      } : {}),
       preComputedWorkerPaneStatus: activeTeam.tmux_session
         ? {
           teamName: activeTeam.team_name,
