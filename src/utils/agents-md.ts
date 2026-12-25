@@ -648,7 +648,7 @@ export function modelTableSectionsMatch(
 function legacyModelTableShapeMatches(existing: string, incoming: string): boolean {
   const sections = (content: string): Array<{
     structure: string[]
-    rows: Array<[string, string]>
+    rows: Array<{ roleTier: string; row: string }>
     hasProviderNote: boolean
   }> | undefined => {
     const classification = classifyAgentsFile(content)
@@ -657,10 +657,18 @@ function legacyModelTableShapeMatches(existing: string, incoming: string): boole
     }
     return classification.modelRegions.map((region) => {
       const block = content.slice(region.start, region.end)
+      const normalizedLines = canonicalSectionBytes(
+        normalizeModelTableVariables(block, [{
+          start: 0,
+          end: block.length,
+          maskedBlock: block,
+        }]),
+      ).replace(/\r\n/g, '\n').split('\n')
       const structure: string[] = []
-      const rows: Array<[string, string]> = []
+      const rows: Array<{ roleTier: string; row: string }> = []
       let hasProviderNote = false
-      for (const line of canonicalSectionBytes(block).replace(/\r\n/g, '\n').split('\n')) {
+      const lines = canonicalSectionBytes(block).replace(/\r\n/g, '\n').split('\n')
+      for (const [lineIndex, line] of lines.entries()) {
         const trimmed = line.trim()
         if (!trimmed) continue
         if (normalizeModelTableProviderNote(trimmed) === NORMALIZED_MODEL_TABLE_PROVIDER_NOTE) {
@@ -680,7 +688,10 @@ function legacyModelTableShapeMatches(existing: string, incoming: string): boole
           structure.push(trimmed)
           continue
         }
-        rows.push([cells[0], cells[1]])
+        rows.push({
+          roleTier: JSON.stringify([cells[0], cells[1]]),
+          row: (normalizedLines[lineIndex] ?? line).trim(),
+        })
       }
       return { structure, rows, hasProviderNote }
     })
@@ -697,14 +708,15 @@ function legacyModelTableShapeMatches(existing: string, incoming: string): boole
     const incomingSection = incomingSections[index]
     if (section.structure.join('\n') !== incomingSection.structure.join('\n')) return false
     if (section.hasProviderNote) {
-      const rowKeys = (rows: Array<[string, string]>): string[] =>
-        rows.map(([role, tier]) => JSON.stringify([role, tier])).sort()
+      const rowKeys = (rows: Array<{ row: string }>): string[] =>
+        rows.map(({ row }) => row).sort()
       return rowKeys(section.rows).join('\n') ===
         rowKeys(incomingSection.rows).join('\n')
     }
-    return section.rows.every(([role, tier]) =>
-      incomingSection.rows.some(([incomingRole, incomingTier]) =>
-        incomingRole === role && incomingTier === tier))
+    const incomingRoleTiers = new Set(
+      incomingSection.rows.map(({ roleTier }) => roleTier),
+    )
+    return section.rows.every(({ roleTier }) => incomingRoleTiers.has(roleTier))
   })
 }
 
