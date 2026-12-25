@@ -4,7 +4,6 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'node:test';
-import { isPaneRunningShell } from '../tmux-hook-engine.js';
 
 const watcherScript = new URL('../../../dist/scripts/notify-fallback-watcher.js', import.meta.url).pathname;
 const notifyHook = new URL('../../../dist/scripts/notify-hook.js', import.meta.url).pathname;
@@ -44,23 +43,30 @@ it('accepts the matching Ralph pane authority and sends the first continue steer
     await chmod(keepalive, 0o755);
     const paneId = tmux(['new-session', '-d', '-P', '-F', '#{pane_id}', '-s', 'ralph-live', '-x', '80', '-y', '20', keepalive]);
     tmux(['set-option', '-p', '-t', paneId, '@omx_ralph_pane_owner_id', 'ralph:owner']);
-    // tmux may briefly report the launching shell as pane_current_command before
-    // the start command execs. Wait for the pane process to leave the shell so
-    // the snapshot reflects the authority the watcher will validate against.
-    const readPaneAuthority = () => tmux([
-      'display-message', '-p', '-t', paneId,
-      '#{pane_id}\t#{pane_pid}\t#{session_name}\t#{session_id}\t#{window_id}\t#{pane_current_command}\t#{pane_start_command}',
-    ]).split('\t');
+    // tmux may briefly report the launching shell or server as pane_current_command
+    // before the start command execs. Wait until the pane is actually running the
+    // script's final command so the snapshot matches the watcher authority check.
+    const display = (format: string) => tmux(['display-message', '-p', '-t', paneId, format]);
+    const readPaneAuthority = () => ({
+      pane_id: display('#{pane_id}'),
+      pane_pid: display('#{pane_pid}'),
+      session_name: display('#{session_name}'),
+      session_id: display('#{session_id}'),
+      window_id: display('#{window_id}'),
+      pane_current_command: display('#{pane_current_command}'),
+      pane_start_command: display('#{pane_start_command}'),
+    });
     const authorityDeadline = Date.now() + 10_000;
-    let paneFields = readPaneAuthority();
-    while ((paneFields[5] ?? '') === '' || isPaneRunningShell(paneFields[5])) {
+    let paneAuthority = readPaneAuthority();
+    const paneCommandName = (command: string) => command.replace(/^.*[/\\]/, '');
+    while (paneCommandName(paneAuthority.pane_current_command) !== 'sleep') {
       if (Date.now() >= authorityDeadline) {
-        throw new Error(`tmux pane stayed on shell command: ${paneFields[5] || '<empty>'}`);
+        throw new Error(`tmux pane did not reach sleep command: ${paneAuthority.pane_current_command || '<empty>'}`);
       }
       await new Promise((resolve) => setTimeout(resolve, 25));
-      paneFields = readPaneAuthority();
+      paneAuthority = readPaneAuthority();
     }
-    const [pane_id, pane_pid, session_name, session_id, window_id, pane_current_command, pane_start_command] = paneFields;
+    const { pane_id, pane_pid, session_name, session_id, window_id, pane_current_command, pane_start_command } = paneAuthority;
     await writeFile(join(stateDir, 'ralph-state.json'), JSON.stringify({
       active: true,
       current_phase: 'executing',
@@ -93,7 +99,7 @@ it('accepts the matching Ralph pane authority and sends the first continue steer
     assert.equal(run.status, 0, run.stderr || run.stdout);
 
     const watcherState = JSON.parse(await readFile(join(stateDir, 'notify-fallback-state.json'), 'utf-8'));
-    assert.equal(watcherState.ralph_continue_steer?.last_reason, 'sent');
+    assert.equal(watcherState.ralph_continue_steer?.last_reason, 'sent', JSON.stringify(watcherState.ralph_continue_steer));
     assert.match(watcherState.ralph_continue_steer?.last_sent_at ?? '', /^\d{4}-\d{2}-\d{2}T/);
   } finally {
     try { tmux(['kill-server']); } catch {}
