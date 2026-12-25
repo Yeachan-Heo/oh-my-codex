@@ -558,6 +558,16 @@ describe('progressive guidance offline measurement', () => {
         currentPhase: 'starting',
       });
       await writeFile(join(workerCwd, 'worker-dirty.txt'), 'worker change\n');
+      await writeFile(join(workerCwd, 'project-memory.json'), JSON.stringify({
+        techStack: 'WORKER_VISIBLE_MEMORY',
+        directives: [{
+          directive: 'Worker standing directive',
+          priority: 'high',
+          timestamp: new Date().toISOString(),
+        }],
+      }));
+      await mkdir(join(workerCwd, '.omx'), { recursive: true });
+      await writeFile(join(workerCwd, '.omx', 'notepad.md'), '## PRIORITY\nWORKER_VISIBLE_PRIORITY\n');
       await writeSessionLaunchContext(workerCwd, 'worker-native-1', {
         version: 1,
         dirtyWorktree: true,
@@ -586,6 +596,12 @@ describe('progressive guidance offline measurement', () => {
         (workerResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
           ?.hookSpecificOutput?.additionalContext ?? '',
       );
+      assert.match(workerContext, /\[Project memory\]/);
+      assert.match(workerContext, /WORKER_VISIBLE_MEMORY/);
+      assert.match(workerContext, /\[Priority notes\]/);
+      assert.match(workerContext, /WORKER_VISIBLE_PRIORITY/);
+      assert.match(workerContext, /\*\*Standing Directives:\*\*/);
+      assert.match(workerContext, /Worker standing directive/);
       const teamOrchestratorOverlay = await readTeamOrchestratorOverlay();
       const observations = [
         {
@@ -697,6 +713,52 @@ describe('progressive guidance offline measurement', () => {
     assert.equal((report.template.bytes / 1000).toFixed(3), baseline[2]);
     assert.equal(report.template.lines, Number(baseline[3]));
     assert.equal(report.template.sha256, baseline[4]);
+
+    const baselineRevision = results.match(
+      /^## Baseline \(`dev` `([0-9a-f]{40})`, (\d{4}-\d{2}-\d{2})\)$/m,
+    );
+    assert.ok(baselineRevision, 'RESULTS.md must record the baseline dev revision and date');
+    const shallowCheck = spawnSync('git', ['rev-parse', '--is-shallow-repository'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    const gitAvailable = !shallowCheck.error && shallowCheck.status === 0;
+    const isShallow = gitAvailable && shallowCheck.stdout.trim() === 'true';
+    if (gitAvailable && !isShallow) {
+      const baselineTemplate = spawnSync(
+        'git',
+        ['show', `${baselineRevision[1]}:templates/AGENTS.md`],
+        { cwd: repoRoot, timeout: 10_000, maxBuffer: 10 * 1024 * 1024 },
+      );
+      assert.equal(
+        baselineTemplate.status,
+        0,
+        `RESULTS.md baseline revision ${baselineRevision[1]} must contain templates/AGENTS.md`,
+      );
+      const templateBytes = baselineTemplate.stdout as Buffer;
+      assert.equal(
+        templateBytes.byteLength,
+        report.template.bytes,
+        'RESULTS.md baseline revision template bytes must match the measured template',
+      );
+      assert.equal(
+        createHash('sha256').update(templateBytes).digest('hex'),
+        report.template.sha256,
+        'RESULTS.md baseline revision template sha256 must match the measured template',
+      );
+      const baselineDate = spawnSync(
+        'git',
+        ['show', '-s', '--format=%cs', baselineRevision[1]],
+        { cwd: repoRoot, encoding: 'utf8', timeout: 10_000 },
+      );
+      assert.equal(baselineDate.status, 0, `RESULTS.md baseline revision ${baselineRevision[1]} must exist`);
+      assert.equal(
+        baselineDate.stdout.trim(),
+        baselineRevision[2],
+        'RESULTS.md baseline date must match the baseline revision date',
+      );
+    }
 
     const baselineReduction = results.match(
       /- #4795 reduced the canonical template from ([\d,]+) bytes at\n  `([0-9a-f]{40})` by ([\d,]+) bytes \((-?[\d.]+)%\) and moved\n  Team model-resolution, composition and pipeline detail into\n  `docs\/shared\/agent-tiers\.md` and the installed Team skill\. Later compactions\n  \(#4886, #4878, #4898\) bring the current baseline to ([\d,]+) bytes, ([\d,]+) bytes\n  \((-?[\d.]+)%\) below that revision\./,

@@ -3486,11 +3486,7 @@ export function shouldAttemptAdaptiveRetry(
   if (!paneBusyAtStart) return false;
   if (typeof latestCapture !== 'string') return false;
 
-  const normalizedText = normalizeWorkerTriggerForDraftMatch(text);
-  if (normalizedText === '') return false;
-
-  const normalizedCapture = normalizeWorkerTriggerForDraftMatch(latestCapture);
-  if (!normalizedCapture.includes(normalizedText)) return false;
+  if (!workerComposerHasTriggerDraft(latestCapture, text)) return false;
   if (paneHasActiveTask(latestCapture)) return false;
   if (!paneLooksReady(latestCapture)) return false;
   return true;
@@ -3538,9 +3534,8 @@ async function attemptSubmitRounds(
       capturePaneAsync(resolveTarget),
       captureVisiblePaneAsync(resolveTarget),
     ]);
-    const normalizedCapture = normalizeWorkerTriggerForDraftMatch(captured);
     if (
-      !normalizedCapture.includes(normalizeWorkerTriggerForDraftMatch(text))
+      !workerComposerHasTriggerDraft(captured, text)
       && !paneHasQueuedCodexSubmission(visibleCapture)
     ) {
       return true;
@@ -3832,6 +3827,27 @@ function normalizeWorkerTriggerForDraftMatch(value: string | null | undefined): 
   return normalizeTmuxCapture(value ?? '').replace(/-\s+/g, '-');
 }
 
+function workerComposerDraftRegion(value: string | null | undefined): string {
+  // Draft evidence must come from the active composer, not older transcript
+  // lines in the 80-line capture; otherwise resending the same trigger text
+  // looks like an unsent draft and produces duplicate submit attempts.
+  const lines = String(value ?? '').replace(/\r/g, '').split('\n');
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (/^\s*[›❯>]\s*/u.test(lines[index] ?? '')) {
+      return lines.slice(index).join('\n');
+    }
+  }
+  return String(value ?? '');
+}
+
+function workerComposerHasTriggerDraft(value: string | null | undefined, text: string): boolean {
+  const normalizedText = normalizeWorkerTriggerForDraftMatch(text);
+  if (normalizedText === '') return false;
+  const draft = workerComposerDraftRegion(value);
+  if (!draft) return false;
+  return normalizeWorkerTriggerForDraftMatch(draft).includes(normalizedText);
+}
+
 function assertWorkerTriggerText(text: string): void {
   if (text.length >= 200) {
     throw new Error('sendToWorker: text must be < 200 characters');
@@ -3955,7 +3971,7 @@ export async function sendToWorker(
   if (verifyCapture) {
     if (paneHasActiveTask(verifyCapture)) return;
     if (
-      !normalizeWorkerTriggerForDraftMatch(verifyCapture).includes(normalizeWorkerTriggerForDraftMatch(text))
+      !workerComposerHasTriggerDraft(verifyCapture, text)
       && !paneHasQueuedCodexSubmission(verifyVisibleCapture)
     ) {
       return;
@@ -3970,7 +3986,7 @@ export async function sendToWorker(
     }
     const finalCapture = await capturePaneAsync(resolveTarget);
     if (
-      normalizeWorkerTriggerForDraftMatch(finalCapture).includes(normalizeWorkerTriggerForDraftMatch(text))
+      workerComposerHasTriggerDraft(finalCapture, text)
       && !paneHasActiveTask(finalCapture)
       && paneLooksReady(finalCapture)
     ) {

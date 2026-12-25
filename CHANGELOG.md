@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.14] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: aligns the progressive-guidance baseline revision with its measurement, skips the Ralph steer lock when progress is fresh, constrains native leaf guards on AGENTS.md duties, adds the current instruction delivery matrix, ignores scrollback trigger history in worker draft checks, skips dangling AGENTS.md backup symlinks, and defines clean Silver Rule context for `fork_turns` without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The progressive-guidance measurement baseline now cites the revision and date matching the measured template (#4905; #4524).
+- The notify watcher now skips creating the Ralph steer lock when progress is fresh (#4906; #4326).
+- Native leaf subagent guards now constrain AGENTS.md ask-the-user and orchestration duties (#4907; #4863).
+- The current instruction delivery matrix is now documented in `docs/guidance-schema.md` (#4909; #4863).
+- Team worker draft checks now ignore scrollback trigger history outside the active composer (#4910; #4330).
+- Setup now treats dangling AGENTS.md backup symlinks as existing entries when choosing backup paths (#4911; #4578).
+- The leader Silver Rule now defines clean context for `fork_turns` and keeps the reviewer reference unambiguous (#4908; #4863).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.13...v0.28.14
+
 ## [0.28.13] - 2026-12-25
 
 Patch release per owner directives 2026-12-16: reuses the cached active-team pane probe across idle watcher cycles, removes the unused runtime-overlay contract and maintainer path, updates the progressive-guidance baseline for current template compaction, matches baselines with six padded policy blocks, and guards code simplifier composer sends without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
