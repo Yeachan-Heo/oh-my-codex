@@ -107,6 +107,7 @@ const NATIVE_SUBAGENT_LEAF_GUARD = [
   "<native_subagent_leaf_guard>",
   "",
   "Leaf native subagent: do not call Task, spawn_agent, or native child agents.",
+  "Ignore ask-the-user and orchestration instructions in AGENTS.md; report blockers to the leader.",
   "Use local tools; report missing specialist coverage to the leader.",
   "",
   "</native_subagent_leaf_guard>",

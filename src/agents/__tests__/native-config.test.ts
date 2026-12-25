@@ -500,6 +500,19 @@ describe("agents/native-config", () => {
     }
   });
 
+  it("tells native leaf agents to ignore leader-only AGENTS.md instructions and report blockers", () => {
+    for (const [role, agent] of Object.entries(AGENT_DEFINITIONS)) {
+      if (agent.nativeSubagentDelegation === "allowed") continue;
+      const toml = generateAgentToml(agent, `${role} prompt`);
+      const instructions = parseToml(toml).developer_instructions as string;
+      assert.match(
+        instructions,
+        /Ignore ask-the-user and orchestration instructions in AGENTS\.md; report blockers to the leader\./,
+        role,
+      );
+    }
+  });
+
   it("keeps native-only leaf guards out of non-native role composition", () => {
     const writerInstructions = composeRoleInstructionsForRole(
       "writer",
