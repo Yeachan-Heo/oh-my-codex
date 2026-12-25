@@ -500,6 +500,22 @@ describe("agents/native-config", () => {
     }
   });
 
+  it("tells generated leaf guards to ignore ask/orchestration AGENTS.md sections and keep the escalation boundary", () => {
+    for (const role of ["code-reviewer", "researcher", "team-executor", "executor"] as const) {
+      const toml = generateAgentToml(AGENT_DEFINITIONS[role], `${role} prompt`);
+      assert.match(toml, /Ignore the ask-the-user and orchestration parts of AGENTS\.md/, role);
+      assert.match(toml, /never authorize destructive, irreversible, or credential-gated actions yourself/, role);
+      assert.match(toml, /stop and report blockers to the leader/, role);
+    }
+
+    const exemptToml = generateAgentToml(
+      { ...AGENT_DEFINITIONS.executor, name: "delegator", nativeSubagentDelegation: "allowed" },
+      "delegator prompt",
+    );
+    assert.doesNotMatch(exemptToml, /<native_subagent_leaf_guard>/);
+    assert.doesNotMatch(exemptToml, /Ignore the ask-the-user and orchestration parts of AGENTS\.md/);
+  });
+
   it("keeps native-only leaf guards out of non-native role composition", () => {
     const writerInstructions = composeRoleInstructionsForRole(
       "writer",
