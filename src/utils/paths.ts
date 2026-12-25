@@ -34,6 +34,55 @@ export function omxRoot(projectRoot?: string): string {
   return join(projectRoot || process.cwd(), ".omx");
 }
 
+export const RUNTIME_CODEX_HOME_DIR_NAMES = ["codex-home", "ch"] as const;
+export type RuntimeCodexHomeDirName = (typeof RUNTIME_CODEX_HOME_DIR_NAMES)[number];
+
+/** Path recorded by Codex's managed app-server under CODEX_HOME. */
+export const APP_SERVER_CONTROL_SOCKET_RELATIVE_PATH = join(
+  "app-server-control",
+  "app-server-control.sock",
+);
+
+/** sockaddr_un sun_path is 108 bytes including the NUL terminator. */
+export const WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES = 108;
+
+export function runtimeCodexHomeSocketPath(runtimeCodexHome: string): string {
+  return join(runtimeCodexHome, APP_SERVER_CONTROL_SOCKET_RELATIVE_PATH);
+}
+
+export interface RuntimeCodexHomePathOptions {
+  platform?: NodeJS.Platform;
+  socketPathLimitBytes?: number;
+}
+
+export function selectRuntimeCodexHomePath(
+  cwd: string,
+  sessionId: string,
+  options: RuntimeCodexHomePathOptions = {},
+): string {
+  const runtimeRoot = join(omxRoot(cwd), "runtime");
+  const layouts = RUNTIME_CODEX_HOME_DIR_NAMES.map((name) => join(runtimeRoot, name, sessionId));
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") return layouts[0];
+
+  const limit = options.socketPathLimitBytes ?? WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES;
+  for (const candidate of layouts) {
+    const socketPath = runtimeCodexHomeSocketPath(candidate);
+    if (Buffer.byteLength(socketPath, "utf8") < limit) return candidate;
+  }
+
+  const attempts = layouts
+    .map((candidate) => {
+      const socketPath = runtimeCodexHomeSocketPath(candidate);
+      return `${socketPath} (${Buffer.byteLength(socketPath, "utf8")} bytes)`;
+    })
+    .join("; ");
+  throw new Error(
+    `[omx] Windows managed app-server socket path exceeds the ${limit}-byte SUN_LEN limit: ${attempts}. ` +
+      "Set OMX_ROOT to a shorter directory or move the checkout to a shorter path.",
+  );
+}
+
 
 function resolveLauncherPath(rawPath: string, baseCwd: string): string {
   const absolutePath = isAbsolute(rawPath) ? rawPath : resolve(baseCwd, rawPath);
