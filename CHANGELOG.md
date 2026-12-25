@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.29.3] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: measures progressive-guidance worker instruction composition, reuses runtime authority probes in team dispatch, preserves edited legacy model-table headers, balances the Ralph pane authority format, counts mirrored session-search hits once, and keeps Windows runtime CODEX_HOME socket paths under SUN_LEN without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance static measurement now covers production single-workspace worker instruction composition and a duplicate-scope fixture (#4947; #4524).
+- Team dispatch in the notify fallback watcher now reuses the runtime authority result within an idle cycle instead of probing runtime authority files repeatedly (#4948; #4326).
+- Refreshing a recordless legacy model-table-only AGENTS.md now treats an edited model-table header as a local-edit conflict to preserve instead of migrating it as stale generated content (#4950; #4578).
+- The notify fallback watcher now emits a balanced Ralph pane authority tmux format expression (#4943; #4937).
+- Session search now counts mirrored event and response hits once before applying the result limit, pairing message content, ordered images, and message phase while preserving distinct attachments and repeated real messages (#4951).
+- Windows runtime CODEX_HOME selection now keeps the managed app-server control socket under the 108-byte SUN_LEN limit, falling back to short temporary runtime homes and reporting a clear error when no candidate fits (#4952; #4946).
+
+### Contributors
+
+Thanks to Bellman and wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.2...v0.29.3
+
 ## [0.29.2] - 2026-12-25
 
 Patch release per owner directives 2026-12-16: refreshes the progressive-guidance baseline revisions and sources, hardens legacy AGENTS.md model-table merging, reduces notify watcher state reads, keeps session search snippets UTF-16 safe, withholds the active subagent summary from subagent children, settles tmux text before Hermes submit keys, and records the accepted composer boundary without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

@@ -2,7 +2,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { omxRoot } from '../utils/paths.js';
+import { RUNTIME_CODEX_HOME_DIR_NAMES, omxRoot } from '../utils/paths.js';
 
 export interface ProjectRuntimeCodexHome {
   path: string;
@@ -27,19 +27,25 @@ export async function discoverProjectRuntimeCodexHomes(cwd: string): Promise<Pro
 }
 
 async function discoverLocalProjectRuntimeCodexHomes(cwd: string): Promise<ProjectRuntimeCodexHome[]> {
-  const root = join(omxRoot(cwd), 'runtime', 'codex-home');
-  if (!existsSync(root)) return [];
-
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const runtimeRoot = join(omxRoot(cwd), 'runtime');
   const homes: ProjectRuntimeCodexHome[] = [];
+  const seen = new Set<string>();
 
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !entry.name.startsWith('omx-')) continue;
-    const home = join(root, entry.name);
-    const sessions = join(home, 'sessions');
-    if (!existsSync(sessions)) continue;
-    const sessionCountHint = await countImmediateSessionEntries(sessions);
-    homes.push({ path: home, sessionCountHint, source: 'project' });
+  for (const layout of RUNTIME_CODEX_HOME_DIR_NAMES) {
+    const root = join(runtimeRoot, layout);
+    if (!existsSync(root)) continue;
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith('omx-')) continue;
+      const home = join(root, entry.name);
+      if (seen.has(home)) continue;
+      const sessions = join(home, 'sessions');
+      if (!existsSync(sessions)) continue;
+      seen.add(home);
+      const sessionCountHint = await countImmediateSessionEntries(sessions);
+      homes.push({ path: home, sessionCountHint, source: 'project' });
+    }
   }
 
   return homes;
@@ -54,20 +60,26 @@ async function discoverAssociatedMadmaxRuntimeCodexHomes(
 
   const associatedRunDirs = await discoverAssociatedMadmaxRunDirs(cwd, runsRoot);
   const homes: ProjectRuntimeCodexHome[] = [];
+  const seen = new Set<string>();
   for (const runDir of associatedRunDirs) {
-    const codexHomeRoot = join(runDir, '.omx', 'runtime', 'codex-home');
-    const entries = await readdir(codexHomeRoot, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !entry.name.startsWith('omx-')) continue;
-      const home = join(codexHomeRoot, entry.name);
-      const sessions = join(home, 'sessions');
-      if (!existsSync(sessions)) continue;
-      homes.push({
-        path: home,
-        sessionCountHint: await countImmediateSessionEntries(sessions),
-        source: 'madmax-run',
-        publicLabel: `madmax:${entry.name}`,
-      });
+    const runtimeRoot = join(runDir, '.omx', 'runtime');
+    for (const layout of RUNTIME_CODEX_HOME_DIR_NAMES) {
+      const codexHomeRoot = join(runtimeRoot, layout);
+      const entries = await readdir(codexHomeRoot, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !entry.name.startsWith('omx-')) continue;
+        const home = join(codexHomeRoot, entry.name);
+        if (seen.has(home)) continue;
+        const sessions = join(home, 'sessions');
+        if (!existsSync(sessions)) continue;
+        seen.add(home);
+        homes.push({
+          path: home,
+          sessionCountHint: await countImmediateSessionEntries(sessions),
+          source: 'madmax-run',
+          publicLabel: `madmax:${entry.name}`,
+        });
+      }
     }
   }
   return homes;

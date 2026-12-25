@@ -60,6 +60,30 @@ describe('parseSessionFrictionArgs', () => {
 
 
 describe('omx session search', () => {
+  it('includes the second message when mirrors would fill --limit 2', async (test) => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-session-search-cli-'));
+    test.after(() => rm(cwd, { recursive: true, force: true }));
+    const codexHomeDir = join(cwd, '.codex-home');
+    await writeRollout(codexHomeDir, '2026-03-10', 'rollout-mirrors.jsonl', [
+      { type: 'session_meta', payload: { id: 'mirrors', cwd } },
+      ...['plugin sort first', 'plugin sort second'].flatMap(text => [
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } },
+        { type: 'event_msg', payload: { type: 'user_message', message: text } },
+      ]),
+    ]);
+
+    const result = runOmx(cwd, ['session', 'search', 'plugin sort', '--codex-home', codexHomeDir, '--limit', '2', '--json'], {
+      HOME: cwd,
+      CODEX_HOME: codexHomeDir,
+    });
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.matched_sessions, 1);
+    assert.equal(report.results.length, 2);
+    assert.match(report.results[0].snippet, /plugin sort first/);
+    assert.match(report.results[1].snippet, /plugin sort second/);
+  });
+
   it('prints structured JSON results for matching transcripts', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-session-search-cli-'));
     const codexHomeDir = join(cwd, '.codex-home');

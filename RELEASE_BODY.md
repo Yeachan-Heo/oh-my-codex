@@ -1,31 +1,30 @@
-# oh-my-codex v0.29.2
+# oh-my-codex v0.29.3
 
 Original target date: 2026-12-25
 
 ## Highlights
 
-- **Guidance baseline refreshed:** progressive-guidance baseline revisions and measured-source assertions now track the latest measured sources and Team-worker delivery changes (#4930, #4932, #4939; #4524, #4863).
-- **Legacy AGENTS.md model-table merges hardened:** merging legacy AGENTS.md now preserves deleted legacy model-table row edits and detects legacy model-table use-case edits instead of overwriting or missing them (#4933, #4941; #4578).
-- **Notify watcher idle-cycle work reduced:** the notify fallback watcher now reuses the interactive gate result within a cycle and reads `session.json` once per idle cycle (#4934, #4942; #4326).
-- **Queue-first busy worker-stop nudges:** queue-first busy worker-stop handling now sends a queue-first leader nudge when a Codex worker stops (#4935; #4330).
-- **Session search snippets stay UTF-16 safe:** session search snippets now walk context by code point so emoji and other surrogate-pair characters stay intact (#4936).
-- **Leader-only subagent summary:** session-context native hooks now withhold the active subagent summary from subagent children so the `[Subagents]` marker stays leader-only (#4940; #4863).
-- **Hermes tmux submit settling:** the Hermes bridge now waits for tmux text to settle before sending submit keys (#4944).
+- **Progressive worker composition measured:** progressive-guidance static measurement now covers production single-workspace worker instruction composition and a duplicate-scope fixture, updating the recorded baseline (#4947; #4524).
+- **Team dispatch runtime authority probed once:** the notify fallback watcher now reuses the runtime authority result within an idle active-team cycle instead of probing runtime authority files repeatedly in team dispatch (#4948; #4326).
+- **Edited legacy model-table headers preserved:** refreshing or merging a recordless legacy model-table-only AGENTS.md now preserves a locally edited model-table header as a conflict instead of migrating it as stale generated content (#4950; #4578).
+- **Ralph pane authority format balanced:** the notify fallback watcher now emits a balanced tmux format expression for Ralph pane authority (#4943; #4937).
+- **Mirrored search hits counted once:** session search now pairs mirrored `event_msg` and `response_item` hits by message content, ordered images, and message phase and counts each mirror once before applying the result limit, while keeping distinct attachments and repeated single-source messages (#4951).
+- **Windows runtime CODEX_HOME socket paths bounded:** Windows runtime CODEX_HOME selection now keeps the managed app-server control socket under the 108-byte SUN_LEN limit, falling back to short temporary runtime homes and reporting a clear error when no candidate fits (#4952; #4946).
 
 ## Versioning
 
-Patch bump from `0.29.1` to `0.29.2` per owner directives (decide version from actual change content, not conventional-commit prefix). Included PRs: #4930, #4932, #4933, #4934, #4935, #4936, #4938, #4939, #4940, #4941, #4942, #4944. All twelve are fixes, tests, or documentation with no new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
+Patch bump from `0.29.2` to `0.29.3` per owner directives (decide version from actual change content, not conventional-commit prefix, and keep patch bumps for fix-only releases). Included PRs: #4943, #4947, #4948, #4950, #4951, #4952. All six are fixes or measurement/test updates with no new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
 
 ## Compatibility
 
-No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. Legacy AGENTS.md merge conflicts may now preserve deleted model-table rows and surface legacy model-table use-case edits, session search snippets no longer split surrogate pairs, subagent children no longer receive the leader-only `[Subagents]` marker, and Hermes tmux submit keys wait for text to settle.
+No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. Windows runtime CODEX_HOME selection may now use the `ch` layout or a short `omx-rh-*` temporary runtime home when the default socket path would exceed the 108-byte SUN_LEN limit, and session search counts mirrored event/response hits once so result limits are no longer consumed by duplicate mirrors.
 
 ## Verification
 
-`release/v0.29.2` carries `dev` `c1664b94a6e87d2d3b6755e3b1515940daa7fd18` (PRs #4930, #4932, #4933, #4934, #4935, #4936, #4938, #4939, #4940, #4941, #4942, #4944) merged on top of `main` `a31b03319115c4b044f25d44d231b62e108efe4a` (v0.29.1). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.2`, and `RELEASE_BODY.md` carries the v0.29.2 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.2.md`.
+`release/v0.29.3` carries `dev` `e71f47b074d4cb23e4cf6cc2475d5af6ed937ed3` (PRs #4943, #4947, #4948, #4950, #4951, #4952) merged on top of `main` `8c43c457d50a910d91faf50bcac4f3983804fe9d` (v0.29.2). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.3`, and `RELEASE_BODY.md` carries the v0.29.3 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.3.md`.
 
 ## Contributors
 
-Thanks to Bellman and Oscar.
+Thanks to Bellman and wufei-png.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.1...v0.29.2
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.2...v0.29.3
