@@ -138,7 +138,7 @@ function readJson(path, fallback) {
     .catch(() => fallback);
 }
 
-async function readBridgeDispatchRequests(stateDir, teamName, cwd, authoritativeRecords) {
+async function readBridgeDispatchRequests(stateDir, teamName, cwd, authoritativeRecords, runtimeAuthority) {
   if (!authoritativeRecords && existsSync(join(stateDir, 'dispatch.json'))) {
     const compat = getDefaultBridge(stateDir).readCompatFile('dispatch.json');
     if (!compat || !Array.isArray(compat.records)) {
@@ -149,7 +149,8 @@ async function readBridgeDispatchRequests(stateDir, teamName, cwd, authoritative
       });
     }
   }
-  return await readDispatchRequests(teamName, resolve(cwd), authoritativeRecords, stateDir);
+  return await readDispatchRequests(teamName, resolve(cwd), authoritativeRecords, stateDir,
+    runtimeAuthority === undefined ? {} : { runtimeAuthority });
 }
 
 async function writeJsonAtomic(path, value) {
@@ -1212,7 +1213,8 @@ export async function drainPendingTeamDispatch({
     ) {
       let idleTeam = false;
       try {
-        const localRequests = await readDispatchRequests(teamName, resolvedCwdForPreflight, [], stateDir);
+        const localRequests = await readDispatchRequests(teamName, resolvedCwdForPreflight, [], stateDir,
+          { runtimeAuthority: runtimeAuthorityAtStart });
         if (Array.isArray(localRequests)
           && !localRequests.some((request) => request && typeof request === 'object' && !shouldSkipRequest(request))) {
           skipped += localRequests.filter((request) => request && typeof request === 'object' && shouldSkipRequest(request)).length;
@@ -1231,7 +1233,8 @@ export async function drainPendingTeamDispatch({
         lockAcquired = true;
         await reconcileRuntimeFinalizations(stateDir, teamName);
         let authoritativeRecords;
-        if (hasRuntimeAuthority(stateDir)) {
+        const runtimeAuthority = hasRuntimeAuthority(stateDir);
+        if (runtimeAuthority) {
           if (process.env.OMX_RUNTIME_BRIDGE === '0') throw new Error('runtime dispatch authority requires an enabled bridge');
           authoritativeRecords = await refreshDispatchProjection(stateDir);
           if (!authoritativeRecords) {
@@ -1239,7 +1242,7 @@ export async function drainPendingTeamDispatch({
             if (Array.isArray(records)) authoritativeRecords = records;
           }
         }
-        const requests = await readBridgeDispatchRequests(stateDir, teamName, cwd, authoritativeRecords);
+        const requests = await readBridgeDispatchRequests(stateDir, teamName, cwd, authoritativeRecords, runtimeAuthority);
         if (!Array.isArray(requests)) return;
         if (requests.some((request) => request && typeof request === 'object' && !shouldSkipRequest(request))) {
           preflightRuntimeBridge(stateDir);
