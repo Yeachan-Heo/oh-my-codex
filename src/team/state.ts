@@ -2224,6 +2224,7 @@ async function writeMailbox(teamName: string, mailbox: TeamMailbox, cwd: string,
 export async function readDispatchRequests(
   teamName: string, cwd: string, authoritativeRecords?: readonly DispatchRecord[],
   stateDir = resolveBridgeStateDir(cwd),
+  options: { runtimeAuthority?: boolean } = {},
 ): Promise<TeamDispatchRequest[]> {
   const nowIso = new Date().toISOString();
   const path = dispatchRequestsPath(teamName, cwd, stateDir);
@@ -2247,7 +2248,8 @@ export async function readDispatchRequests(
     if (localReadError) throw localReadError;
     return local;
   }
-  if (!hasRuntimeAuthority(stateDir)) {
+  const runtimeAuthority = options.runtimeAuthority ?? hasRuntimeAuthority(stateDir);
+  if (!runtimeAuthority) {
     // If we have no runtime authority and local read failed, that's unrecoverable.
     if (localReadError) throw localReadError;
     return local;

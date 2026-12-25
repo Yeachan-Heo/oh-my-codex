@@ -7,7 +7,7 @@ import { createHash } from "crypto";
 import { existsSync, realpathSync } from "fs";
 import { readdir, readFile, realpath } from "fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "path";
-import { homedir } from "os";
+import { homedir, tmpdir } from "os";
 import { fileURLToPath } from "url";
 
 /** Codex CLI home directory (~/.codex/) */
@@ -32,6 +32,69 @@ export function omxRoot(projectRoot?: string): string {
     ?? resolveOmxRootCandidate(process.env.OMX_STATE_ROOT);
   if (override) return join(override, ".omx");
   return join(projectRoot || process.cwd(), ".omx");
+}
+
+export const RUNTIME_CODEX_HOME_DIR_NAMES = ["codex-home", "ch"] as const;
+export type RuntimeCodexHomeDirName = (typeof RUNTIME_CODEX_HOME_DIR_NAMES)[number];
+
+/** Path recorded by Codex's managed app-server under CODEX_HOME. */
+export const APP_SERVER_CONTROL_SOCKET_RELATIVE_PATH = join(
+  "app-server-control",
+  "app-server-control.sock",
+);
+
+/** sockaddr_un sun_path is 108 bytes including the NUL terminator. */
+export const WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES = 108;
+
+export function runtimeCodexHomeSocketPath(runtimeCodexHome: string): string {
+  return join(runtimeCodexHome, APP_SERVER_CONTROL_SOCKET_RELATIVE_PATH);
+}
+
+export interface RuntimeCodexHomePathOptions {
+  platform?: NodeJS.Platform;
+  socketPathLimitBytes?: number;
+}
+
+const RUNTIME_CODEX_HOME_FALLBACK_PREFIX = "omx-rh-";
+const RUNTIME_CODEX_HOME_FALLBACK_HASH_LENGTHS = [16, 12, 8] as const;
+
+function fallbackRuntimeCodexHomeLayouts(runtimeRoot: string, sessionId: string): string[] {
+  const digest = createHash("sha256")
+    .update(`${resolve(runtimeRoot)}\0${sessionId}`, "utf8")
+    .digest("hex");
+  const fallbackRoot = tmpdir();
+  return RUNTIME_CODEX_HOME_FALLBACK_HASH_LENGTHS.map((length) =>
+    join(fallbackRoot, `${RUNTIME_CODEX_HOME_FALLBACK_PREFIX}${digest.slice(0, length)}`),
+  );
+}
+
+export function selectRuntimeCodexHomePath(
+  cwd: string,
+  sessionId: string,
+  options: RuntimeCodexHomePathOptions = {},
+): string {
+  const runtimeRoot = join(omxRoot(cwd), "runtime");
+  const layouts = RUNTIME_CODEX_HOME_DIR_NAMES.map((name) => join(runtimeRoot, name, sessionId));
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") return layouts[0];
+
+  const limit = options.socketPathLimitBytes ?? WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES;
+  const candidates = [...layouts, ...fallbackRuntimeCodexHomeLayouts(runtimeRoot, sessionId)];
+  for (const candidate of candidates) {
+    const socketPath = runtimeCodexHomeSocketPath(candidate);
+    if (Buffer.byteLength(socketPath, "utf8") < limit) return candidate;
+  }
+
+  const attempts = candidates
+    .map((candidate) => {
+      const socketPath = runtimeCodexHomeSocketPath(candidate);
+      return `${socketPath} (${Buffer.byteLength(socketPath, "utf8")} bytes)`;
+    })
+    .join("; ");
+  throw new Error(
+    `[omx] Windows managed app-server socket path exceeds the ${limit}-byte SUN_LEN limit: ${attempts}. ` +
+      "Set OMX_ROOT or TMP/TEMP to a shorter directory, or move the checkout to a shorter path.",
+  );
 }
 
 

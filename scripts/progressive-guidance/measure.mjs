@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -44,6 +46,9 @@ const setup = await import(pathToFileURL(join(distRoot, 'cli', 'setup.js')).href
 const agentsMd = await import(pathToFileURL(join(distRoot, 'utils', 'agents-md.js')).href);
 const modelTable = await import(pathToFileURL(join(distRoot, 'utils', 'agents-model-table.js')).href);
 const sessionContext = await import(pathToFileURL(join(distRoot, 'hooks', 'session-context.js')).href);
+const workerBootstrap = await import(pathToFileURL(join(distRoot, 'team', 'worker-bootstrap.js')).href);
+const nativeConfig = await import(pathToFileURL(join(distRoot, 'agents', 'native-config.js')).href);
+const roleRouter = await import(pathToFileURL(join(distRoot, 'team', 'role-router.js')).href);
 
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const byteLength = (value) => Buffer.byteLength(value, 'utf8');
@@ -155,6 +160,7 @@ const modelContext = modelTable.resolveAgentsModelTableContext('', {
 });
 const modelTableOptions = { codexHomeOverride: noCodexHome };
 const renders = [];
+const productionOutputs = new Map();
 for (const scope of ['user', 'project']) {
   for (const installMode of ['legacy', 'plugin']) {
     for (const teamMode of ['enabled', 'disabled']) {
@@ -177,6 +183,7 @@ for (const scope of ['user', 'project']) {
         definitions,
         modelTableOptions,
       );
+      productionOutputs.set(`${scope}/${installMode}/${teamMode}`, productionOutput);
       renders.push({
         scope,
         installMode,
@@ -193,6 +200,149 @@ for (const scope of ['user', 'project']) {
       });
     }
   }
+}
+
+const WORKER_FIXTURE = {
+  teamName: 'progressive-guidance',
+  workerName: 'worker-1',
+  role: 'executor',
+  rolePromptPath: 'prompts/executor.md',
+};
+const rolePromptSource = await roleRouter.loadRolePrompt(
+  WORKER_FIXTURE.role,
+  join(repoRoot, 'prompts'),
+);
+if (!rolePromptSource) {
+  console.error(`Missing role prompt ${WORKER_FIXTURE.rolePromptPath}`);
+  process.exit(1);
+}
+const composedRolePrompt = nativeConfig.composeRoleInstructionsForRole(
+  WORKER_FIXTURE.role,
+  rolePromptSource,
+);
+const workerOverlay = workerBootstrap.generateWorkerOverlay(WORKER_FIXTURE.teamName);
+const workerFixtureRoot = await mkdtemp(join(tmpdir(), 'omx-progressive-worker-'));
+const workerEnvKeys = ['CODEX_HOME', 'OMX_TEAM_STATE_ROOT', 'OMX_ROOT', 'OMX_STATE_ROOT'];
+const previousWorkerEnv = new Map(workerEnvKeys.map((key) => [key, process.env[key]]));
+let workerReport;
+try {
+  delete process.env.OMX_TEAM_STATE_ROOT;
+  delete process.env.OMX_ROOT;
+  delete process.env.OMX_STATE_ROOT;
+
+  const composeWorker = async (caseName, scope, productionOutput) => {
+    const caseRoot = join(workerFixtureRoot, caseName);
+    const codexHomeDir = join(caseRoot, 'codex-home');
+    const leaderCwd = join(caseRoot, 'leader');
+    await mkdir(codexHomeDir, { recursive: true });
+    await mkdir(leaderCwd, { recursive: true });
+    process.env.CODEX_HOME = codexHomeDir;
+    if (scope === 'user') {
+      await writeFile(join(codexHomeDir, 'AGENTS.md'), productionOutput, 'utf8');
+    } else {
+      await writeFile(join(leaderCwd, 'AGENTS.md'), productionOutput, 'utf8');
+    }
+    const basePath = await workerBootstrap.writeTeamWorkerInstructionsFile(
+      WORKER_FIXTURE.teamName,
+      leaderCwd,
+      workerOverlay,
+    );
+    const rolePath = await workerBootstrap.writeWorkerRoleInstructionsFile(
+      WORKER_FIXTURE.teamName,
+      WORKER_FIXTURE.workerName,
+      leaderCwd,
+      basePath,
+      WORKER_FIXTURE.role,
+      composedRolePrompt,
+    );
+    const baseContent = await readFile(basePath, 'utf8');
+    const finalContent = await readFile(rolePath, 'utf8');
+    return {
+      baseBytes: byteLength(baseContent),
+      roleBytes: byteLength(finalContent),
+      generatedMarkerOccurrences:
+        finalContent.split(agentsMd.OMX_GENERATED_AGENTS_MARKER).length - 1,
+    };
+  };
+
+  const compositions = [];
+  for (const entry of renders) {
+    const key = `${entry.scope}/${entry.installMode}/${entry.teamMode}`;
+    const productionOutput = productionOutputs.get(key);
+    const measured = await composeWorker(key, entry.scope, productionOutput);
+    compositions.push({
+      scope: entry.scope,
+      installMode: entry.installMode,
+      teamMode: entry.teamMode,
+      installedOutputBytes: byteLength(productionOutput),
+      workerBaseBytes: measured.baseBytes,
+      workerRoleBytes: measured.roleBytes,
+      generatedMarkerOccurrences: measured.generatedMarkerOccurrences,
+    });
+  }
+
+  const duplicateCaseRoot = join(workerFixtureRoot, 'duplicate-scopes');
+  const duplicateCodexHome = join(duplicateCaseRoot, 'codex-home');
+  const duplicateLeaderCwd = join(duplicateCaseRoot, 'leader');
+  await mkdir(duplicateCodexHome, { recursive: true });
+  await mkdir(duplicateLeaderCwd, { recursive: true });
+  process.env.CODEX_HOME = duplicateCodexHome;
+  await writeFile(
+    join(duplicateCodexHome, 'AGENTS.md'),
+    productionOutputs.get('user/legacy/enabled'),
+    'utf8',
+  );
+  await writeFile(
+    join(duplicateLeaderCwd, 'AGENTS.md'),
+    productionOutputs.get('project/legacy/enabled'),
+    'utf8',
+  );
+  const duplicateBasePath = await workerBootstrap.writeTeamWorkerInstructionsFile(
+    WORKER_FIXTURE.teamName,
+    duplicateLeaderCwd,
+    workerOverlay,
+  );
+  const duplicateRolePath = await workerBootstrap.writeWorkerRoleInstructionsFile(
+    WORKER_FIXTURE.teamName,
+    WORKER_FIXTURE.workerName,
+    duplicateLeaderCwd,
+    duplicateBasePath,
+    WORKER_FIXTURE.role,
+    composedRolePrompt,
+  );
+  const duplicateBaseContent = await readFile(duplicateBasePath, 'utf8');
+  const duplicateRoleContent = await readFile(duplicateRolePath, 'utf8');
+
+  workerReport = {
+    fixture: {
+      teamName: WORKER_FIXTURE.teamName,
+      workerName: WORKER_FIXTURE.workerName,
+      role: WORKER_FIXTURE.role,
+      rolePrompt: WORKER_FIXTURE.rolePromptPath,
+      path: 'single-workspace worker instructions: writeTeamWorkerInstructionsFile then writeWorkerRoleInstructionsFile',
+      notes: 'Each fixture installs the setup-shaped production output in the matching user (CODEX_HOME) or project (leader cwd) AGENTS.md, with no installed skills and no resolved model override.',
+    },
+    overlayBytes: byteLength(workerOverlay),
+    rolePromptBytes: byteLength(composedRolePrompt),
+    compositions,
+    duplicateScopes: {
+      label: 'user+project AGENTS (legacy, team enabled)',
+      userSetup: 'user/legacy/enabled',
+      projectSetup: 'project/legacy/enabled',
+      workerBaseBytes: byteLength(duplicateBaseContent),
+      workerRoleBytes: byteLength(duplicateRoleContent),
+      generatedMarkerOccurrences:
+        duplicateRoleContent.split(agentsMd.OMX_GENERATED_AGENTS_MARKER).length - 1,
+    },
+    unmeasured: 'Worktree worker root AGENTS composition embeds absolute worktree and state paths and is not included in fixed byte totals; live worker startup and observed model input tokens require a pinned runtime trial.',
+  };
+} finally {
+  for (const key of workerEnvKeys) {
+    const previous = previousWorkerEnv.get(key);
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
+  await rm(workerFixtureRoot, { recursive: true, force: true });
 }
 
 const teamOrchestratorOverlay = await sessionContext.readTeamOrchestratorOverlay();
@@ -249,6 +399,7 @@ const report = {
     unmeasured:
       'Dynamic SessionStart sections (execution environment, active modes, directives, project memory, priority notes, Team/Ralph state, wiki, subagent state) and observed model input require a pinned runtime fixture and CLI trial.',
   },
+  worker: workerReport,
   targets: {
     canonicalBootstrap: {
       minBytes: 15_000,
@@ -300,4 +451,19 @@ if (json) {
   for (const fragment of report.sessionContext.fixedFragments) {
     console.log(`  ${fragment.id}\t${fragment.bytes} B\t${fragment.condition}`);
   }
+  console.log('Worker instruction composition (single-workspace fixture; role=executor):');
+  console.log(`  overlay=${report.worker.overlayBytes} B\trole-prompt=${report.worker.rolePromptBytes} B`);
+  for (const entry of report.worker.compositions) {
+    console.log(
+      `  ${entry.scope}/${entry.installMode}/${entry.teamMode}\t` +
+      `base=${entry.workerBaseBytes} B\tfinal=${entry.workerRoleBytes} B\t` +
+      `generated-markers=${entry.generatedMarkerOccurrences}`,
+    );
+  }
+  console.log(
+    `  duplicate-scopes (${report.worker.duplicateScopes.label})\t` +
+    `base=${report.worker.duplicateScopes.workerBaseBytes} B\t` +
+    `final=${report.worker.duplicateScopes.workerRoleBytes} B\t` +
+    `generated-markers=${report.worker.duplicateScopes.generatedMarkerOccurrences}`,
+  );
 }

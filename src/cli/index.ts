@@ -189,7 +189,7 @@ import {
   isTmuxAvailable,
 } from "../team/tmux-session.js";
 import { getPackageRoot } from "../utils/package.js";
-import { codexConfigPath, codexHome, omxRoot, rememberOmxLaunchContext, resolveOmxCliEntryPath } from "../utils/paths.js";
+import { codexConfigPath, codexHome, omxRoot, rememberOmxLaunchContext, resolveOmxCliEntryPath, selectRuntimeCodexHomePath } from "../utils/paths.js";
 import {
   captureProjectScopeTrustBaseline,
   cleanCodexModelAvailabilityNuxIfNeeded,
@@ -1007,7 +1007,7 @@ export function runtimeCodexHomePath(
   cwd: string,
   sessionId: string,
 ): string {
-  return join(omxRoot(cwd), "runtime", "codex-home", sessionId);
+  return selectRuntimeCodexHomePath(cwd, sessionId);
 }
 
 async function linkOrCopyCodexHomeEntry(

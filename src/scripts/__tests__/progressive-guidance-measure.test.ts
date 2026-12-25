@@ -5,9 +5,9 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
-import { dispatchCodexNativeHook } from '../../scripts/codex-native-hook.js';
+import { fileURLToPath } from 'node:url';
+import { composeRoleInstructionsForRole } from '../../agents/native-config.js';
 import {
   DIRTY_WORKTREE_GUIDANCE,
   getCompactionInstructions,
@@ -15,7 +15,10 @@ import {
   readTeamOrchestratorOverlay,
   writeSessionLaunchContext,
 } from '../../hooks/session-context.js';
+import { dispatchCodexNativeHook } from '../../scripts/codex-native-hook.js';
 import { syncCanonicalSkillStateForMode } from '../../state/skill-active.js';
+import { loadRolePrompt } from '../../team/role-router.js';
+import { generateWorkerOverlay } from '../../team/worker-bootstrap.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const script = join(repoRoot, 'scripts', 'progressive-guidance', 'measure.mjs');
@@ -31,7 +34,7 @@ function runMeasure(extraArgs: string[] = []): { status: number | null; stdout: 
 }
 
 describe('progressive guidance offline measurement', () => {
-  it('measures template, eight production renders and module bytes without writing files', async () => {
+  it('measures template, eight production renders, worker composition and module bytes without modifying inputs', async () => {
     const templatePath = join(repoRoot, 'templates', 'AGENTS.md');
     const mirrorPath = join(repoRoot, 'plugins', 'oh-my-codex', 'templates', 'AGENTS.md');
     const watched = [templatePath, mirrorPath];
@@ -58,6 +61,32 @@ describe('progressive guidance offline measurement', () => {
       sessionContext: {
         channel: string;
         fixedFragments: Array<{ id: string; bytes: number; condition: string }>;
+        unmeasured: string;
+      };
+      worker: {
+        fixture: {
+          teamName: string;
+          workerName: string;
+          role: string;
+          rolePrompt: string;
+        };
+        overlayBytes: number;
+        rolePromptBytes: number;
+        compositions: Array<{
+          scope: string;
+          installMode: string;
+          teamMode: string;
+          installedOutputBytes: number;
+          workerBaseBytes: number;
+          workerRoleBytes: number;
+          generatedMarkerOccurrences: number;
+        }>;
+        duplicateScopes: {
+          label: string;
+          workerBaseBytes: number;
+          workerRoleBytes: number;
+          generatedMarkerOccurrences: number;
+        };
         unmeasured: string;
       };
       targets: Record<
@@ -127,6 +156,57 @@ describe('progressive guidance offline measurement', () => {
 
     assert.match(report.sessionContext.channel, /SessionStart/);
     assert.match(report.sessionContext.unmeasured, /CLI trial/);
+
+    assert.equal(report.worker.fixture.teamName, 'progressive-guidance');
+    assert.equal(report.worker.fixture.workerName, 'worker-1');
+    assert.equal(report.worker.fixture.role, 'executor');
+    assert.equal(report.worker.fixture.rolePrompt, 'prompts/executor.md');
+    assert.equal(
+      report.worker.overlayBytes,
+      Buffer.byteLength(generateWorkerOverlay(report.worker.fixture.teamName), 'utf8'),
+    );
+    const executorPrompt = await loadRolePrompt(
+      report.worker.fixture.role,
+      join(repoRoot, 'prompts'),
+    );
+    assert.ok(executorPrompt, 'executor prompt fixture must exist');
+    assert.equal(
+      report.worker.rolePromptBytes,
+      Buffer.byteLength(
+        composeRoleInstructionsForRole(report.worker.fixture.role, executorPrompt),
+        'utf8',
+      ),
+    );
+    assert.equal(report.worker.compositions.length, 8);
+    for (const composition of report.worker.compositions) {
+      const render = report.renders.find((entry) =>
+        entry.scope === composition.scope
+        && entry.installMode === composition.installMode
+        && entry.teamMode === composition.teamMode);
+      assert.ok(render, `missing render for ${composition.scope}/${composition.installMode}/${composition.teamMode}`);
+      assert.equal(composition.installedOutputBytes, render.productionOutputBytes);
+      assert.ok(
+        composition.workerBaseBytes > composition.installedOutputBytes + report.worker.overlayBytes,
+        'worker base must extend installed AGENTS with the worker overlay',
+      );
+      assert.ok(
+        composition.workerRoleBytes > composition.workerBaseBytes + report.worker.rolePromptBytes,
+        'worker role file must extend worker base with role instructions',
+      );
+      assert.equal(composition.generatedMarkerOccurrences, 1);
+    }
+    assert.equal(report.worker.duplicateScopes.generatedMarkerOccurrences, 2);
+    assert.ok(
+      report.worker.duplicateScopes.workerBaseBytes > report.worker.overlayBytes
+        + 2 * report.worker.compositions[0]!.installedOutputBytes,
+      'duplicate-scope worker base must contain both installed AGENTS copies',
+    );
+    assert.ok(
+      report.worker.duplicateScopes.workerRoleBytes > report.worker.duplicateScopes.workerBaseBytes,
+      'duplicate-scope worker role file must extend worker base',
+    );
+    assert.match(report.worker.unmeasured, /Worktree worker/);
+
     const sessionFragment = (id: string): number => {
       const fragment = report.sessionContext.fixedFragments.find((entry) => entry.id === id);
       assert.ok(fragment, `missing SessionStart fragment ${id}`);
@@ -698,6 +778,24 @@ describe('progressive guidance offline measurement', () => {
       sessionContext: {
         fixedFragments: Array<{ id: string; bytes: number }>;
       };
+      worker: {
+        overlayBytes: number;
+        rolePromptBytes: number;
+        compositions: Array<{
+          scope: string;
+          installMode: string;
+          teamMode: string;
+          installedOutputBytes: number;
+          workerBaseBytes: number;
+          workerRoleBytes: number;
+          generatedMarkerOccurrences: number;
+        }>;
+        duplicateScopes: {
+          workerBaseBytes: number;
+          workerRoleBytes: number;
+          generatedMarkerOccurrences: number;
+        };
+      };
       targets: {
         canonicalBootstrap: { measuredBytes: number };
       };
@@ -767,7 +865,11 @@ describe('progressive guidance offline measurement', () => {
         'src/cli/setup.ts',
         'src/utils/agents-md.ts',
         'src/utils/agents-model-table.ts',
+        'src/team/worker-bootstrap.ts',
+        'src/agents/native-config.ts',
+        'src/team/role-router.ts',
         'prompts/team-orchestrator.md',
+        'prompts/executor.md',
       ];
       for (const sourcePath of measuredSourcePaths) {
         const baselineSource: { status: number | null; stdout: Buffer } = spawnSync(
@@ -900,6 +1002,39 @@ describe('progressive guidance offline measurement', () => {
       assert.ok(row, `RESULTS.md is missing SessionStart fragment row ${fragment.id}`);
       assert.equal(row[1], comma(fragment.bytes), `RESULTS.md fragment bytes stale for ${fragment.id}`);
     }
+
+    assert.ok(
+      results.includes(`${comma(report.worker.overlayBytes)}-byte worker overlay`),
+      'RESULTS.md worker overlay bytes must match the measurement',
+    );
+    assert.ok(
+      results.includes(`${comma(report.worker.rolePromptBytes)}-byte composed role prompt`),
+      'RESULTS.md worker role prompt bytes must match the measurement',
+    );
+    for (const entry of report.worker.compositions) {
+      const row = results.match(
+        new RegExp(
+          `^\\| ${entry.scope}/${entry.installMode}/${entry.teamMode} \\| ([\\d,]+) \\| ([\\d,]+) \\| ([\\d,]+) \\| (\\d+) \\|$`,
+          'm',
+        ),
+      );
+      assert.ok(
+        row,
+        `RESULTS.md is missing worker row for ${entry.scope}/${entry.installMode}/${entry.teamMode}`,
+      );
+      assert.equal(row[1], comma(entry.installedOutputBytes), `worker installed bytes stale for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
+      assert.equal(row[2], comma(entry.workerBaseBytes), `worker base bytes stale for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
+      assert.equal(row[3], comma(entry.workerRoleBytes), `worker role bytes stale for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
+      assert.equal(Number(row[4]), entry.generatedMarkerOccurrences, `worker marker count stale for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
+    }
+    const duplicateWorker = results.match(
+      /produces a \*\*([\d,]+)-byte\*\* worker base and \*\*([\d,]+)-byte\*\*\nworker role file with (\w+) generated markers/,
+    );
+    assert.ok(duplicateWorker, 'RESULTS.md must record the duplicate-scope worker composition');
+    assert.equal(duplicateWorker[1], comma(report.worker.duplicateScopes.workerBaseBytes));
+    assert.equal(duplicateWorker[2], comma(report.worker.duplicateScopes.workerRoleBytes));
+    assert.equal(duplicateWorker[3], 'two');
+    assert.equal(report.worker.duplicateScopes.generatedMarkerOccurrences, 2);
 
     const renderedRange = results.match(
       /For context, the production render before the generated marker\/model table is\n([\d,]+)–([\d,]+) B \(inside the 15–18 KB range for rendered outputs\), but the\ncanonical template itself is ([\d,]+) B and the full production output with the\nmodel table is ([\d,]+)–([\d,]+) B\./,
