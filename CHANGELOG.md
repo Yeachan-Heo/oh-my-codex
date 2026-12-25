@@ -2,6 +2,26 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.29.4] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: coordinates disposable runtime CODEX_HOME cleanup with managed Codex daemon shutdown and verified updater termination, pins the progressive-guidance evaluation corpus and records per-setup-profile static totals, accepts pane-id leader owners in HUD mutation authority, and preserves edited four-column legacy model-table headers without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Disposable runtime CODEX_HOME cleanup now stops the managed Codex app-server daemon with a home-scoped CODEX_HOME, terminates verified leftover daemon/updater processes under the runtime home release tree, and retries transient Windows removal errors (#4953; refs #4945).
+- HUD mutation authority now accepts canonical tmux pane IDs as leader owner IDs in addition to alphanumeric owner IDs (#4957; #4326).
+- Refreshing recordless legacy model-table-only AGENTS.md files now treats edited four-column model-table headers as local-edit conflicts instead of migrating them as stale content, while ignoring narrow placeholder model tables (#4956; #4578).
+
+### Documentation
+
+- Progressive-guidance offline measurement now validates a pinned fixed evaluation corpus fixture and records per-setup-profile static byte totals while keeping live trials unobserved (#4954; #4524).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.3...v0.29.4
+
 ## [0.29.3] - 2026-12-25
 
 Patch release per owner directives 2026-12-16: measures progressive-guidance worker instruction composition, reuses runtime authority probes in team dispatch, preserves edited legacy model-table headers, balances the Ralph pane authority format, counts mirrored session-search hits once, and keeps Windows runtime CODEX_HOME socket paths under SUN_LEN without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

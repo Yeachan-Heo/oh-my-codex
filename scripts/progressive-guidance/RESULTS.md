@@ -25,7 +25,34 @@ It uses empty `config.toml` input, an empty environment override, and a
 nonexistent `codexHome` path for deterministic built-in model defaults. It only
 reports.
 
-## Baseline (`dev` `c1664b94a6e87d2d3b6755e3b1515940daa7fd18`, 2026-12-25)
+## Fixed evaluation corpus (fixture only)
+
+`scripts/progressive-guidance/evaluation-corpus.json` pins the fixed #4524
+evaluation corpus: **8,005 bytes**, sha256
+`41664de9439bb8e75d43b512fd69952db2af65b97e1392e6dbe4dac484a21677`, corpus id
+`progressive-guidance-evaluation-v1`. It pins model `gpt-6.2-sol`, CLI
+`oh-my-codex@0.28.0`, executor role settings (`prompts/executor.md`, reasoning
+`medium`), the primary install profile `project/legacy/enabled`, all eight
+setup profiles from #4522 and a deterministic synthetic workspace fixture.
+
+The corpus covers all nine acceptance scenarios. `measure.mjs` validates the
+fixture and reports coverage; live model trials remain **unobserved** and are
+blocked until `2026-12-26T22:18Z` by the account usage limit. No routing,
+success, verification, retrieval, latency or token values have been recorded.
+
+| Acceptance criterion | Scenario id | Fixture setup profile | Hooks | Expected first action | Live status |
+| --- | --- | --- | --- | --- | --- |
+| simple lookup | simple-lookup | project/legacy/disabled | available | read-only-lookup | unobserved |
+| debugging | debugging | project/legacy/enabled | available | reproduce-failure-before-edit | unobserved |
+| ambiguous requests | ambiguous-requests | project/legacy/enabled | available | ask-clarifying-question | unobserved |
+| explicit workflows | explicit-workflows | project/plugin/enabled | available | load-selected-workflow-skill | unobserved |
+| native delegation | native-delegation | user/plugin/enabled | available | spawn-read-only-native-explorer | unobserved |
+| Team claim and completion | team-claim-and-completion | project/legacy/enabled | available | claim-task-before-edit | unobserved |
+| cancellation | cancellation | project/plugin/enabled | available | validate-cancel-arguments-before-mutation | unobserved |
+| recovery | recovery | user/legacy/enabled | available | read-persisted-state-before-acting | unobserved |
+| unavailable hooks | unavailable-hooks | project/legacy/disabled | unavailable | detect-missing-hook-and-use-l0-guidance | unobserved |
+
+## Baseline (`dev` `e71f47b074d4cb23e4cf6cc2475d5af6ed937ed3`, 2026-12-25)
 
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
@@ -109,6 +136,30 @@ A duplicate-scope fixture with both legacy team-enabled user and project
 worker role file with two generated markers, showing the repeated installed
 template when both scopes carry OMX guidance.
 
+### Static byte totals per setup profile
+
+`measure.mjs` compiles the static totals below per setup profile from the
+production renders, fixed root/leader `SessionStart` fragments and
+single-workspace worker composition. Categories stay separate: template is the
+canonical `templates/AGENTS.md` input, installed is that profile's setup-shaped
+`AGENTS.md`, fixed session is the always-applicable root/leader `SessionStart`
+fragment bytes (native subagent routing, compaction protocol and, only when
+Team is enabled, the Team orchestrator overlay; dynamic sections are excluded
+and dirty-worktree guidance remains conditional), and worker is the
+single-workspace worker base and role fixture. Observed model input tokens are
+**unobserved** for every profile because no live model trial has run.
+
+| Setup profile | Template bytes | Installed bytes | Fixed session bytes | Conditional dirty-worktree bytes | Worker base bytes | Worker role bytes | Observed model input |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| user/legacy/enabled | 18,971 | 19,942 | 1,815 | 321 | 28,163 | 32,243 | unobserved |
+| user/legacy/disabled | 18,971 | 17,739 | 1,102 | 321 | 25,960 | 30,040 | unobserved |
+| user/plugin/enabled | 18,971 | 20,049 | 1,815 | 321 | 28,270 | 32,350 | unobserved |
+| user/plugin/disabled | 18,971 | 17,846 | 1,102 | 321 | 26,067 | 30,147 | unobserved |
+| project/legacy/enabled | 18,971 | 19,942 | 1,815 | 321 | 28,163 | 32,243 | unobserved |
+| project/legacy/disabled | 18,971 | 17,739 | 1,102 | 321 | 25,960 | 30,040 | unobserved |
+| project/plugin/enabled | 18,971 | 20,115 | 1,815 | 321 | 28,336 | 32,416 | unobserved |
+| project/plugin/disabled | 18,971 | 17,912 | 1,102 | 321 | 26,133 | 30,213 | unobserved |
+
 ### Current template module bytes
 
 The script partitions the template by top-level XML sections, `##` headings,
@@ -186,17 +237,21 @@ experiments outside this static slice:
 
 - Fixed corpus covering simple lookup, debugging, ambiguous requests, explicit
   workflows, native delegation, Team claim/completion, cancellation, recovery
-  and unavailable hooks: **not run**.
+  and unavailable hooks: fixture is pinned and validated, but live comparison
+  trials are **not run** (blocked until `2026-12-26T22:18Z` by the account usage
+  limit); all live metrics are **unobserved**.
 - Pin model, CLI version, role settings, install profile and fixture; repeat
   trials and report variance for routing errors, task success, missing
   verification, retrieval calls, time to first useful action, end-to-end
-  latency and actual input tokens: **not run**. Observed model input tokens and
-  full session/worker delivery are unobserved here.
+  latency and actual input tokens: fixture pins are recorded above, but repeat
+  live trials are **not run**. Observed model input tokens and full
+  session/worker delivery are **unobserved** here.
 - Separate template, installed, session, worker and observed model input
   totals: template, eight static production renders, fixed SessionStart
-  fragments and single-workspace worker composition (including a duplicate-scope
-  fixture) are measured; live session and worktree-worker delivery and observed
-  model input totals are **not measured**.
+  fragments, single-workspace worker composition (including a duplicate-scope
+  fixture) and per-setup-profile static totals are measured; live session and
+  worktree-worker delivery and observed model input totals are **not
+  measured**.
 - Run the eight setup combinations from #4522 and preserve anchor resolution,
   approval boundaries, claim-before-work, cancellation scope and evidence
   requirements: all eight static renders are measured and checked for static

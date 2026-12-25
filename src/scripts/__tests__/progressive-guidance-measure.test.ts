@@ -95,7 +95,7 @@ describe('progressive guidance offline measurement', () => {
       >;
     };
 
-    assert.equal(report.schemaVersion, 2);
+    assert.equal(report.schemaVersion, 3);
     const template = readFileSync(templatePath);
     assert.equal(report.template.bytes, template.byteLength);
     assert.equal(
@@ -239,6 +239,245 @@ describe('progressive guidance offline measurement', () => {
       })),
       before,
     );
+  });
+
+  it('validates the fixed #4524 evaluation corpus coverage without claiming live trials', () => {
+    const result = runMeasure();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout) as {
+      corpus: {
+        path: string;
+        bytes: number;
+        sha256: string;
+        schemaVersion: number;
+        corpusId: string;
+        issue: number;
+        status: string;
+        pins: {
+          model: string;
+          cliVersion: string;
+          installProfile: string;
+          roleSettings: Record<string, string>;
+          fixture: {
+            workspace: string;
+            template: string;
+            deliveryChannel: string;
+            setupProfiles: string[];
+          };
+        };
+        coverage: {
+          required: string[];
+          present: string[];
+          missing: string[];
+          unexpected: string[];
+          complete: boolean;
+        };
+        liveTrials: {
+          status: string;
+          blockedUntil: string;
+          observed: boolean;
+          metrics: Record<string, number | null>;
+          note: string;
+        };
+        scenarios: Array<{
+          id: string;
+          acceptanceCriterion: string;
+          title: string;
+          prompt: string;
+          fixture: {
+            setupProfile: string;
+            hooks: string;
+            sessionEvent: string;
+            activeWorkflow: string;
+            expectedRoute: string;
+            expectedFirstAction: string;
+            requiredInvariants: string[];
+            expectedGuidanceLayers: string[];
+          };
+          liveStatus: string;
+        }>;
+      };
+    };
+    const expectedCriteria = [
+      'simple lookup',
+      'debugging',
+      'ambiguous requests',
+      'explicit workflows',
+      'native delegation',
+      'Team claim and completion',
+      'cancellation',
+      'recovery',
+      'unavailable hooks',
+    ];
+    const expectedMetrics = [
+      'routingErrors',
+      'taskSuccess',
+      'missingVerification',
+      'retrievalCalls',
+      'timeToFirstUsefulActionMs',
+      'endToEndLatencyMs',
+      'actualInputTokens',
+    ];
+    const fixturePath = join(repoRoot, 'scripts', 'progressive-guidance', 'evaluation-corpus.json');
+    const fixtureBuffer = readFileSync(fixturePath);
+    const fixture = JSON.parse(fixtureBuffer.toString('utf8')) as {
+      pins: typeof report.corpus.pins;
+      scenarios: typeof report.corpus.scenarios;
+    };
+
+    assert.equal(report.corpus.path, 'scripts/progressive-guidance/evaluation-corpus.json');
+    assert.equal(report.corpus.bytes, fixtureBuffer.byteLength);
+    assert.equal(
+      report.corpus.sha256,
+      createHash('sha256').update(fixtureBuffer).digest('hex'),
+    );
+    assert.equal(report.corpus.schemaVersion, 1);
+    assert.equal(report.corpus.corpusId, 'progressive-guidance-evaluation-v1');
+    assert.equal(report.corpus.issue, 4524);
+    assert.deepEqual(report.corpus.coverage.required, expectedCriteria);
+    assert.deepEqual(report.corpus.coverage.present, expectedCriteria);
+    assert.deepEqual(report.corpus.coverage.missing, []);
+    assert.deepEqual(report.corpus.coverage.unexpected, []);
+    assert.equal(report.corpus.coverage.complete, true);
+    assert.deepEqual(report.corpus.pins, fixture.pins);
+    assert.deepEqual(report.corpus.scenarios, fixture.scenarios);
+    assert.equal(report.corpus.scenarios.length, 9);
+    assert.equal(new Set(report.corpus.scenarios.map((entry) => entry.id)).size, 9);
+    for (const scenario of report.corpus.scenarios) {
+      assert.equal(scenario.liveStatus, 'unobserved');
+      assert.ok(scenario.prompt.length > 0);
+      assert.ok(report.corpus.pins.fixture.setupProfiles.includes(scenario.fixture.setupProfile));
+      assert.ok(scenario.fixture.hooks === 'available' || scenario.fixture.hooks === 'unavailable');
+    }
+    assert.match(report.corpus.pins.model, /\S+/);
+    assert.match(report.corpus.pins.cliVersion, /^oh-my-codex@/);
+    assert.equal(report.corpus.pins.fixture.setupProfiles.length, 8);
+    assert.equal(report.corpus.liveTrials.status, 'pending-account-usage-limit');
+    assert.equal(report.corpus.liveTrials.blockedUntil, '2026-12-26T22:18Z');
+    assert.equal(report.corpus.liveTrials.observed, false);
+    assert.deepEqual(Object.keys(report.corpus.liveTrials.metrics), expectedMetrics);
+    for (const metric of expectedMetrics) {
+      assert.equal(report.corpus.liveTrials.metrics[metric], null);
+    }
+    assert.match(report.corpus.liveTrials.note, /Unobserved/);
+  });
+
+  it('compiles separate static byte totals per setup profile with observed input unobserved', () => {
+    const result = runMeasure();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout) as {
+      template: { bytes: number };
+      renders: Array<{
+        scope: string;
+        installMode: string;
+        teamMode: string;
+        productionOutputBytes: number;
+      }>;
+      sessionContext: {
+        fixedFragments: Array<{ id: string; bytes: number }>;
+      };
+      worker: {
+        compositions: Array<{
+          scope: string;
+          installMode: string;
+          teamMode: string;
+          workerBaseBytes: number;
+          workerRoleBytes: number;
+        }>;
+      };
+      setupProfiles: Array<{
+        profile: string;
+        scope: string;
+        installMode: string;
+        teamMode: string;
+        staticBytes: {
+          template: number;
+          installed: number;
+          session: {
+            fixed: number;
+            conditionalDirtyWorktree: number;
+            fragmentIds: string[];
+            scope: string;
+          };
+          worker: {
+            base: number;
+            role: number;
+            scope: string;
+          };
+        };
+        observed: {
+          modelInputTokens: number | null;
+          status: string;
+          note: string;
+        };
+      }>;
+    };
+    const expectedProfiles = [
+      'user/legacy/enabled',
+      'user/legacy/disabled',
+      'user/plugin/enabled',
+      'user/plugin/disabled',
+      'project/legacy/enabled',
+      'project/legacy/disabled',
+      'project/plugin/enabled',
+      'project/plugin/disabled',
+    ];
+    assert.deepEqual(report.setupProfiles.map((entry) => entry.profile), expectedProfiles);
+    const fragments = new Map(report.sessionContext.fixedFragments.map((entry) => [entry.id, entry.bytes]));
+    for (const entry of report.setupProfiles) {
+      const render = report.renders.find((candidate) =>
+        `${candidate.scope}/${candidate.installMode}/${candidate.teamMode}` === entry.profile);
+      const composition = report.worker.compositions.find((candidate) =>
+        `${candidate.scope}/${candidate.installMode}/${candidate.teamMode}` === entry.profile);
+      assert.ok(render, `missing render for ${entry.profile}`);
+      assert.ok(composition, `missing worker composition for ${entry.profile}`);
+      assert.equal(entry.staticBytes.template, report.template.bytes);
+      assert.equal(entry.staticBytes.installed, render.productionOutputBytes);
+      const expectedFragmentIds = entry.teamMode === 'enabled'
+        ? ['native-subagent-routing', 'compaction-protocol', 'team-orchestrator-overlay']
+        : ['native-subagent-routing', 'compaction-protocol'];
+      assert.deepEqual(entry.staticBytes.session.fragmentIds, expectedFragmentIds);
+      const expectedFixed = expectedFragmentIds.reduce((total, id) => {
+        const bytes = fragments.get(id);
+        assert.ok(bytes !== undefined, `missing fragment ${id}`);
+        return total + bytes;
+      }, 0);
+      assert.equal(entry.staticBytes.session.fixed, expectedFixed);
+      assert.equal(
+        entry.staticBytes.session.conditionalDirtyWorktree,
+        fragments.get('dirty-worktree-guidance'),
+      );
+      assert.equal(entry.staticBytes.worker.base, composition.workerBaseBytes);
+      assert.equal(entry.staticBytes.worker.role, composition.workerRoleBytes);
+      assert.match(entry.staticBytes.session.scope, /fixed root\/leader SessionStart/);
+      assert.match(entry.staticBytes.worker.scope, /single-workspace worker composition/);
+      assert.equal(entry.observed.modelInputTokens, null);
+      assert.equal(entry.observed.status, 'unobserved');
+      assert.match(entry.observed.note, /blocked until 2026-12-26T22:18Z/);
+    }
+  });
+
+  it('rejects an incomplete evaluation corpus fixture', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-corpus-'));
+    try {
+      const fixturePath = join(repoRoot, 'scripts', 'progressive-guidance', 'evaluation-corpus.json');
+      const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+        scenarios: Array<{ id: string }>;
+      };
+      const broken = JSON.parse(JSON.stringify(fixture)) as typeof fixture;
+      const scenario = broken.scenarios.find((entry) => entry.id === 'simple-lookup');
+      assert.ok(scenario, 'fixture must contain simple-lookup');
+      scenario.id = 'renamed-lookup';
+      const brokenPath = join(root, 'evaluation-corpus.json');
+      await writeFile(brokenPath, JSON.stringify(broken, null, 2), 'utf8');
+
+      const result = runMeasure(['--corpus', brokenPath]);
+      assert.notEqual(result.status, 0, 'measure must reject missing required scenario id');
+      assert.match(result.stderr, /Invalid evaluation corpus/);
+      assert.match(result.stderr, /scenario coverage missing or mismatched for "simple lookup"/);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('verifies #4524 static guidance invariants in all eight production renders', () => {
@@ -799,6 +1038,31 @@ describe('progressive guidance offline measurement', () => {
       targets: {
         canonicalBootstrap: { measuredBytes: number };
       };
+      corpus: {
+        bytes: number;
+        sha256: string;
+        scenarios: Array<{
+          id: string;
+          acceptanceCriterion: string;
+          fixture: {
+            setupProfile: string;
+            hooks: string;
+            expectedFirstAction: string;
+          };
+          liveStatus: string;
+        }>;
+        liveTrials: { observed: boolean };
+      };
+      setupProfiles: Array<{
+        profile: string;
+        staticBytes: {
+          template: number;
+          installed: number;
+          session: { fixed: number; conditionalDirtyWorktree: number };
+          worker: { base: number; role: number };
+        };
+        observed: { modelInputTokens: number | null; status: string };
+      }>;
     };
     const results = readFileSync(
       join(repoRoot, 'scripts', 'progressive-guidance', 'RESULTS.md'),
@@ -1047,5 +1311,49 @@ describe('progressive guidance offline measurement', () => {
     assert.equal(renderedRange[3], comma(report.template.bytes));
     assert.equal(renderedRange[4], comma(Math.min(...outputBytes)));
     assert.equal(renderedRange[5], comma(Math.max(...outputBytes)));
+
+    const escapeRegExp = (value: string): string =>
+      value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const corpusRecord = results.match(
+      /`scripts\/progressive-guidance\/evaluation-corpus\.json` pins the fixed #4524\nevaluation corpus: \*\*([\d,]+) bytes\*\*, sha256\n`([0-9a-f]{64})`, corpus id\n`([^`]+)`\./,
+    );
+    assert.ok(corpusRecord, 'RESULTS.md must record the pinned evaluation corpus');
+    assert.equal(corpusRecord[1], comma(report.corpus.bytes));
+    assert.equal(corpusRecord[2], report.corpus.sha256);
+    assert.equal(corpusRecord[3], 'progressive-guidance-evaluation-v1');
+    assert.equal(report.corpus.liveTrials.observed, false);
+    assert.ok(
+      results.includes('blocked until `2026-12-26T22:18Z` by the account usage limit'),
+      'RESULTS.md must label live corpus trials as blocked and unobserved',
+    );
+    for (const scenario of report.corpus.scenarios) {
+      const row = results.match(
+        new RegExp(
+          `^\\| ${escapeRegExp(scenario.acceptanceCriterion)} \\| ${escapeRegExp(scenario.id)} \\| ` +
+          `${escapeRegExp(scenario.fixture.setupProfile)} \\| ${scenario.fixture.hooks} \\| ` +
+          `${escapeRegExp(scenario.fixture.expectedFirstAction)} \\| ${scenario.liveStatus} \\|$`,
+          'm',
+        ),
+      );
+      assert.ok(row, `RESULTS.md is missing corpus row for ${scenario.id}`);
+    }
+    for (const entry of report.setupProfiles) {
+      const row = results.match(
+        new RegExp(
+          `^\\| ${escapeRegExp(entry.profile)} \\| ([\\d,]+) \\| ([\\d,]+) \\| ([\\d,]+) \\| ` +
+          `([\\d,]+) \\| ([\\d,]+) \\| ([\\d,]+) \\| unobserved \\|$`,
+          'm',
+        ),
+      );
+      assert.ok(row, `RESULTS.md is missing setup profile totals row for ${entry.profile}`);
+      assert.equal(row[1], comma(entry.staticBytes.template));
+      assert.equal(row[2], comma(entry.staticBytes.installed));
+      assert.equal(row[3], comma(entry.staticBytes.session.fixed));
+      assert.equal(row[4], comma(entry.staticBytes.session.conditionalDirtyWorktree));
+      assert.equal(row[5], comma(entry.staticBytes.worker.base));
+      assert.equal(row[6], comma(entry.staticBytes.worker.role));
+      assert.equal(entry.observed.modelInputTokens, null);
+      assert.equal(entry.observed.status, 'unobserved');
+    }
   });
 });

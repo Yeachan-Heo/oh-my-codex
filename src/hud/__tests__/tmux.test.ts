@@ -735,6 +735,43 @@ describe('HUD resize hook helpers', () => {
     assert.match(guarded[2]?.[5] ?? '', /clear-history/);
   });
 
+  it('accepts canonical pane-id leader owners for fenced HUD mutations and repair hooks', () => {
+    const authority = { leaderPaneId: '%1', leaderPanePid: '101', ownerId: '%11' };
+    const calls: string[][] = [];
+    const exec = (args: string[]): string => {
+      calls.push(args);
+      if (args[0] === 'list-panes') return '%1 0 101\n%9 0 109\n';
+      if (args[0] === 'display-message' && args.at(-1) === '#{session_id}|#{window_id}') return '$7|@3\n';
+      if (args[0] === 'display-message' && args.at(-1)?.includes('@omx_pane_instance_id')) return '%11\n';
+      if (args[0] === 'if-shell') {
+        const marker = /display-message -p (__omx_hud_(?:mutation|authority|unregister)_[A-Za-z0-9-]+)/.exec(args[5] ?? '')?.[1];
+        return marker ? `${marker}\n` : '';
+      }
+      return '';
+    };
+
+    assert.equal(resizeTmuxPaneIfCurrent('%9', '109', 4, authority, exec), true);
+    assert.equal(killTmuxPaneIfCurrent('%9', '109', authority, exec), true);
+    assert.equal(calls.filter(args => args[0] === 'if-shell').length, 2);
+    for (const args of calls.filter(candidate => candidate[0] === 'if-shell')) {
+      assert.match(args[4] ?? '', /@omx_instance_id/);
+      assert.match(args[4] ?? '', /%11/);
+    }
+    calls.length = 0;
+    assert.equal(registerHudResizeHook('%9', '%1', 4, {
+      cwd: '/repo',
+      env: {
+        TMUX: '/tmp/tmux',
+        OMX_SESSION_ID: '%11',
+        OMX_HUD_WATCH_REPAIR: '1',
+        OMX_HUD_WATCH_LEADER_PID: '101',
+        OMX_ENTRY_PATH: fileURLToPath(new URL('../../cli/omx.js', import.meta.url)),
+      },
+    }, exec), true);
+    assert.ok(calls.some(args => args[0] === 'if-shell' && /%11/.test(args[4] ?? '')));
+    assert.equal(resizeTmuxPaneIfCurrent('%9', '109', 4, { ...authority, ownerId: '%11,evil' }, exec), false);
+  });
+
   it('fails repair hook registration closed when owner or leader PID authority changes', () => {
     const calls: string[][] = [];
     const result = registerHudResizeHook('%9', '%1', 3, {
