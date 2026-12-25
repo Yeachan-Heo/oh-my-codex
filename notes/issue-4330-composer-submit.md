@@ -1,5 +1,20 @@
 # tmux composer submission: research for #4330
 
+## Status and decisions (2026-12-25)
+
+The owner accepted the boundary below on 2026-12-25:
+
+- Callers share tmux text encoding (`src/utils/tmux-literal.ts`). Each caller keeps its own pane identity, ownership and readiness checks, and its own submit plan.
+- The shared `compose(insert, settleMs, action)` step is not being built now. The defects found so far were fixed without it, and the remaining sequences differ.
+- Submit keys stay as they are until the remaining `C-m` callers (hook SDK, notification replies, Hermes bridge, Ralph fallback watcher) are tested against live Claude Code in a separate issue.
+- New sender defects get their own issue.
+
+The insertion defects reproduced below are fixed: #4601, #4822, #4828 and #4833 for leading dashes and trailing semicolons; #4844, #4853, #4858, #4875 and #4881 for line breaks. #4605 removed question-answer injection into panes, so the `question/renderer.ts` row and the 250 ms question timing no longer apply.
+
+Everything below is the original research record. Its probe asserts the behavior before those fixes and imports helpers that no longer exist, so it does not run on current dev. Current byte-level coverage is in `src/notifications/__tests__/tmux-composer.test.ts`.
+
+## Original finding
+
 At dev `25894074`, start with hook plugin `tmux.sendKeys`, not a global change to Enter timing. A Markdown bullet fails before submission there but succeeds through the notification sender. This is a literal insertion defect, **not** evidence of the unsent Codex draft from #4328. Implementation awaits owner review in a separate change.
 
 ## Reproduction
