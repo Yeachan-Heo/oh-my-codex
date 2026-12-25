@@ -1,10 +1,12 @@
 # Progressive guidance static baseline
 
-Read-only offline measurement for #4524 / epic #4578, slice S6, rebased onto
+Offline static measurement for #4524 / epic #4578, slice S6, rebased onto
 current `dev` after template compaction (#4795) and native `SessionStart`
 session-context delivery (#4808). This is a static byte inventory only. It
 makes no model calls, runs no task trials, adds no runtime path, and does not
-change the default guidance delivery channel.
+change the default guidance delivery channel. Worker composition runs in an
+isolated temporary fixture under `os.tmpdir()` and removes it after measuring;
+it does not write repository files.
 
 ## Reproduction
 
@@ -16,13 +18,14 @@ node --test dist/scripts/__tests__/progressive-guidance-measure.test.js
 
 The script imports production `renderAgentsTemplate`, generated-marker and
 model-table rendering from `dist/`, measures `templates/AGENTS.md`, all eight
-`scope x installMode x teamMode` production renders, and the fixed fragments
-delivered by the native `SessionStart` hook (`dist/hooks/session-context.js`).
+`scope x installMode x teamMode` production renders, the fixed fragments
+delivered by the native `SessionStart` hook (`dist/hooks/session-context.js`),
+and the single-workspace worker composition produced by `dist/team/worker-bootstrap.js`.
 It uses empty `config.toml` input, an empty environment override, and a
 nonexistent `codexHome` path for deterministic built-in model defaults. It only
-reads files and reports.
+reports.
 
-## Baseline (`dev` `e6aaa4a7482189ca9b98a11694b4421597895adb`, 2026-12-25)
+## Baseline (`dev` `c1664b94a6e87d2d3b6755e3b1515940daa7fd18`, 2026-12-25)
 
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
@@ -73,6 +76,38 @@ verification.
 | project | legacy | disabled | 15,077 | 2,715 | 17,739 |
 | project | plugin | enabled | 17,323 | 2,845 | 20,115 |
 | project | plugin | disabled | 15,250 | 2,715 | 17,912 |
+
+### Worker instruction composition
+
+The worker measurement runs production `writeTeamWorkerInstructionsFile` and
+`writeWorkerRoleInstructionsFile` on an isolated temporary fixture for each
+setup combination. The fixture installs the setup-shaped production output in
+the matching user (`CODEX_HOME/AGENTS.md`) or project (`leaderCwd/AGENTS.md`)
+location, has no installed skills, uses team `progressive-guidance`, worker
+`worker-1` and role `executor` (`prompts/executor.md` composed with
+`composeRoleInstructionsForRole`, no resolved-model override), and uses the
+single-workspace worker path. `worker base` is `worker-agents.md` (installed
+AGENTS plus the 8,219-byte worker overlay); `worker role` is the per-worker
+`AGENTS.md` after the 3,838-byte composed role prompt and wrapper. Generated
+marker occurrences show how many installed `AGENTS.md` copies were composed.
+Worker worktree runtime files embed absolute worktree and state paths and are
+not included in this fixed table.
+
+| Setup | Installed output bytes | Worker base bytes | Worker role bytes | Generated markers |
+| --- | ---: | ---: | ---: | ---: |
+| user/legacy/enabled | 19,942 | 28,163 | 32,243 | 1 |
+| user/legacy/disabled | 17,739 | 25,960 | 30,040 | 1 |
+| user/plugin/enabled | 20,049 | 28,270 | 32,350 | 1 |
+| user/plugin/disabled | 17,846 | 26,067 | 30,147 | 1 |
+| project/legacy/enabled | 19,942 | 28,163 | 32,243 | 1 |
+| project/legacy/disabled | 17,739 | 25,960 | 30,040 | 1 |
+| project/plugin/enabled | 20,115 | 28,336 | 32,416 | 1 |
+| project/plugin/disabled | 17,912 | 26,133 | 30,213 | 1 |
+
+A duplicate-scope fixture with both legacy team-enabled user and project
+`AGENTS.md` copies produces a **48,106-byte** worker base and **52,186-byte**
+worker role file with two generated markers, showing the repeated installed
+template when both scopes carry OMX guidance.
 
 ### Current template module bytes
 
@@ -158,9 +193,10 @@ experiments outside this static slice:
   latency and actual input tokens: **not run**. Observed model input tokens and
   full session/worker delivery are unobserved here.
 - Separate template, installed, session, worker and observed model input
-  totals: template, eight static production renders and fixed SessionStart
-  fragments are measured; live session, worker and observed model input totals
-  are **not measured**.
+  totals: template, eight static production renders, fixed SessionStart
+  fragments and single-workspace worker composition (including a duplicate-scope
+  fixture) are measured; live session and worktree-worker delivery and observed
+  model input totals are **not measured**.
 - Run the eight setup combinations from #4522 and preserve anchor resolution,
   approval boundaries, claim-before-work, cancellation scope and evidence
   requirements: all eight static renders are measured and checked for static
