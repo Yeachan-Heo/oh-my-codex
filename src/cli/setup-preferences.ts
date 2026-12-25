@@ -96,7 +96,11 @@ export function parsePersistedSetupPreferences(
 	raw: string,
 	onLegacyScope?: (from: string, to: SetupScope) => void,
 ): PartialPersistedSetupScope | undefined {
-	const parsed = JSON.parse(raw) as Partial<{
+	const rawPreferences: unknown = JSON.parse(raw);
+	if (!rawPreferences || typeof rawPreferences !== "object" || Array.isArray(rawPreferences)) {
+		throw new Error("Setup preferences must be a JSON object.");
+	}
+	const parsed = rawPreferences as Partial<{
 		scope: unknown;
 		installMode: unknown;
 		mcpMode: unknown;

@@ -699,6 +699,35 @@ describe('omx guidance inspect CLI', () => {
     }
   });
 
+  it('warns when setup preferences are valid JSON but not an object', async () => {
+    const root = await fixture();
+    try {
+      const state = join(root, 'project', '.omx');
+      await mkdir(state);
+      for (const raw of ['[]', '"project"', '42', 'true']) {
+        await writeFile(join(state, 'setup-scope.json'), raw);
+        const before = await snapshot(root);
+        const json = inspect(root, ['--scope', 'project', '--json']);
+        const text = inspect(root, ['--scope', 'project']);
+        assert.equal(json.status, 0, json.stderr);
+        assert.equal(text.status, 0, text.stderr);
+        const report = JSON.parse(json.stdout);
+        assert.deepEqual(report.setup, { scope: 'unknown', installMode: 'unknown', teamMode: 'unknown' });
+        assert.deepEqual(report.findings, [{
+          code: 'setup-invalid',
+          severity: 'warning',
+          sourceIds: ['setup'],
+          nextStep: 'Review or remove .omx/setup-scope.json; setup preferences could not be parsed.',
+        }]);
+        assert.ok(text.stdout.includes(
+          'warning: setup-invalid (setup) Review or remove .omx/setup-scope.json; setup preferences could not be parsed.'));
+        assert.deepEqual(await snapshot(root), before);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('distinguishes local session launch-context cleanup and no longer treats the legacy env override as active', async () => {
     const root = await fixture();
     try {
