@@ -30,7 +30,9 @@ reads files and reports.
 - #4795 reduced the canonical template from 26,192 bytes at
   `c57a42666e7365be28c42ef46eb9d62bcf7d7546` by 6,716 bytes (-25.6%) and moved
   Team model-resolution, composition and pipeline detail into
-  `docs/shared/agent-tiers.md` and the installed Team skill.
+  `docs/shared/agent-tiers.md` and the installed Team skill. Later compactions
+  (#4886, #4878, #4898) bring the current baseline to 18,971 bytes, 7,221 bytes
+  (-27.6%) below that revision.
 
 ### #4524 provisional targets
 
