@@ -58,7 +58,7 @@ This standard is additive and migration-safe: it does not change task-state APIs
 
 ## Instruction Delivery Matrix
 
-Current `dev` delivery behavior, verified against `src/hooks/session-context.ts`, `src/scripts/codex-native-hook.ts`, `src/team/worker-bootstrap.ts`, and `src/team/tmux-session.ts`. This is a descriptive contract, not a runtime registry. "Leader" is the root session; "native subagent" is a child whose SessionStart belongs to the canonical leader session; "Team worker" means a verified worker with an explicit hook session id. Hook delivery is Codex SessionStart `additionalContext` (role `developer`).
+Current `dev` delivery behavior, verified against `src/hooks/session-context.ts`, `src/scripts/codex-native-hook.ts`, `src/team/worker-bootstrap.ts`, and `src/team/tmux-session.ts`. This is a descriptive contract, not a runtime registry. It covers launch, spawn and SessionStart delivery; per-prompt and per-tool hook messages (`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`) are not listed. "Leader" is the root session; "native subagent" is a child whose SessionStart belongs to the canonical leader session; "Team worker" means a verified worker with an explicit hook session id. Hook delivery is Codex SessionStart `additionalContext` (role `developer`).
 
 | Instruction fragment | Kind | Audience | Channel | When it is sent |
 |---|---|---|---|---|
