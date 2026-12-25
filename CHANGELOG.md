@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.15] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: frames session-context compaction guidance for the next compaction, corrects the #4795 historical baseline revision and reduction delta, ignores transcript trigger history in dispatch draft checks, reuses the runtime compatibility preflight across dispatch ticks, and shows ownership baseline state in guidance inspect text without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Session-context compaction guidance now frames the instruction for the next context compaction (#4912; #4863).
+- The progressive-guidance historical baseline now cites the correct #4795 revision, starting byte count, and reduction delta (#4913; #4524).
+- Dispatch draft detection now ignores echoed transcript trigger history outside the active composer (#4914; #4330).
+- The runtime bridge now reuses the compatibility preflight and default bridge per state/environment across dispatch ticks (#4916; #4326).
+- Guidance inspect text now shows ownership baseline state and record columns (#4917; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.14...v0.28.15
+
 ## [0.28.14] - 2026-12-25
 
 Patch release per owner directives 2026-12-16: aligns the progressive-guidance baseline revision with its measurement, skips the Ralph steer lock when progress is fresh, constrains native leaf guards on AGENTS.md duties, adds the current instruction delivery matrix, ignores scrollback trigger history in worker draft checks, skips dangling AGENTS.md backup symlinks, and defines clean Silver Rule context for `fork_turns` without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
