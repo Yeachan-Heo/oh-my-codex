@@ -698,6 +698,30 @@ describe('progressive guidance offline measurement', () => {
     assert.equal(report.template.lines, Number(baseline[3]));
     assert.equal(report.template.sha256, baseline[4]);
 
+    const baselineReduction = results.match(
+      /- #4795 reduced the canonical template from ([\d,]+) bytes at\n  `([0-9a-f]{40})` by ([\d,]+) bytes \((-?[\d.]+)%\) and moved\n  Team model-resolution, composition and pipeline detail into\n  `docs\/shared\/agent-tiers\.md` and the installed Team skill\. Later compactions\n  \(#4886, #4878, #4898\) bring the current baseline to ([\d,]+) bytes, ([\d,]+) bytes\n  \((-?[\d.]+)%\) below that revision\./,
+    );
+    assert.ok(baselineReduction, 'RESULTS.md must record the #4795 reduction and the current baseline delta from that revision');
+    const sourceBytes = Number(baselineReduction[1].replaceAll(',', ''));
+    const historicalReductionBytes = Number(baselineReduction[3].replaceAll(',', ''));
+    assert.equal(
+      (-(historicalReductionBytes / sourceBytes) * 100).toFixed(1),
+      baselineReduction[4],
+      'RESULTS.md #4795 reduction percentage must match its recorded bytes',
+    );
+    assert.equal(comma(report.template.bytes), baselineReduction[5]);
+    const currentReductionBytes = sourceBytes - report.template.bytes;
+    assert.equal(
+      comma(currentReductionBytes),
+      baselineReduction[6],
+      'RESULTS.md current baseline reduction must match the measured template',
+    );
+    assert.equal(
+      (-(currentReductionBytes / sourceBytes) * 100).toFixed(1),
+      baselineReduction[7],
+      'RESULTS.md current baseline reduction percentage must match the measured template',
+    );
+
     const canonicalTarget = results.match(
       /\| Canonical bootstrap template \| 15–18 KB \(15,000–18,000 B\) \| ([\d,]+) B \|/,
     );

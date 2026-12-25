@@ -356,7 +356,6 @@ const REQUIRED_AGENTS_MARKER_REFERENCES = [
 	"GUIDANCE:SPECIALIST-ROUTING",
 	"GUIDANCE:VERIFYSEQ",
 	"MODELS",
-	"RUNTIME",
 ] as const;
 const TEAM_MARKER_REFERENCE = "TEAM:WORKER";
 const AGENT_ROLE_SECTIONS = ["agent_catalog", "model_routing", "specialist_routing"] as const;

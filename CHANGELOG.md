@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.13] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: reuses the cached active-team pane probe across idle watcher cycles, removes the unused runtime-overlay contract and maintainer path, updates the progressive-guidance baseline for current template compaction, matches baselines with six padded policy blocks, and guards code simplifier composer sends without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify fallback watcher now reuses the cached active-team pane probe across idle cycles (#4899; #4326).
+- The unused runtime-overlay contract and maintainer path are now removed (#4898; #4863).
+- The progressive-guidance measurement baseline now accounts for current template compaction (#4900; #4524).
+- Managed baseline matching now accepts six padded policy blocks (#4902; #4578).
+- Code simplifier composer sends are now guarded before logging the trigger (#4901; #4330).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.12...v0.28.13
+
 ## [0.28.12] - 2026-12-24
 
 Patch release per owner directives 2026-12-16: syncs the progressive-guidance measurement baseline after template edits, shell-quotes the AGENTS.md backup recovery command, skips unchanged deferred dispatch request writes, withholds the leader-only Ralph gate and launch appendix from child sessions, and queues busy leader idle reminders with Tab without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

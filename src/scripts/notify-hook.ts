@@ -71,7 +71,7 @@ import {
 } from './notify-hook/auto-nudge.js';
 import { isManagedOmxSessionAtPromptContext } from './notify-hook/managed-tmux.js';
 import { logNotifyHookEvent } from './notify-hook/log.js';
-import { sendPaneInput } from './notify-hook/team-tmux-guard.js';
+import { evaluatePaneInjectionReadiness, mapPaneInjectionReadinessReason, sendPaneInput } from './notify-hook/team-tmux-guard.js';
 import {
   buildOperationalContext,
   deriveAssistantSignalEvents,
@@ -1194,25 +1194,46 @@ async function main() {
         } else {
           const csPaneId = await resolveNudgePaneTarget(stateDir, cwd, payload, leaderWriteDecision!.context);
           if (csPaneId) {
-            const csText = `${csResult.message} ${DEFAULT_MARKER}`;
-            const sendResult = await sendPaneInput({
-              paneTarget: csPaneId,
-              exactPaneId: csPaneId,
-              prompt: csText,
-              submitKeyPresses: 2,
-              submitDelayMs: 100,
+            const paneGuard = await evaluatePaneInjectionReadiness(csPaneId, {
+              skipIfScrolling: true,
+              exactPaneId: csPaneId as any,
             });
-            if (!sendResult.ok) {
-              throw new Error(sendResult.error || sendResult.reason || 'send_failed');
-            }
+            const readinessPanePid = asNumber(paneGuard.exactPaneProof?.pid);
+            const hasPinnedPanePid = readinessPanePid !== null && Number.isInteger(readinessPanePid) && readinessPanePid > 0;
+            const skipReason: string = paneGuard.ok
+              ? (hasPinnedPanePid ? '' : 'pane_readiness_unverified')
+              : safeString(mapPaneInjectionReadinessReason(paneGuard.reason)) || 'pane_readiness_unverified';
+            if (skipReason) {
+              const { logTmuxHookEvent } = await import('./notify-hook/log.js');
+              await logTmuxHookEvent(logsDir, {
+                timestamp: new Date().toISOString(),
+                type: 'code_simplifier_skipped',
+                pane_id: csPaneId,
+                reason: skipReason,
+                pane_current_command: paneGuard.paneCurrentCommand || undefined,
+              }).catch(() => {});
+            } else if (readinessPanePid !== null) {
+              const csText = `${csResult.message} ${DEFAULT_MARKER}`;
+              const sendResult = await sendPaneInput({
+                paneTarget: csPaneId,
+                exactPaneId: csPaneId as any,
+                expectedPanePid: readinessPanePid,
+                prompt: csText,
+                submitKeyPresses: 2,
+                submitDelayMs: 100,
+              });
+              if (!sendResult.ok) {
+                throw new Error(sendResult.error || sendResult.reason || 'send_failed');
+              }
 
-            const { logTmuxHookEvent } = await import('./notify-hook/log.js');
-            await logTmuxHookEvent(logsDir, {
-              timestamp: new Date().toISOString(),
-              type: 'code_simplifier_triggered',
-              pane_id: csPaneId,
-              file_count: csResult.message.split('\n').filter(l => l.trimStart().startsWith('- ')).length,
-            });
+              const { logTmuxHookEvent } = await import('./notify-hook/log.js');
+              await logTmuxHookEvent(logsDir, {
+                timestamp: new Date().toISOString(),
+                type: 'code_simplifier_triggered',
+                pane_id: csPaneId,
+                file_count: csResult.message.split('\n').filter(l => l.trimStart().startsWith('- ')).length,
+              });
+            }
           }
         }
       }
