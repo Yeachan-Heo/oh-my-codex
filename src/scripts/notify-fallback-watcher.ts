@@ -531,9 +531,11 @@ function shouldLogDispatchDrainTick(result: unknown): boolean {
   if (!result || typeof result !== 'object') return false;
   const record = result as Record<string, unknown>;
   const processed = asNumber(record.processed as string | number | undefined, 0);
-  const skipped = asNumber(record.skipped as string | number | undefined, 0);
+  const activeSkipped = asNumber(record.active_skipped as string | number | undefined, 0);
   const failed = asNumber(record.failed as string | number | undefined, 0);
-  if (processed > 0 || skipped > 0 || failed > 0) return true;
+  // Ignored terminal/foreign-transport entries are steady-state idleness;
+  // only skipped work that can still be dispatched keeps the watcher active.
+  if (processed > 0 || activeSkipped > 0 || failed > 0) return true;
   const reason = safeString(record.reason).trim();
   return reason !== '' && reason !== 'worker_context';
 }

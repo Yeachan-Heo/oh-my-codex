@@ -758,6 +758,29 @@ describe('progressive guidance offline measurement', () => {
         baselineRevision[2],
         'RESULTS.md baseline date must match the baseline revision date',
       );
+      const measuredSourcePaths = [
+        'src/hooks/session-context.ts',
+        'src/cli/setup.ts',
+        'src/utils/agents-md.ts',
+        'src/utils/agents-model-table.ts',
+        'prompts/team-orchestrator.md',
+      ];
+      for (const sourcePath of measuredSourcePaths) {
+        const baselineSource: { status: number | null; stdout: Buffer } = spawnSync(
+          'git',
+          ['show', `${baselineRevision[1]}:${sourcePath}`],
+          { cwd: repoRoot, timeout: 10_000, maxBuffer: 10 * 1024 * 1024 },
+        );
+        assert.equal(
+          baselineSource.status,
+          0,
+          `RESULTS.md baseline revision ${baselineRevision[1]} must contain ${sourcePath}`,
+        );
+        assert.ok(
+          (baselineSource.stdout as Buffer).equals(readFileSync(join(repoRoot, sourcePath))),
+          `RESULTS.md baseline revision ${baselineRevision[1]} must match measured source ${sourcePath}`,
+        );
+      }
     }
 
     const baselineReduction = results.match(

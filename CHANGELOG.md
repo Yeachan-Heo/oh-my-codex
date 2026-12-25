@@ -2,6 +2,28 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.29.0] - 2026-12-25
+
+Minor release per owner directives (decide version from actual change content, not conventional-commit prefix): adds exact native subagent final-output references and the user-facing `omx subagents output` helper (#4823; #4244), so this release requires a minor bump from `0.28.15` to `0.29.0`.
+
+### Added
+
+- Native subagent tracking now records exact final-output references from Codex rollout files, verified by sha256, and the new `omx subagents output <thread-id> [--turn <turn-id>]` command prints the exact final report of a completed native subagent turn (#4823; #4244).
+
+### Fixed
+
+- Session-context shared memory, priority notes, and wiki context are withheld from native subagents (#4919; #4863).
+- The progressive-guidance baseline now cites the source revision matching the measured template (#4920; #4524).
+- The notify watcher now keeps terminal dispatch requests idle (#4921; #4326).
+- Guidance inspect now warns on non-object setup preferences instead of treating them as an object (#4922; #4578).
+- Notify-hook dispatch is now queue-first when a Codex worker is busy (#4923; #4330).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.15...v0.29.0
+
 ## [0.28.15] - 2026-12-25
 
 Patch release per owner directives 2026-12-16: frames session-context compaction guidance for the next compaction, corrects the #4795 historical baseline revision and reduction delta, ignores transcript trigger history in dispatch draft checks, reuses the runtime compatibility preflight across dispatch ticks, and shows ownership baseline state in guidance inspect text without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

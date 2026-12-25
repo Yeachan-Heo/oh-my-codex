@@ -51,6 +51,7 @@ import { apiCommand } from "./api.js";
 import { agentsInitCommand } from "./agents-init.js";
 import { agentsCommand } from "./agents.js";
 import { sessionCommand } from "./session-search.js";
+import { subagentsCommand } from "./subagents.js";
 import { urlCommand } from "./url.js";
 import { autoresearchCommand } from "./autoresearch.js";
 import { autoresearchGoalCommand } from "./autoresearch-goal.js";
@@ -318,6 +319,8 @@ Usage:
   omx session   Search and summarize local session history (--codex-home <path> escape hatch)
                 Export active or archived conversations as Markdown or JSON
                 Includes session lock diagnostics and verified-dead pointer recovery
+  omx subagents output <thread-id> [--turn <turn-id>]
+                Print a completed subagent's exact final report from its Codex rollout, sha256-verified
   omx url       Passive URL reader (read <url> --json)
   omx capabilities
                 Lock/check deterministic configured tool, skill, agent, and observation surfaces
@@ -504,6 +507,7 @@ type CliCommand =
   | "supervision"
   | "team"
   | "session"
+  | "subagents"
   | "url"
   | "resume"
   | "version"
@@ -563,6 +567,7 @@ const NESTED_HELP_COMMANDS = new Set<CliCommand>([
   "performance-goal",
   "resume",
   "session",
+  "subagents",
   "url",
   "api",
   "sparkshell",
@@ -5128,6 +5133,7 @@ export async function main(args: string[]): Promise<void> {
     "ultragoal",
     "performance-goal",
     "session",
+    "subagents",
     "resume",
     "version",
     "tmux-hook",
@@ -5302,6 +5308,9 @@ if (command !== "launch" && command !== "resume") {
         break;
       case "team":
         await teamCommand(args.slice(1), options);
+        break;
+      case "subagents":
+        await subagentsCommand(args.slice(1));
         break;
       case "autopilot":
         await autopilotCommand(args.slice(1));
