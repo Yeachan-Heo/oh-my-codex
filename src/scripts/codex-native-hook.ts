@@ -172,6 +172,7 @@ import {
 } from "../wiki/lifecycle.js";
 import {
   DIRTY_WORKTREE_GUIDANCE,
+  NATIVE_SUBAGENT_CONTEXT_BRIEF_GUIDANCE,
   formatActiveSessionModes,
   getCompactionInstructions,
   getNativeSubagentRoutingInstructions,
@@ -2471,6 +2472,8 @@ async function buildSessionStartContext(
   const sections: string[] = [];
   const isLeaderSessionStart = options.isSubagentSessionStart !== true
     && options.isTeamWorkerSessionStart !== true;
+  const isNativeSubagentSessionStart = options.isSubagentSessionStart === true
+    && options.isTeamWorkerSessionStart !== true;
 
   sections.push(buildExecutionEnvironmentSection(cwd, {
     hookEventName: options.hookEventName,
@@ -2491,38 +2494,43 @@ async function buildSessionStartContext(
   }
 
   sections.push(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`);
+  if (isLeaderSessionStart) {
+    sections.push(`**Native Subagent Context:**\n${NATIVE_SUBAGENT_CONTEXT_BRIEF_GUIDANCE}`);
+  }
 
   const directiveLines = await readDirectiveLines(cwd);
   if (directiveLines.length > 0) {
     sections.push(["**Standing Directives:**", ...directiveLines].join("\n"));
   }
 
-  const projectMemoryPath = resolveProjectMemoryPath(cwd);
-  const projectMemory = projectMemoryPath ? await readJsonIfExists(projectMemoryPath) : null;
-  if (projectMemory && projectMemoryPath) {
-    const notes = Array.isArray(projectMemory.notes) ? projectMemory.notes : [];
-    const techStack = safeContextSnippet(projectMemory.techStack);
-    const conventions = safeContextSnippet(projectMemory.conventions);
-    const build = safeContextSnippet(projectMemory.build);
-    const summary: string[] = [];
-    const relativeMemoryPath = relative(cwd, projectMemoryPath).replace(/\\/g, "/");
-    summary.push(`- source: ${relativeMemoryPath === "project-memory.json" ? "project-memory.json" : ".omx/project-memory.json"}`);
-    if (techStack) summary.push(`- stack: ${techStack}`);
-    if (conventions) summary.push(`- conventions: ${conventions}`);
-    if (build) summary.push(`- build: ${build}`);
-    if (notes.length > 0) {
-      const firstNote = notes[0] as Record<string, unknown>;
-      const note = safeContextSnippet(firstNote.content);
-      if (note) summary.push(`- note: ${note}`);
+  if (!isNativeSubagentSessionStart) {
+    const projectMemoryPath = resolveProjectMemoryPath(cwd);
+    const projectMemory = projectMemoryPath ? await readJsonIfExists(projectMemoryPath) : null;
+    if (projectMemory && projectMemoryPath) {
+      const notes = Array.isArray(projectMemory.notes) ? projectMemory.notes : [];
+      const techStack = safeContextSnippet(projectMemory.techStack);
+      const conventions = safeContextSnippet(projectMemory.conventions);
+      const build = safeContextSnippet(projectMemory.build);
+      const summary: string[] = [];
+      const relativeMemoryPath = relative(cwd, projectMemoryPath).replace(/\\/g, "/");
+      summary.push(`- source: ${relativeMemoryPath === "project-memory.json" ? "project-memory.json" : ".omx/project-memory.json"}`);
+      if (techStack) summary.push(`- stack: ${techStack}`);
+      if (conventions) summary.push(`- conventions: ${conventions}`);
+      if (build) summary.push(`- build: ${build}`);
+      if (notes.length > 0) {
+        const firstNote = notes[0] as Record<string, unknown>;
+        const note = safeContextSnippet(firstNote.content);
+        if (note) summary.push(`- note: ${note}`);
+      }
+      if (summary.length > 1) {
+        sections.push(["[Project memory]", ...summary].join("\n"));
+      }
     }
-    if (summary.length > 1) {
-      sections.push(["[Project memory]", ...summary].join("\n"));
-    }
-  }
 
-  const priorityNote = await readNotepadPriority(cwd);
-  if (priorityNote) {
-    sections.push(`[Priority notes]\n- ${priorityNote}`);
+    const priorityNote = await readNotepadPriority(cwd);
+    if (priorityNote) {
+      sections.push(`[Priority notes]\n- ${priorityNote}`);
+    }
   }
 
   if (
@@ -2562,9 +2570,11 @@ async function buildSessionStartContext(
     sections.push(DIRTY_WORKTREE_GUIDANCE);
   }
 
-  const wikiContext = buildWikiSessionStartContext({ cwd });
-  if (wikiContext.additionalContext) {
-    sections.push(wikiContext.additionalContext);
+  if (!isNativeSubagentSessionStart) {
+    const wikiContext = buildWikiSessionStartContext({ cwd });
+    if (wikiContext.additionalContext) {
+      sections.push(wikiContext.additionalContext);
+    }
   }
 
   const subagentSummary = await readSubagentSessionSummary(cwd, sessionId).catch(() => null);
