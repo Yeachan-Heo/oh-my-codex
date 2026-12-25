@@ -222,6 +222,130 @@ describe('subagent exact final output references', () => {
     assert.equal(latest.text, third);
   });
 
+  it('does not substitute an older turn when the latest completed turn on the same record has no reference', async () => {
+    const older = 'older turn output that must not be substituted';
+    const path = await writeRollout(CHILD_ID, [finalAnswer('turn-1', 'item-1', older)]);
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: SESSION_ID,
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-1',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T10:00:00.000Z',
+      finalOutputRef: {
+        thread_id: CHILD_ID,
+        turn_id: 'turn-1',
+        item_id: 'item-1',
+        rollout_path: path,
+        bytes: Buffer.byteLength(older, 'utf8'),
+        sha256: sha256(older),
+      },
+    });
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: SESSION_ID,
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-2',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T10:05:00.000Z',
+    });
+
+    const latest = await readSubagentOutput(cwd, CHILD_ID);
+    if (latest.available) assert.fail(`unexpectedly returned older turn output: ${latest.text}`);
+    assert.match(latest.reason, new RegExp(CHILD_ID));
+    assert.match(latest.reason, /turn-2/);
+  });
+
+  it('does not fall back to an older session record when the latest completed turn has no reference', async () => {
+    const older = 'older partition output that must not be substituted';
+    const path = await writeRollout(CHILD_ID, [finalAnswer('turn-1', 'item-1', older)]);
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'partition-older',
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-1',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T10:00:00.000Z',
+      finalOutputRef: {
+        thread_id: CHILD_ID,
+        turn_id: 'turn-1',
+        item_id: 'item-1',
+        rollout_path: path,
+        bytes: Buffer.byteLength(older, 'utf8'),
+        sha256: sha256(older),
+      },
+    });
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'partition-newer',
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-2',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T11:00:00.000Z',
+    });
+
+    const latest = await readSubagentOutput(cwd, CHILD_ID);
+    if (latest.available) assert.fail(`unexpectedly returned older turn output: ${latest.text}`);
+    assert.match(latest.reason, new RegExp(CHILD_ID));
+    assert.match(latest.reason, /turn-2/);
+  });
+
+  it('finds the latest completed turn reference in another session record', async () => {
+    const first = 'older turn 1 output';
+    const third = 'latest turn 3 output in another record';
+    const path = await writeRollout(CHILD_ID, [
+      finalAnswer('turn-1', 'item-1', first),
+      finalAnswer('turn-3', 'item-3', third),
+    ]);
+    const refFor = (turnId: string, itemId: string, text: string) => ({
+      thread_id: CHILD_ID,
+      turn_id: turnId,
+      item_id: itemId,
+      rollout_path: path,
+      bytes: Buffer.byteLength(text, 'utf8'),
+      sha256: sha256(text),
+    });
+
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'partition-older',
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-3',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T10:00:00.000Z',
+      finalOutputRef: refFor('turn-3', 'item-3', third),
+    });
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'partition-older',
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-1',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T10:05:00.000Z',
+      finalOutputRef: refFor('turn-1', 'item-1', first),
+    });
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'partition-newer',
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-3',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T11:00:00.000Z',
+    });
+
+    const latest = await readSubagentOutput(cwd, CHILD_ID);
+    if (!latest.available) assert.fail(latest.reason);
+    assert.equal(latest.reference.turn_id, 'turn-3');
+    assert.equal(latest.text, third);
+  });
+
   it('records a reference in subagent-tracking.json on native SubagentStop', async () => {
     const text = 'CODE REVIEW REPORT\nFindings: none\nsha pin 🦞';
     const path = await writeRollout(CHILD_ID, [finalAnswer('turn-1', 'item-1', text)]);

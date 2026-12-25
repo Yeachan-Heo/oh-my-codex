@@ -332,10 +332,16 @@ function listTrackedSubagentThreads(
   return candidates;
 }
 
-function latestReferenceForThread(thread: TrackedSubagentThread): SubagentFinalOutputReference | undefined {
+function latestCompletedTurnId(threads: TrackedSubagentThread[]): string | undefined {
+  for (const thread of threads) {
+    const turnId = readNonEmptyString(thread.last_completed_turn_id);
+    if (turnId) return turnId;
+  }
+  return undefined;
+}
+
+function anyReferenceForThread(thread: TrackedSubagentThread): SubagentFinalOutputReference | undefined {
   const refs = thread.final_output_refs ?? {};
-  const latestTurnId = readNonEmptyString(thread.last_completed_turn_id);
-  if (latestTurnId && refs[latestTurnId]) return refs[latestTurnId];
   const keys = Object.keys(refs);
   return keys.length > 0 ? refs[keys[keys.length - 1]!] : undefined;
 }
@@ -365,9 +371,23 @@ export async function readSubagentOutput(
       if (reference) break;
     }
   } else {
-    for (const thread of threads) {
-      reference = latestReferenceForThread(thread);
-      if (reference) break;
+    const latestTurnId = latestCompletedTurnId(threads);
+    if (latestTurnId) {
+      for (const thread of threads) {
+        reference = thread.final_output_refs?.[latestTurnId];
+        if (reference) break;
+      }
+      if (!reference) {
+        return {
+          available: false,
+          reason: `no recorded final output reference for thread ${normalizedThreadId} turn ${latestTurnId}`,
+        };
+      }
+    } else {
+      for (const thread of threads) {
+        reference = anyReferenceForThread(thread);
+        if (reference) break;
+      }
     }
   }
   if (!reference) {
