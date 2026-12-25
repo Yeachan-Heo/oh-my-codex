@@ -23,9 +23,9 @@ User-installed skills may still live under `./.codex/skills` for project scope, 
 <!-- OMX:OPTION:plugin-skills-project:END -->
 
 <guidance_schema_contract>
-Canonical guidance schema: `docs/guidance-schema.md`. Keep marker contracts stable and non-destructive:
-- `<!-- OMX:RUNTIME:START --> ... <!-- OMX:RUNTIME:END -->`
+Canonical guidance schema: `docs/guidance-schema.md`.
 <!-- OMX:OPTION:worker-marker:START -->
+Keep marker contracts stable and non-destructive:
 - `<!-- OMX:TEAM:WORKER:START --> ... <!-- OMX:TEAM:WORKER:END -->`
 <!-- OMX:OPTION:worker-marker:END -->
 </guidance_schema_contract>
@@ -99,7 +99,7 @@ Use Codex native subagents for independent, bounded implementation, research, re
 </delegation_rules>
 
 <keyword_detection>
-Keyword routing: native `UserPromptSubmit` hooks and the generated keyword registry are authoritative for the turn; load the named `SKILL.md` or prompt file. Keep keyword lists in `src/hooks/keyword-registry.ts`.
+Keyword routing: native `UserPromptSubmit` hooks and the generated keyword registry are authoritative for the turn; load the named `SKILL.md` or prompt file.
 
 Fallback behavior when hook context is unavailable:
 - Explicit `$name` invocations run left-to-right and override implicit keywords.

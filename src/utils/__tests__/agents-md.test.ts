@@ -174,8 +174,6 @@ describe('agents-md helpers', () => {
       '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
       'verification guidance',
       '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
-      '<!-- OMX:RUNTIME:START -->',
-      '<!-- OMX:RUNTIME:END -->',
       OMX_MODELS_START_MARKER,
       'model table',
       OMX_MODELS_END_MARKER,
@@ -207,8 +205,6 @@ describe('agents-md helpers', () => {
       '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
       'verification guidance',
       '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
-      '<!-- OMX:RUNTIME:START -->',
-      '<!-- OMX:RUNTIME:END -->',
       OMX_MODELS_START_MARKER,
       OMX_MODELS_END_MARKER,
     ].join('\n');
@@ -418,8 +414,6 @@ describe('agents-md helpers', () => {
       '<!-- OMX:GUIDANCE:OPERATING:END -->',
       '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
       '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
-      '<!-- OMX:RUNTIME:START -->',
-      '<!-- OMX:RUNTIME:END -->',
       OMX_MODELS_START_MARKER,
       OMX_MODELS_END_MARKER,
     ].join('\n');
