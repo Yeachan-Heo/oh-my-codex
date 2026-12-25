@@ -642,6 +642,61 @@ export function modelTableSectionsMatch(
     existingSections.every((section, index) => section === incomingSections[index])
 }
 
+// Recordless model-table-only files can later be written as a managed block.
+// Compare generated table structure and role/tier rows so stale generated
+// tables still migrate while edits to headings or roles still conflict.
+function legacyModelTableShapeMatches(existing: string, incoming: string): boolean {
+  const sections = (content: string): Array<{
+    structure: string[]
+    rows: Array<[string, string]>
+  }> | undefined => {
+    const classification = classifyAgentsFile(content)
+    if (classification.delimiterError || classification.issues.length > 0) {
+      return undefined
+    }
+    return classification.modelRegions.map((region) => {
+      const block = content.slice(region.start, region.end)
+      const structure: string[] = []
+      const rows: Array<[string, string]> = []
+      for (const line of canonicalSectionBytes(block).replace(/\r\n/g, '\n').split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        if (normalizeModelTableProviderNote(trimmed) === NORMALIZED_MODEL_TABLE_PROVIDER_NOTE) continue
+        if (!trimmed.startsWith('|')) {
+          structure.push(trimmed)
+          continue
+        }
+        const cells = trimmed.split('|').slice(1, -1).map((cell) => cell.trim())
+        if (cells.length < 5) {
+          structure.push(trimmed)
+          continue
+        }
+        if (cells[0] === 'Role' || cells.every((cell) => /^-{3,}$/.test(cell))) {
+          structure.push(trimmed)
+          continue
+        }
+        rows.push([cells[0], cells[1]])
+      }
+      return { structure, rows }
+    })
+  }
+  const existingSections = sections(existing)
+  const incomingSections = sections(incoming)
+  if (
+    existingSections === undefined ||
+    incomingSections === undefined ||
+    existingSections.length === 0 ||
+    existingSections.length !== incomingSections.length
+  ) return false
+  return existingSections.every((section, index) => {
+    const incomingSection = incomingSections[index]
+    if (section.structure.join('\n') !== incomingSection.structure.join('\n')) return false
+    return section.rows.every(([role, tier]) =>
+      incomingSection.rows.some(([incomingRole, incomingTier]) =>
+        incomingRole === role && incomingTier === tier))
+  })
+}
+
 function guidanceBaselineVariants(text: string): string[] {
   return stripUserOmxPolicyBlocksVariants(text).map((variant) =>
     canonicalSectionBytes(variant),
@@ -1275,6 +1330,18 @@ export function planGuidanceChange(
         existingModelOnly !== undefined &&
         incomingModelOnly !== undefined &&
         !guidanceBaselineVariantsMatch(existingModelOnly, incomingModelOnly)
+      ) {
+        return {
+          ...base,
+          action: 'conflict',
+          reason: 'unverified-legacy',
+          message: 'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline.',
+        };
+      }
+      if (
+        existingModelOnly !== undefined &&
+        incomingModelOnly === undefined &&
+        !legacyModelTableShapeMatches(input.existing, input.incoming)
       ) {
         return {
           ...base,
