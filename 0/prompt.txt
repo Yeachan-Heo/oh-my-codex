@@ -1,0 +1,155 @@
+$oh-my-codex:analyze 
+---
+❯ omx update
+[omx] Selected update channel: stable
+[omx] Install source: oh-my-codex@latest
+[omx] Running: npm install -g oh-my-codex@latest
+[omx] Hydrated omx-runtime for this platform: /Users/vp/.cache/oh-my-codex/native/0.28.6/darwin-x64/omx-runtime/omx-runtime
+oh-my-codex setup
+=================
+
+Using setup scope: user
+
+Using setup install mode: plugin
+
+Using setup MCP mode: none
+
+Using setup Team mode: enabled
+
+[1/8] Creating directories...
+  Done.
+
+[2/8] Installing agent prompts...
+  Prompt refresh skipped; no legacy OMX-managed prompt files found.
+
+[3/8] Installing skills...
+  Skill refresh skipped; no removable legacy OMX-managed skill directories found.
+  Skill refresh complete (catalog baseline: 24).
+
+[4/8] Installing native agent configs...
+  Native agent role refresh complete (/Users/vp/.codex/agents); plugin mode still installs role TOML so agent_type routing works.
+
+[5/8] Updating config.toml...
+  Cleaned legacy OMX config entries for plugin mode.
+
+  Local Codex plugin marketplace oh-my-codex-local already registered (/Users/vp/.nvm/versions/node/v26.15.0/lib/node_modules/oh-my-codex).
+  Installed local Codex plugin cache for oh-my-codex-local/oh-my-codex at /Users/vp/.codex/plugins/cache/oh-my-codex-local/oh-my-codex/0.28.6.
+  Start a new Codex session if /skills still shows stale OMX plugin skill metadata; the current session may keep its in-memory plugin registry until restart.
+  Plugin-scoped Codex hooks and runtime feature flags refresh complete (hooks, goals).
+
+  Plugin-mode developer_instructions default preserved (current OMX developer_instructions already installed).
+
+[5.5/8] Verifying Team CLI API interop...
+  omx team api command detected (CLI-first interop ready)
+
+[6/8] Generating AGENTS.md...
+Plugin mode: install/update OMX AGENTS.md defaults at "/Users/vp/.codex/AGENTS.md"? If generated content differs, the existing AGENTS.md will be backed up and replaced. [Y/n]: Y
+  Backed up existing AGENTS.md to /Users/vp/.codex/.AGENTS.md.bkup31.
+  Generated plugin-mode AGENTS.md defaults in /Users/vp/.codex.
+[7/8] Configuring notification hook...
+  Skipped for plugin skill delivery mode.
+
+[8/8] Configuring HUD...
+  HUD config already exists (use --force to overwrite).
+
+Setup refresh summary:
+  prompts: updated=0, unchanged=0, backed_up=0, skipped=0, removed=0
+  skills: updated=0, unchanged=0, backed_up=0, skipped=0, removed=0
+  native_agents: updated=0, unchanged=18, backed_up=0, skipped=0, removed=0
+  agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0
+  config: updated=0, unchanged=1, backed_up=0, skipped=0, removed=1
+
+Migration hint: Legacy ~/.agents/skills still exists (11 skills) alongside canonical /Users/vp/.codex/skills. Codex may still discover both roots; archive or remove ~/.agents/skills if Enable/Disable Skills shows duplicates.
+
+Setup complete! Run "omx doctor" to verify installation.
+
+Next steps:
+  1. Start Codex CLI in your project directory
+  2. Registered Codex marketplace oh-my-codex-local supplies OMX skills and workflow surfaces
+  3. Browse plugin-provided skills with /skills
+  4. Plugin-mode AGENTS.md defaults provide persistent orchestration guidance; developer_instructions is an optional bootstrap
+  5. Native agent role TOML files written to .codex/agents/ for agent_type routing
+  6. "omx explore" and "omx sparkshell" can hydrate native release binaries on first use; source installs still allow repo-local fallbacks and OMX_EXPLORE_BIN / OMX_SPARKSHELL_BIN overrides
+
+Support the project: gh repo star Yeachan-Heo/oh-my-codex
+[omx] Updated stable channel to v0.28.6. Restart to use new code.
+❯ omx update
+[omx] Selected update channel: stable
+[omx] Install source: oh-my-codex@latest
+[omx] Running: npm install -g oh-my-codex@latest
+[omx] Hydrated omx-runtime for this platform: /Users/vp/.cache/oh-my-codex/native/0.28.6/darwin-x64/omx-runtime/omx-runtime
+oh-my-codex setup
+=================
+
+Using setup scope: user
+
+Using setup install mode: plugin
+
+Using setup MCP mode: none
+
+Using setup Team mode: enabled
+
+[1/8] Creating directories...
+  Done.
+
+[2/8] Installing agent prompts...
+  Prompt refresh skipped; no legacy OMX-managed prompt files found.
+
+[3/8] Installing skills...
+  Skill refresh skipped; no removable legacy OMX-managed skill directories found.
+  Skill refresh complete (catalog baseline: 24).
+
+[4/8] Installing native agent configs...
+  Native agent role refresh complete (/Users/vp/.codex/agents); plugin mode still installs role TOML so agent_type routing works.
+
+[5/8] Updating config.toml...
+  Cleaned legacy OMX config entries for plugin mode.
+
+  Local Codex plugin marketplace oh-my-codex-local already registered (/Users/vp/.nvm/versions/node/v26.15.0/lib/node_modules/oh-my-codex).
+  Local Codex plugin cache already exposes packaged OMX skills.
+  Start a new Codex session if /skills still shows stale OMX plugin skill metadata; the current session may keep its in-memory plugin registry until restart.
+  Plugin-scoped Codex hooks and runtime feature flags refresh complete (hooks, goals).
+
+  Plugin-mode developer_instructions default preserved (current OMX developer_instructions already installed).
+
+[5.5/8] Verifying Team CLI API interop...
+  omx team api command detected (CLI-first interop ready)
+
+[6/8] Generating AGENTS.md...
+  Plugin-mode AGENTS.md defaults already up to date in /Users/vp/.codex.
+[7/8] Configuring notification hook...
+  Skipped for plugin skill delivery mode.
+
+[8/8] Configuring HUD...
+  HUD config already exists (use --force to overwrite).
+
+Setup refresh summary:
+  prompts: updated=0, unchanged=0, backed_up=0, skipped=0, removed=0
+  skills: updated=0, unchanged=0, backed_up=0, skipped=0, removed=0
+  native_agents: updated=0, unchanged=18, backed_up=0, skipped=0, removed=0
+  agents_md: updated=0, unchanged=1, backed_up=0, skipped=0, removed=0
+  config: updated=0, unchanged=1, backed_up=0, skipped=0, removed=1
+
+Migration hint: Legacy ~/.agents/skills still exists (11 skills) alongside canonical /Users/vp/.codex/skills. Codex may still discover both roots; archive or remove ~/.agents/skills if Enable/Disable Skills shows duplicates.
+
+Setup complete! Run "omx doctor" to verify installation.
+
+Next steps:
+  1. Start Codex CLI in your project directory
+  2. Registered Codex marketplace oh-my-codex-local supplies OMX skills and workflow surfaces
+  3. Browse plugin-provided skills with /skills
+  4. Plugin-mode AGENTS.md defaults provide persistent orchestration guidance; developer_instructions is an optional bootstrap
+  5. Native agent role TOML files written to .codex/agents/ for agent_type routing
+  6. "omx explore" and "omx sparkshell" can hydrate native release binaries on first use; source installs still allow repo-local fallbacks and OMX_EXPLORE_BIN / OMX_SPARKSHELL_BIN overrides
+
+Support the project: gh repo star Yeachan-Heo/oh-my-codex
+[omx] Updated stable channel to v0.28.6. Restart to use new code.
+~/vp/bot4shops master ❯
+
+---
+
+я не менял AGENTS.md почему инсталлятор считает его изменным и преллагает заменить?
+
+---
+
+post bug in upstream
