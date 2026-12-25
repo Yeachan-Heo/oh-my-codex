@@ -2687,6 +2687,12 @@ exit 0
         4,
         `queue-first leader dispatch must send Tab on the initial attempt and each submit-only retry:\n${tmuxLog}`,
       );
+      const retryEnterMatches = tmuxLog.match(/send-keys -t %99 Enter/g) || [];
+      assert.equal(
+        retryEnterMatches.length,
+        retryTabMatches.length,
+        `each queue-first Tab must be followed by exactly one Enter:\n${tmuxLog}`,
+      );
       assert.doesNotMatch(
         tmuxLog,
         /send-keys -t %99 Enter\nsend-keys -t %99 Enter\nsend-keys -t %99 Enter/,
@@ -2865,7 +2871,7 @@ exit 0
       assert.equal(request?.status, 'delivered');
       const tmuxLog = await readFile(tmuxLogPath, 'utf8');
       const enterCount = (tmuxLog.match(/send-keys -t %42 Enter/g) || []).length;
-      assert.equal(enterCount, 2, `expected only the initial submit presses without retry duplication:\n${tmuxLog}`);
+      assert.equal(enterCount, 1, `expected only the initial queue-first submit without retry duplication:\n${tmuxLog}`);
     } finally {
       if (typeof previousPath === 'string') process.env.PATH = previousPath;
       else delete process.env.PATH;
@@ -2922,6 +2928,8 @@ exit 0
       const tabIndex = tmuxLog.indexOf('send-keys -t %42 Tab');
       const enterIndex = tmuxLog.indexOf('send-keys -t %42 Enter');
       assert.ok(tabIndex >= 0 && enterIndex > tabIndex, `Tab must precede Enter for busy worker dispatch:\n${tmuxLog}`);
+      const enterMatches = tmuxLog.match(/send-keys -t %42 Enter/g) || [];
+      assert.equal(enterMatches.length, 1, `busy worker queue-first dispatch must submit once after Tab:\n${tmuxLog}`);
     } finally {
       if (typeof previousPath === 'string') process.env.PATH = previousPath;
       else delete process.env.PATH;

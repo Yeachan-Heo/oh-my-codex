@@ -552,6 +552,12 @@ exit 0
         tmuxLog.indexOf('send-keys -t %81 Tab') < tmuxLog.indexOf('send-keys -t %81 Enter'),
         'busy leader worker-idle reminder should press Tab before Enter to queue',
       );
+      const enterMatches = tmuxLog.match(/send-keys -t %81 Enter/g) || [];
+      assert.equal(
+        enterMatches.length,
+        1,
+        'busy leader worker-idle reminder should send one Enter after Tab to avoid duplicate submit',
+      );
 
       const eventsPath = join(teamDir, 'events', 'events.ndjson');
       if (existsSync(eventsPath)) {
