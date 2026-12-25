@@ -308,6 +308,7 @@ interface AdaptivePollState {
 interface CycleActivitySummary {
   active: boolean;
   reason: string;
+  interactive_suppressed?: boolean;
 }
 
 const fileState = new Map<string, WatcherFileMeta>();
@@ -2249,7 +2250,11 @@ async function shouldSuppressInteractiveFallbackTicks(): Promise<boolean> {
 async function pumpTeamControlPlaneTick(): Promise<CycleActivitySummary> {
   const dispatchActive = await runDispatchDrainTick();
   if (await shouldSuppressInteractiveFallbackTicks()) {
-    return { active: dispatchActive, reason: dispatchActive ? 'dispatch_drain' : 'deep_interview_locked' };
+    return {
+      active: dispatchActive,
+      reason: dispatchActive ? 'dispatch_drain' : 'deep_interview_locked',
+      interactive_suppressed: true,
+    };
   }
   const leaderActive = await runLeaderNudgeTick();
   await runFallbackAutoNudgeTick();
@@ -2288,7 +2293,7 @@ async function runWatcherCycle(): Promise<number> {
     processedRolloutCount = await pollFiles();
   }
   const controlPlaneSummary = await pumpTeamControlPlaneTick();
-  if (!authorityOnly && !(await shouldSuppressInteractiveFallbackTicks())) {
+  if (!authorityOnly && !controlPlaneSummary.interactive_suppressed) {
     await runRalphWatcherBehaviorTick();
   }
   const ralphActive = lastRalphContinueSteer.last_reason === 'sent';
