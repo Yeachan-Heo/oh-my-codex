@@ -150,7 +150,13 @@ import {
   buildMailboxTriggerDirective,
   buildLeaderMailboxTriggerDirective,
   writeWorkerRoleInstructionsFile,
+  writeWorkerExperimentSessionContextFile,
 } from './worker-bootstrap.js';
+import {
+  OMX_BYPASS_DEFAULT_SYSTEM_PROMPT_ENV,
+  OMX_TEAM_WORKER_PROMPT_EXPERIMENT_ENV,
+  resolveWorkerPromptExperiment,
+} from './worker-prompt-experiment.js';
 import { buildTeamWorkerGoalInstruction } from './goal-workflow.js';
 import { synthesizeDelegationPlan } from './delegation-policy.js';
 import { coordinationPlansEqual, synthesizeCoordinationPlan, synthesizeCoordinationPlans } from './coordination-protocol.js';
@@ -3740,6 +3746,7 @@ export async function startTeam(
     ...(codexHomeOverride ? { CODEX_HOME: codexHomeOverride } : {}),
   };
   const workerLaunchMode = resolveTeamWorkerLaunchMode(launchEnv);
+  const workerPromptExperiment = resolveWorkerPromptExperiment(launchEnv);
   // Issue #3629: codexHomeOverride may be undefined for project-scope
   // leaders — teamCommand exports only child-exportable homes. Workers then
   // resolve project scope (and credential provenance) in their own process.
@@ -4104,20 +4111,32 @@ export async function startTeam(
         env: launchEnv,
       });
       const fallbackInstructionsPath = workerInstructionsPath ?? join(leaderCwd, 'AGENTS.md');
-      const instructionsFilePath = workerWorktreePath
-        ? await writeWorkerWorktreeRootAgentsFile({
+      const instructionsFilePath = workerPromptExperiment
+        ? await writeWorkerExperimentSessionContextFile({
+          variant: workerPromptExperiment,
           teamName: sanitized,
           workerName,
           workerRole: runtimeRole,
           rolePromptContent: rolePromptContent ?? "",
           teamStateRoot,
           leaderCwd,
-          worktreePath: workerWorktreePath,
+          ...(workerWorktreePath ? { worktreePath: workerWorktreePath } : {}),
           toolContext,
         })
-        : rolePromptContent
-          ? await writeWorkerRoleInstructionsFile(sanitized, workerName, leaderCwd, fallbackInstructionsPath, runtimeRole, rolePromptContent)
-          : fallbackInstructionsPath;
+        : workerWorktreePath
+          ? await writeWorkerWorktreeRootAgentsFile({
+            teamName: sanitized,
+            workerName,
+            workerRole: runtimeRole,
+            rolePromptContent: rolePromptContent ?? "",
+            teamStateRoot,
+            leaderCwd,
+            worktreePath: workerWorktreePath,
+            toolContext,
+          })
+          : rolePromptContent
+            ? await writeWorkerRoleInstructionsFile(sanitized, workerName, leaderCwd, fallbackInstructionsPath, runtimeRole, rolePromptContent)
+            : fallbackInstructionsPath;
       const inbox = generateInitialInbox(workerName, sanitized, agentType, workerTasks, {
         teamStateRoot,
         leaderCwd,
@@ -4163,7 +4182,12 @@ export async function startTeam(
       const env: Record<string, string> = {
         [TEAM_STATE_ROOT_ENV]: teamStateRoot,
         [TEAM_LEADER_CWD_ENV]: leaderCwd,
-        [MODEL_INSTRUCTIONS_FILE_ENV]: plan.instructionsFilePath,
+        ...(workerPromptExperiment
+          ? {
+              [OMX_BYPASS_DEFAULT_SYSTEM_PROMPT_ENV]: '0',
+              [OMX_TEAM_WORKER_PROMPT_EXPERIMENT_ENV]: workerPromptExperiment,
+            }
+          : { [MODEL_INSTRUCTIONS_FILE_ENV]: plan.instructionsFilePath }),
         OMX_TEAM_DISPLAY_NAME: displayName,
         // Issue #3629: prompt-mode workers are direct codex children and do
         // read this CODEX_HOME. It is the child-export value: unset for

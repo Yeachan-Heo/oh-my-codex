@@ -66,7 +66,12 @@ import {
   readTeamWorkerEnvironment,
   resolveAuthoritativeTeamWorkerContext,
   resolveConductorPolicyRoot,
+  type AuthoritativeTeamWorkerEvidence,
 } from "../team/worker-provenance.js";
+import {
+  resolveWorkerPromptExperiment,
+  workerSessionContextPath,
+} from "../team/worker-prompt-experiment.js";
 import { inferTerminalLifecycleOutcome } from "../runtime/run-outcome.js";
 import { registerOmxPluginCacheLivePin } from "../cli/plugin-marketplace.js";
 import { syncRegularFile } from "../utils/file-durability.js";
@@ -2467,18 +2472,37 @@ async function buildSessionStartContext(
     nativeSessionId?: string;
     isSubagentSessionStart?: boolean;
     isTeamWorkerSessionStart?: boolean;
+    teamWorkerEvidence?: AuthoritativeTeamWorkerEvidence | null;
   } = {},
 ): Promise<string | null> {
   const sections: string[] = [];
   const isLeaderSessionStart = options.isSubagentSessionStart !== true
     && options.isTeamWorkerSessionStart !== true;
+  const workerExperiment = options.isTeamWorkerSessionStart === true
+    ? resolveWorkerPromptExperiment(process.env)
+    : null;
+  const tightenedWorkerContext = options.isTeamWorkerSessionStart === true
+    && workerExperiment === "C";
+  let workerContext: string | null = null;
+  if (workerExperiment && options.teamWorkerEvidence) {
+    const contextPath = workerSessionContextPath(
+      options.teamWorkerEvidence.stateRoot,
+      options.teamWorkerEvidence.teamName,
+      options.teamWorkerEvidence.workerName,
+    );
+    const content = await readFile(contextPath, "utf-8").catch(() => "");
+    if (content.trim()) workerContext = content.trim();
+  }
+  if (workerContext) sections.push(workerContext);
 
-  sections.push(buildExecutionEnvironmentSection(cwd, {
-    hookEventName: options.hookEventName,
-    payload: options.payload,
-    canonicalSessionId: options.canonicalSessionId,
-    nativeSessionId: options.nativeSessionId,
-  }));
+  if (!tightenedWorkerContext) {
+    sections.push(buildExecutionEnvironmentSection(cwd, {
+      hookEventName: options.hookEventName,
+      payload: options.payload,
+      canonicalSessionId: options.canonicalSessionId,
+      nativeSessionId: options.nativeSessionId,
+    }));
+  }
 
   const localIgnoreResult = await ensureOmxLocalIgnoreEntry(cwd);
   if (localIgnoreResult.changed) {
@@ -2487,7 +2511,7 @@ async function buildSessionStartContext(
 
   const activeModes = await readActiveSessionModes(cwd, sessionId);
   const activeModeSummary = formatActiveSessionModes(activeModes);
-  if (activeModeSummary) {
+  if (!tightenedWorkerContext && activeModeSummary) {
     sections.push(["[Active OMX modes]", activeModeSummary].join("\n"));
   }
 
@@ -2497,7 +2521,7 @@ async function buildSessionStartContext(
   }
 
   const directiveLines = await readDirectiveLines(cwd);
-  if (directiveLines.length > 0) {
+  if (!tightenedWorkerContext && directiveLines.length > 0) {
     sections.push(["**Standing Directives:**", ...directiveLines].join("\n"));
   }
 
@@ -23840,6 +23864,7 @@ export async function dispatchCodexNativeHook(
         nativeSessionId: resolvedNativeSessionId || nativeSessionId,
         isSubagentSessionStart,
         isTeamWorkerSessionStart: authoritativeTeamWorker,
+        teamWorkerEvidence: authoritativeTeamWorker ? authoritativeTeamWorkerEvidence : null,
       }), advisoryAdditionalContext].filter((entry): entry is string => Boolean(entry)).join("\n\n") || null
       : isSubagentPromptSubmit
         ? null

@@ -30,6 +30,10 @@ import {
   OMX_USER_POLICY_START_MARKER,
   OMX_USER_POLICY_END_MARKER,
 } from "../utils/agents-md.js";
+import {
+  workerSessionContextPath,
+  type WorkerPromptExperiment,
+} from "./worker-prompt-experiment.js";
 
 
 const TEAM_OVERLAY_START = "<!-- OMX:TEAM:WORKER:START -->";
@@ -58,6 +62,118 @@ interface WorkerRootAgentsBackup {
   tracked: boolean;
   previousContent?: string;
   skipWorktreeApplied?: boolean;
+}
+
+export function generateTightenedWorkerRootAgentsContent(
+  options: WorkerRootAgentsOptions,
+): string {
+  return `# Team Worker Runtime Instructions
+
+This file is generated for a live OMX team worker run and is disposable.
+
+## Worker Identity
+- Team: ${options.teamName}
+- Worker: ${options.workerName}
+- Role: ${options.workerRole}
+- Leader cwd: ${options.leaderCwd}
+- Worktree root: ${options.worktreePath}
+- Team state root: ${options.teamStateRoot}
+- Inbox path: ${options.teamStateRoot}/team/${options.teamName}/workers/${options.workerName}/inbox.md
+- Mailbox path: ${options.teamStateRoot}/team/${options.teamName}/mailbox/${options.workerName}.json
+- Leader mailbox path: ${options.teamStateRoot}/team/${options.teamName}/mailbox/leader-fixed.json
+- Task directory: ${options.teamStateRoot}/team/${options.teamName}/tasks
+- Worker status path: ${options.teamStateRoot}/team/${options.teamName}/workers/${options.workerName}/status.json
+- Worker identity path: ${options.teamStateRoot}/team/${options.teamName}/workers/${options.workerName}/identity.json
+${options.toolContext ? `
+${renderCodeGraphInstructions(options.toolContext)}
+` : ""}
+## Protocol (tightened)
+- The injected inbox, task JSON, worker skill, and startup trigger are the operational protocol; read them before acting.
+- Use claim-safe \`omx team api\` lifecycle commands only; never edit task lifecycle fields directly. Follow the inbox lease instructions for claim, renewal, transition, rollback, commit, and shutdown acknowledgement.
+- Use only the mailbox-list/mailbox-mark-delivered flow and message protocol from the inbox.
+- Preserve leader steering via inbox/mailbox nudges; task payload stays in inbox/task JSON, not this file.
+- Follow task-specific edit scope from inbox/task JSON only. Do not edit files outside your assigned scope or edit shared files without reporting blocked status upward.
+- For dependencies, shared files/surfaces, handoffs, integration, blocked lanes, or changed assumptions, follow the Team Big Five / ATEM coordination protocol from the inbox.
+
+<!-- OMX:TEAM:ROLE:START -->
+<team_worker_role>
+You are operating as the **${options.workerRole}** role for this team run. Apply the following role-local guidance.
+
+${options.rolePromptContent.trim()}
+</team_worker_role>
+<!-- OMX:TEAM:ROLE:END -->
+`;
+}
+
+export function generateTightenedWorkerOverlay(teamName: string): string {
+  return `${TEAM_OVERLAY_START}
+<team_worker_protocol>
+You are a team worker in team "${teamName}". Your identity and assigned tasks are in your inbox file.
+
+## Protocol (tightened)
+- The injected inbox, task JSON, worker skill, and startup trigger are the operational protocol; read them before acting.
+- Use claim-safe \`omx team api\` lifecycle commands only; never edit task lifecycle fields directly. Follow the inbox lease instructions for claim, renewal, transition, rollback, commit, and shutdown acknowledgement.
+- Use only the mailbox-list/mailbox-mark-delivered flow and message protocol from the inbox.
+- Preserve leader steering via inbox/mailbox nudges; task payload stays in inbox/task JSON, not this file.
+- Follow task-specific edit scope from inbox/task JSON only. Do not edit files outside your assigned scope or edit shared files without reporting blocked status upward.
+- For dependencies, shared files/surfaces, handoffs, integration, blocked lanes, or changed assumptions, follow the Team Big Five / ATEM coordination protocol from the inbox.
+</team_worker_protocol>
+${TEAM_OVERLAY_END}`;
+}
+
+export interface WorkerExperimentSessionContextOptions {
+  variant: WorkerPromptExperiment;
+  teamName: string;
+  workerName: string;
+  workerRole: string;
+  rolePromptContent: string;
+  teamStateRoot: string;
+  leaderCwd: string;
+  worktreePath?: string;
+  toolContext?: WorktreeToolContext;
+}
+
+/**
+ * Write the experiment-only session context consumed by the SessionStart hook
+ * for verified Team workers when the worker prompt experiment is enabled.
+ * Returns the absolute path to the written file.
+ */
+export async function writeWorkerExperimentSessionContextFile(
+  options: WorkerExperimentSessionContextOptions,
+): Promise<string> {
+  let content: string;
+  if (options.worktreePath) {
+    const rootOptions: WorkerRootAgentsOptions = {
+      teamName: options.teamName,
+      workerName: options.workerName,
+      workerRole: options.workerRole,
+      rolePromptContent: options.rolePromptContent,
+      teamStateRoot: options.teamStateRoot,
+      leaderCwd: options.leaderCwd,
+      worktreePath: options.worktreePath,
+      toolContext: options.toolContext,
+    };
+    content = options.variant === "C"
+      ? generateTightenedWorkerRootAgentsContent(rootOptions)
+      : generateWorkerRootAgentsContent(rootOptions);
+  } else if (options.variant === "C") {
+    // Single-workspace inbox already carries the role specialization section;
+    // the tightened protocol omits it as a duplicate.
+    content = `${generateTightenedWorkerOverlay(options.teamName)}\n`;
+  } else {
+    const roleOverlay = options.rolePromptContent
+      ? `\n<!-- OMX:TEAM:ROLE:START -->\n<team_worker_role>\nYou are operating as the **${options.workerRole}** role for this team run. Apply the following role-local guidance in addition to the team worker protocol.\n\n${options.rolePromptContent.trim()}\n</team_worker_role>\n<!-- OMX:TEAM:ROLE:END -->\n`
+      : "";
+    content = `${generateWorkerOverlay(options.teamName)}${roleOverlay}`;
+  }
+  const outPath = workerSessionContextPath(
+    options.teamStateRoot,
+    options.teamName,
+    options.workerName,
+  );
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, content, "utf-8");
+  return outPath;
 }
 
 export function generateWorkerRootAgentsContent(

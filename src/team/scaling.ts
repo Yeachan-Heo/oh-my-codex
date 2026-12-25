@@ -83,7 +83,13 @@ import {
   writeWorkerRoleInstructionsFile,
   writeWorkerWorktreeRootAgentsFile,
   removeWorkerWorktreeRootAgentsFile,
+  writeWorkerExperimentSessionContextFile,
 } from './worker-bootstrap.js';
+import {
+  OMX_BYPASS_DEFAULT_SYSTEM_PROMPT_ENV,
+  OMX_TEAM_WORKER_PROMPT_EXPERIMENT_ENV,
+  resolveWorkerPromptExperiment,
+} from './worker-prompt-experiment.js';
 import { buildTeamWorkerGoalInstruction } from './goal-workflow.js';
 import { loadRolePrompt } from './role-router.js';
 import { composeRoleInstructionsForRole } from '../agents/native-config.js';
@@ -657,6 +663,7 @@ export async function scaleUp(
     const launchEnv = codexHomeForResolution
       ? { ...env, CODEX_HOME: codexHomeForResolution }
       : env;
+    const workerPromptExperiment = resolveWorkerPromptExperiment(launchEnv);
     // Build and validate every launch plan before any task, directory, worktree,
     // pane, process, or config mutation. The plan is the sole source of launch
     // policy; later task materialization must not alter it.
@@ -1244,23 +1251,39 @@ export async function scaleUp(
           ? composeRoleInstructionsForRole(runtimeRole, rawRolePromptContent, resolvedWorkerModel)
           : null;
         const teamInstructionsPath = join(teamStateRoot, 'team', sanitized, 'worker-agents.md');
-        const instructionsFilePath = workerWorkspace
-          ? await writeWorkerWorktreeRootAgentsFile({
+        const instructionsFilePath = workerPromptExperiment
+          ? await writeWorkerExperimentSessionContextFile({
+              variant: workerPromptExperiment,
               teamName: sanitized,
               workerName,
               workerRole: runtimeRole,
               rolePromptContent: rolePromptContent ?? '',
               teamStateRoot,
               leaderCwd,
-              worktreePath: workerWorkspace.worktreePath,
+              ...(workerWorkspace ? { worktreePath: workerWorkspace.worktreePath } : {}),
             })
-          : rolePromptContent
-            ? await writeWorkerRoleInstructionsFile(sanitized, workerName, leaderCwd, teamInstructionsPath, runtimeRole, rolePromptContent)
-            : teamInstructionsPath;
+          : workerWorkspace
+            ? await writeWorkerWorktreeRootAgentsFile({
+                teamName: sanitized,
+                workerName,
+                workerRole: runtimeRole,
+                rolePromptContent: rolePromptContent ?? '',
+                teamStateRoot,
+                leaderCwd,
+                worktreePath: workerWorkspace.worktreePath,
+              })
+            : rolePromptContent
+              ? await writeWorkerRoleInstructionsFile(sanitized, workerName, leaderCwd, teamInstructionsPath, runtimeRole, rolePromptContent)
+              : teamInstructionsPath;
         extraEnv = {
           OMX_TEAM_STATE_ROOT: teamStateRoot,
           OMX_TEAM_LEADER_CWD: leaderCwd,
-          OMX_MODEL_INSTRUCTIONS_FILE: instructionsFilePath,
+          ...(workerPromptExperiment
+            ? {
+                [OMX_BYPASS_DEFAULT_SYSTEM_PROMPT_ENV]: '0',
+                [OMX_TEAM_WORKER_PROMPT_EXPERIMENT_ENV]: workerPromptExperiment,
+              }
+            : { OMX_MODEL_INSTRUCTIONS_FILE: instructionsFilePath }),
           ...(codexHomeOverride ? { CODEX_HOME: codexHomeOverride } : {}),
         };
         if (workerWorkspace) {
