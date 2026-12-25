@@ -21,7 +21,7 @@ import {
 
 import { join, dirname, relative, basename, isAbsolute, sep, win32 } from "path";
 
-import { constants, existsSync, type Stats } from "fs";
+import { constants, existsSync, lstatSync, type Stats } from "fs";
 import { spawnSync } from "child_process";
 import { createInterface } from "readline/promises";
 import { homedir } from "os";
@@ -2750,6 +2750,15 @@ async function ensureBackup(
 	return true;
 }
 
+function pathEntryExists(path: string): boolean {
+	try {
+		lstatSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 async function moveExistingAgentsToDeterministicBackup(
 	destinationPath: string,
 	options: Pick<SetupOptions, "dryRun" | "verbose">,
@@ -2760,7 +2769,7 @@ async function moveExistingAgentsToDeterministicBackup(
 	let backupPath = join(dirname(destinationPath), backupBaseName);
 	let suffix = 1;
 
-	while (existsSync(backupPath)) {
+	while (pathEntryExists(backupPath)) {
 		backupPath = join(dirname(destinationPath), `${backupBaseName}${suffix}`);
 		suffix += 1;
 	}
@@ -6898,9 +6907,9 @@ async function matchesPlannedFileSnapshot(
 
 function agentsConflictBackupPath(agentsMdDst: string): string {
 	const base = `${agentsMdDst}.bak`;
-	if (!existsSync(base)) return base;
+	if (!pathEntryExists(base)) return base;
 	let suffix = 1;
-	while (existsSync(`${base}.${suffix}`)) suffix += 1;
+	while (pathEntryExists(`${base}.${suffix}`)) suffix += 1;
 	return `${base}.${suffix}`;
 }
 
