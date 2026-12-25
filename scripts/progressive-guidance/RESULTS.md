@@ -112,9 +112,12 @@ mixed sections.
 `dev` no longer injects a session-scoped `model_instructions_file` or writes
 the old generated agents overlay. Ordinary-session context that the durable
 template cannot own is assembled by the native `SessionStart` hook and
-returned as `hookSpecificOutput.additionalContext`; launch-only state is
-persisted once and replayed on startup/resume/clear/compact/fork. This is a
-separate delivery channel from the installed `AGENTS.md` measured above.
+returned as `hookSpecificOutput.additionalContext`. Launch context is
+persisted once at launch: the launch appendix is replayed on every
+SessionStart, while dirty-worktree guidance is derived from the launch fact and
+delivered only on root `startup` when the current worktree is not confirmed
+clean. This is a separate delivery channel from the installed `AGENTS.md`
+measured above.
 
 Canonical `SessionStart` context is skipped for unverified Team-worker and
 native subagent `SessionStart` events that do not belong to the canonical
