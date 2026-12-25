@@ -377,12 +377,12 @@ export async function maybeNudgeLeaderForAllowedWorkerStop({
     queuedNoticeRegistration = noticeRegistration;
   }
 
-    const leaderHasActiveTask = paneHasActiveTask(paneGuard.paneCapture);
     const sendResult = await sendPaneInput({
       paneTarget: tmuxTarget,
       prompt,
-      submitKeyPresses: 2,
+      submitKeyPresses: leaderBusy ? 1 : 2,
       submitDelayMs: 100,
+      queueFirstSubmit: leaderBusy,
       exactPaneId: tmuxTarget,
       expectedPanePid: leaderPanePid,
       expectedPaneOwnerId: leaderPaneOwnerId,
@@ -394,7 +394,7 @@ export async function maybeNudgeLeaderForAllowedWorkerStop({
       throw new Error('team_notice_wake_confirmation_failed');
     }
     queuedNoticeRegistration = null;
-    const deliveryMode = leaderHasActiveTask ? 'steered' : 'sent';
+    const deliveryMode = leaderBusy ? 'queued' : 'sent';
 
     const deliveryState = {
       ...nextState,
