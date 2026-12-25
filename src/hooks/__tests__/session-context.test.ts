@@ -603,6 +603,18 @@ describe("native SessionStart session context", () => {
     }
   });
 
+  it("frames compaction guidance for the next compaction on post-compact SessionStart", async () => {
+    const cwd = await makeTempDir();
+    try {
+      const context = await sessionContext(cwd, "post-compact-session", "compact");
+      assert.match(context, /\*\*Compaction Protocol:\*\*/);
+      assert.match(context, /Before the next context compaction, preserve critical state:/);
+      assert.doesNotMatch(context, /Before context compaction,/);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("writes, reads, and removes the launch context artifact without touching project AGENTS.md", async () => {
     const cwd = await makeTempDir();
     try {
