@@ -151,7 +151,7 @@ export function buildSendPaneArgvs(
   return argvs;
 }
 
-const TMUX_TEXT_SETTLE_MS = 120;
+export const TMUX_TEXT_SETTLE_MS = 120;
 const TMUX_SUBMIT_REPEAT_DELAY_MS = 100;
 
 /**

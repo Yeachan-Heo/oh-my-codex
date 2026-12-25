@@ -18,6 +18,7 @@ import {
 } from './notify-hook/auto-nudge.js';
 import {
   readScopedJsonIfExists,
+  resolveScopedStateDirsForSession,
 } from './notify-hook/state-io.js';
 import {
   checkWorkerPanesAlive,
@@ -29,7 +30,7 @@ import { DEFAULT_MARKER, isPaneRunningShell } from './tmux-hook-engine.js';
 import { shellEscapeSingle } from '../hud/tmux.js';
 import { normalizeTmuxLiteralLinebreaks } from '../utils/tmux-literal.js';
 import { isTerminalPhase } from './notify-hook/utils.js';
-import { enableReadOnlyProcessObservationCache, isSessionStale, isSessionStateAuthoritativeForCwd, readSessionState } from '../hooks/session.js';
+import { enableReadOnlyProcessObservationCache, isSessionStale, isSessionStateAuthoritativeForCwd, readSessionState, type SessionState } from '../hooks/session.js';
 import {
   DEFAULT_SUBAGENT_ACTIVE_WINDOW_MS,
   readSubagentSessionSummary,
@@ -308,6 +309,7 @@ interface AdaptivePollState {
 interface CycleActivitySummary {
   active: boolean;
   reason: string;
+  interactive_suppressed?: boolean;
 }
 
 const fileState = new Map<string, WatcherFileMeta>();
@@ -623,6 +625,19 @@ async function loadPersistedWatcherState(): Promise<void> {
   }
 }
 
+interface CycleSessionScope {
+  session: SessionState | null;
+  scopedDirs: string[];
+}
+
+async function resolveCycleSessionScope(): Promise<CycleSessionScope> {
+  const session = await readSessionState(cwd).catch(() => null);
+  return {
+    session,
+    scopedDirs: resolveScopedStateDirsForSession(stateDir, session),
+  };
+}
+
 interface ActiveModeResult {
   active: boolean;
   reason: string;
@@ -630,11 +645,11 @@ interface ActiveModeResult {
   state: Record<string, unknown> | null;
 }
 
-async function resolveActiveModeState(mode: string): Promise<ActiveModeResult> {
+async function resolveActiveModeState(mode: string, cycleScope?: CycleSessionScope): Promise<ActiveModeResult> {
   const candidateDirs: string[] = [];
   let currentSessionId = '';
   let currentSessionIsLive = false;
-  const session = await readSessionState(cwd);
+  const session = cycleScope ? cycleScope.session : await readSessionState(cwd);
   if (session?.session_id) {
     if (isSessionStateAuthoritativeForCwd(session, cwd)) {
       currentSessionId = normalizeValidSessionId(session.session_id);
@@ -694,8 +709,8 @@ async function resolveActiveModeState(mode: string): Promise<ActiveModeResult> {
   };
 }
 
-async function resolveActiveRalphState(): Promise<ActiveModeResult> {
-  return resolveActiveModeState('ralph');
+async function resolveActiveRalphState(cycleScope?: CycleSessionScope): Promise<ActiveModeResult> {
+  return resolveActiveModeState('ralph', cycleScope);
 }
 
 const ACTIVE_TEAM_PANE_PROBE_CACHE_TTL_MS = 5_000;
@@ -717,11 +732,11 @@ async function probeActiveTeamPaneStatus(
   return status;
 }
 
-async function resolveActiveTeamState(): Promise<ActiveTeamResult> {
+async function resolveActiveTeamState(cycleScope?: CycleSessionScope): Promise<ActiveTeamResult> {
   const candidateDirs: string[] = [];
   let currentSessionId = '';
   let currentSessionIsLive = false;
-  const session = await readSessionState(cwd);
+  const session = cycleScope ? cycleScope.session : await readSessionState(cwd);
   if (session?.session_id) {
     currentSessionId = normalizeValidSessionId(session.session_id);
     currentSessionIsLive = currentSessionId !== '' && !isSessionStale(session);
@@ -1187,10 +1202,10 @@ async function resolveAuthorityPrimaryWatcherHealth(now = Date.now()): Promise<A
   };
 }
 
-async function runRalphContinueSteerTick(): Promise<void> {
+async function runRalphContinueSteerTick(cycleScope?: CycleSessionScope): Promise<void> {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
-  const activeRalph = await resolveActiveRalphState();
+  const activeRalph = await resolveActiveRalphState(cycleScope);
   const activePaneId = safeString(activeRalph.state?.tmux_pane_id).trim();
   lastRalphContinueSteer = {
     ...lastRalphContinueSteer,
@@ -1291,9 +1306,9 @@ async function runRalphContinueSteerTick(): Promise<void> {
   }
 }
 
-async function runRalphWatcherBehaviorTick(): Promise<void> {
+async function runRalphWatcherBehaviorTick(cycleScope?: CycleSessionScope): Promise<void> {
   try {
-    await runRalphContinueSteerTick();
+    await runRalphContinueSteerTick(cycleScope);
   } catch (error) {
     const message = error instanceof Error ? error.message : safeString(error);
     lastRalphContinueSteer = {
@@ -1474,10 +1489,16 @@ async function readAutoNudgeState(): Promise<Record<string, unknown> | null> {
   return readScopedJsonIfExists(stateDir, 'auto-nudge-state.json', undefined, null);
 }
 
-async function runFallbackAutoNudgeTick(): Promise<void> {
+async function runFallbackAutoNudgeTick(cycleScope?: CycleSessionScope): Promise<void> {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
-  const hudState = await readScopedJsonIfExists(stateDir, 'hud-state.json', undefined, null);
+  const hudState = await readScopedJsonIfExists(
+    stateDir,
+    'hud-state.json',
+    undefined,
+    null,
+    cycleScope ? { candidateDirs: cycleScope.scopedDirs } : {},
+  );
 
   lastFallbackAutoNudge = {
     ...lastFallbackAutoNudge,
@@ -2104,7 +2125,7 @@ async function pollFiles(): Promise<number> {
   return processedCount;
 }
 
-async function runLeaderNudgeTick(): Promise<boolean> {
+async function runLeaderNudgeTick(cycleScope?: CycleSessionScope): Promise<boolean> {
   const startedIso = new Date().toISOString();
   const leaderOnly = safeString(process.env.OMX_TEAM_WORKER || '').trim() === '';
   const staleThresholdMs = resolveLeaderStalenessThresholdMs();
@@ -2122,7 +2143,7 @@ async function runLeaderNudgeTick(): Promise<boolean> {
     return false;
   }
 
-  const activeTeam = await resolveActiveTeamState();
+  const activeTeam = await resolveActiveTeamState(cycleScope);
   if (!activeTeam.active) {
     leaderNudgeRuns += 1;
     lastLeaderNudge = {
@@ -2238,21 +2259,29 @@ async function runDispatchDrainTick(): Promise<boolean> {
   }
 }
 
-async function shouldSuppressInteractiveFallbackTicks(): Promise<boolean> {
+async function shouldSuppressInteractiveFallbackTicks(cycleScope?: CycleSessionScope): Promise<boolean> {
   const [deepInterviewStateActive, deepInterviewInputLockActive] = await Promise.all([
     isDeepInterviewStateActive(stateDir, undefined),
-    isDeepInterviewInputLockActive(stateDir, undefined),
+    isDeepInterviewInputLockActive(
+      stateDir,
+      undefined,
+      cycleScope ? { candidateDirs: cycleScope.scopedDirs } : undefined,
+    ),
   ]);
   return deepInterviewStateActive || deepInterviewInputLockActive;
 }
 
-async function pumpTeamControlPlaneTick(): Promise<CycleActivitySummary> {
+async function pumpTeamControlPlaneTick(cycleScope?: CycleSessionScope): Promise<CycleActivitySummary> {
   const dispatchActive = await runDispatchDrainTick();
-  if (await shouldSuppressInteractiveFallbackTicks()) {
-    return { active: dispatchActive, reason: dispatchActive ? 'dispatch_drain' : 'deep_interview_locked' };
+  if (await shouldSuppressInteractiveFallbackTicks(cycleScope)) {
+    return {
+      active: dispatchActive,
+      reason: dispatchActive ? 'dispatch_drain' : 'deep_interview_locked',
+      interactive_suppressed: true,
+    };
   }
-  const leaderActive = await runLeaderNudgeTick();
-  await runFallbackAutoNudgeTick();
+  const leaderActive = await runLeaderNudgeTick(cycleScope);
+  await runFallbackAutoNudgeTick(cycleScope);
   const autoNudgeActive = lastFallbackAutoNudge.last_reason === 'sent';
   if (dispatchActive) return { active: true, reason: 'dispatch_drain' };
   if (leaderActive) return { active: true, reason: 'leader_nudge' };
@@ -2287,9 +2316,10 @@ async function runWatcherCycle(): Promise<number> {
     await ensureTrackedFilesWhenDue();
     processedRolloutCount = await pollFiles();
   }
-  const controlPlaneSummary = await pumpTeamControlPlaneTick();
-  if (!authorityOnly && !(await shouldSuppressInteractiveFallbackTicks())) {
-    await runRalphWatcherBehaviorTick();
+  const cycleScope = await resolveCycleSessionScope();
+  const controlPlaneSummary = await pumpTeamControlPlaneTick(cycleScope);
+  if (!authorityOnly && !controlPlaneSummary.interactive_suppressed) {
+    await runRalphWatcherBehaviorTick(cycleScope);
   }
   const ralphActive = lastRalphContinueSteer.last_reason === 'sent';
   const summary: CycleActivitySummary = processedRolloutCount > 0

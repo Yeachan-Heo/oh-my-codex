@@ -743,6 +743,50 @@ describe("native SessionStart session context", () => {
     }
   });
 
+  it("withholds leader-only active subagent summary from native children", async () => {
+    const cwd = await makeTempDir();
+    try {
+      const rootSessionId = "root-native";
+      await sessionContext(cwd, rootSessionId, "startup");
+      const transcriptPath = join(cwd, "agent-child.jsonl");
+      await writeFile(
+        transcriptPath,
+        `${JSON.stringify({
+          type: "session_meta",
+          payload: {
+            id: "child-native",
+            source: {
+              subagent: {
+                thread_spawn: { parent_thread_id: rootSessionId, agent_role: "explorer" },
+              },
+            },
+          },
+        })}\n`,
+      );
+      const childResult = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "SessionStart",
+          cwd,
+          session_id: "child-native",
+          source: "startup",
+          transcript_path: transcriptPath,
+        },
+        { cwd, sessionOwnerPid: process.pid },
+      );
+      const childContext = String(
+        (childResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
+          ?.hookSpecificOutput?.additionalContext ?? "",
+      );
+      assert.match(childContext, /\*\*Native Subagent Routing:\*\*/);
+      assert.equal(childContext.includes("[Subagents]"), false);
+
+      const leaderContext = await sessionContext(cwd, rootSessionId, "resume");
+      assert.match(leaderContext, /\[Subagents\]\n- active subagent threads: 1/);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("does not repeat stale dirty-worktree guidance after the worktree is clean", async () => {
     const cwd = await makeTempDir();
     try {

@@ -288,8 +288,16 @@ function buildSnippet(text: string, query: string, context: number, caseSensitiv
   const index = haystack.indexOf(needle);
   if (index < 0) return null;
 
-  const start = Math.max(0, index - context);
-  const end = Math.min(text.length, index + query.length + context);
+  // Walk only the requested context. A code point can span two UTF-16 units.
+  let start = index;
+  for (let i = 0; i < context && start > 0; i++) {
+    start--;
+    if (start > 0 && text.codePointAt(start - 1)! > 0xffff) start--;
+  }
+  let end = index + query.length;
+  for (let i = 0; i < context && end < text.length; i++) {
+    end += text.codePointAt(end)! > 0xffff ? 2 : 1;
+  }
   const prefix = start > 0 ? '…' : '';
   const suffix = end < text.length ? '…' : '';
   return `${prefix}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${suffix}`;

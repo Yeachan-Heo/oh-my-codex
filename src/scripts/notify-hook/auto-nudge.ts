@@ -193,8 +193,8 @@ export function inferSkillPhaseFromText(text, currentPhase = 'planning') {
   return normalizeSkillPhase(currentPhase);
 }
 
-async function loadSkillActiveState(stateDir, sessionId) {
-  const raw = await readScopedJsonIfExists(stateDir, SKILL_ACTIVE_STATE_FILE, sessionId, null);
+async function loadSkillActiveState(stateDir, sessionId, options?: { candidateDirs?: readonly string[] }) {
+  const raw = await readScopedJsonIfExists(stateDir, SKILL_ACTIVE_STATE_FILE, sessionId, null, options);
   return normalizeSkillActiveState(raw);
 }
 
@@ -294,8 +294,8 @@ export async function isDeepInterviewStateActive(stateDir, sessionId) {
   return Boolean(modeState && modeState.active === true);
 }
 
-export async function isDeepInterviewInputLockActive(stateDir, sessionId) {
-  const skillState = await loadSkillActiveState(stateDir, sessionId);
+export async function isDeepInterviewInputLockActive(stateDir, sessionId, options?: { candidateDirs?: readonly string[] }) {
+  const skillState = await loadSkillActiveState(stateDir, sessionId, options);
   return isDeepInterviewAutoApprovalLocked(skillState);
 }
 
