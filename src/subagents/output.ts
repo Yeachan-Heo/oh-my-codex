@@ -36,6 +36,7 @@ interface FinalAnswerCandidate {
   turnId?: string;
   itemId?: string;
   text: string;
+  source: 'response_item' | 'event_msg';
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -79,6 +80,17 @@ function formatFileError(error: unknown, path: string): string {
   if (code === 'ENOENT') return `rollout file not found: ${path}`;
   const message = error instanceof Error ? error.message : String(error);
   return `rollout file unreadable: ${path}: ${message}`;
+}
+
+function selectFinalAnswerCandidate(
+  candidates: FinalAnswerCandidate[],
+  turnId: string | undefined,
+): FinalAnswerCandidate | undefined {
+  const matches = candidates.filter((candidate) => candidate.turnId === turnId);
+  if (matches.length === 0) return undefined;
+  const authoritative = matches.filter((candidate) => candidate.source === 'response_item');
+  const pool = authoritative.length > 0 ? authoritative : matches;
+  return pool[pool.length - 1];
 }
 
 /**
@@ -129,6 +141,7 @@ export async function extractSubagentFinalOutputFromRollout(
               turnId: eventTurnId ?? currentTurnId,
               itemId: readNonEmptyString(item.id),
               text,
+              source: 'event_msg',
             });
           }
         }
@@ -150,20 +163,19 @@ export async function extractSubagentFinalOutputFromRollout(
     const text = extractMessageText(payload.content)
       ?? (typeof payload.text === 'string' ? payload.text : null);
     if (text === null) continue;
-    candidates.push({ turnId, itemId, text });
+    candidates.push({ turnId, itemId, text, source: 'response_item' });
   }
 
   const requestedTurnId = readNonEmptyString(options.turnId);
   let selected: FinalAnswerCandidate | undefined;
   if (requestedTurnId) {
-    const matches = candidates.filter((candidate) => candidate.turnId === requestedTurnId);
-    if (matches.length > 0) {
-      selected = matches[matches.length - 1];
-    } else if (candidates.length === 1 && !candidates[0]!.turnId) {
+    selected = selectFinalAnswerCandidate(candidates, requestedTurnId);
+    if (!selected && candidates.length === 1 && !candidates[0]!.turnId) {
       selected = candidates[0];
     }
   } else {
-    selected = candidates[candidates.length - 1];
+    const latestTurnId = candidates[candidates.length - 1]?.turnId;
+    selected = selectFinalAnswerCandidate(candidates, latestTurnId);
   }
   if (!selected) {
     const suffix = malformedLines > 0 ? ` (${malformedLines} malformed line(s) skipped)` : '';
@@ -303,21 +315,29 @@ export async function resolveSubagentFinalOutputReference(input: {
   };
 }
 
-function findTrackedSubagentThread(
+function listTrackedSubagentThreads(
   state: SubagentTrackingState,
   threadId: string,
-): TrackedSubagentThread | undefined {
+): TrackedSubagentThread[] {
   const candidates: TrackedSubagentThread[] = [];
   for (const session of Object.values(state.sessions)) {
     const thread = session.threads[threadId];
     if (thread?.kind === 'subagent') candidates.push(thread);
   }
   candidates.sort((left, right) => {
-    const refsDelta = Object.keys(right.final_output_refs ?? {}).length - Object.keys(left.final_output_refs ?? {}).length;
-    if (refsDelta !== 0) return refsDelta;
-    return (right.last_seen_at ?? '').localeCompare(left.last_seen_at ?? '');
+    const leftRecency = left.completed_at ?? left.last_seen_at ?? '';
+    const rightRecency = right.completed_at ?? right.last_seen_at ?? '';
+    return rightRecency.localeCompare(leftRecency);
   });
-  return candidates[0];
+  return candidates;
+}
+
+function latestReferenceForThread(thread: TrackedSubagentThread): SubagentFinalOutputReference | undefined {
+  const refs = thread.final_output_refs ?? {};
+  const latestTurnId = readNonEmptyString(thread.last_completed_turn_id);
+  if (latestTurnId && refs[latestTurnId]) return refs[latestTurnId];
+  const keys = Object.keys(refs);
+  return keys.length > 0 ? refs[keys[keys.length - 1]!] : undefined;
 }
 
 export async function readSubagentOutput(
@@ -330,25 +350,24 @@ export async function readSubagentOutput(
     return { available: false, reason: 'missing subagent thread id' };
   }
   const state = await readSubagentTrackingState(cwd);
-  const thread = findTrackedSubagentThread(state, normalizedThreadId);
-  if (!thread) {
+  const threads = listTrackedSubagentThreads(state, normalizedThreadId);
+  if (threads.length === 0) {
     return {
       available: false,
       reason: `no recorded final output reference for thread ${normalizedThreadId}`,
     };
   }
-  const refs = thread.final_output_refs ?? {};
   const requestedTurnId = readNonEmptyString(options.turnId);
   let reference: SubagentFinalOutputReference | undefined;
   if (requestedTurnId) {
-    reference = refs[requestedTurnId];
+    for (const thread of threads) {
+      reference = thread.final_output_refs?.[requestedTurnId];
+      if (reference) break;
+    }
   } else {
-    const latestTurnId = readNonEmptyString(thread.last_completed_turn_id);
-    if (latestTurnId) {
-      reference = refs[latestTurnId];
-    } else {
-      const keys = Object.keys(refs);
-      reference = keys.length > 0 ? refs[keys[keys.length - 1]!] : undefined;
+    for (const thread of threads) {
+      reference = latestReferenceForThread(thread);
+      if (reference) break;
     }
   }
   if (!reference) {

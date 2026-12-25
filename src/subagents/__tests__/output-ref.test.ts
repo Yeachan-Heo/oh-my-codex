@@ -10,8 +10,8 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { parseSubagentsArgs } from '../../cli/subagents.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import { dispatchCodexNativeHook } from '../../scripts/codex-native-hook.js';
-import { extractSubagentFinalOutputFromRollout } from '../output.js';
-import { readSubagentTrackingState } from '../tracker.js';
+import { extractSubagentFinalOutputFromRollout, readSubagentOutput } from '../output.js';
+import { readSubagentTrackingState, recordSubagentTurnForSession } from '../tracker.js';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const SESSION_ID = 'omx-output-session';
@@ -48,6 +48,22 @@ function finalAnswer(turnId: string, itemId: string, text: string) {
       content: [{ type: 'output_text', text }],
       phase: 'final_answer',
       internal_chat_message_metadata_passthrough: { turn_id: turnId },
+    },
+  };
+}
+
+function legacyFinalAnswer(turnId: string, itemId: string, text: string) {
+  return {
+    type: 'event_msg',
+    timestamp: '2026-12-23T10:00:01.000Z',
+    payload: {
+      type: 'item_completed',
+      turn_id: turnId,
+      item: {
+        id: itemId,
+        phase: 'final_answer',
+        content: [{ type: 'output_text', text }],
+      },
     },
   };
 }
@@ -125,6 +141,85 @@ describe('subagent exact final output references', () => {
     if (!latest.ok) assert.fail(latest.reason);
     assert.equal(latest.text, newer);
     assert.equal(latest.turnId, 'turn-newer');
+  });
+
+  it('prefers authoritative response_item final answers over later legacy item_completed events', async () => {
+    const authoritative = 'authoritative final answer for turn 1';
+    const legacy = 'legacy fallback for turn 1';
+    const latestLegacy = 'legacy final answer for turn 2';
+    const path = await writeRollout(CHILD_ID, [
+      finalAnswer('turn-1', 'item-1', authoritative),
+      legacyFinalAnswer('turn-1', 'item-legacy-1', legacy),
+      legacyFinalAnswer('turn-2', 'item-legacy-2', latestLegacy),
+    ]);
+
+    const requested = await extractSubagentFinalOutputFromRollout(path, { turnId: 'turn-1' });
+    if (!requested.ok) assert.fail(requested.reason);
+    assert.equal(requested.text, authoritative);
+    assert.equal(requested.itemId, 'item-1');
+
+    const latest = await extractSubagentFinalOutputFromRollout(path);
+    if (!latest.ok) assert.fail(latest.reason);
+    assert.equal(latest.text, latestLegacy);
+    assert.equal(latest.turnId, 'turn-2');
+  });
+
+  it('finds requested turns and the latest completed turn across tracker session partitions', async () => {
+    const first = 'older partition turn 1';
+    const second = 'older partition turn 2';
+    const third = 'newer partition turn 3';
+    const path = await writeRollout(CHILD_ID, [
+      finalAnswer('turn-1', 'item-1', first),
+      finalAnswer('turn-2', 'item-2', second),
+      finalAnswer('turn-3', 'item-3', third),
+    ]);
+    const refFor = (turnId: string, itemId: string, text: string) => ({
+      thread_id: CHILD_ID,
+      turn_id: turnId,
+      item_id: itemId,
+      rollout_path: path,
+      bytes: Buffer.byteLength(text, 'utf8'),
+      sha256: sha256(text),
+    });
+
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'partition-older',
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-1',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T10:00:00.000Z',
+      finalOutputRef: refFor('turn-1', 'item-1', first),
+    });
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'partition-older',
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-2',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T10:05:00.000Z',
+      finalOutputRef: refFor('turn-2', 'item-2', second),
+    });
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'partition-newer',
+      threadId: CHILD_ID,
+      kind: 'subagent',
+      turnId: 'turn-3',
+      completed: true,
+      completionSource: 'native_stop_event',
+      timestamp: '2026-12-23T11:00:00.000Z',
+      finalOutputRef: refFor('turn-3', 'item-3', third),
+    });
+
+    const requested = await readSubagentOutput(cwd, CHILD_ID, { turnId: 'turn-3' });
+    if (!requested.available) assert.fail(requested.reason);
+    assert.equal(requested.text, third);
+
+    const latest = await readSubagentOutput(cwd, CHILD_ID);
+    if (!latest.available) assert.fail(latest.reason);
+    assert.equal(latest.text, third);
   });
 
   it('records a reference in subagent-tracking.json on native SubagentStop', async () => {
