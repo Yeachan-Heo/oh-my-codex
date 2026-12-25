@@ -1589,6 +1589,46 @@ describe('agents-md helpers', () => {
     assert.equal(headerConflict.reason, 'unverified-legacy')
   })
 
+  it('refreshes a wrapper with a single-column placeholder model table without a baseline', () => {
+    const existing = [
+      '# User wrapper',
+      '',
+      OMX_MODELS_START_MARKER,
+      '| Old model table |',
+      OMX_MODELS_END_MARKER,
+      '',
+      OMX_USER_POLICY_PROJECTION_START_MARKER,
+      'Rule from external source.',
+      OMX_USER_POLICY_PROJECTION_END_MARKER,
+      '',
+      'Keep this footer.',
+      '',
+    ].join('\n')
+    const incoming = [
+      '# User wrapper',
+      '',
+      OMX_MODELS_START_MARKER,
+      '## Model Capability Table',
+      '',
+      '| Role | Tier | Model | Reasoning Effort | Use Case |',
+      '| --- | --- | --- | --- | --- |',
+      '| leader | frontier | `gpt-5` | high | Coordinator |',
+      OMX_MODELS_END_MARKER,
+      '',
+      'Keep this footer.',
+      '',
+    ].join('\n')
+    const plan = planGuidanceChange({
+      operation: 'refresh',
+      existing,
+      incoming,
+      record: 'missing',
+      scope: 'user',
+    })
+    assert.equal(plan.action, 'write')
+    assert.equal(plan.reason, 'refresh')
+  })
+
   it('recognizes pristine legacy guidance with a blank-padded policy block on an adjacent line boundary', () => {
     const generated = [
       OMX_MANAGED_AGENTS_START_MARKER,

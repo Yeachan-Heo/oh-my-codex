@@ -642,7 +642,13 @@ function hasUnrecognizedModelOnlyHeader(
     region.start + OMX_MODELS_START_MARKER.length,
     region.end - OMX_MODELS_END_MARKER.length,
   )
-  return body.split(/\r?\n/).some((line) => line.trim().startsWith('|'))
+  return body.split(/\r?\n/).some((line) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('|')) return false
+    const cells = trimmed.split('|').slice(1, -1).map((cell) => cell.trim())
+    if (cells.length < 2) return false
+    return cells[0] === 'Role' || cells.length >= 4
+  })
 }
 
 export function modelTableSectionsMatch(
