@@ -20,9 +20,10 @@ import {
   validateSessionId,
 } from "./state-paths.js";
 import { resolveOmxCliEntryPath } from "../utils/paths.js";
-import { buildSendPaneArgvs } from "../notifications/tmux-detector.js";
+import { buildSendPaneArgvs, TMUX_TEXT_SETTLE_MS } from "../notifications/tmux-detector.js";
 import { resolveTmuxBinaryForPlatform } from "../utils/platform-command.js";
 import { safeJsonParse } from "../utils/safe-json.js";
+import { sleep } from "../utils/sleep.js";
 
 export type HermesBridgeFailureCode =
   | "artifact_missing"
@@ -104,6 +105,7 @@ export interface HermesBridgeDeps {
   readUsableSessionState?: typeof readUsableSessionState;
   injectExecFollowup?: typeof injectExecFollowup;
   execTmuxFileSync?: (args: string[]) => string | Buffer | void;
+  sleepImpl?: (ms: number) => Promise<void> | void;
 }
 
 const SAFE_ARTIFACT_PREFIXES = [
@@ -207,6 +209,7 @@ async function sendPromptToBoundTmuxSession(
   }
 
   const execTmux = deps.execTmuxFileSync ?? defaultExecTmuxFileSync;
+  const sleepImpl = deps.sleepImpl ?? sleep;
   try {
     execTmux(["has-session", "-t", tmuxSessionName]);
     const instanceId = String(execTmux(["show-options", "-qv", "-t", tmuxSessionName, OMX_INSTANCE_OPTION]) ?? "").trim();
@@ -217,8 +220,12 @@ async function sendPromptToBoundTmuxSession(
     if (paneSession !== tmuxSessionName) {
       throw new Error(`pane_session_mismatch:${tmuxPaneId}:${paneSession || "missing"}`);
     }
-    for (const argv of buildSendPaneArgvs(tmuxPaneId, prompt, true)) {
+    const argvs = buildSendPaneArgvs(tmuxPaneId, prompt, true);
+    for (const [index, argv] of argvs.entries()) {
       execTmux(argv);
+      if (index === 0 && argvs.length > 1) {
+        await sleepImpl(TMUX_TEXT_SETTLE_MS);
+      }
     }
   } catch (error) {
     const message = errorMessage(error);

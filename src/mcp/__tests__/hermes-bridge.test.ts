@@ -339,6 +339,45 @@ describe("Hermes MCP bridge core", () => {
     }
   });
 
+  it("waits for the tmux text settle window before sending submit keys", async () => {
+    const cwd = await tempWorkspace("omx-hermes-tmux-settle-");
+    try {
+      await mkdir(join(cwd, ".omx", "state"), { recursive: true });
+      await writeFile(join(cwd, ".omx", "state", "session.json"), JSON.stringify({
+        session_id: "sess-tmux",
+        started_at: "2026-05-11T00:00:00.000Z",
+        cwd,
+        pid: 12345,
+        tmux_session_name: "omx-detached-demo",
+        tmux_pane_id: "%42",
+      }));
+      const effects: string[] = [];
+
+      const result = await hermesSendPrompt(
+        { workingDirectory: cwd, session_id: "sess-tmux", prompt: "continue with care", allow_mutation: true },
+        {
+          injectExecFollowup: async () => {
+            throw new Error("job_not_input_accepting:no_active_exec_session");
+          },
+          execTmuxFileSync: (args) => {
+            if (args[0] === "show-options") return "sess-tmux\n";
+            if (args[0] === "display-message") return "omx-detached-demo\n";
+            if (args[0] === "send-keys") effects.push(args.includes("-l") ? "insert" : "submit");
+            return "";
+          },
+          sleepImpl: async (ms) => {
+            effects.push(`sleep:${ms}`);
+          },
+        },
+      );
+
+      assert.equal(result.ok, true);
+      assert.deepEqual(effects, ["insert", "sleep:120", "submit", "submit"]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("returns prompt_not_accepted when tmux pane delivery fails", async () => {
     const cwd = await tempWorkspace("omx-hermes-tmux-prompt-fail-");
     try {
