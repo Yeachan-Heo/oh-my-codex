@@ -1,30 +1,29 @@
-# oh-my-codex v0.29.0
+# oh-my-codex v0.29.1
 
 Original target date: 2026-12-25
 
 ## Highlights
 
-- **Exact subagent final outputs and output helper:** native subagent tracking now records exact final-output references from Codex rollout files with sha256 verification, and `omx subagents output <thread-id> [--turn <turn-id>]` prints the exact final report of a completed native subagent turn (#4823; #4244).
-- **Withhold shared context from native subagents:** session-context shared memory, priority notes, and wiki context are now withheld from native subagents (#4919; #4863).
-- **Align progressive baseline source revision:** the progressive-guidance baseline now cites the source revision matching the measured template (#4920; #4524).
-- **Keep terminal dispatch requests idle:** the notify watcher now keeps terminal dispatch requests idle (#4921; #4326).
-- **Warn on non-object setup preferences in inspect:** guidance inspect now warns when setup preferences are not an object instead of treating them as one (#4922; #4578).
-- **Queue-first busy Codex worker dispatch:** notify-hook dispatch is now queue-first when a Codex worker is busy (#4923; #4330).
+- **Align progressive baseline with measured sources:** the progressive-guidance baseline now cites the measured source revision and includes `src/scripts/codex-native-hook.ts` in the measured sources (#4925; #4524).
+- **Withhold shared context from Team workers:** session-context guidance now clarifies that Team workers, like native subagents, do not automatically receive shared memory, priority notes, or wiki facts (#4926; #4863).
+- **Cache already-nudged stalled HUD turns:** the notify fallback watcher now reuses the already-nudged result for a stalled HUD turn instead of repeating state and config reads on every idle tick (#4927; #4326).
+- **Send one Enter after queue-first Tab:** queue-first notify-hook sends now press Enter once after the queued Tab when the leader is busy (#4928; #4330).
+- **Preserve model-table edits when merging legacy AGENTS:** merging legacy AGENTS.md now treats mismatched legacy model tables as a conflict instead of overwriting local model-table edits (#4929; #4578).
 
 ## Versioning
 
-Minor bump from `0.28.15` to `0.29.0` per owner directives (decide version from actual change content, not conventional-commit prefix). Included PRs: #4823, #4919, #4920, #4921, #4922, #4923. PR #4823 adds a new user-facing capability and CLI behavior (`omx subagents output` plus exact final-output references), so this is a feature release requiring a minor bump rather than a patch bump.
+Patch bump from `0.29.0` to `0.29.1` per owner directives (decide version from actual change content, not conventional-commit prefix). Included PRs: #4925, #4926, #4927, #4928, #4929. All five are fixes or compatible behavior improvements with no new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
 
 ## Compatibility
 
-Adds the `omx subagents output` CLI subcommand and exact final-output references in subagent tracking state. No breaking changes to existing configuration schemas, hooks, or runtime delivery behavior.
+No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. Session-context guidance text changes to cover Team workers in addition to native subagents, and legacy AGENTS.md merges may now report a conflict instead of overwriting local model-table edits.
 
 ## Verification
 
-`release/v0.29.0` carries `dev` `b75c9651f1a4383bd67ff5caeb199e33b6166b2f` (PRs #4823, #4919, #4920, #4921, #4922, #4923) merged on top of `main` `4ba0c90e9bd0bb2142b9ad118645af6606898dc3` (v0.28.15). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.0`, and `RELEASE_BODY.md` carries the v0.29.0 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.0.md`.
+`release/v0.29.1` carries `dev` `2aaab503ab3ce9fc98262cd39d2a62d4cc40bd6d` (PRs #4925, #4926, #4927, #4928, #4929) merged on top of `main` `bb183fb2c5e21cd7d79416c6de0693ac7282f6b3` (v0.29.0). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.1`, and `RELEASE_BODY.md` carries the v0.29.1 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.1.md`.
 
 ## Contributors
 
 Thanks to Bellman.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.15...v0.29.0
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.0...v0.29.1

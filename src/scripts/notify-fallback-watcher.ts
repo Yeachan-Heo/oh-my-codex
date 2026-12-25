@@ -1535,13 +1535,16 @@ async function runFallbackAutoNudgeTick(): Promise<void> {
     'last-assistant-message': lastMessage,
   }, lastMessage);
   const persistedAutoNudgeState = await readAutoNudgeState();
-  const autoNudgeConfig = await loadAutoNudgeConfig();
   const semanticSignature = normalizeAutoNudgeSignatureText(lastMessage);
   if (signature && safeString(persistedAutoNudgeState?.lastSignature) === signature) {
+    // Reuse the existing already-nudged result for this exact turn instead of
+    // repeating scoped state/config reads on every idle watcher tick.
+    evaluatedAutoNudgeTurn = { key: turnKey, reason: 'already_nudged_for_signature', at: Date.now() };
     lastFallbackAutoNudge.last_reason = 'already_nudged_for_signature';
     lastFallbackAutoNudge.last_nudged_signature = signature;
     return;
   }
+  const autoNudgeConfig = await loadAutoNudgeConfig();
   const lastNudgeAtMs = parseIsoMillis(safeString(persistedAutoNudgeState?.lastNudgeAt));
   if (
     semanticSignature

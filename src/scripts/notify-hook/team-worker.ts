@@ -486,7 +486,7 @@ export async function maybeNotifyLeaderAllWorkersIdle({ cwd, stateDir, logsDir, 
     const sendResult = await sendPaneInput({
       paneTarget: tmuxTarget,
       prompt: message,
-      submitKeyPresses: 2,
+      submitKeyPresses: leaderBusy ? 1 : 2,
       submitDelayMs: 100,
       queueFirstSubmit: leaderBusy,
       exactPaneId: canonicalLeaderPaneId,
@@ -709,7 +709,7 @@ export async function maybeNotifyLeaderWorkerIdle({ cwd, stateDir, logsDir, pars
     const sendResult = await sendPaneInput({
       paneTarget: tmuxTarget,
       prompt: message,
-      submitKeyPresses: 2,
+      submitKeyPresses: leaderBusy ? 1 : 2,
       submitDelayMs: 100,
       queueFirstSubmit: leaderBusy,
       exactPaneId: canonicalLeaderPaneId,
