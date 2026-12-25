@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -28,6 +28,114 @@ describe('parseSinceSpec', () => {
 });
 
 describe('searchSessionHistory', () => {
+  describe('mirrored messages', () => {
+    let codexHomeDir: string;
+    beforeEach(async () => { codexHomeDir = await mkdtemp(join(tmpdir(), 'omx-session-search-')); });
+    afterEach(() => rm(codexHomeDir, { recursive: true, force: true }));
+
+    const event = (message: string, images: string[] = []) => ({
+      type: 'event_msg', payload: { type: 'user_message', message, images },
+    });
+    const response = (text: string, images: string[] = []) => ({
+      type: 'response_item', payload: { type: 'message', role: 'user', content: [
+        { type: 'input_text', text },
+        ...images.map(image_url => ({ type: 'input_image', image_url })),
+      ] },
+    });
+    const meta = { type: 'session_meta', payload: { id: 'mirrors' } };
+
+    for (const eventFirst of [false, true]) {
+      it(`keeps the first matching line with ${eventFirst ? 'events' : 'responses'} first`, async () => {
+        const messages = ['plugin sort first', 'plugin sort second'];
+        await writeRollout(codexHomeDir, '2026-03-10', 'rollout-mirrors.jsonl', [
+          meta, ...messages.flatMap(text => eventFirst ? [event(text), response(text)] : [response(text), event(text)]),
+        ]);
+
+        const report = await searchSessionHistory({ codexHomeDir, query: 'plugin sort', limit: 2 });
+        assert.equal(report.matched_sessions, 1);
+        assert.deepEqual(report.results.map(hit => hit.line_number), [2, 4]);
+        const source = eventFirst ? 'event_msg:user_message' : 'response_item:message:user';
+        assert.deepEqual(report.results.map(hit => hit.record_type), [source, source]);
+        const prefix = eventFirst ? 'user_message' : 'input_text';
+        assert.deepEqual(report.results.map(hit => hit.snippet), messages.map(text => `${prefix} ${text}`));
+      });
+    }
+
+    it('pairs copies one for one and keeps repeated single-source messages and tool output', async () => {
+      const tool = { type: 'response_item', payload: { type: 'function_call_output', output: 'again' } };
+      await writeRollout(codexHomeDir, '2026-03-10', 'rollout-repeats.jsonl', [
+        meta, event('again'), event('again'), tool, response('again'), response('again'),
+        response('again'), response('again'), tool,
+        { type: 'event_msg', payload: { type: 'agent_message', message: 'again' } },
+        { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'again' }] } },
+      ]);
+      const report = await searchSessionHistory({ codexHomeDir, query: 'again' });
+      assert.deepEqual(report.results.map(hit => hit.line_number), [2, 3, 4, 7, 8, 9, 10]);
+    });
+
+    it('does not pair an agent event with the concatenation of separate assistant blocks', async () => {
+      await writeRollout(codexHomeDir, '2026-03-10', 'rollout-assistant.jsonl', [
+        meta, { type: 'event_msg', payload: { type: 'agent_message', message: 'AB' } },
+        { type: 'response_item', payload: { type: 'message', role: 'assistant',
+          content: ['A', 'B'].map(text => ({ type: 'output_text', text })) } },
+      ]);
+      const report = await searchSessionHistory({ codexHomeDir, query: 'A', caseSensitive: true });
+      assert.deepEqual(report.results.map(hit => hit.line_number), [2, 3]);
+    });
+
+    it('keeps identical messages in separate sessions and applies since to the session start', async () => {
+      const timestamp = '2026-03-10T12:00:00Z';
+      for (const [id, message] of [['a', event('again')], ['b', response('again')]] as const) {
+        await writeRollout(codexHomeDir, timestamp, `rollout-${id}.jsonl`, [
+          { type: 'session_meta', payload: { id, timestamp } },
+          { ...message, timestamp: '2026-03-11T12:00:00Z' },
+        ]);
+      }
+      const options = { codexHomeDir, query: 'again' };
+      const report = await searchSessionHistory(options);
+      assert.equal(report.matched_sessions, 2);
+      assert.deepEqual(report.results.map(hit => hit.session_id), ['b', 'a']);
+      assert.deepEqual((await searchSessionHistory({ ...options, since: '2026-03-11' })).results, []);
+    });
+
+    it('resets pending matches at turn and role boundaries even when the boundary does not match', async () => {
+      await writeRollout(codexHomeDir, '2026-03-10', 'rollout-turns.jsonl', [
+        meta, event('again'), { type: 'turn_context' }, response('again'),
+        { type: 'event_msg', payload: { type: 'task_complete' } }, event('again'),
+        { type: 'event_msg', payload: { type: 'agent_message', message: 'done' } }, response('again'),
+        { ...event('again'), turn_id: 'next' }, { ...response('again'), turn_id: 'last' },
+      ]);
+      const report = await searchSessionHistory({ codexHomeDir, query: 'again' });
+      assert.deepEqual(report.results.map(hit => hit.line_number), [2, 4, 6, 8, 9, 10]);
+    });
+
+    it('compares full text and ordered attachments even when snippets are identical', async () => {
+      await writeRollout(codexHomeDir, '2026-03-10', 'rollout-images.jsonl', [
+        meta, event('plugin sort first'), response('plugin sort second'),
+        event('plugin sort image', ['a', 'b']), response('plugin sort image', ['b', 'a']),
+        response('plugin sort image', ['a', 'b']),
+      ]);
+      const report = await searchSessionHistory({ codexHomeDir, query: 'plugin sort', context: 0 });
+      assert.deepEqual(report.results.map(hit => hit.line_number), [2, 3, 4, 5]);
+      assert.ok(report.results.every(hit => hit.snippet === '…plugin sort…'));
+    });
+
+    it('matches joined user text with wrapped images but keeps different local attachments', async () => {
+      await writeRollout(codexHomeDir, '2026-03-10', 'rollout-blocks.jsonl', [
+        meta, event('again please', ['a']),
+        { type: 'response_item', payload: { type: 'message', role: 'user', content: [
+          { type: 'input_text', text: 'again' }, { type: 'input_text', text: ' please' },
+          { type: 'input_text', text: '<image>' }, { type: 'input_image', image_url: 'a' },
+          { type: 'input_text', text: '</image>' },
+        ] } },
+        { type: 'event_msg', payload: { type: 'user_message', message: 'again', local_images: ['b'] } },
+        response('again'),
+      ]);
+      const report = await searchSessionHistory({ codexHomeDir, query: 'again' });
+      assert.deepEqual(report.results.map(hit => hit.line_number), [2, 4, 5]);
+    });
+  });
+
   it('returns structured matches with snippets from rollout transcripts', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-session-search-'));
     const codexHomeDir = join(cwd, '.codex-home');

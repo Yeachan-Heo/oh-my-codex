@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
 import { readdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -49,6 +50,7 @@ interface SessionMeta {
 interface SearchableText {
   text: string;
   recordType: string;
+  role?: 'user' | 'assistant';
 }
 
 const DEFAULT_LIMIT = 10;
@@ -239,7 +241,10 @@ function extractSearchableTexts(parsed: JsonRecord | null, rawLine: string): Sea
     collectTextFragments(payload, fragments);
     const text = fragments.join(' \n ').trim();
     if (text) {
-      texts.push({ text, recordType: `event_msg:${payloadType}` });
+      const candidate: SearchableText = { text, recordType: `event_msg:${payloadType}` };
+      if (payloadType === 'user_message') candidate.role = 'user';
+      if (payloadType === 'agent_message') candidate.role = 'assistant';
+      texts.push(candidate);
     }
     return texts;
   }
@@ -256,7 +261,7 @@ function extractSearchableTexts(parsed: JsonRecord | null, rawLine: string): Sea
       const fragments: string[] = [];
       collectTextFragments(typedPayload.content, fragments);
       const text = fragments.join(' \n ').trim();
-      if (text) texts.push({ text, recordType: `response_item:${payloadType}:${role}` });
+      if (text) texts.push({ text, recordType: `response_item:${payloadType}:${role}`, role });
       return texts;
     }
 
@@ -279,6 +284,47 @@ function extractSearchableTexts(parsed: JsonRecord | null, rawLine: string): Sea
   }
 
   return [{ text: rawLine, recordType: topType }];
+}
+
+function messageFingerprint(payload: JsonRecord, isEvent: boolean): string | null {
+  if (Array.isArray(payload.local_images) && payload.local_images.length) return null;
+  const content = isEvent ? payload.message : payload.content;
+  const images = isEvent ? payload.images ?? [] : [];
+  if (!Array.isArray(images) || !images.every(asString)) return null;
+  const parts: string[] = [];
+  if (typeof content === 'string') {
+    parts.push(content);
+  } else if (!isEvent && Array.isArray(content)) {
+    for (const [index, block] of content.entries()) {
+      if (typeof block === 'string') {
+        parts.push(block);
+      } else if (block?.type === 'input_image' && asString(block.image_url)) {
+        images.push(block.image_url);
+      } else if (['input_text', 'output_text', 'text'].includes(block?.type) && typeof block.text === 'string') {
+        if (payload.role === 'user' && (
+          (content[index + 1]?.type === 'input_image' && /^<image(?: name=.*)?>$/.test(block.text))
+          || (content[index - 1]?.type === 'input_image' && block.text === '</image>')
+        )) continue;
+        parts.push(block.text);
+      } else {
+        return null;
+      }
+    }
+  }
+  if (payload.role === 'assistant' && parts.length > 1) return null;
+  const text = parts.join('');
+  if (!text && !images.length) return null;
+  return createHash('sha256').update(JSON.stringify([text, images])).digest('hex');
+}
+
+function consumeMirror(pending: Map<string, number>, payload: JsonRecord, isEvent: boolean): boolean {
+  const key = messageFingerprint(payload, isEvent);
+  if (!key) return false;
+  const balance = pending.get(key) ?? 0;
+  const next = balance + (isEvent ? 1 : -1);
+  if (next === 0) pending.delete(key);
+  else pending.set(key, next);
+  return isEvent ? balance < 0 : balance > 0;
 }
 
 function buildSnippet(text: string, query: string, context: number, caseSensitive: boolean): string | null {
@@ -318,6 +364,9 @@ async function searchRolloutFile(
   const stream = createReadStream(filePath, 'utf-8');
   const reader = createInterface({ input: stream, crlfDelay: Infinity });
   const results: SessionSearchResult[] = [];
+  const pending = new Map<string, number>();
+  let lastRole: SearchableText['role'];
+  let lastTurnId: string | null = null;
   let meta: SessionMeta | null = null;
   let lineNumber = 0;
   let skipFile = false;
@@ -347,9 +396,24 @@ async function searchRolloutFile(
         }
       }
 
+      const payload = parsed?.payload as JsonRecord | undefined;
+      const turnId = asString(payload?.turn_id) ?? asString(parsed?.turn_id);
+      const eventType = parsed?.type === 'event_msg' ? payload?.type : null;
+      if (parsed?.type === 'turn_context' || parsed?.type === 'session_meta'
+        || eventType === 'task_started' || eventType === 'task_complete' || eventType === 'turn_aborted'
+        || (turnId && turnId !== lastTurnId)) {
+        pending.clear();
+        lastTurnId = turnId;
+      }
+
       for (const candidate of extractSearchableTexts(parsed, line)) {
+        if (candidate.role && candidate.role !== lastRole) {
+          pending.clear();
+          lastRole = candidate.role;
+        }
         const snippet = buildSnippet(candidate.text, options.query, options.context, options.caseSensitive);
         if (!snippet || !meta) continue;
+        if (candidate.role && payload && consumeMirror(pending, payload, parsed?.type === 'event_msg')) continue;
         results.push({
           session_id: meta.sessionId,
           timestamp: meta.timestamp,
