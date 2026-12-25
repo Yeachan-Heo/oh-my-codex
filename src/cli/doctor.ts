@@ -31,6 +31,7 @@ import {
 	omxStateDir,
 	detectLegacySkillRootOverlap,
 	codexAgentsDir,
+	RUNTIME_CODEX_HOME_DIR_NAMES,
 } from "../utils/paths.js";
 import {
   readCanonicalSessionBindingSnapshot,
@@ -64,6 +65,7 @@ import {
 	buildManagedCodexNativeHookWindowsShimContent,
 	classifyManagedCodexNativeHookWindowsShimOwnership,
 	discoverCodexHookConfigPaths,
+	getRuntimeCodexHomeMirrorLayout,
 	isManagedCodexHookCommand,
 	parseManagedCodexNativeHookWindowsShimCommand,
 	planManagedCodexHooksRemoval,
@@ -3562,16 +3564,27 @@ async function checkNativeHookRuntimeMirrors(
 	if (!existsSync(hooksPath)) return null;
 
 	const discovery = await discoverCodexHookConfigPaths(cwd);
-	const runtimeMirrorCount = discovery.skipped.filter(
+	const runtimeMirrors = discovery.skipped.filter(
 		(entry) => entry.reason === "runtime_codex_home_mirror",
-	).length;
+	);
+	const runtimeMirrorCount = runtimeMirrors.length;
 	if (runtimeMirrorCount === 0) return null;
 
+	const observedLayouts = new Set(
+		runtimeMirrors
+			.map((entry) => getRuntimeCodexHomeMirrorLayout(entry.path, cwd))
+			.filter((layout): layout is NonNullable<typeof layout> => layout !== null),
+	);
+	const layouts = RUNTIME_CODEX_HOME_DIR_NAMES.filter((layout) => observedLayouts.has(layout));
+	const layoutLabel = layouts.length > 0
+		? `.omx/runtime/${layouts.join(" and ")}`
+		: ".omx/runtime";
+	const verb = layouts.length > 1 ? "contain" : "contains";
 	return {
 		name: "Native hook runtime mirrors",
 		status: "warn",
 		message:
-			`.omx/runtime/codex-home contains ${runtimeMirrorCount} hooks.json runtime mirror${runtimeMirrorCount === 1 ? "" : "s"} skipped by hook discovery; cleanup or relaunch so external hook review tools do not see duplicate native hook surfaces`,
+			`${layoutLabel} ${verb} ${runtimeMirrorCount} hooks.json runtime mirror${runtimeMirrorCount === 1 ? "" : "s"} skipped by hook discovery; cleanup or relaunch so external hook review tools do not see duplicate native hook surfaces`,
 	};
 }
 

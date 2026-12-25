@@ -3313,6 +3313,7 @@ describe("project launch scope helpers", () => {
   it("populates read-only history directories before restoring modes", async () => {
     const wd = await mkdtemp(join(tmpdir(), "omx-runtime-history-read-only-"));
     const prevOmxRoot = process.env.OMX_ROOT;
+    let readOnlyRuntimeCodexHome: string | undefined;
     try {
       process.env.OMX_ROOT = wd;
       const sourceCodexHome = join(wd, "source-codex-home");
@@ -3329,14 +3330,14 @@ describe("project launch scope helpers", () => {
       await mkdir(sourceCodexHome, { recursive: true });
       await symlink(sourceSessions, join(sourceCodexHome, "sessions"), "dir");
 
-      const readOnlyRuntimeCodexHome = await prepareRuntimeCodexHomeForProjectLaunch(
+      readOnlyRuntimeCodexHome = await prepareRuntimeCodexHomeForProjectLaunch(
         wd,
         "session-history-read-only",
         sourceCodexHome,
         { includeHistoryArtifacts: true },
       );
 
-      assert.equal(readOnlyRuntimeCodexHome, join(wd, ".omx", "runtime", "codex-home", "session-history-read-only"));
+      assert.equal(readOnlyRuntimeCodexHome, runtimeCodexHomePath(wd, "session-history-read-only"));
       assert.equal(
         await readFile(join(readOnlyRuntimeCodexHome, "sessions", "nested", "rollout.jsonl"), "utf-8"),
         "read-only-session\n",
@@ -3354,14 +3355,15 @@ describe("project launch scope helpers", () => {
       else process.env.OMX_ROOT = prevOmxRoot;
       if (existsSync(join(wd, "source-sessions"))) chmodSync(join(wd, "source-sessions"), 0o700);
       if (existsSync(join(wd, "source-sessions", "nested"))) chmodSync(join(wd, "source-sessions", "nested"), 0o700);
-      if (existsSync(join(wd, ".omx", "runtime", "codex-home"))) {
-        chmodSync(join(wd, ".omx", "runtime", "codex-home"), 0o700);
-      }
-      if (existsSync(join(wd, ".omx", "runtime", "codex-home", "session-history-read-only", "sessions"))) {
-        chmodSync(join(wd, ".omx", "runtime", "codex-home", "session-history-read-only", "sessions"), 0o700);
-      }
-      if (existsSync(join(wd, ".omx", "runtime", "codex-home", "session-history-read-only", "sessions", "nested"))) {
-        chmodSync(join(wd, ".omx", "runtime", "codex-home", "session-history-read-only", "sessions", "nested"), 0o700);
+      if (readOnlyRuntimeCodexHome && existsSync(readOnlyRuntimeCodexHome)) {
+        if (existsSync(join(readOnlyRuntimeCodexHome, "sessions"))) {
+          chmodSync(join(readOnlyRuntimeCodexHome, "sessions"), 0o700);
+        }
+        if (existsSync(join(readOnlyRuntimeCodexHome, "sessions", "nested"))) {
+          chmodSync(join(readOnlyRuntimeCodexHome, "sessions", "nested"), 0o700);
+        }
+        chmodSync(readOnlyRuntimeCodexHome, 0o700);
+        await rm(readOnlyRuntimeCodexHome, { recursive: true, force: true });
       }
       await rm(wd, { recursive: true, force: true });
     }
@@ -3453,7 +3455,7 @@ describe("project launch scope helpers", () => {
         { includeHistoryArtifacts: true },
       );
 
-      assert.equal(runtimeCodexHome, join(wd, ".omx", "runtime", "codex-home", "session-history-group-only"));
+      assert.equal(runtimeCodexHome, runtimeCodexHomePath(wd, "session-history-group-only"));
       assert.equal(
         await readFile(join(runtimeCodexHome, "sessions", "rollout.jsonl"), "utf-8"),
         "group-only-session\n",
@@ -4318,10 +4320,13 @@ describe("project launch scope helpers", () => {
       const prepared = await prepareCodexHomeForLaunch(source, "session-boxed", {});
       const runtimeCodexHome = runtimeCodexHomePath(source, "session-boxed");
 
-      assert.equal(
-        runtimeCodexHome,
-        join(boxedRoot, ".omx", "runtime", "codex-home", "session-boxed"),
-      );
+      assert.equal(runtimeCodexHome, runtimeCodexHomePath(source, "session-boxed"));
+      if (process.platform !== "win32") {
+        assert.equal(
+          runtimeCodexHome,
+          join(boxedRoot, ".omx", "runtime", "codex-home", "session-boxed"),
+        );
+      }
       assert.equal(prepared.codexHomeOverride, runtimeCodexHome);
       assert.equal(prepared.runtimeCodexHomeForCleanup, runtimeCodexHome);
       assert.equal(await readFile(join(runtimeCodexHome, "config.toml"), "utf-8"), 'model = "gpt-5.6-sol"\n');

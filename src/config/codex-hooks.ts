@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { existsSync, realpathSync } from "fs";
 import { readdir, realpath } from "fs/promises";
 import { basename, dirname, join, relative, resolve, win32 } from "path";
+import { RUNTIME_CODEX_HOME_DIR_NAMES, type RuntimeCodexHomeDirName } from "../utils/paths.js";
 
 export const MANAGED_HOOK_EVENTS = [
   "SessionStart",
@@ -3069,28 +3070,34 @@ function pathSegments(filePath: string): string[] {
   return filePath.split(/[\\/]+/).filter(Boolean);
 }
 
-export function isRuntimeCodexHomeMirrorPath(
+export function getRuntimeCodexHomeMirrorLayout(
   hookConfigPath: string,
   cwd: string = process.cwd(),
-): boolean {
-  if (basename(hookConfigPath) !== "hooks.json") return false;
+): RuntimeCodexHomeDirName | null {
+  if (basename(hookConfigPath) !== "hooks.json") return null;
 
   const absolutePath = resolve(cwd, hookConfigPath);
   const relativePath = relative(resolve(cwd), absolutePath);
   const segments = pathSegments(relativePath);
   if (relativePath === "" || segments[0] === "..") {
-    return false;
+    return null;
   }
 
   const omxIndex = segments.indexOf(".omx");
-  if (omxIndex < 0) return false;
+  if (omxIndex < 0) return null;
+  if (segments[omxIndex + 1] !== "runtime") return null;
 
-  return (
-    segments[omxIndex + 1] === "runtime" &&
-    segments[omxIndex + 2] === "codex-home" &&
-    segments.length > omxIndex + 4 &&
-    segments[segments.length - 1] === "hooks.json"
-  );
+  const layout = segments[omxIndex + 2];
+  if (!RUNTIME_CODEX_HOME_DIR_NAMES.includes(layout as RuntimeCodexHomeDirName)) return null;
+  if (segments.length <= omxIndex + 4 || segments[segments.length - 1] !== "hooks.json") return null;
+  return layout as RuntimeCodexHomeDirName;
+}
+
+export function isRuntimeCodexHomeMirrorPath(
+  hookConfigPath: string,
+  cwd: string = process.cwd(),
+): boolean {
+  return getRuntimeCodexHomeMirrorLayout(hookConfigPath, cwd) !== null;
 }
 
 export async function dedupeCodexHookConfigPaths(
