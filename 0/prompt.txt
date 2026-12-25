@@ -1,0 +1,9 @@
+add e-mail column in Zj
+
+---
+
+add e-mail column in ~/.codex/auth-rotate.sh
+
+---
+
+и reset pls in duration not date
