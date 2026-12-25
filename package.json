@@ -1,6 +1,6 @@
 {
   "name": "oh-my-codex",
-  "version": "0.28.15",
+  "version": "0.29.0",
   "description": "Multi-agent orchestration layer for OpenAI Codex CLI",
   "type": "module",
   "main": "dist/index.js",
