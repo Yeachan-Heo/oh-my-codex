@@ -30,8 +30,8 @@ export const DIRTY_WORKTREE_GUIDANCE = [
   "Do not commit, stash, or discard these changes on your own.",
 ].join("\n");
 
-export const NATIVE_SUBAGENT_CONTEXT_BRIEF_GUIDANCE =
-  "Before spawning a native subagent, put the relevant project memory, priority notes, and wiki facts in the brief; native subagents do not receive those automatically.";
+export const DELEGATED_CONTEXT_BRIEF_GUIDANCE =
+  "Before spawning a native subagent or assigning a Team worker, put the relevant project memory, priority notes, and wiki facts in the brief or task; native subagents and Team workers do not receive those automatically.";
 
 export interface ActiveSessionMode {
   skill: string;
