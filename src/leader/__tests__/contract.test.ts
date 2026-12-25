@@ -97,7 +97,7 @@ describe('leader conductor contract', () => {
       /where the spawn tool has fork_turns, a clean context means fork_turns "none" plus a self-contained brief/,
     );
     assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Codex multi_agents_v2 defaults to "all"/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Architect counts only when it is reviewing/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /start on a clean context \(architect counts only when it is reviewing\); where/);
     assert.match(
       LEADER_CONDUCTOR_SILVER_RULE,
       /For other lanes, typed vs ad hoc and fresh vs forked context is the Leader's judgment\./,
