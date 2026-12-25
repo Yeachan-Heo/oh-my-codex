@@ -1225,6 +1225,17 @@ async function runRalphContinueSteerTick(): Promise<void> {
     return;
   }
 
+  // Read-only progress gating does not need the cross-watcher send lock.
+  // Checking it first avoids creating and unlinking the lock every idle tick
+  // while a fresh HUD progress signal already rules out a steer.
+  const progressBeforeLock = await readRalphProgressGate(activeRalph.state, Date.now());
+  if (!progressBeforeLock.allow) {
+    lastRalphContinueSteer.last_reason = progressBeforeLock.reason;
+    lastRalphContinueSteer.subagent_session_id = progressBeforeLock.subagent_session_id ?? lastRalphContinueSteer.subagent_session_id;
+    lastRalphContinueSteer.active_subagent_thread_ids = progressBeforeLock.active_subagent_thread_ids ?? [];
+    return;
+  }
+
   const outcome = await withRalphSteerLock(async () => {
     const sharedLastSentAt = await readRalphSteerTimestamp();
     lastRalphContinueSteer.shared_last_sent_at = sharedLastSentAt;

@@ -1168,6 +1168,72 @@ esac
     );
   });
 
+  it('does not treat trigger text preserved in scrollback history as an unsent draft', async () => {
+    await withMockTmuxFixture(
+      'omx-tmux-codex-scrollback-trigger-history-',
+      (logPath) => `#!/bin/sh
+set -eu
+state_dir="$(dirname "${logPath}")"
+text_sent_file="$state_dir/text-sent"
+printf '%s\n' "$*" >> "${logPath}"
+case "$1" in
+  capture-pane)
+    if printf '%s\n' "$*" | grep -q -- ' -S -80'; then
+      if [ -f "$text_sent_file" ]; then
+        cat <<'EOF'
+${READY_HELPER_CAPTURE}
+
+› check inbox
+completed
+
+›
+EOF
+      else
+        cat <<'EOF'
+${READY_HELPER_CAPTURE}
+EOF
+      fi
+    else
+      if [ -f "$text_sent_file" ]; then
+        cat <<'EOF'
+${READY_HELPER_CAPTURE}
+
+›
+EOF
+      else
+        cat <<'EOF'
+${READY_HELPER_CAPTURE}
+EOF
+      fi
+    fi
+    exit 0
+    ;;
+  send-keys)
+    if [ "\${4:-}" = "-l" ] && [ "\${6:-}" = "check inbox" ]; then
+      : > "$text_sent_file"
+    fi
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`,
+      async ({ logPath }) => {
+        await sendToWorker('omx-team-x', 1, 'check inbox');
+        const log = await readFile(logPath, 'utf-8');
+        const literalCount = (log.match(/send-keys -t omx-team-x:1 -l -- check inbox/g) || []).length;
+        const enterCount = (log.match(/send-keys -t omx-team-x:1 Enter/g) || []).length;
+        assert.equal(literalCount, 1);
+        assert.equal(
+          enterCount,
+          2,
+          `expected only the baseline submit presses when the trigger is only in scrollback history:\n${log}`,
+        );
+      },
+    );
+  });
+
   it('does not confirm delivery while a wrapped hyphenated trigger remains as an unsent draft', async () => {
     const trigger = 'Read .omx/state/team/team-x/workers/worker-1/inbox.md';
     await withMockTmuxFixture(
