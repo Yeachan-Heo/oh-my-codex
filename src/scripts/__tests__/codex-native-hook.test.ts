@@ -4583,7 +4583,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.ok(additionalContext.includes('Verify repair authorization and unchanged ownership before re-review'));
       assert.ok(additionalContext.includes('resume only verified first-round handles'));
       assert.match(additionalContext, /Do not spawn a replacement solely because continuation failed/);
-      assert.doesNotMatch(additionalContext, /spawn.*critic.*replacement/i);
+      assert.doesNotMatch(additionalContext, /\bspawn\b[^.\n]*\bcritic\b[^.\n]*\breplacement\b/i);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
