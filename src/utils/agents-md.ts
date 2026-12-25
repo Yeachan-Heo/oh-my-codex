@@ -245,10 +245,10 @@ function canonicalBlankSeparator(line: string, eol: string): string {
   return stripLineEnding(line).trim() === '' ? eol : line
 }
 
-// Each independently padded policy block can contribute two stripped variants
-// (separator preserved or dropped). Keep enough bounded state for realistic
-// multi-block files without allowing unbounded growth.
-const MAX_STANDALONE_BLOCK_VARIANTS = 256
+// Each independently padded policy block contributes two stripped variants
+// (canonical blank separator or dropped). Keep enough bounded state for
+// realistic multi-block files without allowing unbounded growth.
+const MAX_STANDALONE_BLOCK_VARIANTS = 4096
 
 interface StrippedLineState {
   visible: string[]
@@ -349,37 +349,25 @@ function stripStandaloneMarkedBlocksVariants(
             masked: maskedLines[end + 1],
           }
         : undefined
-      const separatorVariants: Array<{ raw: string; masked: string }> = []
-      if (separator) {
-        const previousContent = baseVisible[baseVisible.length - 1] ?? ''
-        const preferredEol = previousContent.endsWith('\r\n') ? '\r\n' : '\n'
-        const normalized = {
-          raw: canonicalBlankSeparator(separator.raw, preferredEol),
-          masked: canonicalBlankSeparator(separator.masked, preferredEol),
-        }
-        separatorVariants.push(normalized)
-        if (normalized.raw !== separator.raw || normalized.masked !== separator.masked) {
-          separatorVariants.push(separator)
-        }
-      }
       const reservedForRemainingStates = states.length - 1 - stateIndex
-      if (separatorVariants.length === 0) {
+      if (!separator) {
         nextStates.push({
           visible: [...baseVisible],
           visibleMasked: [...baseMasked],
         })
       } else {
-        for (const [variantIndex, variant] of separatorVariants.entries()) {
-          if (
-            variantIndex > 0 &&
-            nextStates.length + 1 + reservedForRemainingStates >
-              MAX_STANDALONE_BLOCK_VARIANTS
-          ) continue
-          nextStates.push({
-            visible: [...baseVisible, variant.raw],
-            visibleMasked: [...baseMasked, variant.masked],
-          })
-        }
+        const previousContent = baseVisible[baseVisible.length - 1] ?? ''
+        const preferredEol = previousContent.endsWith('\r\n') ? '\r\n' : '\n'
+        nextStates.push({
+          visible: [
+            ...baseVisible,
+            canonicalBlankSeparator(separator.raw, preferredEol),
+          ],
+          visibleMasked: [
+            ...baseMasked,
+            canonicalBlankSeparator(separator.masked, preferredEol),
+          ],
+        })
         if (
           nextStates.length + 1 + reservedForRemainingStates <=
             MAX_STANDALONE_BLOCK_VARIANTS
