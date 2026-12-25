@@ -1,6 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { CORE_ROLE_CONTRACTS, ROOT_TEMPLATE_CONTRACTS } from '../prompt-guidance-contract.js';
+import {
+  CORE_ROLE_CONTRACTS,
+  PROMPT_REFACTOR_MARKER_CONTRACTS,
+  ROOT_TEMPLATE_CONTRACTS,
+} from '../prompt-guidance-contract.js';
 import { renderAgentsTemplate } from '../../cli/setup.js';
 import { assertContractSurface, loadSurface, listTrackedAgentSurfaces } from './prompt-guidance-test-helpers.js';
 
@@ -118,6 +122,34 @@ describe('prompt guidance contract', () => {
             outsideVerification,
             /required repository\/workflow checks|passing tests or explicit gaps|collected verification evidence|do not claim completion without fresh evidence/i,
             `${label} must not restate verification outside <verification>`,
+          );
+        }
+      }
+    }
+  });
+
+  it('removes the unused runtime-overlay contract and maintainer keyword-registry path (#4863)', () => {
+    const template = loadSurface('templates/AGENTS.md');
+    const schema = loadSurface('docs/guidance-schema.md');
+    assert.doesNotMatch(schema, /OMX:RUNTIME/);
+    assert.doesNotMatch(schema, /runtime overlay/i);
+    assert.equal(
+      PROMPT_REFACTOR_MARKER_CONTRACTS.some((contract) =>
+        contract.id === 'runtime-overlay-markers'
+        || contract.markers.some((marker) => marker.includes('OMX:RUNTIME'))),
+      false,
+      'removed runtime overlay marker contract must not remain registered',
+    );
+    for (const scope of ['user', 'project'] as const) {
+      for (const installMode of ['legacy', 'plugin'] as const) {
+        for (const teamMode of ['enabled', 'disabled'] as const) {
+          const label = `${scope}/${installMode}/${teamMode}`;
+          const rendered = renderAgentsTemplate(template, scope, installMode, teamMode).markdown;
+          assert.doesNotMatch(rendered, /OMX:RUNTIME/, `${label} must not reference the removed runtime overlay contract`);
+          assert.doesNotMatch(
+            rendered,
+            /src\/hooks\/keyword-registry\.ts/,
+            `${label} must not ship the maintainer keyword-registry path`,
           );
         }
       }

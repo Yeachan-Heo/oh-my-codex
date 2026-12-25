@@ -174,8 +174,6 @@ describe('agents-md helpers', () => {
       '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
       'verification guidance',
       '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
-      '<!-- OMX:RUNTIME:START -->',
-      '<!-- OMX:RUNTIME:END -->',
       OMX_MODELS_START_MARKER,
       'model table',
       OMX_MODELS_END_MARKER,
@@ -207,8 +205,6 @@ describe('agents-md helpers', () => {
       '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
       'verification guidance',
       '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
-      '<!-- OMX:RUNTIME:START -->',
-      '<!-- OMX:RUNTIME:END -->',
       OMX_MODELS_START_MARKER,
       OMX_MODELS_END_MARKER,
     ].join('\n');
@@ -418,8 +414,6 @@ describe('agents-md helpers', () => {
       '<!-- OMX:GUIDANCE:OPERATING:END -->',
       '<!-- OMX:GUIDANCE:VERIFYSEQ:START -->',
       '<!-- OMX:GUIDANCE:VERIFYSEQ:END -->',
-      '<!-- OMX:RUNTIME:START -->',
-      '<!-- OMX:RUNTIME:END -->',
       OMX_MODELS_START_MARKER,
       OMX_MODELS_END_MARKER,
     ].join('\n');
@@ -865,6 +859,45 @@ describe('agents-md helpers', () => {
         managedAgentsDigest(generated),
       );
     }
+  });
+
+  it('matches a managed baseline with six whitespace-padded policy blocks', () => {
+    const generated = [
+      OMX_MANAGED_AGENTS_START_MARKER,
+      ...Array.from({ length: 6 }, (_, index) => [
+        `Section ${index}`,
+        `Body ${index}.`,
+      ]).flat(),
+      OMX_MANAGED_AGENTS_END_MARKER,
+      '',
+    ].join('\n');
+    const record = parseAgentsGuidanceRecord(
+      serializeAgentsGuidanceRecord(generated, 'project') ?? '',
+      'project',
+    );
+    assert.notEqual(record, 'invalid');
+    if (record === 'invalid') return;
+
+    let withPolicies = generated;
+    for (let index = 0; index < 6; index += 1) {
+      const policyBlock = [
+        OMX_USER_POLICY_START_MARKER,
+        `Keep durable operator rule ${index}.`,
+        OMX_USER_POLICY_END_MARKER,
+      ].join('\n');
+      const needle = `Section ${index}\nBody ${index}.`;
+      assert.ok(withPolicies.includes(needle));
+      withPolicies = withPolicies.replace(
+        needle,
+        `Section ${index}\n \n${policyBlock}\n \nBody ${index}.`,
+      );
+    }
+
+    assert.notEqual(withPolicies, generated);
+    assert.equal(
+      guidanceSectionsMatch(classifyAgentsFile(withPolicies), record),
+      true,
+    );
   });
 
   it('ignores fenced marker examples when classifying managed boundaries and policy', () => {

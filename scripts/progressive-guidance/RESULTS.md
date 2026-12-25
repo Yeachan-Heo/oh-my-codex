@@ -24,13 +24,15 @@ reads files and reports.
 
 ## Baseline (`dev` `2d9d92973371a9bb27d90d2bc1e6e79ef6f5d0b9`, 2026-12-24)
 
-- `templates/AGENTS.md`: **19,086 bytes** (19.086 KB), 205 lines, sha256
-  `e63a120555959b3e9d8aec89e9e9d068bcd77f9a854fc48c005a3591a4e2332d`.
+- `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
+  `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
 - Plugin mirror: byte-identical.
 - #4795 reduced the canonical template from 26,192 bytes at
   `c57a42666e7365be28c42ef46eb9d62bcf7d7546` by 6,716 bytes (-25.6%) and moved
   Team model-resolution, composition and pipeline detail into
-  `docs/shared/agent-tiers.md` and the installed Team skill.
+  `docs/shared/agent-tiers.md` and the installed Team skill. Later compactions
+  (#4886, #4878, #4898) bring the current baseline to 18,971 bytes, 7,221 bytes
+  (-27.6%) below that revision.
 
 ### #4524 provisional targets
 
@@ -40,14 +42,14 @@ statuses from the canonical template only; a target with no candidate yet is
 
 | Target | Range | Measured | Status |
 | --- | --- | ---: | --- |
-| Canonical bootstrap template | 15–18 KB (15,000–18,000 B) | 19,086 B | **Not met** — 1,086 B above the 18 KB upper bound |
+| Canonical bootstrap template | 15–18 KB (15,000–18,000 B) | 18,971 B | **Not met** — 971 B above the 18 KB upper bound |
 | Staged template after workflow/role activation | 8–12 KB (8,000–12,000 B) | none | **Blocked / no candidate** |
 | L0 core alone (subset) | 5–8 KB (5,000–8,000 B) | none | **Blocked / no candidate** |
 
 For context, the production render before the generated marker/model table is
-15,242–17,438 B (inside the 15–18 KB range for rendered outputs), but the
-canonical template itself is 19,086 B and the full production output with the
-model table is 17,904–20,230 B. Byte targets alone do not decide acceptance.
+15,077–17,323 B (inside the 15–18 KB range for rendered outputs), but the
+canonical template itself is 18,971 B and the full production output with the
+model table is 17,739–20,115 B. Byte targets alone do not decide acceptance.
 
 ### Production renders
 
@@ -63,14 +65,14 @@ verification.
 
 | Scope | Install | Team | Rendered bytes | Model-table bytes | Output bytes |
 | --- | --- | --- | ---: | ---: | ---: |
-| user | legacy | enabled | 17,265 | 2,845 | 20,057 |
-| user | legacy | disabled | 15,242 | 2,715 | 17,904 |
-| user | plugin | enabled | 17,372 | 2,845 | 20,164 |
-| user | plugin | disabled | 15,349 | 2,715 | 18,011 |
-| project | legacy | enabled | 17,265 | 2,845 | 20,057 |
-| project | legacy | disabled | 15,242 | 2,715 | 17,904 |
-| project | plugin | enabled | 17,438 | 2,845 | 20,230 |
-| project | plugin | disabled | 15,415 | 2,715 | 18,077 |
+| user | legacy | enabled | 17,150 | 2,845 | 19,942 |
+| user | legacy | disabled | 15,077 | 2,715 | 17,739 |
+| user | plugin | enabled | 17,257 | 2,845 | 20,049 |
+| user | plugin | disabled | 15,184 | 2,715 | 17,846 |
+| project | legacy | enabled | 17,150 | 2,845 | 19,942 |
+| project | legacy | disabled | 15,077 | 2,715 | 17,739 |
+| project | plugin | enabled | 17,323 | 2,845 | 20,115 |
+| project | plugin | disabled | 15,250 | 2,715 | 17,912 |
 
 ### Current template module bytes
 
@@ -85,7 +87,7 @@ mixed sections.
 | --- | ---: | --- |
 | autonomy-directive | 568 | L0: one decision boundary for proceeding, asking and stopping |
 | intro | 1,238 | L0: identity, discovery and required anchors |
-| guidance_schema_contract | 366 | L0: retain machine markers and required anchors; move maintainer instructions to schema docs |
+| guidance_schema_contract | 306 | L0: retain machine markers and required anchors; move maintainer instructions to schema docs |
 | authority | 474 | L0: RFC 2119 terms and authority boundary; operating principles nested below |
 | operating_principles | 1,947 | L0: shared principles once |
 | roles | 8 | L0/L2 container: role boundaries at L0; specialist detail at L2 (child modules below) |
@@ -95,7 +97,7 @@ mixed sections.
 | agent_catalog | 245 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
 | workflows | 12 | L0/L1 container: workflow selection at L0; workflow procedures at L1 (child modules below) |
 | delegation_rules | 2,862 | L0/L2: mode choice and leader accountability at L0; worker details at L2 |
-| keyword_detection | 1,070 | L0/L1: explicit invocation, hook priority and fallback at L0; workflow prerequisites at L1 |
+| keyword_detection | 1,015 | L0/L1: explicit invocation, hook priority and fallback at L0; workflow prerequisites at L1 |
 | skills | 637 | L0: skill discovery and loading boundary; workflow details in installed skills |
 | verification | 1,048 | L0/L1: one evidence loop at L0; stage checks at L1 |
 | execution_protocols | 465 | L0: mode selection, stop/escalate, output and continuation rules |
