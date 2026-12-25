@@ -506,6 +506,11 @@ describe("agents/native-config", () => {
       assert.match(toml, /Ignore the ask-the-user and orchestration parts of AGENTS\.md/, role);
       assert.match(toml, /never authorize destructive, irreversible, or credential-gated actions yourself/, role);
       assert.match(toml, /stop and report blockers to the leader/, role);
+      assert.match(
+        toml,
+        /If project memory, priority notes, or wiki context is missing, ask the leader; if you cannot continue, finish and report what is missing\./,
+        role,
+      );
     }
 
     const exemptToml = generateAgentToml(
@@ -514,6 +519,7 @@ describe("agents/native-config", () => {
     );
     assert.doesNotMatch(exemptToml, /<native_subagent_leaf_guard>/);
     assert.doesNotMatch(exemptToml, /Ignore the ask-the-user and orchestration parts of AGENTS\.md/);
+    assert.doesNotMatch(exemptToml, /If project memory, priority notes, or wiki context is missing/);
   });
 
   it("keeps native-only leaf guards out of non-native role composition", () => {
