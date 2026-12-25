@@ -2264,6 +2264,52 @@ describe('omx setup AGENTS refresh behavior', () => {
     }
   });
 
+  it('skips a dangling .bak symlink when writing the AGENTS.md conflict backup', async () => {
+    const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-dangling-conflict-backup-')));
+    const restoreTty = setMockTty(false);
+    const home = join(wd, 'home');
+    const restoreHome = setMockHome(home);
+    try {
+      await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+      const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled' } as const;
+      await runSetupWithCapturedLogs(wd, options);
+      const agentsPath = join(wd, 'AGENTS.md');
+      const generated = await readFile(agentsPath, 'utf-8');
+      const edited = generated.replace(
+        '# oh-my-codex - Intelligent Multi-Agent Orchestration',
+        '# locally edited managed guidance',
+      );
+      assert.notEqual(edited, generated);
+      await writeFile(agentsPath, edited);
+
+      const danglingTarget = join(wd, 'missing-backup-target');
+      const backupPath = `${agentsPath}.bak`;
+      await symlink(danglingTarget, backupPath);
+
+      const conflict = await runSetupWithCapturedLogs(wd, options);
+      assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+      assert.equal(await readlink(backupPath), danglingTarget);
+      assert.equal(existsSync(danglingTarget), false);
+      const fallbackBackup = `${backupPath}.1`;
+      assert.equal(await readFile(fallbackBackup, 'utf-8'), edited);
+      assert.ok(conflict.includes(`Saved conflicted AGENTS.md backup at ${fallbackBackup}.`), conflict);
+      assert.match(conflict, /Recovery: omx setup --scope project --force/);
+      assert.match(conflict, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+
+      const forced = await runSetupWithCapturedLogs(wd, { ...options, force: true });
+      assert.equal(await readlink(backupPath), danglingTarget);
+      assert.equal(existsSync(danglingTarget), false);
+      const forcedBackup = `${backupPath}.2`;
+      assert.equal(await readFile(forcedBackup, 'utf-8'), edited);
+      assert.ok(forced.includes(`Recover local edits with: cp ${forcedBackup} ${agentsPath}`), forced);
+      assert.match(forced, /agents_md: updated=1, unchanged=0, backed_up=1, skipped=0, removed=0/);
+    } finally {
+      restoreHome();
+      restoreTty();
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('preserves local edits in the managed model table during refresh', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-model-edit-'));
     const restoreTty = setMockTty(false);
