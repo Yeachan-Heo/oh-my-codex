@@ -287,7 +287,8 @@ function extractSearchableTexts(parsed: JsonRecord | null, rawLine: string): Sea
 }
 
 function messageFingerprint(payload: JsonRecord, isEvent: boolean): string | null {
-  if (Array.isArray(payload.local_images) && payload.local_images.length) return null;
+  const unsupported = [payload.local_images, payload.file_ids, payload.audio, payload.audio_references, payload.local_audio];
+  if (unsupported.some(attachments => Array.isArray(attachments) && attachments.length > 0)) return null;
   const content = isEvent ? payload.message : payload.content;
   const images = isEvent ? payload.images ?? [] : [];
   if (!Array.isArray(images) || !images.every(asString)) return null;
@@ -314,7 +315,7 @@ function messageFingerprint(payload: JsonRecord, isEvent: boolean): string | nul
   if (payload.role === 'assistant' && parts.length > 1) return null;
   const text = parts.join('');
   if (!text && !images.length) return null;
-  return createHash('sha256').update(JSON.stringify([text, images])).digest('hex');
+  return createHash('sha256').update(JSON.stringify([text, images, asString(payload.phase)])).digest('hex');
 }
 
 function consumeMirror(pending: Map<string, number>, payload: JsonRecord, isEvent: boolean): boolean {

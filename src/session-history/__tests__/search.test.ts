@@ -73,6 +73,35 @@ describe('searchSessionHistory', () => {
       assert.deepEqual(report.results.map(hit => hit.line_number), [2, 3, 4, 7, 8, 9, 10]);
     });
 
+    for (const [field, attachments] of Object.entries({
+      file_ids: ['file-image'],
+      audio: ['data:audio/wav;base64,AA=='],
+      audio_references: [{ file_id: 'file-audio' }],
+      local_audio: ['voice.wav'],
+    })) {
+      it(`keeps user messages with ${field} separate from plain text`, async () => {
+        await writeRollout(codexHomeDir, '2026-03-10', 'rollout-attachments.jsonl', [
+          meta, { type: 'event_msg', payload: { type: 'user_message', message: 'again', [field]: attachments } },
+          response('again'),
+          { type: 'event_msg', payload: { type: 'user_message', message: 'again', [field]: [] } },
+        ]);
+        const report = await searchSessionHistory({ codexHomeDir, query: 'again' });
+        assert.deepEqual(report.results.map(hit => hit.line_number), [2, 3]);
+      });
+    }
+
+    it('pairs identical assistant text only within the same phase', async () => {
+      const agent = (phase: string) => ({ type: 'event_msg', payload: { type: 'agent_message', message: 'done', phase } });
+      const assistant = (phase: string) => ({ type: 'response_item', payload: {
+        type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'done' }], phase,
+      } });
+      await writeRollout(codexHomeDir, '2026-03-10', 'rollout-phases.jsonl', [
+        meta, agent('commentary'), assistant('final_answer'), agent('final_answer'), assistant('commentary'),
+      ]);
+      const report = await searchSessionHistory({ codexHomeDir, query: 'done' });
+      assert.deepEqual(report.results.map(hit => hit.line_number), [2, 3]);
+    });
+
     it('does not pair an agent event with the concatenation of separate assistant blocks', async () => {
       await writeRollout(codexHomeDir, '2026-03-10', 'rollout-assistant.jsonl', [
         meta, { type: 'event_msg', payload: { type: 'agent_message', message: 'AB' } },
