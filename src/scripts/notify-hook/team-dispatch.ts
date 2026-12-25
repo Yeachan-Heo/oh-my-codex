@@ -864,7 +864,11 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
   const attemptCountAtStart = Number.isFinite(request.attempt_count)
     ? Math.max(0, Math.floor(request.attempt_count))
     : 0;
-  const submitKeyPresses = resolveWorkerCliForRequest(request, config) === 'claude' ? 1 : 2;
+  const requestWorkerCli = resolveWorkerCliForRequest(request, config);
+  const submitKeyPresses = requestWorkerCli === 'claude' ? 1 : 2;
+  const shouldQueueFirstSubmit = (capture) => leaderTargeted
+    || (requestWorkerCli === 'codex' && paneHasActiveTask(capture));
+  let queueFirstSubmit = shouldQueueFirstSubmit(paneGuard.paneCapture);
   let preCaptureHasTrigger = false;
   if (attemptCountAtStart >= 1) {
     const preCaptureProof = await verifyExplicitPane();
@@ -899,7 +903,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
     submitKeyPresses,
     submitKey: 'Enter',
     typePrompt: shouldTypePrompt,
-    queueFirstSubmit: leaderTargeted,
+    queueFirstSubmit,
   });
   if (!sendResult.ok) {
     return {
@@ -946,6 +950,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
         // Capture failed; fall through to retry Enter.
       }
       if (wideCap) {
+        if (shouldQueueFirstSubmit(wideCap.stdout)) queueFirstSubmit = true;
         const triggerInNarrow = capturedPaneContainsTrigger(narrowCap.stdout, request.trigger_message);
         const triggerNearTail = capturedPaneContainsTriggerNearTail(wideCap.stdout, request.trigger_message);
         if (triggerInNarrow || triggerNearTail) {
@@ -961,7 +966,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
             submitKeyPresses,
             submitKey: 'Enter',
             typePrompt: false,
-            queueFirstSubmit: leaderTargeted,
+            queueFirstSubmit,
           });
           if (!retrySend.ok && retrySend.reason === EXACT_PANE_UNAVAILABLE_REASON) {
             return exactPaneFailure({ reason: retrySend.reason, proof: retrySend.exactPaneProof }, true);
@@ -1018,7 +1023,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
       submitKeyPresses,
       submitKey: 'Enter',
       typePrompt: false,
-      queueFirstSubmit: leaderTargeted,
+      queueFirstSubmit,
     });
     if (!retrySend.ok && retrySend.reason === EXACT_PANE_UNAVAILABLE_REASON) {
       return exactPaneFailure({ reason: retrySend.reason, proof: retrySend.exactPaneProof }, true);
