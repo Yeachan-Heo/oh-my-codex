@@ -1134,7 +1134,7 @@ function normalizeHudMutationAuthority(authority: HudTmuxMutationAuthority): Hud
   const leaderPaneId = parseCanonicalTmuxPaneId(authority.leaderPaneId);
   const leaderPanePid = parsePositiveInteger(authority.leaderPanePid);
   const ownerId = authority.ownerId.trim();
-  if (!leaderPaneId || !leaderPanePid || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(ownerId)) return null;
+  if (!leaderPaneId || !leaderPanePid || !(parseCanonicalTmuxPaneId(ownerId) || /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(ownerId))) return null;
   return { leaderPaneId, leaderPanePid: String(leaderPanePid), ownerId };
 }
 
