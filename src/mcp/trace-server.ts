@@ -42,11 +42,11 @@ function keepLastEntries(entries: TraceEntry[], entry: TraceEntry, limit: number
     return;
   }
 
-  if (compareTraceTimestamp(entry, entries[0]) <= 0) return;
+  if (compareTraceTimestamp(entry, entries[0]) < 0) return;
 
   entries[0] = entry;
   let i = 0;
-  while (i + 1 < entries.length && compareTraceTimestamp(entries[i], entries[i + 1]) > 0) {
+  while (i + 1 < entries.length && compareTraceTimestamp(entries[i], entries[i + 1]) >= 0) {
     [entries[i], entries[i + 1]] = [entries[i + 1], entries[i]];
     i++;
   }

@@ -98,6 +98,51 @@ describe('trace-server log readers', () => {
     }
   });
 
+  it('keeps the latest entries on tied timestamps when last is provided', async () => {
+    process.env.OMX_TRACE_SERVER_DISABLE_AUTO_START = '1';
+    const { readLogFiles } = await import('../trace-server.js');
+
+    const wd = await mkdtemp(join(tmpdir(), 'omx-trace-test-'));
+    try {
+      const logsDir = join(wd, '.omx', 'logs');
+      await mkdir(logsDir, { recursive: true });
+
+      const allTied = ['t1', 't2', 't3', 't4'].map((turn_id) => ({
+        timestamp: '2020-01-01T00:00:00.000Z',
+        type: 'assistant',
+        turn_id,
+      }));
+      await writeFile(join(logsDir, 'turns-2020-01-01.jsonl'), `${allTied.map(e => JSON.stringify(e)).join('\n')}\n`);
+
+      const fullAllTied = await readLogFiles(logsDir);
+      const lastAllTied = await readLogFiles(logsDir, 2);
+      assert.deepEqual(
+        lastAllTied.map((e: { turn_id?: string }) => e.turn_id),
+        fullAllTied.slice(-2).map((e: { turn_id?: string }) => e.turn_id),
+      );
+      assert.deepEqual(lastAllTied.map((e: { turn_id?: string }) => e.turn_id), ['t3', 't4']);
+
+      const mixed = [
+        { timestamp: '2020-01-01T00:00:00.000Z', type: 'assistant', turn_id: 't0' },
+        { timestamp: '2020-01-01T00:00:01.000Z', type: 'assistant', turn_id: 't1' },
+        { timestamp: '2020-01-01T00:00:01.000Z', type: 'assistant', turn_id: 't2' },
+        { timestamp: '2020-01-01T00:00:01.000Z', type: 'assistant', turn_id: 't3' },
+        { timestamp: '2020-01-01T00:00:02.000Z', type: 'assistant', turn_id: 't4' },
+      ];
+      await writeFile(join(logsDir, 'turns-2020-01-01.jsonl'), `${mixed.map(e => JSON.stringify(e)).join('\n')}\n`);
+
+      const fullMixed = await readLogFiles(logsDir);
+      const lastMixed = await readLogFiles(logsDir, 3);
+      assert.deepEqual(
+        lastMixed.map((e: { turn_id?: string }) => e.turn_id),
+        fullMixed.slice(-3).map((e: { turn_id?: string }) => e.turn_id),
+      );
+      assert.deepEqual(lastMixed.map((e: { turn_id?: string }) => e.turn_id), ['t2', 't3', 't4']);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('summarizes log history incrementally without materializing turn entries', async () => {
     process.env.OMX_TRACE_SERVER_DISABLE_AUTO_START = '1';
     const { summarizeLogFiles } = await import('../trace-server.js');
