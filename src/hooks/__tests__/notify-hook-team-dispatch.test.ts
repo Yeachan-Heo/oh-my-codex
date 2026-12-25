@@ -2874,6 +2874,62 @@ exit 0
     }
   });
 
+  it('queues worker-targeted dispatch with Tab before submit when a busy Codex worker has an unsent draft', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-hook-team-dispatch-'));
+    const fakeBinDir = join(cwd, 'fake-bin');
+    const tmuxLogPath = join(cwd, 'tmux.log');
+    const captureFile = join(cwd, 'capture.txt');
+    const previousPath = process.env.PATH;
+    try {
+      await mkdir(fakeBinDir, { recursive: true });
+      await writeFile(join(fakeBinDir, 'tmux'), buildFakeTmux(tmuxLogPath));
+      await chmod(join(fakeBinDir, 'tmux'), 0o755);
+      await writeFile(captureFile, [
+        '• Working... (esc to interrupt)',
+        '› check inbox',
+        '›',
+      ].join('\n'));
+      process.env.PATH = `${fakeBinDir}:${previousPath || ''}`;
+      process.env.OMX_TEST_CAPTURE_FILE = captureFile;
+
+      await initTeamState('alpha', 'task', 'executor', 1, cwd);
+      const config = await readTeamConfig('alpha', cwd);
+      assert.ok(config?.workers[0]);
+      if (!config?.workers[0]) throw new Error('missing worker');
+      config.workers[0].pane_id = '%42';
+      config.workers[0].pid = 4242;
+      config.workers[0].worker_cli = 'codex';
+      bindCanonicalTeamPaneAuthority(config);
+      await saveTeamConfig(config, cwd);
+      const queued = await enqueueDispatchRequest('alpha', {
+        kind: 'inbox',
+        to_worker: 'worker-1',
+        worker_index: 1,
+        pane_id: '%42',
+        trigger_message: 'check inbox',
+      }, cwd);
+
+      const modulePath = new URL('../../../dist/scripts/notify-hook/team-dispatch.js', import.meta.url).pathname;
+      const mod = await import(pathToFileURL(modulePath).href);
+      const result = await mod.drainPendingTeamDispatch({ cwd, maxPerTick: 5 });
+
+      assert.equal(result.processed, 1, 'busy Codex worker dispatch should be confirmed after queue-first submit');
+      const request = await readDispatchRequest('alpha', queued.request.request_id, cwd);
+      assert.equal(request?.status, 'delivered');
+      const tmuxLog = await readFile(tmuxLogPath, 'utf8');
+      const tabMatches = tmuxLog.match(/send-keys -t %42 Tab/g) || [];
+      assert.equal(tabMatches.length, 1, `busy worker dispatch must queue via Tab before submit:\n${tmuxLog}`);
+      const tabIndex = tmuxLog.indexOf('send-keys -t %42 Tab');
+      const enterIndex = tmuxLog.indexOf('send-keys -t %42 Enter');
+      assert.ok(tabIndex >= 0 && enterIndex > tabIndex, `Tab must precede Enter for busy worker dispatch:\n${tmuxLog}`);
+    } finally {
+      if (typeof previousPath === 'string') process.env.PATH = previousPath;
+      else delete process.env.PATH;
+      delete process.env.OMX_TEST_CAPTURE_FILE;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('does not confirm while pane is still bootstrapping even when trigger is absent', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-hook-team-dispatch-'));
     const fakeBinDir = join(cwd, 'fake-bin');
