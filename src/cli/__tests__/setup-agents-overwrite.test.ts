@@ -3703,6 +3703,56 @@ describe('omx setup AGENTS refresh behavior', () => {
     });
   }
 
+  for (const variant of [
+    { name: 'ordinary refresh', mergeAgents: false },
+    { name: 'merge-agents switch', mergeAgents: true },
+  ] as const) {
+    it(`preserves a locally edited model-table heading in a legacy four-column model-table-only AGENTS.md without an ownership baseline (${variant.name})`, async () => {
+      const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-model-only-4col-heading-edit-')));
+      const restoreTty = setMockTty(false);
+      const home = join(wd, 'home');
+      const restoreHome = setMockHome(home);
+      try {
+        await mkdir(join(wd, '.omx', 'state'), { recursive: true });
+        const agentsPath = join(wd, 'AGENTS.md');
+        const recordPath = join(wd, '.omx', 'agents-guidance.json');
+        const edited = [
+          '# Team Instructions',
+          '',
+          'Keep this custom guidance.',
+          '',
+          OMX_MODELS_START_MARKER,
+          '## Locally edited model table heading',
+          '',
+          '| Role | Model | Reasoning Effort | Use Case |',
+          '| --- | --- | --- | --- |',
+          '| Leader/main session | `legacy-frontier` | high | stale |',
+          OMX_MODELS_END_MARKER,
+          '',
+          'Footer guidance stays user-owned.',
+        ].join('\n');
+        await writeFile(agentsPath, edited);
+        const options = { scope: 'project', installMode: 'legacy', teamMode: 'disabled' } as const;
+
+        const output = await runSetupWithCapturedLogs(
+          wd,
+          variant.mergeAgents ? { ...options, mergeAgents: true } : options,
+        );
+
+        assert.equal(await readFile(agentsPath, 'utf-8'), edited);
+        assert.match(output, /Local edits detected inside the OMX-managed AGENTS\.md region/);
+        assert.match(output, /Skipping AGENTS\.md refresh to preserve them\. Recovery: omx setup --scope project --force/);
+        assert.match(output, /agents_md: updated=0, unchanged=0, backed_up=0, skipped=1, removed=0/);
+        assert.equal(await readFile(`${agentsPath}.bak`, 'utf-8'), edited);
+        assert.equal(existsSync(recordPath), false);
+      } finally {
+        restoreHome();
+        restoreTty();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('preserves a deleted model-table row in a legacy model-table-only AGENTS.md when setup switches to merge-agents', async () => {
     const wd = await realpath(await mkdtemp(join(tmpdir(), 'omx-setup-legacy-model-only-delete-row-')));
     const restoreTty = setMockTty(false);
