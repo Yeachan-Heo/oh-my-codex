@@ -642,12 +642,17 @@ describe("native SessionStart session context", () => {
       await writeFile(
         join(cwd, ".omx", "project-memory.json"),
         JSON.stringify({
+          techStack: "CHILD_VISIBLE_MEMORY",
           directives: [{
             directive: "Keep leader scope",
             priority: "high",
             timestamp: new Date().toISOString(),
           }],
         }),
+      );
+      await writeFile(
+        join(cwd, ".omx", "notepad.md"),
+        "## PRIORITY\nCHILD_VISIBLE_PRIORITY\n",
       );
       const appendix = "LEADER_ONLY_LAUNCH_APPENDIX";
       await writeSessionLaunchContext(cwd, rootSessionId, {
@@ -694,6 +699,10 @@ describe("native SessionStart session context", () => {
       assert.match(childContext, /\*\*Native Subagent Routing:\*\*/);
       assert.match(childContext, /\*\*Standing Directives:\*\*/);
       assert.match(childContext, /Keep leader scope/);
+      assert.match(childContext, /\[Project memory\]/);
+      assert.match(childContext, /CHILD_VISIBLE_MEMORY/);
+      assert.match(childContext, /\[Priority notes\]/);
+      assert.match(childContext, /CHILD_VISIBLE_PRIORITY/);
       assert.equal(childContext.includes(appendix), false);
       assert.equal(childContext.includes("Ralph Ralplan-First Gate"), false);
       assert.equal(childContext.includes("**Orchestration Mode:** team"), false);

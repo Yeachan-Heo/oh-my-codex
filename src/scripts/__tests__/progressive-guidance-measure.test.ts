@@ -558,6 +558,16 @@ describe('progressive guidance offline measurement', () => {
         currentPhase: 'starting',
       });
       await writeFile(join(workerCwd, 'worker-dirty.txt'), 'worker change\n');
+      await writeFile(join(workerCwd, 'project-memory.json'), JSON.stringify({
+        techStack: 'WORKER_VISIBLE_MEMORY',
+        directives: [{
+          directive: 'Worker standing directive',
+          priority: 'high',
+          timestamp: new Date().toISOString(),
+        }],
+      }));
+      await mkdir(join(workerCwd, '.omx'), { recursive: true });
+      await writeFile(join(workerCwd, '.omx', 'notepad.md'), '## PRIORITY\nWORKER_VISIBLE_PRIORITY\n');
       await writeSessionLaunchContext(workerCwd, 'worker-native-1', {
         version: 1,
         dirtyWorktree: true,
@@ -586,6 +596,12 @@ describe('progressive guidance offline measurement', () => {
         (workerResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
           ?.hookSpecificOutput?.additionalContext ?? '',
       );
+      assert.match(workerContext, /\[Project memory\]/);
+      assert.match(workerContext, /WORKER_VISIBLE_MEMORY/);
+      assert.match(workerContext, /\[Priority notes\]/);
+      assert.match(workerContext, /WORKER_VISIBLE_PRIORITY/);
+      assert.match(workerContext, /\*\*Standing Directives:\*\*/);
+      assert.match(workerContext, /Worker standing directive/);
       const teamOrchestratorOverlay = await readTeamOrchestratorOverlay();
       const observations = [
         {
