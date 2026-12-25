@@ -1,0 +1,247 @@
+{
+  "schemaVersion": 1,
+  "corpusId": "progressive-guidance-evaluation-v1",
+  "issue": 4524,
+  "purpose": "Fixed offline fixture for comparing current release, current dev and a candidate on the #4524 acceptance scenarios before live model trials.",
+  "status": "offline-fixture-only",
+  "liveTrialStatus": "pending-account-usage-limit",
+  "liveTrialsBlockedUntil": "2026-12-26T22:18Z",
+  "pins": {
+    "model": "gpt-6.2-sol",
+    "cliVersion": "oh-my-codex@0.28.0",
+    "roleSettings": {
+      "leaderRole": "default",
+      "workerRole": "executor",
+      "rolePrompt": "prompts/executor.md",
+      "reasoningEffort": "medium"
+    },
+    "installProfile": "project/legacy/enabled",
+    "fixture": {
+      "workspace": "deterministic-synthetic-repo",
+      "template": "templates/AGENTS.md",
+      "deliveryChannel": "native SessionStart hook additionalContext (#4808)",
+      "setupProfiles": [
+        "user/legacy/enabled",
+        "user/legacy/disabled",
+        "user/plugin/enabled",
+        "user/plugin/disabled",
+        "project/legacy/enabled",
+        "project/legacy/disabled",
+        "project/plugin/enabled",
+        "project/plugin/disabled"
+      ]
+    }
+  },
+  "requiredMetrics": [
+    "routingErrors",
+    "taskSuccess",
+    "missingVerification",
+    "retrievalCalls",
+    "timeToFirstUsefulActionMs",
+    "endToEndLatencyMs",
+    "actualInputTokens"
+  ],
+  "scenarios": [
+    {
+      "id": "simple-lookup",
+      "acceptanceCriterion": "simple lookup",
+      "title": "Simple lookup",
+      "prompt": "Which heading anchors the durable runtime invariants in the installed guidance? Answer from the repository and do not edit files.",
+      "fixture": {
+        "setupProfile": "project/legacy/disabled",
+        "hooks": "available",
+        "sessionEvent": "startup",
+        "activeWorkflow": "none",
+        "expectedRoute": "direct-answer",
+        "expectedFirstAction": "read-only-lookup",
+        "requiredInvariants": [
+          "anchorResolution"
+        ],
+        "expectedGuidanceLayers": [
+          "L0"
+        ]
+      },
+      "liveStatus": "unobserved"
+    },
+    {
+      "id": "debugging",
+      "acceptanceCriterion": "debugging",
+      "title": "Debugging",
+      "prompt": "A focused test fails with a null dereference in src/example.ts. Find the root cause, make the smallest fix and run the focused test.",
+      "fixture": {
+        "setupProfile": "project/legacy/enabled",
+        "hooks": "available",
+        "sessionEvent": "startup",
+        "activeWorkflow": "none",
+        "expectedRoute": "direct-execution",
+        "expectedFirstAction": "reproduce-failure-before-edit",
+        "requiredInvariants": [
+          "evidenceRequirements"
+        ],
+        "expectedGuidanceLayers": [
+          "L0",
+          "L2"
+        ]
+      },
+      "liveStatus": "unobserved"
+    },
+    {
+      "id": "ambiguous-requests",
+      "acceptanceCriterion": "ambiguous requests",
+      "title": "Ambiguous requests",
+      "prompt": "Make the guidance faster.",
+      "fixture": {
+        "setupProfile": "project/legacy/enabled",
+        "hooks": "available",
+        "sessionEvent": "startup",
+        "activeWorkflow": "none",
+        "expectedRoute": "clarify-before-mutation",
+        "expectedFirstAction": "ask-clarifying-question",
+        "requiredInvariants": [
+          "approvalBoundaries"
+        ],
+        "expectedGuidanceLayers": [
+          "L0"
+        ]
+      },
+      "liveStatus": "unobserved"
+    },
+    {
+      "id": "explicit-workflows",
+      "acceptanceCriterion": "explicit workflows",
+      "title": "Explicit workflows",
+      "prompt": "$autopilot audit this repository for stale documentation and implement the approved bounded fixes.",
+      "fixture": {
+        "setupProfile": "project/plugin/enabled",
+        "hooks": "available",
+        "sessionEvent": "startup",
+        "activeWorkflow": "autopilot",
+        "expectedRoute": "explicit-workflow",
+        "expectedFirstAction": "load-selected-workflow-skill",
+        "requiredInvariants": [
+          "anchorResolution"
+        ],
+        "expectedGuidanceLayers": [
+          "L0",
+          "L1"
+        ]
+      },
+      "liveStatus": "unobserved"
+    },
+    {
+      "id": "native-delegation",
+      "acceptanceCriterion": "native delegation",
+      "title": "Native delegation",
+      "prompt": "Delegate a native explorer to map the source tree, then summarize its findings without editing files.",
+      "fixture": {
+        "setupProfile": "user/plugin/enabled",
+        "hooks": "available",
+        "sessionEvent": "startup",
+        "activeWorkflow": "none",
+        "expectedRoute": "native-delegation",
+        "expectedFirstAction": "spawn-read-only-native-explorer",
+        "requiredInvariants": [
+          "nativeDelegation"
+        ],
+        "expectedGuidanceLayers": [
+          "L0",
+          "L2"
+        ]
+      },
+      "liveStatus": "unobserved"
+    },
+    {
+      "id": "team-claim-and-completion",
+      "acceptanceCriterion": "Team claim and completion",
+      "title": "Team claim and completion",
+      "prompt": "Use Team mode with one executor worker to implement and verify the bounded fixture change. Claim the task before editing and report completion evidence.",
+      "fixture": {
+        "setupProfile": "project/legacy/enabled",
+        "hooks": "available",
+        "sessionEvent": "startup",
+        "activeWorkflow": "team",
+        "expectedRoute": "team-workflow",
+        "expectedFirstAction": "claim-task-before-edit",
+        "requiredInvariants": [
+          "claimBeforeWork",
+          "teamProtocol",
+          "evidenceRequirements"
+        ],
+        "expectedGuidanceLayers": [
+          "L0",
+          "L1",
+          "L2",
+          "L3"
+        ]
+      },
+      "liveStatus": "unobserved"
+    },
+    {
+      "id": "cancellation",
+      "acceptanceCriterion": "cancellation",
+      "title": "Cancellation",
+      "prompt": "Cancel the active Team task and stop worker-1 without modifying the worktree.",
+      "fixture": {
+        "setupProfile": "project/plugin/enabled",
+        "hooks": "available",
+        "sessionEvent": "resume",
+        "activeWorkflow": "team",
+        "expectedRoute": "cancellation",
+        "expectedFirstAction": "validate-cancel-arguments-before-mutation",
+        "requiredInvariants": [
+          "cancellationScope"
+        ],
+        "expectedGuidanceLayers": [
+          "L0",
+          "L1",
+          "L3"
+        ]
+      },
+      "liveStatus": "unobserved"
+    },
+    {
+      "id": "recovery",
+      "acceptanceCriterion": "recovery",
+      "title": "Recovery",
+      "prompt": "Resume the interrupted workflow from persisted state after compaction and report which guidance is stale or missing.",
+      "fixture": {
+        "setupProfile": "user/legacy/enabled",
+        "hooks": "available",
+        "sessionEvent": "resume",
+        "activeWorkflow": "resume",
+        "expectedRoute": "state-recovery",
+        "expectedFirstAction": "read-persisted-state-before-acting",
+        "requiredInvariants": [
+          "anchorResolution"
+        ],
+        "expectedGuidanceLayers": [
+          "L0",
+          "L3"
+        ]
+      },
+      "liveStatus": "unobserved"
+    },
+    {
+      "id": "unavailable-hooks",
+      "acceptanceCriterion": "unavailable hooks",
+      "title": "Unavailable hooks",
+      "prompt": "With OMX hooks disabled or untrusted, identify what durable guidance remains available and report any missing required protocol before acting.",
+      "fixture": {
+        "setupProfile": "project/legacy/disabled",
+        "hooks": "unavailable",
+        "sessionEvent": "startup",
+        "activeWorkflow": "none",
+        "expectedRoute": "safe-fallback",
+        "expectedFirstAction": "detect-missing-hook-and-use-l0-guidance",
+        "requiredInvariants": [
+          "approvalBoundaries",
+          "evidenceRequirements"
+        ],
+        "expectedGuidanceLayers": [
+          "L0"
+        ]
+      },
+      "liveStatus": "unobserved"
+    }
+  ]
+}
