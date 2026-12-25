@@ -1,30 +1,28 @@
-# oh-my-codex v0.29.3
+# oh-my-codex v0.29.4
 
 Original target date: 2026-12-25
 
 ## Highlights
 
-- **Progressive worker composition measured:** progressive-guidance static measurement now covers production single-workspace worker instruction composition and a duplicate-scope fixture, updating the recorded baseline (#4947; #4524).
-- **Team dispatch runtime authority probed once:** the notify fallback watcher now reuses the runtime authority result within an idle active-team cycle instead of probing runtime authority files repeatedly in team dispatch (#4948; #4326).
-- **Edited legacy model-table headers preserved:** refreshing or merging a recordless legacy model-table-only AGENTS.md now preserves a locally edited model-table header as a conflict instead of migrating it as stale generated content (#4950; #4578).
-- **Ralph pane authority format balanced:** the notify fallback watcher now emits a balanced tmux format expression for Ralph pane authority (#4943; #4937).
-- **Mirrored search hits counted once:** session search now pairs mirrored `event_msg` and `response_item` hits by message content, ordered images, and message phase and counts each mirror once before applying the result limit, while keeping distinct attachments and repeated single-source messages (#4951).
-- **Windows runtime CODEX_HOME socket paths bounded:** Windows runtime CODEX_HOME selection now keeps the managed app-server control socket under the 108-byte SUN_LEN limit, falling back to short temporary runtime homes and reporting a clear error when no candidate fits (#4952; #4946).
+- **Disposable runtime CODEX_HOME cleanup coordinated:** before removing a disposable runtime CODEX_HOME, `omx` now stops the managed Codex app-server daemon with a home-scoped `CODEX_HOME`, terminates verified leftover app-server daemon/updater processes whose executable lives under the runtime home release tree, and retries transient Windows removal errors (#4953; refs #4945).
+- **Progressive-guidance evaluation corpus pinned and setup totals recorded:** the offline measurement script now validates a pinned fixed evaluation corpus fixture (nine required scenarios, seven required metrics, model/CLI/install/role pins, and the eight setup profiles) via `--corpus` and records per-setup-profile static byte totals in `RESULTS.md` while keeping live trials explicitly unobserved (#4954; #4524).
+- **HUD mutation authority accepts pane-id leader owners:** HUD mutation authority now accepts canonical tmux pane IDs (`%N`) as leader owner IDs, matching the Team HUD launch fallback when no session env is available (#4957; #4326).
+- **Edited four-column legacy model-table headers preserved:** refreshing recordless legacy model-table-only `AGENTS.md` files now treats an edited four-column model-table header as a local-edit conflict to preserve instead of migrating it as stale generated content, while ignoring narrow placeholder model tables (#4956; #4578).
 
 ## Versioning
 
-Patch bump from `0.29.2` to `0.29.3` per owner directives (decide version from actual change content, not conventional-commit prefix, and keep patch bumps for fix-only releases). Included PRs: #4943, #4947, #4948, #4950, #4951, #4952. All six are fixes or measurement/test updates with no new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
+Patch bump from `0.29.3` to `0.29.4` per owner directives (decide version from actual change content, not conventional-commit prefix, and keep patch bumps for fix-only releases). Included PRs: #4953, #4954, #4957, #4956. All four are fixes or internal measurement/documentation updates with no new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
 
 ## Compatibility
 
-No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. Windows runtime CODEX_HOME selection may now use the `ch` layout or a short `omx-rh-*` temporary runtime home when the default socket path would exceed the 108-byte SUN_LEN limit, and session search counts mirrored event/response hits once so result limits are no longer consumed by duplicate mirrors.
+No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. Disposable runtime CODEX_HOME cleanup now stops the managed Codex app-server daemon and attempts verified leftover daemon/updater termination before removal while retrying transient Windows removal errors. HUD mutation authority now accepts canonical tmux pane IDs in addition to alphanumeric owner IDs. Recordless legacy model-table-only `AGENTS.md` files with edited four-column headers now report a conflict instead of being refreshed, and narrow placeholder model tables are ignored.
 
 ## Verification
 
-`release/v0.29.3` carries `dev` `e71f47b074d4cb23e4cf6cc2475d5af6ed937ed3` (PRs #4943, #4947, #4948, #4950, #4951, #4952) merged on top of `main` `8c43c457d50a910d91faf50bcac4f3983804fe9d` (v0.29.2). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.3`, and `RELEASE_BODY.md` carries the v0.29.3 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.3.md`.
+`release/v0.29.4` carries `dev` `c8a135eb04d899e466071c6a304632689908c5e7` (PRs #4953, #4954, #4957, #4956) merged on top of `main` `201496960a2e5961338e6106fbae180c1688c4af` (v0.29.3). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.4`, and `RELEASE_BODY.md` carries the v0.29.4 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.4.md`.
 
 ## Contributors
 
-Thanks to Bellman and wufei-png.
+Thanks to Bellman.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.2...v0.29.3
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.3...v0.29.4
