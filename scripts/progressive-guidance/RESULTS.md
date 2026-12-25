@@ -27,12 +27,12 @@ reads files and reports.
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
 - Plugin mirror: byte-identical.
-- #4795 reduced the canonical template from 26,192 bytes at
-  `c57a42666e7365be28c42ef46eb9d62bcf7d7546` by 6,716 bytes (-25.6%) and moved
+- #4795 reduced the canonical template from 27,023 bytes at
+  `7383fcdceb58b12b751df3e892ddff6c6556cce4` by 7,547 bytes (-27.9%) and moved
   Team model-resolution, composition and pipeline detail into
   `docs/shared/agent-tiers.md` and the installed Team skill. Later compactions
-  (#4886, #4878, #4898) bring the current baseline to 18,971 bytes, 7,221 bytes
-  (-27.6%) below that revision.
+  (#4886, #4878, #4898) bring the current baseline to 18,971 bytes, 8,052 bytes
+  (-29.8%) below that revision.
 
 ### #4524 provisional targets
 

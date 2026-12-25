@@ -784,6 +784,59 @@ describe('progressive guidance offline measurement', () => {
       'RESULTS.md current baseline reduction percentage must match the measured template',
     );
 
+    if (gitAvailable && !isShallow) {
+      const sourceRevision = baselineReduction[2];
+      const compactCommit = spawnSync(
+        'git',
+        ['log', '-1', '--format=%H', '--fixed-strings', '--grep=(#4795)'],
+        { cwd: repoRoot, encoding: 'utf8', timeout: 10_000 },
+      );
+      assert.equal(compactCommit.status, 0, 'git log must find the #4795 commit');
+      const compactSha = compactCommit.stdout.trim();
+      assert.match(compactSha, /^[0-9a-f]{40}$/);
+      const compactParent = spawnSync(
+        'git',
+        ['show', '-s', '--format=%P', compactSha],
+        { cwd: repoRoot, encoding: 'utf8', timeout: 10_000 },
+      );
+      assert.equal(compactParent.status, 0, `#4795 commit ${compactSha} must exist`);
+      assert.equal(
+        compactParent.stdout.trim().split(/\s+/)[0],
+        sourceRevision,
+        'RESULTS.md #4795 reduction source revision must be the #4795 parent',
+      );
+      const sourceTemplate = spawnSync(
+        'git',
+        ['show', `${sourceRevision}:templates/AGENTS.md`],
+        { cwd: repoRoot, timeout: 10_000, maxBuffer: 10 * 1024 * 1024 },
+      );
+      assert.equal(
+        sourceTemplate.status,
+        0,
+        `RESULTS.md #4795 source revision ${sourceRevision} must contain templates/AGENTS.md`,
+      );
+      assert.equal(
+        (sourceTemplate.stdout as Buffer).byteLength,
+        sourceBytes,
+        'RESULTS.md #4795 reduction source bytes must match the source revision template',
+      );
+      const compactTemplate = spawnSync(
+        'git',
+        ['show', `${compactSha}:templates/AGENTS.md`],
+        { cwd: repoRoot, timeout: 10_000, maxBuffer: 10 * 1024 * 1024 },
+      );
+      assert.equal(
+        compactTemplate.status,
+        0,
+        `#4795 commit ${compactSha} must contain templates/AGENTS.md`,
+      );
+      assert.equal(
+        (compactTemplate.stdout as Buffer).byteLength,
+        sourceBytes - historicalReductionBytes,
+        'RESULTS.md #4795 reduction bytes must match the #4795 commit template',
+      );
+    }
+
     const canonicalTarget = results.match(
       /\| Canonical bootstrap template \| 15–18 KB \(15,000–18,000 B\) \| ([\d,]+) B \|/,
     );
