@@ -503,6 +503,12 @@ exit 0
       const tmuxLog = await readFile(tmuxLogPath, 'utf-8');
       assert.match(tmuxLog, /capture-pane/, 'busy-pane reminders should still inspect pane state');
       assert.match(tmuxLog, /send-keys -t %182/, 'all-workers-idle reminder should still inject into a busy leader pane');
+      assert.match(tmuxLog, /send-keys -t %182 Tab/);
+      assert.match(tmuxLog, /send-keys -t %182 Enter/);
+      assert.ok(
+        tmuxLog.indexOf('send-keys -t %182 Tab') < tmuxLog.indexOf('send-keys -t %182 Enter'),
+        'busy leader all-workers-idle reminder should press Tab before Enter to queue',
+      );
 
       const eventsPath = join(teamDir, 'events', 'events.ndjson');
       if (existsSync(eventsPath)) {

@@ -701,6 +701,50 @@ describe('notify-hook team dispatch consumer', () => {
     }
   });
 
+  it('does not rewrite unchanged deferred leader-fixed request state on repeated drain ticks', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-hook-team-dispatch-'));
+    try {
+      await initTeamState('alpha', 'task', 'executor', 1, cwd);
+      const msg = await sendDirectMessage('alpha', 'worker-1', 'leader-fixed', 'hello leader', cwd);
+      const queued = await enqueueDispatchRequest('alpha', {
+        kind: 'mailbox',
+        to_worker: 'leader-fixed',
+        message_id: msg.message_id,
+        trigger_message: 'check leader mailbox',
+      }, cwd);
+
+      const modulePath = new URL('../../../dist/scripts/notify-hook/team-dispatch.js', import.meta.url).pathname;
+      const mod = await import(pathToFileURL(modulePath).href);
+      await mod.drainPendingTeamDispatch({ cwd, maxPerTick: 5, injector: async () => ({ ok: true, reason: 'injected_for_test' }) });
+
+      const dispatchDir = join(cwd, '.omx', 'state', 'team', 'alpha', 'dispatch');
+      const requestsPath = join(dispatchDir, 'requests.json');
+      const issueCooldownPath = join(dispatchDir, 'issue-cooldown.json');
+      const triggerCooldownPath = join(dispatchDir, 'trigger-cooldown.json');
+      const firstRequests = await readFile(requestsPath, 'utf-8');
+      const firstRequest = (JSON.parse(firstRequests) as Array<{ request_id: string; updated_at?: string; last_reason?: string }>)
+        .find((entry) => entry.request_id === queued.request.request_id);
+      assert.equal(firstRequest?.last_reason, 'leader_pane_missing_deferred');
+      assert.ok(firstRequest?.updated_at);
+      const before = await Promise.all([requestsPath, issueCooldownPath, triggerCooldownPath].map((path) => stat(path)));
+      await sleep(20);
+
+      const second = await mod.drainPendingTeamDispatch({ cwd, maxPerTick: 5, injector: async () => ({ ok: true, reason: 'injected_for_test' }) });
+      assert.equal(second.skipped, 1);
+
+      const secondRequest = (JSON.parse(await readFile(requestsPath, 'utf-8')) as Array<{ request_id: string; updated_at?: string }>)
+        .find((entry) => entry.request_id === queued.request.request_id);
+      assert.equal(secondRequest?.updated_at, firstRequest.updated_at, 'an unchanged deferred request must keep its updated_at');
+      const after = await Promise.all([requestsPath, issueCooldownPath, triggerCooldownPath].map((path) => stat(path)));
+      for (let index = 0; index < before.length; index += 1) {
+        assert.equal(after[index]!.ino, before[index]!.ino, `steady-state tick must not rewrite ${[requestsPath, issueCooldownPath, triggerCooldownPath][index]}`);
+        assert.equal(after[index]!.mtimeMs, before[index]!.mtimeMs);
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('invokes omx-runtime exec-scoped via shared bridge fallback', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-hook-team-dispatch-'));
     const fakeBinDir = join(cwd, 'fake-bin');

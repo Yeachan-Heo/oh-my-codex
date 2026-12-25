@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.28.12] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: syncs the progressive-guidance measurement baseline after template edits, shell-quotes the AGENTS.md backup recovery command, skips unchanged deferred dispatch request writes, withholds the leader-only Ralph gate and launch appendix from child sessions, and queues busy leader idle reminders with Tab without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance measurement baseline is now kept in sync after template edits (#4891; #4524).
+- AGENTS.md backup recovery command is now shell-quoted (#4892; #4578).
+- The notify watcher now skips unchanged deferred dispatch request writes (#4893; #4326).
+- Leader-only Ralph gate and launch appendix are now withheld from child sessions (#4894; #4863).
+- Busy leader idle reminders are now queued with Tab (#4895; #4330).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.11...v0.28.12
+
 ## [0.28.11] - 2026-12-24
 
 Patch release per owner directives 2026-12-16: keeps progressive-guidance measurement baseline docs and tests in sync, matches legacy guidance baselines with padded adjacent policy blocks, consolidates AGENTS delegation and verification statements, honors adaptive poll intervals for authority health, documents opt-in shared registry stdio setup with Claude-Mem, and keeps queue-first Tab on dispatch retries without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
