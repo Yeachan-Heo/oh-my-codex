@@ -67,6 +67,24 @@ describe('searchSessionHistory', () => {
     }
   });
 
+  it('counts snippet context in Unicode code points on both sides of a match', async () => {
+    const codexHomeDir = await mkdtemp(join(tmpdir(), 'omx-session-search-'));
+    try {
+      await writeRollout(codexHomeDir, '2026-03-10T12:00:00.000Z', 'rollout-emoji.jsonl', [
+        { type: 'session_meta', payload: { id: 'session-emoji', cwd: '/repo' } },
+        { type: 'response_item', payload: { type: 'function_call_output', output: 'a🚀Build🎯b' } },
+      ]);
+
+      const options = { query: 'build', codexHomeDir };
+      const short = await searchSessionHistory({ ...options, context: 1 });
+      assert.equal(short.results[0].snippet, '…🚀Build🎯…');
+      const full = await searchSessionHistory({ ...options, context: 2 });
+      assert.equal(full.results[0].snippet, 'a🚀Build🎯b');
+    } finally {
+      await rm(codexHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it('supports session, project, and limit filters', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-session-search-'));
     const codexHomeDir = join(cwd, '.codex-home');
