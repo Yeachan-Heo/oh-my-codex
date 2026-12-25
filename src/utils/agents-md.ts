@@ -596,12 +596,13 @@ function normalizeModelTableVariables(
   return result
 }
 
-// Older or hand-migrated model tables may not use the current five-column
-// header. Treat those as stale generated content for recordless refresh so
-// setup can migrate them; current-schema tables are compared for local edits.
-function hasCurrentModelTableHeader(
+const CURRENT_MODEL_TABLE_HEADER = '| Role | Tier | Model | Reasoning Effort | Use Case |'
+const LEGACY_MODEL_TABLE_HEADER = '| Role | Model | Reasoning Effort | Use Case |'
+
+function modelTableHeaderMatches(
   content: string,
   region: AgentsManagedRegion,
+  headers: readonly string[],
 ): boolean {
   const body = content.slice(
     region.start + OMX_MODELS_START_MARKER.length,
@@ -609,7 +610,43 @@ function hasCurrentModelTableHeader(
   )
   return body
     .split(/\r?\n/)
-    .some((line) => line.trim() === '| Role | Tier | Model | Reasoning Effort | Use Case |')
+    .some((line) => headers.includes(line.trim()))
+}
+
+// Older or hand-migrated model tables may use the pre-tier four-column header.
+// Treat only recognized headers as migratable stale content; an edited table
+// header in a recordless model-only file must be preserved as a local edit.
+function hasCurrentModelTableHeader(
+  content: string,
+  region: AgentsManagedRegion,
+): boolean {
+  return modelTableHeaderMatches(content, region, [CURRENT_MODEL_TABLE_HEADER])
+}
+
+function hasUnrecognizedModelOnlyHeader(
+  content: string,
+  classification: AgentsFileClassification,
+): boolean {
+  if (
+    classification.managedRegions.length !== 0 ||
+    classification.hasGeneratedMarker ||
+    classification.modelRegions.length !== 1
+  ) return false
+  const region = classification.modelRegions[0]
+  if (modelTableHeaderMatches(
+    content,
+    region,
+    [CURRENT_MODEL_TABLE_HEADER, LEGACY_MODEL_TABLE_HEADER],
+  )) return false
+  const body = content.slice(
+    region.start + OMX_MODELS_START_MARKER.length,
+    region.end - OMX_MODELS_END_MARKER.length,
+  )
+  return body.split(/\r?\n/).some((line) => {
+    const trimmed = line.trim()
+    if (!trimmed.startsWith('|')) return false
+    return trimmed.split('|').slice(1, -1).length >= 5
+  })
 }
 
 export function modelTableSectionsMatch(
@@ -1337,6 +1374,14 @@ export function planGuidanceChange(
         input.incoming,
         incomingClassification,
       )
+      if (hasUnrecognizedModelOnlyHeader(input.existing, classification)) {
+        return {
+          ...base,
+          action: 'conflict',
+          reason: 'unverified-legacy',
+          message: 'Local edits detected inside an OMX-managed AGENTS.md file that has no ownership baseline.',
+        }
+      }
       if (
         existingManaged !== undefined &&
         incomingManaged !== undefined &&
