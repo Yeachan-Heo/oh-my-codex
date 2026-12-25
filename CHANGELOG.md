@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.29.1] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: aligns the progressive-guidance baseline with its measured sources, withholds shared context from Team workers, caches already-nudged stalled HUD turns, sends one Enter after queue-first Tab, and preserves model-table edits when merging legacy AGENTS.md without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The progressive-guidance baseline now cites the measured source revision and includes `src/scripts/codex-native-hook.ts` in the measured sources (#4925; #4524).
+- Session-context guidance now withholds shared context from Team workers as well as native subagents (#4926; #4863).
+- The notify fallback watcher now caches the already-nudged result for stalled HUD turns instead of repeating state and config reads on every idle tick (#4927; #4326).
+- Queue-first notify-hook sends now press Enter once after the queued Tab when the leader is busy (#4928; #4330).
+- Merging legacy AGENTS.md now preserves local model-table edits by treating mismatched legacy model tables as a conflict instead of overwriting them (#4929; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.0...v0.29.1
+
 ## [0.29.0] - 2026-12-25
 
 Minor release per owner directives (decide version from actual change content, not conventional-commit prefix): adds exact native subagent final-output references and the user-facing `omx subagents output` helper (#4823; #4244), so this release requires a minor bump from `0.28.15` to `0.29.0`.
