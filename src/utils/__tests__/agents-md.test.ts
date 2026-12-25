@@ -1573,6 +1573,20 @@ describe('agents-md helpers', () => {
     })
     assert.equal(migrated.action, 'write')
     assert.equal(migrated.reason, 'refresh')
+
+    const editedLegacyHeader = legacy.replace(
+      '| Role | Model | Reasoning Effort | Use Case |',
+      '| Role | Model | Locally edited column | Use Case |',
+    )
+    const headerConflict = planGuidanceChange({
+      operation: 'refresh',
+      existing: editedLegacyHeader,
+      incoming: refreshed,
+      record: 'missing',
+      scope: 'project',
+    })
+    assert.equal(headerConflict.action, 'conflict')
+    assert.equal(headerConflict.reason, 'unverified-legacy')
   })
 
   it('recognizes pristine legacy guidance with a blank-padded policy block on an adjacent line boundary', () => {

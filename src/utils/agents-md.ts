@@ -642,11 +642,7 @@ function hasUnrecognizedModelOnlyHeader(
     region.start + OMX_MODELS_START_MARKER.length,
     region.end - OMX_MODELS_END_MARKER.length,
   )
-  return body.split(/\r?\n/).some((line) => {
-    const trimmed = line.trim()
-    if (!trimmed.startsWith('|')) return false
-    return trimmed.split('|').slice(1, -1).length >= 5
-  })
+  return body.split(/\r?\n/).some((line) => line.trim().startsWith('|'))
 }
 
 export function modelTableSectionsMatch(
