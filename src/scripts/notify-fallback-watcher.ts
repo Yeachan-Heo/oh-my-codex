@@ -696,6 +696,25 @@ async function resolveActiveRalphState(): Promise<ActiveModeResult> {
   return resolveActiveModeState('ralph');
 }
 
+const ACTIVE_TEAM_PANE_PROBE_CACHE_TTL_MS = 5_000;
+const activeTeamPaneProbeCache = new Map<string, { checkedAt: number; status: { alive: boolean; paneCount: number } }>();
+
+async function probeActiveTeamPaneStatus(
+  tmuxSession: string,
+  workerPaneIds: string[],
+): Promise<{ alive: boolean; paneCount: number }> {
+  const key = `${tmuxSession}\0${workerPaneIds.join('\0')}`;
+  const now = Date.now();
+  for (const [cachedKey, entry] of activeTeamPaneProbeCache) {
+    if (now - entry.checkedAt >= ACTIVE_TEAM_PANE_PROBE_CACHE_TTL_MS) activeTeamPaneProbeCache.delete(cachedKey);
+  }
+  const cached = activeTeamPaneProbeCache.get(key);
+  if (cached) return cached.status;
+  const status = await checkWorkerPanesAlive(tmuxSession, workerPaneIds as any);
+  activeTeamPaneProbeCache.set(key, { checkedAt: Date.now(), status });
+  return status;
+}
+
 async function resolveActiveTeamState(): Promise<ActiveTeamResult> {
   const candidateDirs: string[] = [];
   let currentSessionId = '';
@@ -750,7 +769,7 @@ async function resolveActiveTeamState(): Promise<ActiveTeamResult> {
     const workerPaneIds: string[] = workers
       .map((worker) => safeString(worker?.pane_id).trim())
       .filter(Boolean);
-    const paneStatus = await checkWorkerPanesAlive(tmuxSession, workerPaneIds as any);
+    const paneStatus = await probeActiveTeamPaneStatus(tmuxSession, workerPaneIds);
     if (!paneStatus.alive) continue;
 
     return {
@@ -784,7 +803,7 @@ async function resolveActiveTeamState(): Promise<ActiveTeamResult> {
     const workerPaneIds: string[] = workers
       .map((worker) => safeString(worker?.pane_id).trim())
       .filter(Boolean);
-    const paneStatus = await checkWorkerPanesAlive(tmuxSession, workerPaneIds as any);
+    const paneStatus = await probeActiveTeamPaneStatus(tmuxSession, workerPaneIds);
     if (!paneStatus.alive) continue;
 
     return {
