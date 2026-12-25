@@ -760,6 +760,7 @@ describe('progressive guidance offline measurement', () => {
       );
       const measuredSourcePaths = [
         'src/hooks/session-context.ts',
+        'src/scripts/codex-native-hook.ts',
         'src/cli/setup.ts',
         'src/utils/agents-md.ts',
         'src/utils/agents-model-table.ts',

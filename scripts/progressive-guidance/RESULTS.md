@@ -22,7 +22,7 @@ It uses empty `config.toml` input, an empty environment override, and a
 nonexistent `codexHome` path for deterministic built-in model defaults. It only
 reads files and reports.
 
-## Baseline (`dev` `b7be141da4458567be6117999166f1451671b901`, 2026-12-25)
+## Baseline (`dev` `b75c9651f1a4383bd67ff5caeb199e33b6166b2f`, 2026-12-25)
 
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
