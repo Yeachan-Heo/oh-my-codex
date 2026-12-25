@@ -172,7 +172,7 @@ import {
 } from "../wiki/lifecycle.js";
 import {
   DIRTY_WORKTREE_GUIDANCE,
-  NATIVE_SUBAGENT_CONTEXT_BRIEF_GUIDANCE,
+  DELEGATED_CONTEXT_BRIEF_GUIDANCE,
   formatActiveSessionModes,
   getCompactionInstructions,
   getNativeSubagentRoutingInstructions,
@@ -2472,8 +2472,6 @@ async function buildSessionStartContext(
   const sections: string[] = [];
   const isLeaderSessionStart = options.isSubagentSessionStart !== true
     && options.isTeamWorkerSessionStart !== true;
-  const isNativeSubagentSessionStart = options.isSubagentSessionStart === true
-    && options.isTeamWorkerSessionStart !== true;
 
   sections.push(buildExecutionEnvironmentSection(cwd, {
     hookEventName: options.hookEventName,
@@ -2495,7 +2493,7 @@ async function buildSessionStartContext(
 
   sections.push(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`);
   if (isLeaderSessionStart) {
-    sections.push(`**Native Subagent Context:**\n${NATIVE_SUBAGENT_CONTEXT_BRIEF_GUIDANCE}`);
+    sections.push(`**Delegated Context:**\n${DELEGATED_CONTEXT_BRIEF_GUIDANCE}`);
   }
 
   const directiveLines = await readDirectiveLines(cwd);
@@ -2503,7 +2501,7 @@ async function buildSessionStartContext(
     sections.push(["**Standing Directives:**", ...directiveLines].join("\n"));
   }
 
-  if (!isNativeSubagentSessionStart) {
+  if (isLeaderSessionStart) {
     const projectMemoryPath = resolveProjectMemoryPath(cwd);
     const projectMemory = projectMemoryPath ? await readJsonIfExists(projectMemoryPath) : null;
     if (projectMemory && projectMemoryPath) {
@@ -2570,7 +2568,7 @@ async function buildSessionStartContext(
     sections.push(DIRTY_WORKTREE_GUIDANCE);
   }
 
-  if (!isNativeSubagentSessionStart) {
+  if (isLeaderSessionStart) {
     const wikiContext = buildWikiSessionStartContext({ cwd });
     if (wikiContext.additionalContext) {
       sections.push(wikiContext.additionalContext);

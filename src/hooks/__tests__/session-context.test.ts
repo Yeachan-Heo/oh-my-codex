@@ -727,7 +727,7 @@ describe("native SessionStart session context", () => {
       assert.equal(childContext.includes("ROOT_VISIBLE_PRIORITY"), false);
       assert.equal(childContext.includes("[OMX Wiki:"), false);
       assert.equal(
-        childContext.includes("Before spawning a native subagent, put the relevant project memory"),
+        childContext.includes("Before spawning a native subagent or assigning a Team worker, put the relevant project memory"),
         false,
       );
       assert.equal(childContext.includes(appendix), false);
@@ -736,7 +736,7 @@ describe("native SessionStart session context", () => {
       assert.equal(childContext.includes(DIRTY_WORKTREE_GUIDANCE), false);
       assert.match(
         rootContext,
-        /Before spawning a native subagent, put the relevant project memory, priority notes, and wiki facts in the brief; native subagents do not receive those automatically\./,
+        /Before spawning a native subagent or assigning a Team worker, put the relevant project memory, priority notes, and wiki facts in the brief or task; native subagents and Team workers do not receive those automatically\./,
       );
     } finally {
       await rm(cwd, { recursive: true, force: true });

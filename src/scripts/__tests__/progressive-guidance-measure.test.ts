@@ -568,6 +568,8 @@ describe('progressive guidance offline measurement', () => {
       }));
       await mkdir(join(workerCwd, '.omx'), { recursive: true });
       await writeFile(join(workerCwd, '.omx', 'notepad.md'), '## PRIORITY\nWORKER_VISIBLE_PRIORITY\n');
+      await mkdir(join(workerCwd, '.omx', 'wiki'), { recursive: true });
+      await writeFile(join(workerCwd, '.omx', 'wiki', 'legacy.md'), '# Legacy wiki page\n');
       await writeSessionLaunchContext(workerCwd, 'worker-native-1', {
         version: 1,
         dirtyWorktree: true,
@@ -596,10 +598,11 @@ describe('progressive guidance offline measurement', () => {
         (workerResult.outputJson as { hookSpecificOutput?: { additionalContext?: string } } | null)
           ?.hookSpecificOutput?.additionalContext ?? '',
       );
-      assert.match(workerContext, /\[Project memory\]/);
-      assert.match(workerContext, /WORKER_VISIBLE_MEMORY/);
-      assert.match(workerContext, /\[Priority notes\]/);
-      assert.match(workerContext, /WORKER_VISIBLE_PRIORITY/);
+      assert.equal(workerContext.includes('[Project memory]'), false);
+      assert.equal(workerContext.includes('WORKER_VISIBLE_MEMORY'), false);
+      assert.equal(workerContext.includes('[Priority notes]'), false);
+      assert.equal(workerContext.includes('WORKER_VISIBLE_PRIORITY'), false);
+      assert.equal(workerContext.includes('[OMX Wiki:'), false);
       assert.match(workerContext, /\*\*Standing Directives:\*\*/);
       assert.match(workerContext, /Worker standing directive/);
       const teamOrchestratorOverlay = await readTeamOrchestratorOverlay();
