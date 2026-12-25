@@ -253,12 +253,22 @@ function readSelectedSessionId(pointer: Record<string, unknown> | null): string 
   return pointerSessionId;
 }
 
-async function readLeaderHudState(stateDir: string): Promise<Record<string, unknown> | null> {
-  const pointer = await readJsonIfExists(join(stateDir, 'session.json'));
-  const sessionId = readSelectedSessionId(pointer);
-  if (sessionId) {
-    const scoped = await readJsonIfExists(join(stateDir, 'sessions', sessionId, 'hud-state.json'));
-    if (scoped) return scoped;
+async function readLeaderHudState(
+  stateDir: string,
+  scopedDirs?: readonly string[],
+): Promise<Record<string, unknown> | null> {
+  if (scopedDirs && scopedDirs.length > 0) {
+    for (const dir of scopedDirs) {
+      const scoped = await readJsonIfExists(join(dir, 'hud-state.json'));
+      if (scoped) return scoped;
+    }
+  } else {
+    const pointer = await readJsonIfExists(join(stateDir, 'session.json'));
+    const sessionId = readSelectedSessionId(pointer);
+    if (sessionId) {
+      const scoped = await readJsonIfExists(join(stateDir, 'sessions', sessionId, 'hud-state.json'));
+      if (scoped) return scoped;
+    }
   }
   const rootHudPath = join(stateDir, 'hud-state.json');
   return existsSync(rootHudPath) ? readJsonIfExists(rootHudPath) : null;
@@ -287,10 +297,11 @@ async function readLeaderActivitySignals(
   stateDir: string,
   thresholdMs: number,
   nowMs: number,
+  scopedDirs?: readonly string[],
 ): Promise<LeaderRuntimeSignalStatus[]> {
   const leaderActivityPath = join(stateDir, 'leader-runtime-activity.json');
   const [hudState, leaderActivity] = await Promise.all([
-    readLeaderHudState(stateDir),
+    readLeaderHudState(stateDir, scopedDirs),
     existsSync(leaderActivityPath) ? readJsonIfExists(leaderActivityPath) : Promise.resolve(null),
   ]);
   return [
@@ -326,8 +337,13 @@ export async function readLatestLeaderActivityMsFromStateDir(stateDir: string): 
   return validMs.length > 0 ? Math.max(...validMs) : Number.NaN;
 }
 
-export async function isLeaderRuntimeStale(stateDir: string, thresholdMs: number, nowMs: number): Promise<boolean> {
-  const activitySignals = await readLeaderActivitySignals(stateDir, thresholdMs, nowMs);
+export async function isLeaderRuntimeStale(
+  stateDir: string,
+  thresholdMs: number,
+  nowMs: number,
+  scopedDirs?: readonly string[],
+): Promise<boolean> {
+  const activitySignals = await readLeaderActivitySignals(stateDir, thresholdMs, nowMs, scopedDirs);
   // A fresh HUD turn or explicit leader activity already proves the leader is
   // active; probing the leader branch would only repeat git child processes.
   if (activitySignals.some((status) => status.fresh)) return false;
