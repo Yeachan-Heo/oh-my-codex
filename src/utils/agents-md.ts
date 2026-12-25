@@ -645,7 +645,9 @@ function hasUnrecognizedModelOnlyHeader(
   return body.split(/\r?\n/).some((line) => {
     const trimmed = line.trim()
     if (!trimmed.startsWith('|')) return false
-    return trimmed.split('|').slice(1, -1).length >= 5
+    const cells = trimmed.split('|').slice(1, -1).map((cell) => cell.trim())
+    if (cells.length < 2) return false
+    return cells[0] === 'Role' || cells.length >= 4
   })
 }
 

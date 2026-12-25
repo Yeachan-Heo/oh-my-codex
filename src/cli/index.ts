@@ -252,6 +252,11 @@ import { findLatestSession } from "../session-history/search.js";
 import { extractCodexDirectoryOverride, formatResumeBlock, resolveEffectiveSessionCwd, resolveResumeSessionTarget } from "./resume-hint.js";
 import { resolveWorktreeToolContext, worktreeToolContextEnv } from "../utils/worktree-tool-context.js";
 import {
+  coordinateRuntimeCodexHomeShutdown,
+  removeRuntimeCodexHomeForCleanup,
+  type CleanupRuntimeCodexHomeDependencies,
+} from "./runtime-codex-home-shutdown.js";
+import {
   OMX_NOTIFY_TEMP_CONTRACT_ENV,
   parseNotifyTempContractFromArgs,
   serializeNotifyTempContract,
@@ -2540,6 +2545,7 @@ export async function persistProjectLaunchRuntimeProjectTrustState(
 export async function cleanupRuntimeCodexHome(
   runtimeCodexHomeForCleanup?: string,
   projectCodexHomeForPersistence?: string,
+  dependencies: CleanupRuntimeCodexHomeDependencies = {},
 ): Promise<void> {
   if (!runtimeCodexHomeForCleanup) return;
   const runtimeParent = dirname(runtimeCodexHomeForCleanup);
@@ -2553,6 +2559,7 @@ export async function cleanupRuntimeCodexHome(
   } catch {
     return;
   }
+  await coordinateRuntimeCodexHomeShutdown(runtimeCodexHomeForCleanup, dependencies);
   const historyPersisted = await persistProjectLaunchRuntimeHistoryArtifacts(
     runtimeCodexHomeForCleanup,
     projectCodexHomeForPersistence,
@@ -2576,7 +2583,7 @@ export async function cleanupRuntimeCodexHome(
     !finalRuntimeStat ||
     !hasSameHistoryIdentity(finalRuntimeStat, initialRuntimeStat)
   ) return;
-  await rm(runtimeCodexHomeForCleanup, { recursive: true, force: true });
+  await removeRuntimeCodexHomeForCleanup(runtimeCodexHomeForCleanup, dependencies);
 }
 
 function execTmuxFileSync(

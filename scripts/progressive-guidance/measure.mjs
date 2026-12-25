@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(scriptDir, '..', '..');
 const args = process.argv.slice(2);
-const usage = 'Usage: node scripts/progressive-guidance/measure.mjs [--json] [--template <path>]';
+const usage = 'Usage: node scripts/progressive-guidance/measure.mjs [--json] [--template <path>] [--corpus <path>]';
 
 if (args.includes('--help') || args.includes('-h')) {
   console.log(usage);
@@ -16,6 +16,7 @@ if (args.includes('--help') || args.includes('-h')) {
 }
 const unknown = [];
 let templateOverride;
+let corpusOverride;
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index];
   if (arg === '--json') continue;
@@ -26,6 +27,16 @@ for (let index = 0; index < args.length; index += 1) {
       process.exit(1);
     }
     templateOverride = value;
+    index += 1;
+    continue;
+  }
+  if (arg === '--corpus') {
+    const value = args[index + 1];
+    if (!value || value.startsWith('--')) {
+      console.error(`Missing value for --corpus\n${usage}`);
+      process.exit(1);
+    }
+    corpusOverride = value;
     index += 1;
     continue;
   }
@@ -107,6 +118,189 @@ function renderInvariants(content) {
     teamProtocol: content.includes('### Team protocol'),
   };
 }
+
+const REQUIRED_CORPUS_SCENARIOS = [
+  { id: 'simple-lookup', criterion: 'simple lookup' },
+  { id: 'debugging', criterion: 'debugging' },
+  { id: 'ambiguous-requests', criterion: 'ambiguous requests' },
+  { id: 'explicit-workflows', criterion: 'explicit workflows' },
+  { id: 'native-delegation', criterion: 'native delegation' },
+  { id: 'team-claim-and-completion', criterion: 'Team claim and completion' },
+  { id: 'cancellation', criterion: 'cancellation' },
+  { id: 'recovery', criterion: 'recovery' },
+  { id: 'unavailable-hooks', criterion: 'unavailable hooks' },
+];
+const REQUIRED_CORPUS_METRICS = [
+  'routingErrors',
+  'taskSuccess',
+  'missingVerification',
+  'retrievalCalls',
+  'timeToFirstUsefulActionMs',
+  'endToEndLatencyMs',
+  'actualInputTokens',
+];
+const REQUIRED_SETUP_PROFILES = [
+  'user/legacy/enabled',
+  'user/legacy/disabled',
+  'user/plugin/enabled',
+  'user/plugin/disabled',
+  'project/legacy/enabled',
+  'project/legacy/disabled',
+  'project/plugin/enabled',
+  'project/plugin/disabled',
+];
+const KNOWN_RENDER_INVARIANTS = Object.keys(renderInvariants(''));
+
+function invalidCorpus(message) {
+  console.error(`Invalid evaluation corpus: ${message}`);
+  process.exit(1);
+}
+
+function validateEvaluationCorpus(candidate) {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+    invalidCorpus('root must be an object');
+  }
+  if (candidate.schemaVersion !== 1) invalidCorpus('schemaVersion must be 1');
+  if (typeof candidate.corpusId !== 'string' || candidate.corpusId.length === 0) {
+    invalidCorpus('corpusId must be a non-empty string');
+  }
+  if (candidate.issue !== 4524) invalidCorpus('issue must be 4524');
+  if (typeof candidate.status !== 'string' || candidate.status.length === 0) {
+    invalidCorpus('status must be a non-empty string');
+  }
+  if (typeof candidate.liveTrialStatus !== 'string' || candidate.liveTrialStatus.length === 0) {
+    invalidCorpus('liveTrialStatus must be a non-empty string');
+  }
+  if (typeof candidate.liveTrialsBlockedUntil !== 'string' || candidate.liveTrialsBlockedUntil.length === 0) {
+    invalidCorpus('liveTrialsBlockedUntil must be a non-empty string');
+  }
+  const pins = candidate.pins;
+  if (!pins || typeof pins !== 'object' || Array.isArray(pins)) {
+    invalidCorpus('pins must be an object');
+  }
+  for (const field of ['model', 'cliVersion', 'installProfile']) {
+    if (typeof pins[field] !== 'string' || pins[field].length === 0) {
+      invalidCorpus(`pins.${field} must be a non-empty string`);
+    }
+  }
+  const roleSettings = pins.roleSettings;
+  if (!roleSettings || typeof roleSettings !== 'object' || Array.isArray(roleSettings)) {
+    invalidCorpus('pins.roleSettings must be an object');
+  }
+  for (const field of ['leaderRole', 'workerRole', 'rolePrompt', 'reasoningEffort']) {
+    if (typeof roleSettings[field] !== 'string' || roleSettings[field].length === 0) {
+      invalidCorpus(`pins.roleSettings.${field} must be a non-empty string`);
+    }
+  }
+  const fixturePins = pins.fixture;
+  if (!fixturePins || typeof fixturePins !== 'object' || Array.isArray(fixturePins)) {
+    invalidCorpus('pins.fixture must be an object');
+  }
+  for (const field of ['workspace', 'template', 'deliveryChannel']) {
+    if (typeof fixturePins[field] !== 'string' || fixturePins[field].length === 0) {
+      invalidCorpus(`pins.fixture.${field} must be a non-empty string`);
+    }
+  }
+  if (
+    !Array.isArray(fixturePins.setupProfiles)
+    || fixturePins.setupProfiles.length !== REQUIRED_SETUP_PROFILES.length
+    || fixturePins.setupProfiles.some((value, index) => value !== REQUIRED_SETUP_PROFILES[index])
+  ) {
+    invalidCorpus(`pins.fixture.setupProfiles must list the eight #4522 profiles in order: ${REQUIRED_SETUP_PROFILES.join(', ')}`);
+  }
+  if (!fixturePins.setupProfiles.includes(pins.installProfile)) {
+    invalidCorpus('pins.installProfile must be one of pins.fixture.setupProfiles');
+  }
+  if (
+    !Array.isArray(candidate.requiredMetrics)
+    || candidate.requiredMetrics.length !== REQUIRED_CORPUS_METRICS.length
+    || candidate.requiredMetrics.some((value, index) => value !== REQUIRED_CORPUS_METRICS[index])
+  ) {
+    invalidCorpus(`requiredMetrics must list: ${REQUIRED_CORPUS_METRICS.join(', ')}`);
+  }
+  if (!Array.isArray(candidate.scenarios)) invalidCorpus('scenarios must be an array');
+  if (candidate.scenarios.length !== REQUIRED_CORPUS_SCENARIOS.length) {
+    invalidCorpus(
+      `scenarios must contain exactly ${REQUIRED_CORPUS_SCENARIOS.length} acceptance scenarios, found ${candidate.scenarios.length}`,
+    );
+  }
+  const seenIds = new Set();
+  const seenCriteria = new Map();
+  for (const scenario of candidate.scenarios) {
+    if (!scenario || typeof scenario !== 'object' || Array.isArray(scenario)) {
+      invalidCorpus('each scenario must be an object');
+    }
+    for (const field of ['id', 'acceptanceCriterion', 'title', 'prompt']) {
+      if (typeof scenario[field] !== 'string' || scenario[field].length === 0) {
+        invalidCorpus(`scenario.${field} must be a non-empty string`);
+      }
+    }
+    if (seenIds.has(scenario.id)) invalidCorpus(`duplicate scenario id: ${scenario.id}`);
+    seenIds.add(scenario.id);
+    if (seenCriteria.has(scenario.acceptanceCriterion)) {
+      invalidCorpus(`duplicate acceptanceCriterion: ${scenario.acceptanceCriterion}`);
+    }
+    seenCriteria.set(scenario.acceptanceCriterion, scenario.id);
+    if (scenario.liveStatus !== 'unobserved') {
+      invalidCorpus(`scenario ${scenario.id} liveStatus must be unobserved`);
+    }
+    const scenarioFixture = scenario.fixture;
+    if (!scenarioFixture || typeof scenarioFixture !== 'object' || Array.isArray(scenarioFixture)) {
+      invalidCorpus(`scenario ${scenario.id} fixture must be an object`);
+    }
+    if (!REQUIRED_SETUP_PROFILES.includes(scenarioFixture.setupProfile)) {
+      invalidCorpus(`scenario ${scenario.id} fixture.setupProfile must be one of the eight setup profiles`);
+    }
+    if (scenarioFixture.hooks !== 'available' && scenarioFixture.hooks !== 'unavailable') {
+      invalidCorpus(`scenario ${scenario.id} fixture.hooks must be available or unavailable`);
+    }
+    if (scenarioFixture.sessionEvent !== 'startup' && scenarioFixture.sessionEvent !== 'resume') {
+      invalidCorpus(`scenario ${scenario.id} fixture.sessionEvent must be startup or resume`);
+    }
+    for (const field of ['activeWorkflow', 'expectedRoute', 'expectedFirstAction']) {
+      if (typeof scenarioFixture[field] !== 'string' || scenarioFixture[field].length === 0) {
+        invalidCorpus(`scenario ${scenario.id} fixture.${field} must be a non-empty string`);
+      }
+    }
+    if (
+      !Array.isArray(scenarioFixture.requiredInvariants)
+      || scenarioFixture.requiredInvariants.some((value) => !KNOWN_RENDER_INVARIANTS.includes(value))
+    ) {
+      invalidCorpus(
+        `scenario ${scenario.id} fixture.requiredInvariants must use known invariants: ${KNOWN_RENDER_INVARIANTS.join(', ')}`,
+      );
+    }
+    if (
+      !Array.isArray(scenarioFixture.expectedGuidanceLayers)
+      || scenarioFixture.expectedGuidanceLayers.length === 0
+      || scenarioFixture.expectedGuidanceLayers.some((value) => typeof value !== 'string' || value.length === 0)
+    ) {
+      invalidCorpus(`scenario ${scenario.id} fixture.expectedGuidanceLayers must be a non-empty string array`);
+    }
+  }
+  for (const required of REQUIRED_CORPUS_SCENARIOS) {
+    if (seenIds.has(required.id) && seenCriteria.get(required.criterion) === required.id) continue;
+    invalidCorpus(
+      `scenario coverage missing or mismatched for "${required.criterion}" (${required.id}); present criteria: ${[...seenCriteria.keys()].join(', ')}`,
+    );
+  }
+  for (const [criterion, id] of seenCriteria) {
+    if (!REQUIRED_CORPUS_SCENARIOS.some((entry) => entry.criterion === criterion && entry.id === id)) {
+      invalidCorpus(`unexpected scenario ${id} for acceptance criterion "${criterion}"`);
+    }
+  }
+}
+
+const defaultCorpusPath = join(scriptDir, 'evaluation-corpus.json');
+const corpusPath = corpusOverride ? resolve(corpusOverride) : defaultCorpusPath;
+const corpusBuffer = readFileSync(corpusPath);
+let evaluationCorpus;
+try {
+  evaluationCorpus = JSON.parse(corpusBuffer.toString('utf8'));
+} catch (error) {
+  invalidCorpus(`unable to parse ${corpusPath}: ${error instanceof Error ? error.message : String(error)}`);
+}
+validateEvaluationCorpus(evaluationCorpus);
 
 function measureModules(content) {
   const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -374,10 +568,68 @@ const targetStatus = (minBytes, maxBytes, measuredBytes) => {
   return measuredBytes >= minBytes && measuredBytes <= maxBytes ? 'met' : 'not-met';
 };
 
+const fragmentBytesById = new Map(fixedSessionContextFragments.map((fragment) => [fragment.id, fragment.bytes]));
+const alwaysSessionFragmentIds = ['native-subagent-routing', 'compaction-protocol'];
+const conditionalDirtyWorktreeFragmentId = 'dirty-worktree-guidance';
+const teamSessionFragmentId = 'team-orchestrator-overlay';
+const requiredSessionFragmentIds = [
+  ...alwaysSessionFragmentIds,
+  conditionalDirtyWorktreeFragmentId,
+  teamSessionFragmentId,
+];
+for (const fragmentId of requiredSessionFragmentIds) {
+  if (!fragmentBytesById.has(fragmentId)) {
+    console.error(`Missing SessionStart fragment for setup profile totals: ${fragmentId}`);
+    process.exit(1);
+  }
+}
+const sumFragmentBytes = (fragmentIds) =>
+  fragmentIds.reduce((total, fragmentId) => total + fragmentBytesById.get(fragmentId), 0);
+const compositionByProfile = new Map(
+  workerReport.compositions.map((entry) => [`${entry.scope}/${entry.installMode}/${entry.teamMode}`, entry]),
+);
+const setupProfiles = renders.map((render) => {
+  const profile = `${render.scope}/${render.installMode}/${render.teamMode}`;
+  const composition = compositionByProfile.get(profile);
+  if (!composition) {
+    console.error(`Missing worker composition for setup profile: ${profile}`);
+    process.exit(1);
+  }
+  const sessionFragmentIds = render.teamMode === 'enabled'
+    ? [...alwaysSessionFragmentIds, teamSessionFragmentId]
+    : [...alwaysSessionFragmentIds];
+  return {
+    profile,
+    scope: render.scope,
+    installMode: render.installMode,
+    teamMode: render.teamMode,
+    staticBytes: {
+      template: templateBytes,
+      installed: render.productionOutputBytes,
+      session: {
+        fixed: sumFragmentBytes(sessionFragmentIds),
+        conditionalDirtyWorktree: fragmentBytesById.get(conditionalDirtyWorktreeFragmentId),
+        fragmentIds: sessionFragmentIds,
+        scope: 'fixed root/leader SessionStart additionalContext fragments applicable to this profile (team overlay only when teamMode=enabled); excludes dynamic and dirty-worktree-conditional fragments',
+      },
+      worker: {
+        base: composition.workerBaseBytes,
+        role: composition.workerRoleBytes,
+        scope: 'single-workspace worker composition fixture; worktree runtime files excluded',
+      },
+    },
+    observed: {
+      modelInputTokens: null,
+      status: 'unobserved',
+      note: `requires a pinned live model trial; blocked until ${evaluationCorpus.liveTrialsBlockedUntil}`,
+    },
+  };
+});
+
 const report = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   mode: 'offline-static-measurement',
-  scope: 'Template, production-generated renders and fixed SessionStart fragments only; no model calls, task trials or runtime instrumentation.',
+  scope: 'Template, production-generated renders, fixed SessionStart fragments and fixed evaluation corpus only; no model calls, task trials or runtime instrumentation.',
   template: {
     path: templatePath === defaultTemplatePath ? 'templates/AGENTS.md' : templatePath,
     bytes: templateBuffer.byteLength,
@@ -400,6 +652,32 @@ const report = {
       'Dynamic SessionStart sections (execution environment, active modes, directives, project memory, priority notes, Team/Ralph state, wiki, subagent state) and observed model input require a pinned runtime fixture and CLI trial.',
   },
   worker: workerReport,
+  corpus: {
+    path: corpusPath === defaultCorpusPath ? 'scripts/progressive-guidance/evaluation-corpus.json' : corpusPath,
+    bytes: corpusBuffer.byteLength,
+    sha256: sha256(corpusBuffer),
+    schemaVersion: evaluationCorpus.schemaVersion,
+    corpusId: evaluationCorpus.corpusId,
+    issue: evaluationCorpus.issue,
+    status: evaluationCorpus.status,
+    pins: evaluationCorpus.pins,
+    coverage: {
+      required: REQUIRED_CORPUS_SCENARIOS.map((entry) => entry.criterion),
+      present: evaluationCorpus.scenarios.map((scenario) => scenario.acceptanceCriterion),
+      missing: [],
+      unexpected: [],
+      complete: true,
+    },
+    liveTrials: {
+      status: evaluationCorpus.liveTrialStatus,
+      blockedUntil: evaluationCorpus.liveTrialsBlockedUntil,
+      observed: false,
+      metrics: Object.fromEntries(evaluationCorpus.requiredMetrics.map((metric) => [metric, null])),
+      note: 'Unobserved: no live model calls or task trials have been executed; all live metric values are null.',
+    },
+    scenarios: evaluationCorpus.scenarios,
+  },
+  setupProfiles,
   targets: {
     canonicalBootstrap: {
       minBytes: 15_000,
@@ -466,4 +744,25 @@ if (json) {
     `final=${report.worker.duplicateScopes.workerRoleBytes} B\t` +
     `generated-markers=${report.worker.duplicateScopes.generatedMarkerOccurrences}`,
   );
+  console.log('Evaluation corpus (offline fixture only; live trials unobserved):');
+  console.log(
+    `  ${report.corpus.path}\t${report.corpus.corpusId}\tcoverage=${report.corpus.coverage.complete ? 'complete' : 'incomplete'}\t` +
+    `live=${report.corpus.liveTrials.observed ? 'observed' : 'unobserved'}`,
+  );
+  for (const scenario of report.corpus.scenarios) {
+    console.log(
+      `  ${scenario.id}\t${scenario.acceptanceCriterion}\t${scenario.fixture.setupProfile}\t` +
+      `hooks=${scenario.fixture.hooks}\tlive=${scenario.liveStatus}`,
+    );
+  }
+  console.log('Static byte totals per setup profile (observed model input unobserved):');
+  for (const entry of report.setupProfiles) {
+    console.log(
+      `  ${entry.profile}\ttemplate=${entry.staticBytes.template} B\t` +
+      `installed=${entry.staticBytes.installed} B\tsession-fixed=${entry.staticBytes.session.fixed} B\t` +
+      `dirty-worktree=${entry.staticBytes.session.conditionalDirtyWorktree} B\t` +
+      `worker-base=${entry.staticBytes.worker.base} B\tworker-role=${entry.staticBytes.worker.role} B\t` +
+      `observed-input=${entry.observed.status}`,
+    );
+  }
 }
