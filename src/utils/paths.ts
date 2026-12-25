@@ -7,7 +7,7 @@ import { createHash } from "crypto";
 import { existsSync, realpathSync } from "fs";
 import { readdir, readFile, realpath } from "fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "path";
-import { homedir } from "os";
+import { homedir, tmpdir } from "os";
 import { fileURLToPath } from "url";
 
 /** Codex CLI home directory (~/.codex/) */
@@ -55,6 +55,19 @@ export interface RuntimeCodexHomePathOptions {
   socketPathLimitBytes?: number;
 }
 
+const RUNTIME_CODEX_HOME_FALLBACK_PREFIX = "omx-rh-";
+const RUNTIME_CODEX_HOME_FALLBACK_HASH_LENGTHS = [16, 12, 8] as const;
+
+function fallbackRuntimeCodexHomeLayouts(runtimeRoot: string, sessionId: string): string[] {
+  const digest = createHash("sha256")
+    .update(`${resolve(runtimeRoot)}\0${sessionId}`, "utf8")
+    .digest("hex");
+  const fallbackRoot = tmpdir();
+  return RUNTIME_CODEX_HOME_FALLBACK_HASH_LENGTHS.map((length) =>
+    join(fallbackRoot, `${RUNTIME_CODEX_HOME_FALLBACK_PREFIX}${digest.slice(0, length)}`),
+  );
+}
+
 export function selectRuntimeCodexHomePath(
   cwd: string,
   sessionId: string,
@@ -66,12 +79,13 @@ export function selectRuntimeCodexHomePath(
   if (platform !== "win32") return layouts[0];
 
   const limit = options.socketPathLimitBytes ?? WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES;
-  for (const candidate of layouts) {
+  const candidates = [...layouts, ...fallbackRuntimeCodexHomeLayouts(runtimeRoot, sessionId)];
+  for (const candidate of candidates) {
     const socketPath = runtimeCodexHomeSocketPath(candidate);
     if (Buffer.byteLength(socketPath, "utf8") < limit) return candidate;
   }
 
-  const attempts = layouts
+  const attempts = candidates
     .map((candidate) => {
       const socketPath = runtimeCodexHomeSocketPath(candidate);
       return `${socketPath} (${Buffer.byteLength(socketPath, "utf8")} bytes)`;
@@ -79,7 +93,7 @@ export function selectRuntimeCodexHomePath(
     .join("; ");
   throw new Error(
     `[omx] Windows managed app-server socket path exceeds the ${limit}-byte SUN_LEN limit: ${attempts}. ` +
-      "Set OMX_ROOT to a shorter directory or move the checkout to a shorter path.",
+      "Set OMX_ROOT or TMP/TEMP to a shorter directory, or move the checkout to a shorter path.",
   );
 }
 

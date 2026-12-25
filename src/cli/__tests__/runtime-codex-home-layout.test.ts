@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import {
   RUNTIME_CODEX_HOME_DIR_NAMES,
@@ -16,7 +16,7 @@ import {
   isRuntimeCodexHomeMirrorPath,
 } from "../../config/codex-hooks.js";
 import { discoverProjectRuntimeCodexHomes } from "../project-runtime-codex-homes.js";
-import { runtimeCodexHomePath } from "../index.js";
+import { prepareRuntimeCodexHomeForProjectLaunch, runtimeCodexHomePath } from "../index.js";
 
 function cwdForPrimarySocketBytes(targetBytes: number, sessionId: string): string {
   const suffixLength = Buffer.byteLength(
@@ -97,15 +97,39 @@ describe("runtime codex-home path selection", () => {
     );
   });
 
-  it("throws an actionable diagnostic when even the compact layout exceeds SUN_LEN", () => {
+  it("uses a short isolated fallback under tmpdir when both project layouts exceed SUN_LEN", () => {
+    const sessionId = "omx-1730000000000-abc123";
+    const cwd = cwdForPrimarySocketBytes(WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES + 8, sessionId);
+    const selected = selectRuntimeCodexHomePath(cwd, sessionId, { platform: "win32" });
+    assert.equal(dirname(selected), tmpdir());
+    assert.match(basename(selected), /^omx-rh-[0-9a-f]{8,16}$/);
+    assert.ok(basename(selected).length <= "omx-rh-".length + 16);
+    assert.ok(Buffer.byteLength(runtimeCodexHomeSocketPath(selected), "utf8") < WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES);
+    assert.equal(selectRuntimeCodexHomePath(cwd, sessionId, { platform: "win32" }), selected);
+    assert.notEqual(
+      selectRuntimeCodexHomePath(cwd, "omx-other-session", { platform: "win32" }),
+      selected,
+    );
+    assert.notEqual(
+      selectRuntimeCodexHomePath(
+        cwdForPrimarySocketBytes(WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES + 9, sessionId),
+        sessionId,
+        { platform: "win32" },
+      ),
+      selected,
+    );
+  });
+
+  it("throws an actionable diagnostic when even fallback layouts exceed SUN_LEN", () => {
     const sessionId = "omx-1";
     const cwd = cwdForPrimarySocketBytes(WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES + 8, sessionId);
     assert.throws(
-      () => selectRuntimeCodexHomePath(cwd, sessionId, { platform: "win32" }),
+      () => selectRuntimeCodexHomePath(cwd, sessionId, { platform: "win32", socketPathLimitBytes: 16 }),
       (error: unknown) => {
         assert.ok(error instanceof Error);
         assert.match(error.message, /SUN_LEN limit/);
         assert.match(error.message, /\.omx.*runtime.*ch/);
+        assert.match(error.message, /omx-rh-/);
         assert.match(error.message, /OMX_ROOT/);
         return true;
       },
@@ -118,6 +142,43 @@ describe("runtime codex-home path selection", () => {
       const cwd = cwdForPrimarySocketBytes(WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES, sessionId);
       const selected = withPlatform("win32", () => runtimeCodexHomePath(cwd, sessionId));
       assert.equal(selected, join(cwd, ".omx", "runtime", "ch", sessionId));
+    });
+  });
+
+  it("routes runtimeCodexHomePath to the tmpdir fallback on Windows when both layouts exceed SUN_LEN", async () => {
+    await withCleanOmxRootEnv(async () => {
+      const sessionId = "omx-1730000000000-abc123";
+      const cwd = cwdForPrimarySocketBytes(WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES + 8, sessionId);
+      const selected = withPlatform("win32", () => runtimeCodexHomePath(cwd, sessionId));
+      assert.equal(dirname(selected), tmpdir());
+      assert.equal(selected, selectRuntimeCodexHomePath(cwd, sessionId, { platform: "win32" }));
+    });
+  });
+
+  it("materializes project history into the tmpdir fallback under Windows SUN_LEN pressure", async () => {
+    await withCleanOmxRootEnv(async () => {
+      const fixture = await mkdtemp(join(tmpdir(), "omx-fallback-history-"));
+      const descriptor = Object.getOwnPropertyDescriptor(process, "platform");
+      Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+      let runtimeHome: string | undefined;
+      try {
+        const sourceCodexHome = join(fixture, "source-codex-home");
+        await mkdir(join(sourceCodexHome, "sessions"), { recursive: true });
+        await writeFile(join(sourceCodexHome, "sessions", "rollout.jsonl"), "fallback-session\n");
+        const longCwd = cwdForPrimarySocketBytes(WINDOWS_UNIX_SOCKET_PATH_LIMIT_BYTES + 8, "omx-fallback");
+        runtimeHome = await prepareRuntimeCodexHomeForProjectLaunch(
+          longCwd,
+          "omx-fallback",
+          sourceCodexHome,
+          { includeHistoryArtifacts: true },
+        );
+        assert.equal(dirname(runtimeHome), tmpdir());
+        assert.equal(await readFile(join(runtimeHome, "sessions", "rollout.jsonl"), "utf-8"), "fallback-session\n");
+      } finally {
+        if (descriptor) Object.defineProperty(process, "platform", descriptor);
+        if (runtimeHome) await rm(runtimeHome, { recursive: true, force: true });
+        await rm(fixture, { recursive: true, force: true });
+      }
     });
   });
 });
