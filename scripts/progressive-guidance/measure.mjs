@@ -100,6 +100,31 @@ const PROPOSED_PLACEMENT = {
   setup: 'Operator docs or a short discovery pointer',
 };
 
+const CANDIDATE_LAYER_PLACEMENT = {
+  'autonomy-directive': 'L0',
+  intro: 'L0',
+  guidance_schema_contract: 'L0',
+  authority: 'L0',
+  operating_principles: 'L0',
+  roles: 'L0',
+  child_agent_protocol: 'L2',
+  model_routing: 'L2',
+  specialist_routing: 'L2',
+  agent_catalog: 'L2',
+  workflows: 'L1',
+  delegation_rules: 'L2',
+  keyword_detection: 'L1',
+  skills: 'L0',
+  verification: 'L1',
+  execution_protocols: 'L0',
+  'working-agreements': 'L1',
+  cancellation: 'L1',
+  state_management: 'L1',
+  'durable-runtime-invariants-canonical-ssot': 'L0',
+  setup: 'operator',
+};
+const CANDIDATE_LAYER_ORDER = ['L0', 'L1', 'L2', 'operator', 'unclassified'];
+
 function slugify(value) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 }
@@ -301,6 +326,48 @@ try {
   invalidCorpus(`unable to parse ${corpusPath}: ${error instanceof Error ? error.message : String(error)}`);
 }
 validateEvaluationCorpus(evaluationCorpus);
+
+function measureCandidateLayers(modules) {
+  const byLayer = new Map(
+    CANDIDATE_LAYER_ORDER.map((layer) => [layer, { layer, bytes: 0, modules: [] }]),
+  );
+  for (const module of modules) {
+    const layer = module.candidateLayer;
+    const entry = byLayer.get(layer);
+    entry.bytes += module.bytes;
+    entry.modules.push({ id: module.id, bytes: module.bytes });
+  }
+  const layers = CANDIDATE_LAYER_ORDER.map((layer) => {
+    const entry = byLayer.get(layer);
+    return {
+      layer,
+      bytes: entry.bytes,
+      modules: entry.modules,
+    };
+  });
+  const bytesByLayer = Object.fromEntries(layers.map((entry) => [entry.layer, entry.bytes]));
+  const l0OnlyBytes = bytesByLayer.L0;
+  const stagedBytes = bytesByLayer.L0 + bytesByLayer.L1;
+  const totalBytes = layers.reduce((total, entry) => total + entry.bytes, 0);
+  return {
+    method: 'offline-whole-module-layer-assignment',
+    scope:
+      'Offline estimate of canonical template bytes by proposed layer only; assignment is whole-module and does not render a candidate template or measure installed, session or worker delivery.',
+    mixedModulePolicy:
+      'Modules whose migration-map placement spans layers are assigned whole to the later layer (L0/L1 -> L1, L0/L2 -> L2) and retained in L1 for the staged estimate, giving a lower-bound L0 byte estimate; real extraction needs intra-module splits.',
+    complete: bytesByLayer.unclassified === 0,
+    layers,
+    bytesByLayer,
+    totals: {
+      template: totalBytes,
+      l0Only: l0OnlyBytes,
+      stagedTemplate: stagedBytes,
+      extractedToL2: bytesByLayer.L2,
+      extractedToOperator: bytesByLayer.operator,
+      unclassified: bytesByLayer.unclassified,
+    },
+  };
+}
 
 function measureModules(content) {
   const lines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -539,6 +606,11 @@ try {
   await rm(workerFixtureRoot, { recursive: true, force: true });
 }
 
+const modules = measureModules(template).map((module) => ({
+  ...module,
+  candidateLayer: CANDIDATE_LAYER_PLACEMENT[module.id] ?? 'unclassified',
+}));
+const candidateLayers = measureCandidateLayers(modules);
 const teamOrchestratorOverlay = await sessionContext.readTeamOrchestratorOverlay();
 const fixedSessionContextFragments = [
   {
@@ -566,6 +638,19 @@ const templateBytes = templateBuffer.byteLength;
 const targetStatus = (minBytes, maxBytes, measuredBytes) => {
   if (measuredBytes === null) return 'no-candidate';
   return measuredBytes >= minBytes && measuredBytes <= maxBytes ? 'met' : 'not-met';
+};
+const candidateTargetEstimate = (minBytes, maxBytes, candidateBytes, layerIds) => {
+  const status = targetStatus(minBytes, maxBytes, candidateBytes);
+  return {
+    kind: 'offline-module-layer-estimate',
+    layerIds,
+    bytes: candidateBytes,
+    status,
+    reachable: status === 'met',
+    overByBytes: Math.max(0, candidateBytes - maxBytes),
+    underByBytes: Math.max(0, minBytes - candidateBytes),
+    scope: 'canonical template bytes only; no rendered or delivered candidate exists',
+  };
 };
 
 const fragmentBytesById = new Map(fixedSessionContextFragments.map((fragment) => [fragment.id, fragment.bytes]));
@@ -627,7 +712,7 @@ const setupProfiles = renders.map((render) => {
 });
 
 const report = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   mode: 'offline-static-measurement',
   scope: 'Template, production-generated renders, fixed SessionStart fragments and fixed evaluation corpus only; no model calls, task trials or runtime instrumentation.',
   template: {
@@ -643,7 +728,8 @@ const report = {
     sha256: sha256(mirrorBuffer),
     matchesTemplate: templateBuffer.equals(mirrorBuffer),
   },
-  modules: measureModules(template),
+  modules,
+  candidateLayers,
   renders,
   sessionContext: {
     channel: 'native SessionStart hook additionalContext (#4808); no session model_instructions_file',
@@ -690,12 +776,24 @@ const report = {
       maxBytes: 12_000,
       measuredBytes: null,
       status: targetStatus(8_000, 12_000, null),
+      candidateEstimate: candidateTargetEstimate(
+        8_000,
+        12_000,
+        candidateLayers.totals.stagedTemplate,
+        ['L0', 'L1'],
+      ),
     },
     l0Only: {
       minBytes: 5_000,
       maxBytes: 8_000,
       measuredBytes: null,
       status: targetStatus(5_000, 8_000, null),
+      candidateEstimate: candidateTargetEstimate(
+        5_000,
+        8_000,
+        candidateLayers.totals.l0Only,
+        ['L0'],
+      ),
     },
   },
 };
@@ -720,10 +818,17 @@ if (json) {
   }
   console.log('Targets:');
   for (const [name, target] of Object.entries(report.targets)) {
+    const estimate = target.candidateEstimate
+      ? `\toffline-estimate=${target.candidateEstimate.bytes} B (${target.candidateEstimate.status})`
+      : '';
     console.log(
       `  ${name}\t${target.status}\t` +
-      `target=${target.minBytes}-${target.maxBytes} B\tmeasured=${target.measuredBytes === null ? 'n/a' : `${target.measuredBytes} B`}`,
+      `target=${target.minBytes}-${target.maxBytes} B\tmeasured=${target.measuredBytes === null ? 'n/a' : `${target.measuredBytes} B`}${estimate}`,
     );
+  }
+  console.log('Offline module-level candidate layer budget (canonical template bytes only):');
+  for (const entry of report.candidateLayers.layers) {
+    console.log(`  ${entry.layer}\t${entry.bytes} B\tmodules=${entry.modules.map((module) => module.id).join(',')}`);
   }
   console.log('Fixed SessionStart fragments (additionalContext, separate from AGENTS.md):');
   for (const fragment of report.sessionContext.fixedFragments) {
