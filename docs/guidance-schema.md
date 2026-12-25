@@ -72,7 +72,7 @@ Current `dev` delivery behavior, verified against `src/hooks/session-context.ts`
 | Project memory | evidence | Leader; native subagent; Team worker | SessionStart hook (`developer`) | Every SessionStart when project memory exists at the session cwd. |
 | Priority notes | norm (user priority note) | Leader; native subagent; Team worker | SessionStart hook (`developer`) | Every SessionStart when `.omx/notepad.md` has a non-empty `## PRIORITY` section. |
 | Wiki excerpts (index or legacy notice) | evidence | Leader; native subagent; Team worker | SessionStart hook (`developer`) | Every SessionStart when wiki pages exist at the session cwd. |
-| Compaction protocol | lifecycle rule | Leader; native subagent; Team worker | SessionStart hook (`developer`) | Every SessionStart, including `compact`. |
+| Compaction protocol | lifecycle rule | Leader; native subagent; Team worker | SessionStart hook (`developer`) | Every SessionStart, including `compact`; the text is framed for the next compaction. |
 | Team orchestrator overlay | role rule | Leader only | SessionStart hook (`developer`) | Leader SessionStart while `team` mode is active. |
 | Ralph Ralplan-First Gate | rule | Leader only | SessionStart hook (`developer`) | Leader SessionStart while `ralph` mode is active. |
 | Launch appendix | reference | Leader only | SessionStart hook (`developer`) | Leader SessionStart when launch-context `launchAppendix` is present (all SessionStart sources). |

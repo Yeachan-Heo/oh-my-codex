@@ -15,6 +15,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveCanonicalTeamStateRoot } from '../team/state-root.js';
 import { getPackageRoot } from '../utils/package.js';
+import { resolveCommandPathForPlatform } from '../utils/platform-command.js';
 import { safeJsonParse } from '../utils/safe-json.js';
 
 const __bridge_dirname = dirname(fileURLToPath(import.meta.url));
@@ -28,6 +29,28 @@ const SHA256_LINE = /^[0-9a-f]{64}\n$/;
  * a changed or malformed sidecar is never masked; only the hash is skipped.
  */
 const verifiedBinaryKeys = new Map<string, string>();
+
+/**
+ * Stat identity for a runtime binary so a replaced or removed executable is
+ * never masked by a cached schema-compatibility check.
+ */
+function runtimeBinaryStatIdentity(binaryPath: string): string | null {
+  const statCandidate = (candidate: string) => {
+    try {
+      return { path: candidate, stat: statSync(candidate) };
+    } catch {
+      return null;
+    }
+  };
+  let resolved = statCandidate(binaryPath);
+  if (!resolved && !binaryPath.includes('/') && !binaryPath.includes('\\')) {
+    const lookedUp = resolveCommandPathForPlatform(binaryPath);
+    if (lookedUp) resolved = statCandidate(lookedUp);
+  }
+  return resolved
+    ? `${resolved.path}\0${resolved.stat.size}\0${resolved.stat.mtimeMs}\0${resolved.stat.ino}`
+    : null;
+}
 
 export function isVerifiedCachedRuntimeBinarySync(candidatePath: string): boolean {
   try {
@@ -262,6 +285,7 @@ export class RuntimeBridge {
   private binaryPath: string;
   private stateDir: string | undefined;
   private enabled: boolean;
+  private compatibleBinaryIdentity: string | null = null;
 
   constructor(options: { stateDir?: string; binaryPath?: string } = {}) {
     this.enabled = process.env.OMX_RUNTIME_BRIDGE !== '0';
@@ -420,6 +444,8 @@ export class RuntimeBridge {
 
   /** Validate the runtime before callers perform non-runtime side effects. */
   assertCompatible(): void {
+    const binaryIdentity = runtimeBinaryStatIdentity(this.binaryPath);
+    if (binaryIdentity !== null && this.compatibleBinaryIdentity === binaryIdentity) return;
     let stdout: string;
     try {
       stdout = this.run(['schema', '--json']);
@@ -445,6 +471,7 @@ export class RuntimeBridge {
     if (missing.length > 0) {
       throw new RuntimeBridgeError(`omx-runtime schema missing commands: ${missing.join(', ')}`, { command: 'schema' });
     }
+    this.compatibleBinaryIdentity = binaryIdentity;
   }
 
   private run(args: string[], spoolStdout = false): string {
@@ -477,19 +504,29 @@ export class RuntimeBridge {
 }
 
 // ---------------------------------------------------------------------------
-// Module-level singleton for convenience
+// Module-level bridge cache for convenience
 // ---------------------------------------------------------------------------
 
-let _defaultBridge: RuntimeBridge | undefined;
+const defaultBridges = new Map<string, RuntimeBridge>();
+
+function defaultBridgeCacheKey(stateDir: string | undefined): string {
+  return [
+    stateDir ? resolve(stateDir) : '',
+    process.env.OMX_RUNTIME_BINARY ?? '',
+    process.env.OMX_RUNTIME_BRIDGE ?? '',
+    process.env.OMX_NATIVE_CACHE_DIR ?? '',
+    process.env.PATH ?? process.env.Path ?? '',
+  ].join('\0');
+}
 
 export function getDefaultBridge(stateDir?: string): RuntimeBridge {
-  if (stateDir) {
-    return new RuntimeBridge({ stateDir });
+  const key = defaultBridgeCacheKey(stateDir);
+  let bridge = defaultBridges.get(key);
+  if (!bridge) {
+    bridge = new RuntimeBridge({ stateDir });
+    defaultBridges.set(key, bridge);
   }
-  if (!_defaultBridge) {
-    _defaultBridge = new RuntimeBridge({ stateDir });
-  }
-  return _defaultBridge;
+  return bridge;
 }
 
 export function isRuntimeTransportError(error: unknown): boolean {

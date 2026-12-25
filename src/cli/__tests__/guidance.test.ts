@@ -205,11 +205,11 @@ describe('omx guidance inspect CLI', () => {
       });
       assert.deepEqual(text.stdout.split('\n'), [
         'main (observed-files) | setup: unknown, unknown, team unknown',
-        'Source\tScope\tChannel\tBytes\tManaged copies\tDecision\tReason',
-        'user-override\tuser\tnative-discovery\tunknown\tunknown\tmissing\tabsent',
-        `user\tuser\tnative-discovery\t${userBytes}\t0\tobserved\topaque`,
-        'project-override\tproject\tnative-discovery\tunknown\tunknown\tmissing\tabsent',
-        `project\tproject\tnative-discovery\t${projectBytes}\t0\tobserved\topaque`,
+        'Source\tScope\tChannel\tBytes\tManaged copies\tOwnership\tRecord\tDecision\tReason',
+        'user-override\tuser\tnative-discovery\tunknown\tunknown\tunknown\tunknown\tmissing\tabsent',
+        `user\tuser\tnative-discovery\t${userBytes}\t0\tuser-owned\tmissing\tobserved\topaque`,
+        'project-override\tproject\tnative-discovery\tunknown\tunknown\tunknown\tunknown\tmissing\tabsent',
+        `project\tproject\tnative-discovery\t${projectBytes}\t0\tuser-owned\tmissing\tobserved\topaque`,
         'Generated file bytes: unknown',
         'Repeated component bytes: unknown',
         'Included component bytes: unknown',
@@ -224,6 +224,58 @@ describe('omx guidance inspect CLI', () => {
         root, 'PRIVATE_USER_CONTENT', 'PRIVATE_PROJECT_CONTENT',
       ]);
       assert.deepEqual(await snapshot(root), before);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('shows ownership and ownership baseline state in text and JSON', async () => {
+    const root = await fixture();
+    try {
+      const agentsPath = join(root, 'project', 'AGENTS.md');
+      const content = upsertManagedAgentsBlock('# Local wrapper\n', 'Managed rule\n');
+      await writeFile(agentsPath, content);
+      const recordPath = agentsGuidanceRecordPath(agentsPath);
+      const record = serializeAgentsGuidanceRecord(content, 'project');
+      assert.ok(record);
+      await mkdir(dirname(recordPath), { recursive: true });
+      await writeFile(recordPath, record);
+      const before = await snapshot(root);
+
+      const validJson = inspect(root, ['--scope', 'project', '--json']);
+      const validText = inspect(root, ['--scope', 'project']);
+      assert.equal(validJson.status, 0, validJson.stderr);
+      assert.equal(validText.status, 0, validText.stderr);
+      const validSource = JSON.parse(validJson.stdout).sources.find(
+        (source: { id: string }) => source.id === 'project',
+      );
+      assert.equal(validSource.ownership, 'omx-managed-block');
+      assert.equal(validSource.ownershipRecord, 'valid');
+      const validLines = validText.stdout.split('\n');
+      assert.equal(
+        validLines[1],
+        'Source\tScope\tChannel\tBytes\tManaged copies\tOwnership\tRecord\tDecision\tReason',
+      );
+      const validRow = validLines.find((line) => line.startsWith('project\t'));
+      assert.ok(validRow);
+      assert.deepEqual(validRow.split('\t').slice(5, 7), ['omx-managed-block', 'valid']);
+      assert.deepEqual(await snapshot(root), before);
+
+      await rm(recordPath);
+      const afterRemoval = await snapshot(root);
+      const missingJson = inspect(root, ['--scope', 'project', '--json']);
+      const missingText = inspect(root, ['--scope', 'project']);
+      assert.equal(missingJson.status, 0, missingJson.stderr);
+      assert.equal(missingText.status, 0, missingText.stderr);
+      const missingSource = JSON.parse(missingJson.stdout).sources.find(
+        (source: { id: string }) => source.id === 'project',
+      );
+      assert.equal(missingSource.ownershipRecord, 'missing');
+      const missingRow = missingText.stdout.split('\n').find((line) => line.startsWith('project\t'));
+      assert.ok(missingRow);
+      assert.notEqual(missingRow, validRow);
+      assert.deepEqual(missingRow.split('\t').slice(5, 7), ['omx-managed-block', 'missing']);
+      assert.deepEqual(await snapshot(root), afterRemoval);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

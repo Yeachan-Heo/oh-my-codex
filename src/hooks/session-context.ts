@@ -54,7 +54,7 @@ export function getNativeSubagentRoutingInstructions(): string {
 
 export function getCompactionInstructions(): string {
   return [
-    "Before context compaction, preserve critical state:",
+    "Before the next context compaction, preserve critical state:",
     "1. Write progress checkpoint via `omx state write --input '<json>' --json`",
     "2. Save key decisions via `omx notepad write-working --input '<json>' --json`",
     "3. Before large Team work near compaction, reload `.omx/state/team/<team>/preflight-context.json`",

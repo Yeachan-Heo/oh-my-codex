@@ -281,8 +281,8 @@ function render(report: Awaited<ReturnType<typeof inspect>>) {
   const { profile, setup, sources, findings, totals } = report;
   return [
     `${profile} (observed-files) | setup: ${setup.scope}, ${setup.installMode}, team ${setup.teamMode}`,
-    'Source\tScope\tChannel\tBytes\tManaged copies\tDecision\tReason',
-    ...sources.map(s => [s.id, s.scope, s.channel, s.inputBytes ?? 'unknown', s.managedCopies ?? 'unknown', s.decision, s.reasonCode].join('\t')),
+    'Source\tScope\tChannel\tBytes\tManaged copies\tOwnership\tRecord\tDecision\tReason',
+    ...sources.map(s => [s.id, s.scope, s.channel, s.inputBytes ?? 'unknown', s.managedCopies ?? 'unknown', s.ownership ?? 'unknown', s.ownershipRecord ?? 'unknown', s.decision, s.reasonCode].join('\t')),
     `Generated file bytes: ${totals.generatedFileBytes ?? 'unknown'}`,
     `Repeated component bytes: ${totals.repeatedComponentBytes ?? 'unknown'}`,
     `Included component bytes: ${totals.includedComponentBytes ?? 'unknown'}`,
