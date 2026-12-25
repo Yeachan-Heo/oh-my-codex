@@ -495,7 +495,9 @@ describe("disposable runtime CODEX_HOME cleanup coordination", () => {
     );
     await mkdir(join(runtimeHome, "app-server-daemon"), { recursive: true });
     await mkdir(releasesBin, { recursive: true });
-    const executablePath = join(releasesBin, "codex");
+    // Keep the applet's own basename: multicall sleep implementations (uutils/busybox)
+    // dispatch on argv[0] and exit immediately when copied under another name.
+    const executablePath = join(releasesBin, "sleep");
     await copyFile(sleepPath, executablePath);
     await chmod(executablePath, 0o755);
     const child = trackChild(spawn(executablePath, ["30"], { stdio: "ignore" }));
