@@ -743,6 +743,7 @@ async function main() {
       const effectiveSessionId = getEffectiveSessionId();
       if (effectiveSessionId && threadId) {
         const { readSubagentTrackingState, recordSubagentTurnForSession } = await import('../subagents/tracker.js');
+        const { resolveSubagentFinalOutputReference } = await import('../subagents/output.js');
         // Native SubagentStop completion is authoritative. A trailing notify
         // turn-complete for the same child must not erase that terminal
         // lifecycle or resurrect the child in the HUD; later child-scoped
@@ -754,7 +755,17 @@ async function main() {
         const preserveTerminalNativeChild = existingThread?.kind === 'subagent'
           && existingThread.completed_at !== undefined
           && existingThread.completion_source === 'native_stop_event';
+        const fallbackTrackedThread = isNotifyFallbackTaskComplete
+          ? (await readSubagentTrackingState(cwd).catch(() => null))
+            ?.sessions?.[effectiveSessionId]?.threads?.[threadId]
+          : undefined;
         if (!preserveTerminalNativeChild) {
+          const resolvedOutputRef = isNotifyFallbackTaskComplete && fallbackTrackedThread?.kind === 'subagent'
+            ? await resolveSubagentFinalOutputReference({
+                threadId,
+                ...(turnId ? { turnId } : {}),
+              }).catch(() => null)
+            : null;
           await recordSubagentTurnForSession(cwd, {
             sessionId: effectiveSessionId,
             threadId,
@@ -765,6 +776,7 @@ async function main() {
               ? {
                   completed: true,
                   completionSource: 'notify-fallback-watcher',
+                  ...(resolvedOutputRef?.ok ? { finalOutputRef: resolvedOutputRef.reference } : {}),
                 }
               : {}),
           });

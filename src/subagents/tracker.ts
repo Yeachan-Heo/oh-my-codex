@@ -22,6 +22,15 @@ export const DESCRIPTIVE_ADAPTED_PROVENANCE = 'adapted';
 
 export type SubagentAvailabilityStatus = 'available' | 'closed' | 'unavailable';
 
+export interface SubagentFinalOutputReference {
+  thread_id: string;
+  turn_id: string;
+  item_id: string;
+  rollout_path: string;
+  bytes: number;
+  sha256: string;
+}
+
 export interface TrackedSubagentThread {
   thread_id: string;
   kind: 'leader' | 'subagent';
@@ -43,6 +52,8 @@ export interface TrackedSubagentThread {
   completion_source?: string;
   status?: SubagentAvailabilityStatus;
   last_handoff_summary?: string;
+  /** Per-completed-turn references to the exact final output kept in Codex's rollout log. */
+  final_output_refs?: Record<string, SubagentFinalOutputReference>;
   resume_requested_at?: string;
   resume_completed_at?: string;
   resume_failed_at?: string;
@@ -123,6 +134,7 @@ export interface RecordSubagentTurnInput {
   completionSource?: string;
   status?: SubagentAvailabilityStatus;
   lastHandoffSummary?: string;
+  finalOutputRef?: SubagentFinalOutputReference;
   resumeRequestedAt?: string;
   resumeCompletedAt?: string;
   resumeFailedAt?: string;
@@ -272,6 +284,56 @@ function isSubagentThreadActive(thread: TrackedSubagentThread, nowMs: number, ac
 function readOptionalTrimmedString(value: unknown): string | undefined {
   const normalized = typeof value === 'string' ? value.trim() : '';
   return normalized ? normalized : undefined;
+}
+
+function normalizeSubagentFinalOutputReference(
+  input: unknown,
+  fallbackTurnId?: string,
+): SubagentFinalOutputReference | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const candidate = input as Record<string, unknown>;
+  const threadId = readOptionalTrimmedString(candidate.thread_id);
+  const turnId = readOptionalTrimmedString(candidate.turn_id) ?? fallbackTurnId;
+  const itemId = readOptionalTrimmedString(candidate.item_id);
+  const rolloutPath = readOptionalTrimmedString(candidate.rollout_path);
+  const bytes = candidate.bytes;
+  const sha256 = readOptionalTrimmedString(candidate.sha256);
+  if (!threadId || !turnId || !itemId || !rolloutPath) return null;
+  if (typeof bytes !== 'number' || !Number.isSafeInteger(bytes) || bytes < 0) return null;
+  if (!sha256 || !/^[0-9a-fA-F]{64}$/.test(sha256)) return null;
+  return {
+    thread_id: threadId,
+    turn_id: turnId,
+    item_id: itemId,
+    rollout_path: rolloutPath,
+    bytes,
+    sha256: sha256.toLowerCase(),
+  };
+}
+
+function normalizeSubagentFinalOutputReferences(
+  input: unknown,
+): Record<string, SubagentFinalOutputReference> | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const refs: Record<string, SubagentFinalOutputReference> = {};
+  for (const [key, raw] of Object.entries(input as Record<string, unknown>)) {
+    const keyTurnId = readOptionalTrimmedString(key);
+    if (!keyTurnId) continue;
+    const ref = normalizeSubagentFinalOutputReference(raw, keyTurnId);
+    if (!ref || ref.turn_id !== keyTurnId) continue;
+    refs[ref.turn_id] = ref;
+  }
+  return Object.keys(refs).length > 0 ? refs : undefined;
+}
+
+function mergeSubagentFinalOutputReferences(
+  existing: Record<string, SubagentFinalOutputReference> | undefined,
+  incoming: SubagentFinalOutputReference | undefined,
+): Record<string, SubagentFinalOutputReference> | undefined {
+  const refs: Record<string, SubagentFinalOutputReference> = { ...(existing ?? {}) };
+  const normalized = normalizeSubagentFinalOutputReference(incoming);
+  if (normalized) refs[normalized.turn_id] = normalized;
+  return Object.keys(refs).length > 0 ? refs : undefined;
 }
 
 function rankSubagentStatus(status: SubagentAvailabilityStatus): number {
@@ -442,6 +504,7 @@ export function normalizeSubagentTrackingState(input: unknown): SubagentTracking
             : new Date(0).toISOString();
       const lastSeenAt =
         typeof candidate.last_seen_at === 'string' && candidate.last_seen_at.trim().length > 0 ? candidate.last_seen_at : firstSeenAt;
+      const finalOutputRefs = normalizeSubagentFinalOutputReferences(candidate.final_output_refs);
       threads[normalizedThreadId] = {
         thread_id: normalizedThreadId,
         kind,
@@ -479,6 +542,7 @@ export function normalizeSubagentTrackingState(input: unknown): SubagentTracking
         ...(typeof candidate.last_handoff_summary === 'string' && candidate.last_handoff_summary.trim().length > 0
           ? { last_handoff_summary: candidate.last_handoff_summary.trim() }
           : {}),
+        ...(finalOutputRefs ? { final_output_refs: finalOutputRefs } : {}),
         ...(typeof candidate.resume_requested_at === 'string' && candidate.resume_requested_at.trim().length > 0
           ? { resume_requested_at: candidate.resume_requested_at.trim() }
           : {}),
@@ -1130,9 +1194,29 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   if (input.nativeStarted && (existingThread?.native_started_at || existingThread?.completed_at)) return normalized;
   // Native Stop and SubagentStop can describe the same child turn.
   const completedTurnId = input.turnId?.trim();
+  const incomingFinalOutputRef = normalizeSubagentFinalOutputReference(input.finalOutputRef);
   if (input.completed && completedTurnId && input.completionSource === 'native_stop_event'
     && existingThread?.completed_at && existingThread.completion_source === 'native_stop_event'
-    && existingThread.last_completed_turn_id === completedTurnId) return normalized;
+    && existingThread.last_completed_turn_id === completedTurnId) {
+    if (!incomingFinalOutputRef || existingThread.final_output_refs?.[incomingFinalOutputRef.turn_id]) {
+      return normalized;
+    }
+    const replayThreads = {
+      ...existingSession.threads,
+      [threadId]: {
+        ...existingThread,
+        final_output_refs: {
+          ...(existingThread.final_output_refs ?? {}),
+          [incomingFinalOutputRef.turn_id]: incomingFinalOutputRef,
+        },
+      },
+    };
+    normalized.sessions[sessionId] = {
+      ...existingSession,
+      threads: replayThreads,
+    };
+    return normalized;
+  }
   const existingKind = existingThread?.kind === 'leader' || existingThread?.kind === 'subagent' ? existingThread.kind : undefined;
   const activityOnly = input.activityOnly === true;
   if (activityOnly) {
@@ -1166,6 +1250,9 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   const preserveCompletionEvidence = input.preserveCompletionEvidence === true;
   const clearsPriorCompletion = input.completed !== true && preserveCompletionEvidence !== true && Boolean(existingThread?.completed_at);
   const status = requestedStatus ?? (input.completed ? 'closed' : undefined) ?? (clearsPriorCompletion || activityOnly ? undefined : preservedStatus);
+  const finalOutputRefs = kind === 'subagent'
+    ? mergeSubagentFinalOutputReferences(existingThread?.final_output_refs, input.finalOutputRef)
+    : undefined;
   const preservedCompletion =
     preserveCompletionEvidence && existingThread?.completed_at
       ? {
@@ -1228,6 +1315,7 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
       : existingThread?.last_handoff_summary
         ? { last_handoff_summary: existingThread.last_handoff_summary }
         : {}),
+    ...(finalOutputRefs ? { final_output_refs: finalOutputRefs } : {}),
     ...(input.resumeRequestedAt?.trim()
       ? { resume_requested_at: input.resumeRequestedAt.trim() }
       : existingThread?.resume_requested_at

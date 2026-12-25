@@ -864,7 +864,11 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
   const attemptCountAtStart = Number.isFinite(request.attempt_count)
     ? Math.max(0, Math.floor(request.attempt_count))
     : 0;
-  const submitKeyPresses = resolveWorkerCliForRequest(request, config) === 'claude' ? 1 : 2;
+  const requestWorkerCli = resolveWorkerCliForRequest(request, config);
+  const submitKeyPresses = requestWorkerCli === 'claude' ? 1 : 2;
+  const shouldQueueFirstSubmit = (capture) => leaderTargeted
+    || (requestWorkerCli === 'codex' && paneHasActiveTask(capture));
+  let queueFirstSubmit = shouldQueueFirstSubmit(paneGuard.paneCapture);
   let preCaptureHasTrigger = false;
   if (attemptCountAtStart >= 1) {
     const preCaptureProof = await verifyExplicitPane();
@@ -899,7 +903,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
     submitKeyPresses,
     submitKey: 'Enter',
     typePrompt: shouldTypePrompt,
-    queueFirstSubmit: leaderTargeted,
+    queueFirstSubmit,
   });
   if (!sendResult.ok) {
     return {
@@ -946,6 +950,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
         // Capture failed; fall through to retry Enter.
       }
       if (wideCap) {
+        if (shouldQueueFirstSubmit(wideCap.stdout)) queueFirstSubmit = true;
         const triggerInNarrow = capturedPaneContainsTrigger(narrowCap.stdout, request.trigger_message);
         const triggerNearTail = capturedPaneContainsTriggerNearTail(wideCap.stdout, request.trigger_message);
         if (triggerInNarrow || triggerNearTail) {
@@ -961,7 +966,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
             submitKeyPresses,
             submitKey: 'Enter',
             typePrompt: false,
-            queueFirstSubmit: leaderTargeted,
+            queueFirstSubmit,
           });
           if (!retrySend.ok && retrySend.reason === EXACT_PANE_UNAVAILABLE_REASON) {
             return exactPaneFailure({ reason: retrySend.reason, proof: retrySend.exactPaneProof }, true);
@@ -1018,7 +1023,7 @@ async function injectDispatchRequest(request, config, cwd, stateDir) {
       submitKeyPresses,
       submitKey: 'Enter',
       typePrompt: false,
-      queueFirstSubmit: leaderTargeted,
+      queueFirstSubmit,
     });
     if (!retrySend.ok && retrySend.reason === EXACT_PANE_UNAVAILABLE_REASON) {
       return exactPaneFailure({ reason: retrySend.reason, proof: retrySend.exactPaneProof }, true);
@@ -1184,6 +1189,7 @@ export async function drainPendingTeamDispatch({
 
   let processed = 0;
   let skipped = 0;
+  let activeSkipped = 0;
   let failed = 0;
   const issueCooldownMs = resolveIssueDispatchCooldownMs();
   const triggerCooldownMs = resolveDispatchTriggerCooldownMs();
@@ -1257,6 +1263,7 @@ export async function drainPendingTeamDispatch({
             const nowIso = new Date().toISOString();
             const alreadyDeferred = safeString(request.last_reason).trim() === LEADER_PANE_MISSING_DEFERRED_REASON;
             skipped += 1;
+            activeSkipped += 1;
             if (!alreadyDeferred) {
               request.updated_at = nowIso;
               request.last_reason = LEADER_PANE_MISSING_DEFERRED_REASON;
@@ -1308,6 +1315,7 @@ export async function drainPendingTeamDispatch({
             const lastInjectedMs = Number(issueCooldownByIssue[issueKey]);
             if (Number.isFinite(lastInjectedMs) && lastInjectedMs > 0 && nowMs - lastInjectedMs < issueCooldownMs) {
               skipped += 1;
+              activeSkipped += 1;
               continue;
             }
           }
@@ -1319,6 +1327,7 @@ export async function drainPendingTeamDispatch({
             const sameRequestRetry = parsed.lastRequestId !== '' && parsed.lastRequestId === safeString(request.request_id).trim();
             if (withinCooldown && !sameRequestRetry) {
               skipped += 1;
+              activeSkipped += 1;
               continue;
             }
           }
@@ -1326,6 +1335,7 @@ export async function drainPendingTeamDispatch({
           const lease = await tryAcquireDispatchRequestLease(teamDirPath, request.request_id);
           if (!lease) {
             skipped += 1;
+            activeSkipped += 1;
             continue;
           }
           mutated = reserveDispatchCooldowns({
@@ -1383,6 +1393,7 @@ export async function drainPendingTeamDispatch({
           });
           processed += delta.processed;
           skipped += delta.skipped;
+          activeSkipped += delta.skipped;
           failed += delta.failed;
         } finally {
           claim.released = true;
@@ -1397,5 +1408,7 @@ export async function drainPendingTeamDispatch({
     }
   }
 
-  return { processed, skipped, failed };
+  return activeSkipped > 0
+    ? { processed, skipped, failed, active_skipped: activeSkipped }
+    : { processed, skipped, failed };
 }

@@ -50,6 +50,7 @@ import {
 } from "../subagents/tracker.js";
 
 import { readRoleRoutingMarker, writeRoleRoutingMarker } from "../subagents/role-routing-marker.js";
+import { resolveSubagentFinalOutputReference } from "../subagents/output.js";
 import {
   readCurrentRalplanAdvisory,
   reconcileRalplanAdvisory,
@@ -171,6 +172,7 @@ import {
 } from "../wiki/lifecycle.js";
 import {
   DIRTY_WORKTREE_GUIDANCE,
+  NATIVE_SUBAGENT_CONTEXT_BRIEF_GUIDANCE,
   formatActiveSessionModes,
   getCompactionInstructions,
   getNativeSubagentRoutingInstructions,
@@ -2470,6 +2472,8 @@ async function buildSessionStartContext(
   const sections: string[] = [];
   const isLeaderSessionStart = options.isSubagentSessionStart !== true
     && options.isTeamWorkerSessionStart !== true;
+  const isNativeSubagentSessionStart = options.isSubagentSessionStart === true
+    && options.isTeamWorkerSessionStart !== true;
 
   sections.push(buildExecutionEnvironmentSection(cwd, {
     hookEventName: options.hookEventName,
@@ -2490,38 +2494,43 @@ async function buildSessionStartContext(
   }
 
   sections.push(`**Native Subagent Routing:**\n${getNativeSubagentRoutingInstructions()}`);
+  if (isLeaderSessionStart) {
+    sections.push(`**Native Subagent Context:**\n${NATIVE_SUBAGENT_CONTEXT_BRIEF_GUIDANCE}`);
+  }
 
   const directiveLines = await readDirectiveLines(cwd);
   if (directiveLines.length > 0) {
     sections.push(["**Standing Directives:**", ...directiveLines].join("\n"));
   }
 
-  const projectMemoryPath = resolveProjectMemoryPath(cwd);
-  const projectMemory = projectMemoryPath ? await readJsonIfExists(projectMemoryPath) : null;
-  if (projectMemory && projectMemoryPath) {
-    const notes = Array.isArray(projectMemory.notes) ? projectMemory.notes : [];
-    const techStack = safeContextSnippet(projectMemory.techStack);
-    const conventions = safeContextSnippet(projectMemory.conventions);
-    const build = safeContextSnippet(projectMemory.build);
-    const summary: string[] = [];
-    const relativeMemoryPath = relative(cwd, projectMemoryPath).replace(/\\/g, "/");
-    summary.push(`- source: ${relativeMemoryPath === "project-memory.json" ? "project-memory.json" : ".omx/project-memory.json"}`);
-    if (techStack) summary.push(`- stack: ${techStack}`);
-    if (conventions) summary.push(`- conventions: ${conventions}`);
-    if (build) summary.push(`- build: ${build}`);
-    if (notes.length > 0) {
-      const firstNote = notes[0] as Record<string, unknown>;
-      const note = safeContextSnippet(firstNote.content);
-      if (note) summary.push(`- note: ${note}`);
+  if (!isNativeSubagentSessionStart) {
+    const projectMemoryPath = resolveProjectMemoryPath(cwd);
+    const projectMemory = projectMemoryPath ? await readJsonIfExists(projectMemoryPath) : null;
+    if (projectMemory && projectMemoryPath) {
+      const notes = Array.isArray(projectMemory.notes) ? projectMemory.notes : [];
+      const techStack = safeContextSnippet(projectMemory.techStack);
+      const conventions = safeContextSnippet(projectMemory.conventions);
+      const build = safeContextSnippet(projectMemory.build);
+      const summary: string[] = [];
+      const relativeMemoryPath = relative(cwd, projectMemoryPath).replace(/\\/g, "/");
+      summary.push(`- source: ${relativeMemoryPath === "project-memory.json" ? "project-memory.json" : ".omx/project-memory.json"}`);
+      if (techStack) summary.push(`- stack: ${techStack}`);
+      if (conventions) summary.push(`- conventions: ${conventions}`);
+      if (build) summary.push(`- build: ${build}`);
+      if (notes.length > 0) {
+        const firstNote = notes[0] as Record<string, unknown>;
+        const note = safeContextSnippet(firstNote.content);
+        if (note) summary.push(`- note: ${note}`);
+      }
+      if (summary.length > 1) {
+        sections.push(["[Project memory]", ...summary].join("\n"));
+      }
     }
-    if (summary.length > 1) {
-      sections.push(["[Project memory]", ...summary].join("\n"));
-    }
-  }
 
-  const priorityNote = await readNotepadPriority(cwd);
-  if (priorityNote) {
-    sections.push(`[Priority notes]\n- ${priorityNote}`);
+    const priorityNote = await readNotepadPriority(cwd);
+    if (priorityNote) {
+      sections.push(`[Priority notes]\n- ${priorityNote}`);
+    }
   }
 
   if (
@@ -2561,9 +2570,11 @@ async function buildSessionStartContext(
     sections.push(DIRTY_WORKTREE_GUIDANCE);
   }
 
-  const wikiContext = buildWikiSessionStartContext({ cwd });
-  if (wikiContext.additionalContext) {
-    sections.push(wikiContext.additionalContext);
+  if (!isNativeSubagentSessionStart) {
+    const wikiContext = buildWikiSessionStartContext({ cwd });
+    if (wikiContext.additionalContext) {
+      sections.push(wikiContext.additionalContext);
+    }
   }
 
   const subagentSummary = await readSubagentSessionSummary(cwd, sessionId).catch(() => null);
@@ -4590,6 +4601,38 @@ function readStrictStopPayloadTranscriptPath(payload: CodexHookPayload): string 
   const camelPath = typeof camel === "string" ? camel.trim() : "";
   if (snakePath && camelPath && snakePath !== camelPath) return null;
   return snakePath || camelPath || null;
+}
+
+/** Fail-closed transcript alias check for SubagentStop `agent_transcript_path`. */
+function readStrictStopPayloadAgentTranscriptPath(payload: CodexHookPayload): string | null {
+  const snake = payload.agent_transcript_path;
+  const camel = payload.agentTranscriptPath;
+  if (snake !== undefined && typeof snake !== "string") return null;
+  if (camel !== undefined && typeof camel !== "string") return null;
+  const snakePath = typeof snake === "string" ? snake.trim() : "";
+  const camelPath = typeof camel === "string" ? camel.trim() : "";
+  if (snakePath && camelPath && snakePath !== camelPath) return null;
+  return snakePath || camelPath || null;
+}
+
+function readSubagentCompletionTranscriptPath(payload: CodexHookPayload): string | undefined {
+  return readStrictStopPayloadAgentTranscriptPath(payload)
+    ?? readStrictStopPayloadTranscriptPath(payload)
+    ?? undefined;
+}
+
+async function resolveSubagentCompletionOutputRef(
+  threadId: string,
+  payload: CodexHookPayload,
+  turnId?: string,
+) {
+  if (!threadId.trim()) return undefined;
+  const resolved = await resolveSubagentFinalOutputReference({
+    threadId,
+    rolloutPath: readSubagentCompletionTranscriptPath(payload) ?? null,
+    turnId: turnId ?? null,
+  }).catch(() => null);
+  return resolved?.ok ? resolved.reference : undefined;
 }
 
 interface TranscriptSessionMetaBinding {
@@ -23006,14 +23049,17 @@ export async function dispatchCodexNativeHook(
     }
     if (sessionId && agentId) {
       try {
+        const turnId = readPayloadTurnId(payload) || undefined;
+        const finalOutputRef = await resolveSubagentCompletionOutputRef(agentId, payload, turnId);
         await recordSubagentTurnForSessionPartitions(cwd, {
           sessionId,
           threadId: agentId,
-          turnId: readPayloadTurnId(payload) || undefined,
+          turnId,
           kind: "subagent",
           mode: safeString(payload.agent_type).trim() || undefined,
           completed: true,
           completionSource: "native_stop_event",
+          ...(finalOutputRef ? { finalOutputRef } : {}),
         });
       } catch (error) {
         await logNativeHookCliError(cwd, "native_subagent_completion_tracking_error", error, payload, { agent_id: agentId });
@@ -23976,13 +24022,16 @@ export async function dispatchCodexNativeHook(
         if (isSubagentStop) {
           const threadId = readPayloadThreadId(payload);
           if (canonicalSessionId?.trim() && threadId?.trim()) {
+            const turnId = readPayloadTurnId(payload) || undefined;
+            const finalOutputRef = await resolveSubagentCompletionOutputRef(threadId.trim(), payload, turnId);
             await recordSubagentTurnForSession(cwd, {
               sessionId: canonicalSessionId.trim(),
               threadId: threadId.trim(),
-              turnId: readPayloadTurnId(payload) || undefined,
+              turnId,
               completed: true,
               completionSource: 'native_stop_event',
               timestamp: new Date().toISOString(),
+              ...(finalOutputRef ? { finalOutputRef } : {}),
             }).catch(() => {});
           }
         }
