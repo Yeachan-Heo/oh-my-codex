@@ -287,6 +287,14 @@ describe("deep-interview Ouroboros contract", () => {
 		);
 		assert.match(
 			deepInterviewSkill,
+			/verified session-owned pane/i,
+		);
+		assert.match(
+			deepInterviewSkill,
+			/never pass an unverified inherited `\$TMUX_PANE`/i,
+		);
+		assert.doesNotMatch(
+			deepInterviewSkill,
 			/OMX_QUESTION_RETURN_PANE=\$TMUX_PANE/i,
 		);
 		assert.match(
@@ -618,7 +626,9 @@ describe("cross-skill and AGENTS coherence for deep-interview", () => {
 		assert.match(templateAgents, /questioning and answer-receipt rules live in the `\$deep-interview` skill/i);
 		assert.match(deepInterviewSkill, /In attached-tmux Codex CLI, deep-interview uses `omx question` as the required OMX-owned structured questioning path/i);
 		assert.match(deepInterviewSkill, /If you launch `omx question` in a background terminal, immediately wait for that background terminal to finish and read its JSON answer before scoring ambiguity, asking another round, or handing off/i);
-		assert.match(deepInterviewSkill, /OMX_QUESTION_RETURN_PANE=\$TMUX_PANE/i);
+		assert.match(deepInterviewSkill, /verified session-owned pane/i);
+		assert.match(deepInterviewSkill, /never use an unverified inherited `\$TMUX_PANE`/i);
+		assert.doesNotMatch(deepInterviewSkill, /OMX_QUESTION_RETURN_PANE=\$TMUX_PANE/i);
 		assert.match(deepInterviewSkill, /If the current runtime is outside tmux and cannot render `omx question`, use the native structured question tool when available; otherwise ask exactly one concise plain-text question and wait for the answer/i);
 		assert.match(deepInterviewSkill, /ask exactly one concise plain-text question and wait for the answer/i);
 	});

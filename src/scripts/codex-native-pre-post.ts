@@ -1394,7 +1394,7 @@ export function classifyOmxQuestionPreToolUse(
   return {
     kind: "denied",
     output: buildAdvisoryPreToolUseOutput(
-      `Capability warning: omx question Bash invocations should preserve the leader pane return target with \`OMX_QUESTION_RETURN_PANE=$TMUX_PANE\` or an explicit \`%pane\` value. Original command: ${command}`,
+      `Capability warning: omx question Bash invocations should preserve the leader pane return target with an explicit verified \`%pane\` value (for example \`OMX_QUESTION_RETURN_PANE=%42\`) or run in the session-owned attached tmux pane. Do not rely on an unverified inherited \`$TMUX_PANE\`, which may be stale and point at another window. Original command: ${command}`,
     ),
   };
 }
