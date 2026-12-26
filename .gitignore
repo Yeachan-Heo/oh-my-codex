@@ -49,3 +49,6 @@ snapshot.json
 
 # Entire local configuration and runtime state
 .entire/
+
+# Local OMX runtime state
+.omx
