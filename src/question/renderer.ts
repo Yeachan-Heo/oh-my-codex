@@ -5,7 +5,6 @@ import { stdin as processStdin, stdout as processStdout } from 'node:process';
 import { parsePaneIdFromTmuxOutput, shellEscapeSingle } from '../hud/tmux.js';
 import { buildSendPaneArgvs } from '../notifications/tmux-detector.js';
 import { sleepSync } from '../utils/sleep.js';
-import { getCurrentTmuxPaneId } from '../notifications/tmux.js';
 import { getStateDir, getStatePath } from '../mcp/state-paths.js';
 import { TRACKED_WORKFLOW_MODES } from '../state/workflow-transition.js';
 import { isRunningUnderCmux, resolveTmuxBinaryForPlatform } from '../utils/platform-command.js';
@@ -34,7 +33,9 @@ export type SpawnDetachedRenderer = (command: string, args: string[], options: S
 
 export type QuestionRendererLaunchErrorCode =
   | 'question_tmux_access_denied'
-  | 'question_tmux_probe_failed';
+  | 'question_tmux_probe_failed'
+  | 'question_pane_ownership_conflict'
+  | 'question_pane_ownership_unverified';
 
 export class QuestionRendererLaunchError extends Error {
   readonly code: QuestionRendererLaunchErrorCode;
@@ -549,62 +550,229 @@ function readJsonFileIfExists(path: string): Record<string, unknown> | null {
   }
 }
 
+interface PersistedQuestionPane {
+  pane: string;
+  origin: string;
+  scope: 'session' | 'root';
+}
+
+interface QuestionPaneClaim {
+  pane: string;
+  source: string;
+}
+
+interface QuestionPaneOwner {
+  pane: string;
+  source: string;
+}
+
+interface TmuxPaneOwnershipProbe {
+  processPane?: string;
+  singleLivePane?: string;
+}
+
+function readPersistedSessionStatePane(cwd: string, sessionId?: string): PersistedQuestionPane | undefined {
+  if (!sessionId) return undefined;
+  let path: string;
+  try {
+    path = join(getStateDir(cwd), 'session.json');
+  } catch {
+    return undefined;
+  }
+  const state = readJsonFileIfExists(path);
+  if (!state) return undefined;
+  if (safeString(state.session_id).trim() !== sessionId) return undefined;
+  const pane = safeString(state.tmux_pane_id).trim();
+  if (!isPaneId(pane)) return undefined;
+  return { pane, origin: `session state ${path}`, scope: 'session' };
+}
+
+function readSessionScopedWorkflowPane(
+  cwd: string,
+  sessionId?: string,
+): PersistedQuestionPane | undefined {
+  if (!sessionId) return undefined;
+  for (const mode of TRACKED_WORKFLOW_MODES) {
+    let path: string;
+    try {
+      path = getStatePath(mode, cwd, sessionId);
+    } catch {
+      continue;
+    }
+    const state = readJsonFileIfExists(path);
+    if (state?.active !== true) continue;
+    const recordedSessionId = safeString(state.session_id).trim();
+    if (recordedSessionId && recordedSessionId !== sessionId) continue;
+    const pane = safeString(state.tmux_pane_id).trim();
+    if (isPaneId(pane)) return { pane, origin: `${mode} state ${path}`, scope: 'session' };
+  }
+  return undefined;
+}
+
+function readRootWorkflowPane(cwd: string): PersistedQuestionPane | undefined {
+  for (const mode of TRACKED_WORKFLOW_MODES) {
+    let path: string;
+    try {
+      path = getStatePath(mode, cwd);
+    } catch {
+      continue;
+    }
+    const state = readJsonFileIfExists(path);
+    if (state?.active !== true) continue;
+    const pane = safeString(state.tmux_pane_id).trim();
+    if (isPaneId(pane)) return { pane, origin: `${mode} state ${path}`, scope: 'root' };
+  }
+  return undefined;
+}
+
+function readPersistedQuestionPaneInfo(
+  cwd: string,
+  sessionId?: string,
+): { sessionPanes: PersistedQuestionPane[]; rootPane?: PersistedQuestionPane } {
+  const sessionPanes: PersistedQuestionPane[] = [];
+  const sessionStatePane = readPersistedSessionStatePane(cwd, sessionId);
+  if (sessionStatePane) sessionPanes.push(sessionStatePane);
+  const workflowPane = readSessionScopedWorkflowPane(cwd, sessionId);
+  if (workflowPane) sessionPanes.push(workflowPane);
+  return { sessionPanes, rootPane: readRootWorkflowPane(cwd) };
+}
+
 function readPersistedQuestionReturnTarget(
   cwd: string,
   sessionId?: string,
 ): string | undefined {
-  const candidatePaths: string[] = [];
-  if (sessionId) {
-    for (const mode of TRACKED_WORKFLOW_MODES) {
-      try {
-        candidatePaths.push(getStatePath(mode, cwd, sessionId));
-      } catch {
-        // Ignore invalid/absent state scopes and keep best-effort fallbacks.
-      }
-    }
-  }
-  for (const mode of TRACKED_WORKFLOW_MODES) {
-    try {
-      candidatePaths.push(getStatePath(mode, cwd));
-    } catch {
-      // Ignore invalid/absent state scopes and keep best-effort fallbacks.
-    }
-  }
+  const { sessionPanes, rootPane } = readPersistedQuestionPaneInfo(cwd, sessionId);
+  return sessionPanes[0]?.pane ?? rootPane?.pane;
+}
 
-  const seen = new Set<string>();
-  for (const path of candidatePaths) {
-    if (seen.has(path)) continue;
-    seen.add(path);
-    const state = readJsonFileIfExists(path);
-    if (state?.active !== true) continue;
-    const pane = safeString(state.tmux_pane_id).trim();
-    if (isPaneId(pane)) return pane;
-  }
+function collectQuestionPaneClaims(env: NodeJS.ProcessEnv): QuestionPaneClaim[] {
+  const claims: QuestionPaneClaim[] = [];
+  const explicitPane = safeString(env.OMX_QUESTION_RETURN_PANE || env.OMX_LEADER_PANE_ID).trim();
+  if (isPaneId(explicitPane)) claims.push({ pane: explicitPane, source: 'OMX_QUESTION_RETURN_PANE/OMX_LEADER_PANE_ID' });
+  const hudLeaderPane = safeString(env.OMX_TMUX_HUD_LEADER_PANE).trim();
+  if (isPaneId(hudLeaderPane)) claims.push({ pane: hudLeaderPane, source: 'OMX_TMUX_HUD_LEADER_PANE' });
+  const envPane = safeString(env.TMUX_PANE).trim();
+  if (isPaneId(envPane)) claims.push({ pane: envPane, source: 'TMUX_PANE' });
+  return claims;
+}
 
+function formatPaneOwners(owners: QuestionPaneOwner[]): string {
+  const byPane = new Map<string, string[]>();
+  for (const owner of owners) {
+    const sources = byPane.get(owner.pane) ?? [];
+    if (!sources.includes(owner.source)) sources.push(owner.source);
+    byPane.set(owner.pane, sources);
+  }
+  return [...byPane.entries()]
+    .map(([pane, sources]) => `${pane} (${sources.join(', ')})`)
+    .join('; ');
+}
+
+function assertSingleOwnedPane(owners: QuestionPaneOwner[], context: string): string | undefined {
+  const distinctPanes = [...new Set(owners.map((owner) => owner.pane))];
+  if (distinctPanes.length > 1) {
+    throw new QuestionRendererLaunchError(
+      'question_pane_ownership_conflict',
+      `omx question found conflicting session-owned tmux panes during ${context}: ${formatPaneOwners(owners)}. Refusing to choose a window for the question UI or answer return.`,
+    );
+  }
+  return distinctPanes[0];
+}
+
+function assertPaneClaimsMatchOwnedPane(
+  owners: QuestionPaneOwner[],
+  claims: QuestionPaneClaim[],
+): void {
+  const ownerPane = assertSingleOwnedPane(owners, 'pane resolution');
+  if (!ownerPane) return;
+  const conflictingClaim = claims.find((claim) => claim.pane !== ownerPane);
+  if (!conflictingClaim) return;
+  throw new QuestionRendererLaunchError(
+    'question_pane_ownership_conflict',
+    `omx question pane ownership conflict: ${conflictingClaim.source} pane ${conflictingClaim.pane} conflicts with the verified session-owned pane ${ownerPane} (${formatPaneOwners(owners)}). Refusing to open the question UI or return answers in another tmux window. Remove the stale pane override or fix the session binding.`,
+  );
+}
+
+function readParentPid(pid: number): number | undefined {
+  if (process.platform === 'win32') return undefined;
+  try {
+    const raw = execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], {
+      encoding: 'utf-8',
+      timeout: 1000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    }).trim();
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function findPaneByProcessAncestry(paneByPid: Map<number, string>, startPid: number): string | undefined {
+  let currentPid = startPid;
+  const visited = new Set<number>();
+  while (currentPid > 1 && !visited.has(currentPid) && visited.size < 64) {
+    visited.add(currentPid);
+    const pane = paneByPid.get(currentPid);
+    if (pane) return pane;
+    const parentPid = readParentPid(currentPid);
+    if (!parentPid || parentPid <= 1 || parentPid === currentPid) break;
+    currentPid = parentPid;
+  }
   return undefined;
 }
 
-function resolveReturnTarget(options: {
-  cwd: string;
-  env?: NodeJS.ProcessEnv;
-  sessionId?: string;
-}): string | undefined {
-  const env = options.env ?? process.env;
-  const explicitPane = safeString(env.OMX_QUESTION_RETURN_PANE || env.OMX_LEADER_PANE_ID).trim();
-  if (isPaneId(explicitPane)) return explicitPane;
+function probeTmuxPaneOwnership(
+  execTmux: ExecTmuxSync,
+  platform: NodeJS.Platform,
+): TmuxPaneOwnershipProbe {
+  let raw: string;
+  try {
+    raw = execTmux(['list-panes', '-a', '-F', '#{pane_id}\t#{pane_pid}\t#{pane_dead}']);
+  } catch {
+    return {};
+  }
 
-  const hudLeaderPane = safeString(env.OMX_TMUX_HUD_LEADER_PANE).trim();
-  if (isPaneId(hudLeaderPane)) return hudLeaderPane;
+  const livePanes = new Set<string>();
+  const paneByPid = new Map<number, string>();
+  for (const rawLine of raw.split('\n')) {
+    const parts = rawLine.replace(/\r$/, '').split('\t').map((part) => part.trim());
+    if (parts.length < 3) continue;
+    const [paneId = '', pidRaw = '', deadRaw = ''] = parts;
+    if (!isPaneId(paneId) || deadRaw === '1') continue;
+    livePanes.add(paneId);
+    const pid = Number.parseInt(pidRaw, 10);
+    if (Number.isFinite(pid) && pid > 0 && !paneByPid.has(pid)) paneByPid.set(pid, paneId);
+  }
 
-  const envPane = safeString(env.TMUX_PANE).trim();
-  if (isPaneId(envPane)) return envPane;
-
-  const persistedPane = readPersistedQuestionReturnTarget(options.cwd, options.sessionId);
-  if (persistedPane) return persistedPane;
-
-  const detectedPane = getCurrentTmuxPaneId();
-  return isPaneId(detectedPane) ? detectedPane : undefined;
+  const livePaneList = [...livePanes];
+  const processPane = platform === 'win32'
+    ? undefined
+    : findPaneByProcessAncestry(paneByPid, process.pid);
+  return {
+    ...(processPane ? { processPane } : {}),
+    ...(livePaneList.length === 1 ? { singleLivePane: livePaneList[0] } : {}),
+  };
 }
+
+function collectRuntimeOwnedPanes(probe: TmuxPaneOwnershipProbe): QuestionPaneOwner[] {
+  const owners: QuestionPaneOwner[] = [];
+  if (probe.processPane) owners.push({ pane: probe.processPane, source: 'requesting process ancestry' });
+  if (probe.singleLivePane) owners.push({ pane: probe.singleLivePane, source: 'single live tmux pane' });
+  return owners;
+}
+
+function initialReturnTargetFrom(
+  owners: QuestionPaneOwner[],
+  claims: QuestionPaneClaim[],
+  rootFallback: PersistedQuestionPane | undefined,
+): string | undefined {
+  const ownerPane = assertSingleOwnedPane(owners, 'pane resolution');
+  if (ownerPane) return ownerPane;
+  return claims[0]?.pane ?? rootFallback?.pane;
+}
+
 
 function isCurrentTmuxSessionAttached(
   execTmux: ExecTmuxSync = defaultExecTmux,
@@ -801,11 +969,31 @@ export async function launchQuestionRenderer(
     );
   }
 
-  const returnTarget = resolveReturnTarget({
-    cwd: options.cwd,
-    env,
-    sessionId: options.sessionId,
-  });
+  const platform = options.platform ?? process.platform;
+  const persistedPaneInfo = readPersistedQuestionPaneInfo(options.cwd, options.sessionId);
+  const claims = collectQuestionPaneClaims(env);
+  const persistedOwners: QuestionPaneOwner[] = persistedPaneInfo.sessionPanes.map((entry) => ({
+    pane: entry.pane,
+    source: entry.origin,
+  }));
+  assertPaneClaimsMatchOwnedPane(persistedOwners, claims);
+  let returnTarget = initialReturnTargetFrom(persistedOwners, claims, persistedPaneInfo.rootPane);
+  let ownershipProbe: TmuxPaneOwnershipProbe | undefined;
+
+  if (strategy === 'inside-tmux' && !returnTarget) {
+    ownershipProbe = probeTmuxPaneOwnership(execTmux, platform);
+    const runtimeOwners = collectRuntimeOwnedPanes(ownershipProbe);
+    assertPaneClaimsMatchOwnedPane(runtimeOwners, claims);
+    returnTarget = initialReturnTargetFrom(runtimeOwners, claims, persistedPaneInfo.rootPane);
+  }
+
+  if (strategy === 'inside-tmux' && !returnTarget) {
+    throw new QuestionRendererLaunchError(
+      'question_pane_ownership_unverified',
+      'omx question cannot verify which tmux pane belongs to this session: no verified session-owned pane, explicit OMX_QUESTION_RETURN_PANE/%pane bridge, or process-owned pane was found. Refusing to use the active tmux window as an ownership substitute. Run from an attached tmux pane, set OMX_QUESTION_RETURN_PANE to a verified %pane, or bind the session state.',
+    );
+  }
+
   const commandArgs = buildQuestionUiTmuxArgs(options.recordPath, {
     cwd: options.cwd,
     env: options.env,
@@ -837,6 +1025,17 @@ export async function launchQuestionRenderer(
       throw new Error(
         'omx question cannot open a visible renderer because this tmux session has no attached client. Run omx question from an attached tmux pane.',
       );
+    }
+
+    if (!ownershipProbe) {
+      ownershipProbe = probeTmuxPaneOwnership(execTmux, platform);
+    }
+    const runtimeOwners = collectRuntimeOwnedPanes(ownershipProbe);
+    if (runtimeOwners.length > 0) {
+      assertPaneClaimsMatchOwnedPane(runtimeOwners, claims);
+      const combinedOwners = [...persistedOwners, ...runtimeOwners];
+      assertPaneClaimsMatchOwnedPane(combinedOwners, claims);
+      returnTarget = initialReturnTargetFrom(combinedOwners, claims, persistedPaneInfo.rootPane);
     }
 
     await supersedeLiveQuestionsForSession(options.cwd, options.sessionId, execTmux, {
