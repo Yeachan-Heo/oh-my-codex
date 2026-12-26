@@ -13,7 +13,8 @@ describe('execution-heavy skill guidance contract', () => {
   it('plan uses the available host surface and preserves direct execution', () => {
     for (const path of ['skills/plan/SKILL.md', 'plugins/oh-my-codex/skills/plan/SKILL.md']) {
       const content = loadSurface(path);
-      assert.match(content, /In attached OMX tmux, use `omx question` with `OMX_QUESTION_RETURN_PANE`/);
+      assert.match(content, /In attached OMX tmux, use `omx question` bound to the verified session-owned pane/);
+      assert.match(content, /never an unverified inherited `\$TMUX_PANE`/);
       assert.match(content, /Outside tmux, use native structured input when available; otherwise ask one concise plain-text question and wait/);
       assert.match(content, /Use only the host's exposed native subagent tools/);
       assert.doesNotMatch(content, /ask_codex/);

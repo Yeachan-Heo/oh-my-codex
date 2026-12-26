@@ -737,6 +737,10 @@ case "$1" in
     printf '%%45\n'
     ;;
   list-panes)
+    if [ "$2" = "-a" ]; then
+      printf '%%0\\t999\\t0\\n%%45\\t998\\t0\\n'
+      exit 0
+    fi
     count=0
     if [ -f "${countPath}" ]; then count=$(cat "${countPath}"); fi
     count=$((count + 1))
@@ -1024,6 +1028,98 @@ exit 0
     assert.equal(record.status, 'error');
     assert.equal(record.error?.code, 'question_tmux_access_denied');
     assert.doesNotMatch(record.error?.message || '', /no attached client/i);
+  });
+
+  it('fails closed on a two-window pane ownership conflict without placing the UI or recording the wrong return target (#4987)', async () => {
+    const cwd = await makeRepo();
+    const fakeBinDir = join(cwd, 'fake-bin');
+    const tmuxLogPath = join(cwd, 'tmux.log');
+    await mkdir(fakeBinDir, { recursive: true });
+    await writeFile(join(fakeBinDir, 'tmux'), `#!/bin/sh
+printf '%s\\n' "$*" >> "${tmuxLogPath}"
+case "$1" in
+  display-message)
+    case "$*" in
+      *pane_height*) printf '40\\n' ;;
+      *pane_width*) printf '80\\n' ;;
+      *) printf '1\\n' ;;
+    esac
+    ;;
+  split-window|new-window)
+    printf '%%99\\n'
+    ;;
+  list-panes)
+    if [ "$2" = "-a" ]; then
+      printf '%%10\\t101\\t0\\n%%20\\t202\\t0\\n'
+    else
+      printf '0\\t%%99\\n'
+    fi
+    ;;
+esac
+`, { mode: 0o755 });
+    await writeFile(join(cwd, '.omx', 'state', 'session.json'), JSON.stringify({
+      session_id: 'sess-q',
+      cwd,
+      tmux_pane_id: '%20',
+    }));
+    await writeFile(join(cwd, '.omx', 'state', 'sessions', 'sess-q', 'deep-interview-state.json'), JSON.stringify({
+      active: true,
+      mode: 'deep-interview',
+      current_phase: 'intent-first',
+      session_id: 'sess-q',
+      tmux_pane_id: '%20',
+    }));
+
+    const input = JSON.stringify({
+      question: 'Pick one',
+      options: [{ label: 'A', value: 'a' }],
+      allow_other: false,
+      session_id: 'sess-q',
+    });
+    const childEnv: NodeJS.ProcessEnv = makeQuestionCliEnv(cwd, {
+      PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+      TMUX: '/tmp/fake',
+      TMUX_PANE: '%10',
+      OMX_QUESTION_RETURN_PANE: '%10',
+      OMX_QUESTION_WAIT_TIMEOUT_MS: '0',
+      OMX_AUTO_UPDATE: '0',
+      OMX_NOTIFY_FALLBACK: '0',
+      OMX_HOOK_DERIVED_SIGNALS: '0',
+    });
+    delete childEnv.OMX_LEADER_PANE_ID;
+    delete childEnv.OMX_QUESTION_TEST_RENDERER;
+
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+      const child = spawn(process.execPath, [omxBin, 'question', '--input', input, '--json'], {
+        cwd,
+        env: childEnv,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => { stdout += String(chunk); });
+      child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+      child.on('close', (code) => resolve({ code, stdout, stderr }));
+    });
+
+    assert.equal(result.code, 1, `stdout=${result.stdout}; stderr=${result.stderr}`);
+    const payload = JSON.parse(result.stdout);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.error.code, 'question_pane_ownership_conflict');
+    assert.match(payload.error.message, /%10/);
+    assert.match(payload.error.message, /%20/);
+    assert.match(payload.error.message, /another tmux window/i);
+
+    const tmuxLog = await readFile(tmuxLogPath, 'utf-8').catch(() => '');
+    assert.doesNotMatch(tmuxLog, /split-window|new-window/);
+    assert.doesNotMatch(tmuxLog, /send-keys/);
+
+    const entries = await readdir(join(cwd, '.omx', 'state', 'sessions', 'sess-q', 'questions'));
+    assert.equal(entries.length, 1);
+    const record = await readQuestionRecord(join(cwd, '.omx', 'state', 'sessions', 'sess-q', 'questions', entries[0]!));
+    assert.equal(record?.status, 'error');
+    assert.equal(record?.error?.code, 'question_pane_ownership_conflict');
+    assert.equal(record?.renderer, undefined);
   });
 
   it('does not send an answer to a shared Main/Side return pane', async () => {

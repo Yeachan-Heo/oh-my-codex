@@ -10,6 +10,7 @@ import {
   computeAdaptiveQuestionPaneHeight,
   findLiveQuestionsForSession,
   launchQuestionRenderer,
+  QuestionRendererLaunchError,
   resolveQuestionRendererStrategy,
   estimateQuestionRenderFootprint,
   shouldOpenQuestionInNewWindow,
@@ -427,7 +428,10 @@ describe('launchQuestionRenderer', () => {
     assert.equal(result.target, '%42');
     assert.equal(result.return_target, '%11');
     assert.equal(result.return_transport, 'tmux-send-keys');
-    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%11', '#{session_attached}']);
+    assert.deepEqual(
+      calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+      ['display-message', '-p', '-t', '%11', '#{session_attached}'],
+    );
     const splitCall = calls.find((call) => call[0] === 'split-window');
     assert.ok(splitCall);
     assert.ok(!splitCall.includes('-d'));
@@ -749,7 +753,10 @@ describe('launchQuestionRenderer', () => {
     );
 
     assert.equal(result.return_target, '%44');
-    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%44', '#{session_attached}']);
+    assert.deepEqual(
+      calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+      ['display-message', '-p', '-t', '%44', '#{session_attached}'],
+    );
     const splitCall = calls.find((call) => call[0] === 'split-window');
     assert.ok(splitCall);
     assert.ok(splitCall.includes('%44'));
@@ -785,7 +792,10 @@ describe('launchQuestionRenderer', () => {
     );
 
     assert.equal(result.return_target, '%55');
-    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%55', '#{session_attached}']);
+    assert.deepEqual(
+      calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+      ['display-message', '-p', '-t', '%55', '#{session_attached}'],
+    );
   });
 
   it('uses the normal TMUX_PANE fallback when the HUD leader hint is invalid', async () => {
@@ -816,7 +826,10 @@ describe('launchQuestionRenderer', () => {
     );
 
     assert.equal(result.return_target, '%22');
-    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%22', '#{session_attached}']);
+    assert.deepEqual(
+      calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+      ['display-message', '-p', '-t', '%22', '#{session_attached}'],
+    );
   });
 
   it('fails closed before splitting when inside a detached tmux session', async () => {
@@ -849,7 +862,10 @@ describe('launchQuestionRenderer', () => {
       },
     );
 
-    assert.deepEqual(calls, [['display-message', '-p', '-t', '%11', '#{session_attached}']]);
+    assert.deepEqual(calls, [
+      ['list-panes', '-a', '-F', '#{pane_id}\t#{pane_pid}\t#{pane_dead}'],
+      ['display-message', '-p', '-t', '%11', '#{session_attached}'],
+    ]);
   });
 
   it('reports tmux permission failures without claiming the session is detached', async () => {
@@ -1123,7 +1139,10 @@ describe('launchQuestionRenderer', () => {
       /Question UI pane %42 disappeared immediately after launch/,
     );
 
-    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%11', '#{session_attached}']);
+    assert.deepEqual(
+      calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+      ['display-message', '-p', '-t', '%11', '#{session_attached}'],
+    );
     const splitCall = calls.find((call) => call[0] === 'split-window');
     assert.ok(splitCall);
     assert.equal(splitCall[splitCall.length - 6], process.execPath);
@@ -1201,7 +1220,10 @@ describe('launchQuestionRenderer', () => {
 
       assert.equal(result.return_target, '%91');
       assert.equal(result.return_transport, 'tmux-send-keys');
-      assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%91', '#{session_attached}']);
+      assert.deepEqual(
+        calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+        ['display-message', '-p', '-t', '%91', '#{session_attached}'],
+      );
       assert.ok(calls.some((call) => call[0] === 'split-window'));
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -1277,7 +1299,10 @@ describe('launchQuestionRenderer', () => {
       },
     );
 
-    assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%428', '#{session_attached}']);
+    assert.deepEqual(
+      calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+      ['display-message', '-p', '-t', '%428', '#{session_attached}'],
+    );
     const splitCall = calls.find((call) => call[0] === 'split-window');
     assert.ok(splitCall);
     assert.equal(splitCall.some((part) => /question --ui --state-path/.test(part)), false);
@@ -1324,7 +1349,10 @@ describe('launchQuestionRenderer', () => {
       );
 
       assert.equal(result.return_target, '%200');
-      assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%200', '#{session_attached}']);
+      assert.deepEqual(
+        calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+        ['display-message', '-p', '-t', '%200', '#{session_attached}'],
+      );
     } finally {
       if (typeof originalTmuxPane === 'string') process.env.TMUX_PANE = originalTmuxPane;
       else delete process.env.TMUX_PANE;
@@ -1428,7 +1456,10 @@ describe('launchQuestionRenderer', () => {
       );
 
       assert.equal(result.target, '%42');
-      assert.deepEqual(calls[0], ['display-message', '-p', '-t', '%11', '#{session_attached}']);
+      assert.deepEqual(
+        calls.find((call) => call[0] === 'display-message' && call.includes('#{session_attached}')),
+        ['display-message', '-p', '-t', '%11', '#{session_attached}'],
+      );
       const splitCall = calls.find((call) => call[0] === 'split-window');
       assert.ok(splitCall);
       assert.equal(splitCall.includes('/repo/dist/cli/omx.js'), true);
@@ -1436,6 +1467,186 @@ describe('launchQuestionRenderer', () => {
     } finally {
       process.argv[1] = originalArgv1;
     }
+  });
+});
+
+describe('question pane ownership (#4987)', () => {
+  it('fails closed when explicit and inherited panes conflict with the session-owned pane across two windows', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-question-ownership-state-'));
+    try {
+      const stateDir = join(cwd, '.omx', 'state');
+      const sessionDir = join(stateDir, 'sessions', 'sess-owner');
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: 'sess-owner',
+        cwd,
+        tmux_pane_id: '%20',
+      }, null, 2));
+      writeFileSync(join(sessionDir, 'deep-interview-state.json'), JSON.stringify({
+        active: true,
+        mode: 'deep-interview',
+        current_phase: 'intent-first',
+        tmux_pane_id: '%20',
+      }, null, 2));
+
+      const calls: string[][] = [];
+      await assert.rejects(
+        () => launchQuestionRenderer(
+          {
+            cwd,
+            recordPath: join(sessionDir, 'questions', 'question-conflict.json'),
+            sessionId: 'sess-owner',
+            env: {
+              TMUX: '/tmp/tmux-two-windows',
+              TMUX_PANE: '%10',
+              OMX_QUESTION_RETURN_PANE: '%10',
+            } as NodeJS.ProcessEnv,
+          },
+          {
+            strategy: 'inside-tmux',
+            execTmux: (args) => {
+              calls.push(args);
+              if (args[0] === 'list-panes' && args.includes('-a')) return '%10\t101\t0\n%20\t202\t0\n';
+              if (args[0] === 'display-message') return '1\n';
+              if (args[0] === 'split-window' || args[0] === 'new-window') return '%99\n';
+              if (args[0] === 'list-panes') return '0\t%99\n';
+              return '';
+            },
+            sleepSync: () => {},
+          },
+        ),
+        (error) => {
+          assert.ok(error instanceof QuestionRendererLaunchError);
+          assert.equal(error.code, 'question_pane_ownership_conflict');
+          assert.match(error.message, /%10/);
+          assert.match(error.message, /%20/);
+          assert.match(error.message, /session-owned pane/i);
+          assert.match(error.message, /another tmux window/i);
+          return true;
+        },
+      );
+      // Neither UI placement nor a return target may be created for the wrong window.
+      assert.equal(calls.some((call) => call[0] === 'split-window' || call[0] === 'new-window'), false);
+      assert.deepEqual(calls, []);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when TMUX_PANE conflicts with the process-owned pane even without OMX_SESSION_ID', async () => {
+    const calls: string[][] = [];
+    await assert.rejects(
+      () => launchQuestionRenderer(
+        {
+          cwd: '/repo',
+          recordPath: '/repo/.omx/state/questions/question-process-conflict.json',
+          env: {
+            TMUX: '/tmp/tmux-two-windows',
+            TMUX_PANE: '%10',
+          } as NodeJS.ProcessEnv,
+        },
+        {
+          strategy: 'inside-tmux',
+          execTmux: (args) => {
+            calls.push(args);
+            if (args[0] === 'display-message') return '1\n';
+            if (args[0] === 'list-panes' && args.includes('-a')) {
+              return `%10\t101\t0\n%20\t${process.pid}\t0\n`;
+            }
+            if (args[0] === 'split-window' || args[0] === 'new-window') return '%99\n';
+            if (args[0] === 'list-panes') return '0\t%99\n';
+            return '';
+          },
+          sleepSync: () => {},
+        },
+      ),
+      (error) => {
+        assert.ok(error instanceof QuestionRendererLaunchError);
+        assert.equal(error.code, 'question_pane_ownership_conflict');
+        assert.match(error.message, /TMUX_PANE pane %10/i);
+        assert.match(error.message, /%20/);
+        assert.match(error.message, /requesting process ancestry/i);
+        return true;
+      },
+    );
+    assert.equal(calls.some((call) => call[0] === 'split-window' || call[0] === 'new-window'), false);
+  });
+
+  it('launches with the runtime process-owned pane when a persisted root workflow names another pane', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-question-ownership-runtime-args-'));
+    try {
+      const stateDir = join(cwd, '.omx', 'state');
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, 'ralph-state.json'), JSON.stringify({
+        active: true,
+        tmux_pane_id: '%10',
+      }, null, 2));
+
+      const calls: string[][] = [];
+      const result = await launchQuestionRenderer(
+        {
+          cwd,
+          recordPath: join(stateDir, 'questions', 'question-runtime-owner.json'),
+          env: { TMUX: '/tmp/tmux-two-windows' } as NodeJS.ProcessEnv,
+        },
+        {
+          strategy: 'inside-tmux',
+          execTmux: (args) => {
+            calls.push(args);
+            if (args[0] === 'display-message') return '1\n';
+            if (args[0] === 'list-panes' && args.includes('-a')) {
+              return `%10\t101\t0\n%20\t${process.pid}\t0\n`;
+            }
+            if (args[0] === 'split-window' || args[0] === 'new-window') return '%99\n';
+            if (args[0] === 'list-panes') return '0\t%99\n';
+            return '';
+          },
+          sleepSync: () => {},
+        },
+      );
+      assert.equal(result.return_target, '%20');
+      const launchCall = calls.find((call) => call[0] === 'split-window' || call[0] === 'new-window');
+      assert.ok(launchCall, 'expected a split-window or new-window launch call');
+      assert.ok(launchCall.includes('OMX_QUESTION_RETURN_TARGET=%20'));
+      assert.equal(launchCall.includes('OMX_QUESTION_RETURN_TARGET=%10'), false);
+      assert.equal(launchCall.includes('%10'), false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to substitute the active tmux window when no pane ownership can be proven', async () => {
+    const calls: string[][] = [];
+    await assert.rejects(
+      () => launchQuestionRenderer(
+        {
+          cwd: '/repo',
+          recordPath: '/repo/.omx/state/questions/question-unverified.json',
+          env: { TMUX: '/tmp/tmux-two-windows' } as NodeJS.ProcessEnv,
+        },
+        {
+          strategy: 'inside-tmux',
+          execTmux: (args) => {
+            calls.push(args);
+            if (args[0] === 'list-panes' && args.includes('-a')) return '%41\t101\t0\n%42\t202\t0\n';
+            if (args[0] === 'display-message' && args.includes('#{pane_id}')) return '%41\n';
+            if (args[0] === 'display-message') return '1\n';
+            if (args[0] === 'split-window' || args[0] === 'new-window') return '%99\n';
+            return '';
+          },
+          sleepSync: () => {},
+        },
+      ),
+      (error) => {
+        assert.ok(error instanceof QuestionRendererLaunchError);
+        assert.equal(error.code, 'question_pane_ownership_unverified');
+        assert.match(error.message, /active tmux window/i);
+        assert.match(error.message, /OMX_QUESTION_RETURN_PANE/);
+        return true;
+      },
+    );
+    assert.equal(calls.some((call) => call[0] === 'split-window' || call[0] === 'new-window'), false);
+    assert.equal(calls.some((call) => call.includes('#{pane_id}')), false);
   });
 });
 
