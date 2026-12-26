@@ -2172,6 +2172,9 @@ async function runLeaderNudgeTick(
         preComputedScopedStateDirs: cycleScope.scopedDirs,
       } : {}),
       ...(typeof preComputedRootDeepInterviewActive === 'boolean' ? { preComputedRootDeepInterviewActive } : {}),
+      ...(activeTeam.path && activeTeam.state
+        ? { preComputedActiveTeamState: { path: activeTeam.path, state: activeTeam.state } }
+        : {}),
       preComputedWorkerPaneStatus: activeTeam.tmux_session
         ? {
           teamName: activeTeam.team_name,

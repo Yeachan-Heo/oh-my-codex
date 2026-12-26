@@ -666,6 +666,7 @@ export async function maybeNudgeTeamLeader({
   } | undefined,
   preComputedSessionState = undefined as SessionState | null | undefined,
   preComputedScopedStateDirs = undefined as readonly string[] | undefined,
+  preComputedActiveTeamState = undefined as { path: string; state: Record<string, unknown> } | undefined,
   preComputedRootDeepInterviewActive = undefined as boolean | undefined,
   allowFreshMailboxNudges = true,
   source = 'notify_hook',
@@ -710,7 +711,10 @@ export async function maybeNudgeTeamLeader({
     for (const scopedDir of candidateStateDirs) {
       const teamStatePath = join(scopedDir, 'team-state.json');
       if (!existsSync(teamStatePath)) continue;
-      const parsed = JSON.parse(await readFile(teamStatePath, 'utf-8'));
+      const parsed = preComputedActiveTeamState
+        && resolve(preComputedActiveTeamState.path) === resolve(teamStatePath)
+        ? preComputedActiveTeamState.state
+        : JSON.parse(await readFile(teamStatePath, 'utf-8'));
       if (!parsed) continue;
       const teamName = normalizeValidTeamName(parsed.team_name || '');
       if (!teamName) continue;
