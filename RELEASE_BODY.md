@@ -1,26 +1,25 @@
-# oh-my-codex v0.31.2
+# oh-my-codex v0.31.3
 
 Original target date: 2026-12-26
 
 ## Highlights
 
-- **Idle watcher reads reduced:** the notify fallback watcher now resolves `hud-state.json` once per idle active-team cycle and shares it with leader staleness and fallback auto-nudge (#4983), threads the active team manifest/config already loaded during watcher resolution into leader nudge and progress-evidence reads so `manifest.v2.json` is read once per idle cycle (#4985), and reuses the watcher's phase document in the candidate team-state scan so `phase.json` reads drop from about seven to about six per idle cycle while terminal/shutdown guards keep fresh reads (#4986; #4326).
-- **Windows npm launches fixed:** build and compiled-CI scripts now route `npm.cmd` through `cmd.exe` on Windows, avoiding `EINVAL` on Node.js >= 20 while leaving non-Windows behavior unchanged (#4984; thanks @luxiaoyu070).
+- **`omx question` pane ownership hardened:** `omx question` now binds the question UI and answer return to the requesting session's verified tmux pane, failing closed on conflicting or unprovable pane ownership instead of silently routing to another window (#4990; closes #4987).
 
 ## Versioning
 
-Patch bump from `0.31.1` to `0.31.2` per owner directives 2026-12-16 (decide version from actual change content, not the conventional-commit prefix). Included PRs: #4983, #4984, #4985, #4986. All four are fixes: internal watcher read reuse and shutdown-race detection plus a Windows `npm.cmd` spawn fix. None adds a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release rather than a minor release.
+Patch bump from `0.31.2` to `0.31.3` per owner directives 2026-12-16 (decide version from actual change content, not the conventional-commit prefix). Included PR: #4990 only. It is a bug fix that hardens question pane ownership and adds regression tests without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release rather than a minor release.
 
 ## Compatibility
 
-No breaking changes to existing configuration schemas, hooks, or CLI command syntax. Optional precomputed state inputs were added to internal notify fallback watcher and leader nudge helpers; standalone callers keep the existing file reads and behavior (#4983, #4985, #4986). Windows batch launches now run through `cmd.exe`; non-Windows behavior is unchanged (#4984).
+No breaking changes to existing configuration schemas, hooks, or CLI command syntax. `omx question` now refuses conflicting pane overrides (`question_pane_ownership_conflict`) and unprovable ownership (`question_pane_ownership_unverified`) where it previously selected the active window or an inherited `$TMUX_PANE`; callers should pass an explicit verified `%pane` bridge or run from the session-owned attached tmux pane.
 
 ## Verification
 
-`release/v0.31.2` carries `dev` `367900e18fce153067d3c37c2c895ef6640b8afb` (PRs #4983, #4984, #4985, #4986) merged on top of `main` `02c34f833716b657d3ec159a9eaf1553692a0046` (the merged `v0.31.1` release PR #4982) from `v0.31.1` (`02c34f833716b657d3ec159a9eaf1553692a0046`). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.31.2`, and `RELEASE_BODY.md` carries the v0.31.2 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.31.2.md`.
+`release/v0.31.3` carries `dev` `73c244112967238238bb4f20d3efabcf3cbc9999` (PR #4990) merged on top of `main` `223c10d2f8ef7a979b3e2e28f1dbbc2b7bba673c` (the merged `v0.31.2` release PR #4989) from `v0.31.2` (`223c10d2f8ef7a979b3e2e28f1dbbc2b7bba673c`). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.31.3`, and `RELEASE_BODY.md` carries the v0.31.3 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.31.3.md`.
 
 ## Contributors
 
-Thanks to Bellman and @luxiaoyu070.
+Thanks to Bellman.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.1...v0.31.2
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.2...v0.31.3

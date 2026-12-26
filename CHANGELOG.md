@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.31.3] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: binds `omx question` UI placement and answer return to the verified session-owned tmux pane on top of the v0.31.2 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- `omx question` now resolves the pane owning the requesting session (session-scoped state, explicit bridge, or process-ancestry probe) before building renderer launch arguments and the split/new-window target, failing closed with `question_pane_ownership_conflict` or `question_pane_ownership_unverified` instead of routing the UI or answer return to another tmux window; runtime process ownership is finalized before launch arguments are built, and the hook advisory wording no longer recommends an unverified inherited `$TMUX_PANE` (#4990; closes #4987).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.2...v0.31.3
+
 ## [0.31.2] - 2026-12-26
 
 Patch release per owner directives 2026-12-16: reduces idle notify fallback watcher reads and fixes Windows `npm.cmd` spawning without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
