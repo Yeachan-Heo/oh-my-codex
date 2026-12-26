@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "01a2a3b2-0b5c-7780-b746-55d89f791ca5",
+  "agent_id": "01a2a3b2-0b5c-7780-b746-55d89f791ca5",
+  "subagent_type": "scholastic",
+  "token_usage": {
+    "input_tokens": 84922,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 217877,
+    "output_tokens": 554,
+    "api_call_count": 3
+  },
+  "started_at": "2026-12-23T19:18:17.022591+03:00",
+  "completed_at": "2026-12-23T19:38:24.922452+03:00"
+}

@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "01a2a3af-7205-72e0-a256-af4a25316936",
+  "agent_id": "01a2a3af-7205-72e0-a256-af4a25316936",
+  "subagent_type": "critic",
+  "token_usage": {
+    "input_tokens": 7775,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 338420,
+    "output_tokens": 1663,
+    "api_call_count": 3
+  },
+  "started_at": "2026-12-23T19:15:22.04071+03:00",
+  "completed_at": "2026-12-23T19:38:24.922452+03:00"
+}
