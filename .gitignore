@@ -48,4 +48,4 @@ snapshot.json
 .gjc/state/
 
 # Entire local configuration and runtime state
-/.entire/
+.entire/
