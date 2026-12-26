@@ -47,5 +47,8 @@ snapshot.json
 .gjc/_session-*/
 .gjc/state/
 
+# Entire local configuration and runtime state
+.entire/
+
 # Local OMX runtime state
 .omx

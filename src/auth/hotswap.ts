@@ -9,6 +9,7 @@ import { buildRotationPlan, nextSlotAfter } from "./rotation.js";
 import { findLatestRolloutSession } from "./sessions.js";
 import { listSlots, markSlotQuota, readAuthMetadata, useSlot } from "./storage.js";
 import { isSessionPointerLaunchAbort } from "../hooks/session.js";
+import { reportSessionPointerNextSteps, sessionPointerGuidanceStatusFromAbort } from "../cli/session-pointer-guidance.js";
 import type { LaunchSessionBinding } from "../hooks/session.js";
 
 export interface PreparedHotswapCodexHome {
@@ -302,6 +303,12 @@ export async function runAuthHotswap(options: HotswapOptions): Promise<number> {
       if (isSessionPointerLaunchAbort(err)) {
         skipPostLaunch = true;
         process.stderr.write(`[omx auth] session pointer launch aborted: ${err.code}\n`);
+        reportSessionPointerNextSteps({
+          status: sessionPointerGuidanceStatusFromAbort(err),
+          cwd,
+          resumeLaunch: false,
+          allowDistinctRootGuidance: false,
+        });
       }
       throw err;
     }

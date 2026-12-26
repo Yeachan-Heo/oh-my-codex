@@ -141,6 +141,106 @@ describe('sendSlack', () => {
     assert.equal(result.success, false);
     assert.equal(result.error, 'Invalid webhook URL');
   });
+
+  it('prepends validated mention to slack webhook text', async () => {
+    const proxyKeys = ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'] as const;
+    const savedEnv = Object.fromEntries(proxyKeys.map((key) => [key, process.env[key]]));
+    for (const key of proxyKeys) {
+      delete process.env[key];
+    }
+
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = mock.method(
+      globalThis,
+      'fetch',
+      async (_url: string | URL | Request, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return new Response('ok', { status: 200 });
+      },
+    );
+
+    try {
+      const channelResult = await sendSlack(
+        {
+          enabled: true,
+          webhookUrl: 'https://hooks.slack.com/services/T0/B0/X',
+          mention: '<!here>',
+          channel: '#alerts',
+          username: 'omx-bot',
+        },
+        basePayload,
+      );
+      const userResult = await sendSlack(
+        {
+          enabled: true,
+          webhookUrl: 'https://hooks.slack.com/services/T0/B0/X',
+          mention: '<@U12345678>',
+        },
+        basePayload,
+      );
+      assert.deepEqual(channelResult, { platform: 'slack', success: true });
+      assert.deepEqual(userResult, { platform: 'slack', success: true });
+      assert.deepEqual(bodies, [
+        {
+          text: `<!here>\n${basePayload.message}`,
+          channel: '#alerts',
+          username: 'omx-bot',
+        },
+        {
+          text: `<@U12345678>\n${basePayload.message}`,
+        },
+      ]);
+    } finally {
+      fetchMock.mock.restore();
+      for (const key of proxyKeys) {
+        if (savedEnv[key] === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = savedEnv[key];
+        }
+      }
+    }
+  });
+
+  it('ignores invalid slack mention when composing webhook text', async () => {
+    const proxyKeys = ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'] as const;
+    const savedEnv = Object.fromEntries(proxyKeys.map((key) => [key, process.env[key]]));
+    for (const key of proxyKeys) {
+      delete process.env[key];
+    }
+
+    const bodies: Array<Record<string, unknown>> = [];
+    const fetchMock = mock.method(
+      globalThis,
+      'fetch',
+      async (_url: string | URL | Request, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return new Response('ok', { status: 200 });
+      },
+    );
+
+    try {
+      const result = await sendSlack(
+        {
+          enabled: true,
+          webhookUrl: 'https://hooks.slack.com/services/T0/B0/X',
+          mention: '@channel',
+        },
+        basePayload,
+      );
+      assert.deepEqual(result, { platform: 'slack', success: true });
+      assert.deepEqual(bodies, [{ text: basePayload.message }]);
+    } finally {
+      fetchMock.mock.restore();
+      for (const key of proxyKeys) {
+        if (savedEnv[key] === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = savedEnv[key];
+        }
+      }
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -95,7 +95,7 @@ describe('progressive guidance offline measurement', () => {
       >;
     };
 
-    assert.equal(report.schemaVersion, 5);
+    assert.equal(report.schemaVersion, 6);
     const template = readFileSync(templatePath);
     assert.equal(report.template.bytes, template.byteLength);
     assert.equal(
@@ -848,6 +848,165 @@ describe('progressive guidance offline measurement', () => {
     }
   });
 
+  it('rejects unknown or duplicate expected guidance layers in the evaluation corpus fixture', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-corpus-layers-'));
+    try {
+      const fixturePath = join(repoRoot, 'scripts', 'progressive-guidance', 'evaluation-corpus.json');
+      const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+        scenarios: Array<{ id: string; fixture: { expectedGuidanceLayers: string[] } }>;
+      };
+      const cases = [
+        {
+          layers: ['L0', 'L9'],
+          pattern: /expectedGuidanceLayers must use known guidance layers/,
+        },
+        {
+          layers: ['L0', 'L0'],
+          pattern: /expectedGuidanceLayers must not contain duplicates/,
+        },
+      ];
+      for (const [index, entry] of cases.entries()) {
+        const broken = JSON.parse(JSON.stringify(fixture)) as typeof fixture;
+        const scenario = broken.scenarios.find((candidate) => candidate.id === 'simple-lookup');
+        assert.ok(scenario, 'fixture must contain simple-lookup');
+        scenario.fixture.expectedGuidanceLayers = entry.layers;
+        const brokenPath = join(root, `evaluation-corpus-${index}.json`);
+        await writeFile(brokenPath, JSON.stringify(broken, null, 2), 'utf8');
+
+        const result = runMeasure(['--corpus', brokenPath]);
+        assert.notEqual(result.status, 0, `measure must reject ${entry.layers.join(',')}`);
+        assert.match(result.stderr, /Invalid evaluation corpus/);
+        assert.match(result.stderr, entry.pattern);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('links evaluation corpus scenarios to rendered layer bytes and static invariants', () => {
+    const result = runMeasure();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout) as {
+      renders: Array<{
+        scope: string;
+        installMode: string;
+        teamMode: string;
+        renderedBytes: number;
+        productionOutputBytes: number;
+        invariants: Record<string, boolean>;
+        renderedLayerBudget: {
+          bytesByLayer: Record<string, number>;
+        };
+      }>;
+      setupProfiles: Array<{
+        profile: string;
+        staticBytes: {
+          session: { fixed: number };
+          worker: { base: number; role: number };
+        };
+      }>;
+      corpus: {
+        scenarios: Array<{
+          id: string;
+          acceptanceCriterion: string;
+          fixture: {
+            setupProfile: string;
+            hooks: string;
+            sessionEvent: string;
+            activeWorkflow: string;
+            requiredInvariants: string[];
+            expectedGuidanceLayers: string[];
+          };
+        }>;
+        scenarioEvidence: Array<{
+          scenarioId: string;
+          acceptanceCriterion: string;
+          setupProfile: string;
+          hooks: string;
+          sessionEvent: string;
+          activeWorkflow: string;
+          expectedGuidanceLayers: string[];
+          measuredTemplateLayers: string[];
+          unmeasuredRuntimeLayers: string[];
+          renderedLayerBytes: Record<string, number>;
+          renderedTemplateSubsetBytes: number;
+          requiredInvariants: Record<string, boolean>;
+          allRequiredInvariantsPresent: boolean;
+          staticDelivery: {
+            renderedTemplateBytes: number;
+            installedBytes: number;
+            fixedSessionBytes: number;
+            fixedSessionScope: string;
+            workerBaseBytes: number;
+            workerRoleBytes: number;
+            workerScope: string;
+          };
+          liveStatus: string;
+          note: string;
+        }>;
+      };
+    };
+    assert.equal(report.corpus.scenarioEvidence.length, report.corpus.scenarios.length);
+    assert.equal(report.corpus.scenarioEvidence.length, 9);
+    for (const scenario of report.corpus.scenarios) {
+      const evidence = report.corpus.scenarioEvidence.find((entry) => entry.scenarioId === scenario.id);
+      assert.ok(evidence, `missing offline evidence for scenario ${scenario.id}`);
+      const profile = scenario.fixture.setupProfile;
+      const render = report.renders.find((entry) =>
+        `${entry.scope}/${entry.installMode}/${entry.teamMode}` === profile);
+      const setupProfile = report.setupProfiles.find((entry) => entry.profile === profile);
+      assert.ok(render, `missing render for scenario profile ${profile}`);
+      assert.ok(setupProfile, `missing setup profile totals for ${profile}`);
+      assert.equal(evidence.acceptanceCriterion, scenario.acceptanceCriterion);
+      assert.equal(evidence.setupProfile, profile);
+      assert.equal(evidence.hooks, scenario.fixture.hooks);
+      assert.equal(evidence.sessionEvent, scenario.fixture.sessionEvent);
+      assert.equal(evidence.activeWorkflow, scenario.fixture.activeWorkflow);
+      assert.deepEqual(evidence.expectedGuidanceLayers, scenario.fixture.expectedGuidanceLayers);
+      const expectedMeasured = scenario.fixture.expectedGuidanceLayers.filter((layer) =>
+        ['L0', 'L1', 'L2'].includes(layer));
+      const expectedUnmeasured = scenario.fixture.expectedGuidanceLayers.filter((layer) => layer === 'L3');
+      assert.deepEqual(evidence.measuredTemplateLayers, expectedMeasured);
+      assert.deepEqual(evidence.unmeasuredRuntimeLayers, expectedUnmeasured);
+      assert.deepEqual(
+        evidence.renderedLayerBytes,
+        Object.fromEntries(expectedMeasured.map((layer) => [layer, render.renderedLayerBudget.bytesByLayer[layer]])),
+      );
+      assert.equal(
+        evidence.renderedTemplateSubsetBytes,
+        expectedMeasured.reduce((total, layer) => total + render.renderedLayerBudget.bytesByLayer[layer], 0),
+      );
+      const expectedInvariants = Object.fromEntries(
+        scenario.fixture.requiredInvariants.map((invariant) => [invariant, render.invariants[invariant] === true]),
+      );
+      assert.deepEqual(evidence.requiredInvariants, expectedInvariants);
+      assert.equal(evidence.allRequiredInvariantsPresent, Object.values(expectedInvariants).every(Boolean));
+      assert.equal(evidence.allRequiredInvariantsPresent, true);
+      assert.equal(evidence.staticDelivery.renderedTemplateBytes, render.renderedBytes);
+      assert.equal(evidence.staticDelivery.installedBytes, render.productionOutputBytes);
+      assert.equal(
+        evidence.staticDelivery.fixedSessionBytes,
+        scenario.fixture.hooks === 'available' ? setupProfile.staticBytes.session.fixed : 0,
+      );
+      assert.equal(evidence.staticDelivery.workerBaseBytes, setupProfile.staticBytes.worker.base);
+      assert.equal(evidence.staticDelivery.workerRoleBytes, setupProfile.staticBytes.worker.role);
+      assert.equal(evidence.liveStatus, 'unobserved');
+      assert.match(evidence.note, /live metrics remain unobserved/);
+    }
+    const unavailableHooks = report.corpus.scenarioEvidence.find((entry) =>
+      entry.scenarioId === 'unavailable-hooks');
+    assert.ok(unavailableHooks);
+    assert.equal(unavailableHooks.hooks, 'unavailable');
+    assert.equal(unavailableHooks.staticDelivery.fixedSessionBytes, 0);
+    assert.match(unavailableHooks.staticDelivery.fixedSessionScope, /hooks unavailable/);
+    assert.deepEqual(unavailableHooks.measuredTemplateLayers, ['L0']);
+    const teamClaim = report.corpus.scenarioEvidence.find((entry) =>
+      entry.scenarioId === 'team-claim-and-completion');
+    assert.ok(teamClaim);
+    assert.deepEqual(teamClaim.unmeasuredRuntimeLayers, ['L3']);
+    assert.equal(teamClaim.allRequiredInvariantsPresent, true);
+  });
+
   it('verifies #4524 static guidance invariants in all eight production renders', () => {
     const result = runMeasure();
     assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -904,6 +1063,13 @@ describe('progressive guidance offline measurement', () => {
           teamMode: string;
           invariants: { anchorResolution: boolean };
         }>;
+        corpus: {
+          scenarioEvidence: Array<{
+            scenarioId: string;
+            requiredInvariants: Record<string, boolean>;
+            allRequiredInvariantsPresent: boolean;
+          }>;
+        };
       };
       assert.equal(report.renders.length, 8);
       for (const entry of report.renders) {
@@ -914,6 +1080,11 @@ describe('progressive guidance offline measurement', () => {
           `anchorResolution must fail when the target heading is missing in ${label}`,
         );
       }
+      const lookupEvidence = report.corpus.scenarioEvidence.find((entry) =>
+        entry.scenarioId === 'simple-lookup');
+      assert.ok(lookupEvidence, 'missing simple-lookup scenario evidence');
+      assert.equal(lookupEvidence.requiredInvariants.anchorResolution, false);
+      assert.equal(lookupEvidence.allRequiredInvariantsPresent, false);
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1434,6 +1605,27 @@ describe('progressive guidance offline measurement', () => {
           };
           liveStatus: string;
         }>;
+        scenarioEvidence: Array<{
+          scenarioId: string;
+          acceptanceCriterion: string;
+          setupProfile: string;
+          hooks: string;
+          expectedGuidanceLayers: string[];
+          measuredTemplateLayers: string[];
+          unmeasuredRuntimeLayers: string[];
+          renderedLayerBytes: Record<string, number>;
+          renderedTemplateSubsetBytes: number;
+          requiredInvariants: Record<string, boolean>;
+          allRequiredInvariantsPresent: boolean;
+          staticDelivery: {
+            renderedTemplateBytes: number;
+            installedBytes: number;
+            fixedSessionBytes: number;
+            workerBaseBytes: number;
+            workerRoleBytes: number;
+          };
+          liveStatus: string;
+        }>;
         liveTrials: { observed: boolean };
       };
       setupProfiles: Array<{
@@ -1808,6 +2000,39 @@ describe('progressive guidance offline measurement', () => {
         ),
       );
       assert.ok(row, `RESULTS.md is missing corpus row for ${scenario.id}`);
+    }
+    assert.equal(report.corpus.scenarioEvidence.length, 9);
+    for (const evidence of report.corpus.scenarioEvidence) {
+      const invariantSummary = Object.entries(evidence.requiredInvariants)
+        .map(([name, present]) => `${name}=${present ? 'present' : 'missing'}`)
+        .join(', ');
+      const expectedLayerSummary = evidence.expectedGuidanceLayers.join(', ');
+      const measuredLayerSummary = evidence.measuredTemplateLayers
+        .map((layer) => `${layer} ${comma(evidence.renderedLayerBytes[layer])}`)
+        .join(', ');
+      const row = results.match(
+        new RegExp(
+          `^\\| ${escapeRegExp(evidence.scenarioId)} \\| ${escapeRegExp(evidence.setupProfile)} \\| ` +
+          `${evidence.hooks} \\| ${escapeRegExp(invariantSummary)} \\| ${escapeRegExp(expectedLayerSummary)} \\| ` +
+          `${escapeRegExp(measuredLayerSummary)} \\| ([\\d,]+) \\| ([\\d,]+) \\| ([\\d,]+) \\| ` +
+          `([\\d,]+) / ([\\d,]+) \\| ${evidence.liveStatus} \\|$`,
+          'm',
+        ),
+      );
+      assert.ok(row, `RESULTS.md is missing scenario evidence row for ${evidence.scenarioId}`);
+      assert.equal(row[1], comma(evidence.staticDelivery.renderedTemplateBytes), `scenario rendered bytes stale for ${evidence.scenarioId}`);
+      assert.equal(row[2], comma(evidence.staticDelivery.installedBytes), `scenario installed bytes stale for ${evidence.scenarioId}`);
+      assert.equal(row[3], comma(evidence.staticDelivery.fixedSessionBytes), `scenario fixed session bytes stale for ${evidence.scenarioId}`);
+      assert.equal(row[4], comma(evidence.staticDelivery.workerBaseBytes), `scenario worker base bytes stale for ${evidence.scenarioId}`);
+      assert.equal(row[5], comma(evidence.staticDelivery.workerRoleBytes), `scenario worker role bytes stale for ${evidence.scenarioId}`);
+      assert.equal(evidence.allRequiredInvariantsPresent, true);
+      assert.equal(
+        evidence.renderedTemplateSubsetBytes,
+        evidence.measuredTemplateLayers.reduce(
+          (total, layer) => total + evidence.renderedLayerBytes[layer]!,
+          0,
+        ),
+      );
     }
     for (const entry of report.setupProfiles) {
       const row = results.match(

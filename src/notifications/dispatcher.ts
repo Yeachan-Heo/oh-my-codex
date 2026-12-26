@@ -24,6 +24,7 @@ import type {
 import {
   getEffectiveNotificationPlatformConfig,
   parseMentionAllowedMentions,
+  validateSlackMention,
 } from "./config.js";
 
 const SEND_TIMEOUT_MS = 10_000;
@@ -292,7 +293,9 @@ export async function sendSlack(
   }
 
   try {
-    const body: Record<string, unknown> = { text: payload.message };
+    const mention = validateSlackMention(config.mention);
+    const text = mention ? `${mention}\n${payload.message}` : payload.message;
+    const body: Record<string, unknown> = { text };
     if (config.channel) {
       body.channel = config.channel;
     }
