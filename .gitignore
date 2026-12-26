@@ -46,3 +46,6 @@ snapshot.json
 # gjc runtime session state (never commit)
 .gjc/_session-*/
 .gjc/state/
+
+# Local OMX runtime state
+.omx
