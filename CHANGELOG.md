@@ -2,6 +2,28 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.31.0] - 2026-12-26
+
+Minor release per owner directives 2026-12-16: the `code-review` skill adds a temporary 👀 reaction while reviewing one specific GitHub issue or PR by default (with opt-out), the notify fallback watcher reads `team-leader-nudge.json` once per idle active-team cycle, and `.gitignore` ignores local Entire, OMX, and Beads state.
+
+### Added
+
+- The `code-review` skill now adds a temporary 👀 reaction when reviewing one specific GitHub issue or PR and removes only the reaction it created (`201`) when the review ends, including failed, cancelled, or stopped reviews; the behavior is on by default with opt-out through the user or repository agent instructions, is best effort, is skipped for list inventory, broad searches, read-only reviews, and `batch-child` lanes (the coordinator owns it in batch mode), and never affects findings, gates, or the recommendation (#4976; closes #4967).
+
+### Fixed
+
+- The notify fallback watcher's active-team leader nudge now passes the already parsed `previousProgressAtMs` into `readLatestTeamProgressEvidenceMs` through an optional `nudgeProgressMs` input, so an idle active-team cycle reads `team-leader-nudge.json` once instead of twice while standalone callers keep the existing read (#4978; #4326).
+
+### Changed
+
+- Repository `.gitignore` now ignores local `.entire/`, `.omx` (any depth), and `.beads/` state so local Entire settings, OMX runtime state, and Beads issue databases are not committed (#4974, #4979, #4975).
+
+### Contributors
+
+Thanks to Bellman and Valeriy Pavlovich.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.30.0...v0.31.0
+
 ## [0.30.0] - 2026-12-26
 
 Minor release per owner directives 2026-12-16: adds status-aware CLI next steps for session-pointer conflicts, links the fixed evaluation corpus to static render evidence, prepends validated Slack mentions, keeps latest trace entries on tied timestamps, and reuses the deep-interview gate in active-team leader nudge.
