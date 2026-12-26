@@ -1,0 +1,48 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "01MAR89V1NRKTBT4KW4T6FC4FM",
+  "session_id": "01a2aea6-7630-7830-8034-e79e5dae4e12",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-26T04:03:57.960359Z",
+  "branch": "codex/ignore-entire-local-settings",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    ".gitignore"
+  ],
+  "agent": "Codex",
+  "model": "glm-5.3-flash",
+  "turn_id": "1f24b446e6a4",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 190946,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 38,
+    "api_call_count": 1
+  },
+  "session_token_usage": {
+    "input_tokens": 190946,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 38,
+    "api_call_count": 1
+  },
+  "redaction": {
+    "replacements": 0,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 0,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 1
+  }
+}
