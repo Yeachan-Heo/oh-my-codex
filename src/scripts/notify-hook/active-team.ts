@@ -17,6 +17,7 @@ export interface NotifyCanonicalActiveTeam {
 export async function listNotifyCanonicalActiveTeams(
   cwd: string,
   currentSessionId: string,
+  skipTeamNames: ReadonlySet<string> | undefined = undefined,
 ): Promise<NotifyCanonicalActiveTeam[]> {
   const sessionId = safeString(currentSessionId).trim();
   if (!sessionId) return [];
@@ -30,6 +31,7 @@ export async function listNotifyCanonicalActiveTeams(
     if (!entry.isDirectory()) continue;
     const teamName = entry.name.trim();
     if (!teamName || !TEAM_NAME_SAFE_PATTERN.test(teamName)) continue;
+    if (skipTeamNames?.has(teamName)) continue;
 
     const [manifest, phaseState] = await Promise.all([
       readTeamManifestV2Snapshot(teamName, cwd),
