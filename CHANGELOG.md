@@ -2,6 +2,30 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.30.0] - 2026-12-26
+
+Minor release per owner directives 2026-12-16: adds status-aware CLI next steps for session-pointer conflicts, links the fixed evaluation corpus to static render evidence, prepends validated Slack mentions, keeps latest trace entries on tied timestamps, and reuses the deep-interview gate in active-team leader nudge.
+
+### Added
+
+- CLI launch, resume, detached-leader, and `omx auth` hotswap session-pointer aborts now print bounded status-aware next steps for stale-dead, live owner, non-runtime-owner, malformed, identity-indeterminate, foreign-cwd, and uncertain pointers while preserving pointer evidence; `stale-dead` is now surfaced as an unusable pointer status (#4973; #4966).
+
+### Fixed
+
+- Slack webhook notifications now prepend a validated configured mention (`<!here>`, `<!channel>`, `<!everyone>`, or `<@USER_ID>`) to the message text and ignore invalid mentions (#4971).
+- Trace-server `readLogFiles` now retains the latest entries when timestamps tie instead of dropping the newest tied entry (#4972).
+- The notify fallback watcher now reuses the deep-interview gate result computed in a cycle for the active-team leader nudge instead of re-reading the gate state, so a root deep-interview suppresses the leader nudge for that cycle (#4970; #4326).
+
+### Documentation
+
+- Progressive-guidance offline measurement now links each fixed evaluation corpus scenario to its fixture setup profile's production render, checking required invariants statically, mapping expected guidance layers to rendered layer bytes, and reporting static delivery totals in report schema version 6 with a RESULTS.md evidence table; L3 runtime and live metrics remain unobserved (#4969; #4524).
+
+### Contributors
+
+Thanks to Bellman and zhengqiuyang.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.6...v0.30.0
+
 ## [0.29.6] - 2026-12-26
 
 Patch release per owner directives 2026-12-16: reports production-rendered progressive-guidance candidate layer budgets for every setup profile, reads worker status once per leader nudge cycle, and refreshes the progressive-guidance baseline revision without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
