@@ -52,3 +52,6 @@ snapshot.json
 
 # Local OMX runtime state
 .omx
+
+# Local Beads issue database and synchronization state
+.beads/
