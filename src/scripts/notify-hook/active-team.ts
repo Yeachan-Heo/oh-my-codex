@@ -1,7 +1,7 @@
 import { existsSync } from 'fs';
 import { readdir } from 'fs/promises';
 import { join } from 'path';
-import { readTeamManifestV2Snapshot, readTeamPhase } from '../../team/state.js';
+import { readTeamManifestV2Snapshot, readTeamPhase, type TeamPhaseState } from '../../team/state.js';
 import { resolveCanonicalTeamStateRoot } from '../../team/state-root.js';
 import { TEAM_NAME_SAFE_PATTERN } from '../../team/contracts.js';
 import { isTerminalPhase, safeString } from './utils.js';
@@ -9,6 +9,7 @@ import { isTerminalPhase, safeString } from './utils.js';
 export interface NotifyCanonicalActiveTeam {
   teamName: string;
   phase: string;
+  phaseState: TeamPhaseState;
   ownerSessionId: string;
   path: string;
   source: 'canonical_fallback';
@@ -48,6 +49,7 @@ export async function listNotifyCanonicalActiveTeams(
     teams.push({
       teamName,
       phase,
+      phaseState,
       ownerSessionId,
       path: join(teamsRoot, teamName, 'phase.json'),
       source: 'canonical_fallback',

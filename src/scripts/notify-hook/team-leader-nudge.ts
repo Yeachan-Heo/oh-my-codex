@@ -27,6 +27,7 @@ import { validateSessionId } from '../../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN } from '../../team/contracts.js';
 import { isDeepInterviewStateActive } from './auto-nudge.js';
 import { confirmTeamNoticeWake, registerTeamNotice, releaseTeamNoticeWake } from '../../team/notice-ledger.js';
+import type { TeamPhaseState } from '../../team/state.js';
 const LEADER_PANE_MISSING_NO_INJECTION_REASON = 'leader_pane_missing_no_injection';
 const LEADER_PANE_SHELL_NO_INJECTION_REASON = 'leader_pane_shell_no_injection';
 const TEAM_SHUTDOWN_NO_INJECTION_REASON = 'team_state_gone_or_shutdown';
@@ -104,16 +105,18 @@ function removeTeamFromLeaderNudgeState(state, teamName) {
   }
 }
 
+function phaseDocAllowsLeaderNudge(phase) {
+  const currentPhase = safeString(phase?.current_phase || phase?.phase || '').trim();
+  return !(phase?.terminal_epoch || (currentPhase && isTerminalPhase(currentPhase)));
+}
+
 async function teamStateAllowsLeaderNudge(stateDir, teamName) {
   const teamDir = join(stateDir, 'team', teamName);
   if (!existsSync(teamDir)) return false;
   if (existsSync(join(teamDir, 'shutdown.json'))) return false;
 
   const phase = await readJsonIfExists(join(teamDir, 'phase.json'), null);
-  const currentPhase = safeString(phase?.current_phase || phase?.phase || '').trim();
-  if (phase?.terminal_epoch || (currentPhase && isTerminalPhase(currentPhase))) return false;
-
-  return true;
+  return phaseDocAllowsLeaderNudge(phase);
 }
 
 async function recordSuppressedLeaderNudge({
@@ -290,20 +293,14 @@ function resolveTerminalAtFromPhaseDoc(parsed, fallbackIso) {
   return updatedAt || fallbackIso;
 }
 
-async function readTeamPhaseSnapshot(stateDir, teamName, nowIso) {
-  const phasePath = join(stateDir, 'team', teamName, 'phase.json');
-  try {
-    if (!existsSync(phasePath)) return { currentPhase: '', terminal: false, completedAt: '' };
-    const parsed = JSON.parse(await readFile(phasePath, 'utf-8'));
-    const currentPhase = safeString(parsed && parsed.current_phase).trim();
-    return {
-      currentPhase,
-      terminal: isTerminalPhase(currentPhase),
-      completedAt: resolveTerminalAtFromPhaseDoc(parsed, nowIso),
-    };
-  } catch {
-    return { currentPhase: '', terminal: false, completedAt: '' };
-  }
+function buildTeamPhaseSnapshot(parsed, nowIso) {
+  if (!parsed || typeof parsed !== 'object') return { currentPhase: '', terminal: false, completedAt: '' };
+  const currentPhase = safeString(parsed.current_phase).trim();
+  return {
+    currentPhase,
+    terminal: isTerminalPhase(currentPhase),
+    completedAt: resolveTerminalAtFromPhaseDoc(parsed, nowIso),
+  };
 }
 
 async function syncScopedTeamStateFromPhase(teamStatePath, teamName, phaseSnapshot, nowIso) {
@@ -677,6 +674,8 @@ export async function maybeNudgeTeamLeader({
     state: Record<string, unknown>;
     teamConfigPath?: string;
     teamConfig?: Record<string, unknown> | null;
+    teamPhasePath?: string;
+    teamPhaseState?: TeamPhaseState | Record<string, unknown> | null;
   } | undefined,
   preComputedRootDeepInterviewActive = undefined as boolean | undefined,
   allowFreshMailboxNudges = true,
@@ -701,6 +700,28 @@ export async function maybeNudgeTeamLeader({
   if (!nudgeState.progress_by_team || typeof nudgeState.progress_by_team !== 'object') {
     nudgeState.progress_by_team = {};
   }
+
+  const teamPhaseDocs = new Map();
+  const readTeamPhaseDocOnce = async (teamName) => {
+    if (teamPhaseDocs.has(teamName)) return teamPhaseDocs.get(teamName);
+    let phaseDoc = null;
+    const phasePath = join(stateDir, 'team', teamName, 'phase.json');
+    const precomputedPhasePath = preComputedActiveTeamState?.teamPhasePath;
+    if (precomputedPhasePath && resolve(precomputedPhasePath) === resolve(phasePath)) {
+      phaseDoc = preComputedActiveTeamState.teamPhaseState ?? null;
+    } else {
+      phaseDoc = await readJsonIfExists(phasePath, null);
+    }
+    teamPhaseDocs.set(teamName, phaseDoc);
+    return phaseDoc;
+  };
+  const teamPhaseSnapshots = new Map();
+  const getTeamPhaseSnapshot = async (teamName) => {
+    if (!teamPhaseSnapshots.has(teamName)) {
+      teamPhaseSnapshots.set(teamName, buildTeamPhaseSnapshot(await readTeamPhaseDocOnce(teamName), nowIso));
+    }
+    return teamPhaseSnapshots.get(teamName);
+  };
 
   const candidateTeamNames = new Set();
   const currentSessionId = await resolveCurrentSessionId(cwd, preComputedSessionState);
@@ -730,7 +751,7 @@ export async function maybeNudgeTeamLeader({
       const teamName = normalizeValidTeamName(parsed.team_name || '');
       if (!teamName) continue;
 
-      const phaseSnapshot = await readTeamPhaseSnapshot(stateDir, teamName, nowIso);
+      const phaseSnapshot = await getTeamPhaseSnapshot(teamName);
       if (phaseSnapshot.terminal) {
         await syncScopedTeamStateFromPhase(teamStatePath, teamName, phaseSnapshot, nowIso);
         continue;
