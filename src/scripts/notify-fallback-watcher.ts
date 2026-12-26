@@ -282,6 +282,8 @@ interface ActiveTeamResult {
   tmux_session?: string;
   team_config_path?: string;
   team_config?: Record<string, unknown> | null;
+  team_phase_path?: string;
+  team_phase_state?: Record<string, unknown> | null;
 }
 
 interface FallbackAutoNudgeState {
@@ -824,6 +826,8 @@ async function resolveActiveTeamState(cycleScope?: CycleSessionScope): Promise<A
       tmux_session: tmuxSession,
       team_config_path: teamConfigPath,
       team_config: teamConfig,
+      team_phase_path: phasePath,
+      team_phase_state: phaseState,
     };
   }
 
@@ -862,6 +866,8 @@ async function resolveActiveTeamState(cycleScope?: CycleSessionScope): Promise<A
       team_name: teamName,
       pane_count: paneStatus.paneCount,
       tmux_session: tmuxSession,
+      team_phase_path: join(stateDir, 'team', teamName, 'phase.json'),
+      team_phase_state: { current_phase: team.phase },
     };
   }
 
@@ -2218,6 +2224,10 @@ async function runLeaderNudgeTick(
             state: activeTeam.state,
             ...(activeTeam.team_config_path ? { teamConfigPath: activeTeam.team_config_path } : {}),
             ...(activeTeam.team_config !== undefined ? { teamConfig: activeTeam.team_config } : {}),
+            ...(activeTeam.team_phase_path ? {
+              teamPhasePath: activeTeam.team_phase_path,
+              teamPhaseState: activeTeam.team_phase_state ?? null,
+            } : {}),
           },
         }
         : {}),
