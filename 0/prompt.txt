@@ -1,0 +1,27 @@
+$oh-my-codex:autopilot apply `Preserve source-provided names and symbolic forms verbatim—including capitalization, punctuation, modifiers, order, and qualifiers;` to $oh-my-codex:analyze in `Evidence discipline`section  in focuced PR onto dev
+
+---
+
+$oh-my-codex:analyze this tool surface lacks get_goal/update_goal - рассделуй почем такая ошибка реглярно возникает в ходе работы может ли это быть из за перегрузки по памяти или CPU
+
+---
+
+тут просто - нрауется сам контракт codex - именно он теряет get_goal 
+
+причем обычно сразу после перезагруки сессии он появлется
+
+а в произвольный момент может пропасть 
+
+вот это напрягает больше всего
+
+---
+
+call tool_search now
+
+---
+
+$oh-my-codex:analyze this tool surface lacks get_goal/update_goal - рассделуй почем такая ошибка реглярно возникает в ходе работы может ли это быть из за перегрузки по памяти или CPU
+
+---
+
+иди ищи по коду cd ~/tools/codex && git pull
