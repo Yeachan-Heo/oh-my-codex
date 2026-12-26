@@ -151,7 +151,7 @@ export type SessionPointerTransactionOperation =
   | 'lock-release';
 
 type AttemptedStateRootSource = StateRootSource | 'unresolved';
-type UnusableSessionPointerStatus = 'malformed' | 'foreign-cwd' | 'identity-indeterminate' | 'non-runtime-owner';
+type UnusableSessionPointerStatus = 'malformed' | 'foreign-cwd' | 'identity-indeterminate' | 'non-runtime-owner' | 'stale-dead';
 
 export type SessionPointerCleanupPhase =
   | 'remove-owner-temp'
@@ -2793,6 +2793,7 @@ function unusablePointerAbort(
     || pointer.status === 'foreign-cwd'
     || pointer.status === 'identity-indeterminate'
     || pointer.status === 'non-runtime-owner'
+    || pointer.status === 'stale-dead'
     ? pointer.status
     : undefined;
   return resolvedAbort(context, {
