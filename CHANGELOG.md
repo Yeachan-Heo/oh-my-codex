@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.31.2] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: reduces idle notify fallback watcher reads and fixes Windows `npm.cmd` spawning without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify fallback watcher now resolves `hud-state.json` once per idle active-team cycle and passes it to leader staleness and fallback auto-nudge, reducing `hud-state.json` reads from two to one per idle cycle while preserving the legacy root fallback and interactive-suppressed skip (#4983; #4326).
+- The notify fallback watcher now threads the active team config already loaded during watcher active-team resolution into leader nudge evaluation and `readLatestTeamProgressEvidenceMs()`, and skips already-candidate team names in the canonical fallback scan, reducing `manifest.v2.json` reads from four to one per idle cycle while standalone callers keep existing reads (#4985; #4326).
+- The notify fallback watcher candidate team-state scan now reuses the phase document already read by watcher team resolution (memoized per leader-nudge evaluation), reducing `phase.json` reads from about seven to about six per idle cycle because terminal/shutdown guards must still re-read it; shutdown `terminal_epoch` writes at persistence race boundaries are detected, and canonical-fallback teams now preserve the full phase document including `terminal_epoch` instead of a synthetic `{ current_phase }` document (#4986; #4326).
+- Windows build and compiled-CI scripts now route `.cmd`/`.bat` launches such as `npm.cmd` through `cmd.exe` (`ComSpec`) with `/d /s /c` instead of spawning `npm.cmd` directly, avoiding `EINVAL` on Node.js >= 20; non-Windows behavior is unchanged (#4984).
+
+### Contributors
+
+Thanks to Bellman and @luxiaoyu070.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.1...v0.31.2
+
 ## [0.31.1] - 2026-12-26
 
 Patch release per owner directives 2026-12-16: reuses the active team state already loaded by the notify fallback watcher in the leader nudge cycle without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
