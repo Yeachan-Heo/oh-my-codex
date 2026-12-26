@@ -52,7 +52,7 @@ success, verification, retrieval, latency or token values have been recorded.
 | recovery | recovery | user/legacy/enabled | available | read-persisted-state-before-acting | unobserved |
 | unavailable hooks | unavailable-hooks | project/legacy/disabled | unavailable | detect-missing-hook-and-use-l0-guidance | unobserved |
 
-## Baseline (`dev` `c8a135eb04d899e466071c6a304632689908c5e7`, 2026-12-25)
+## Baseline (`dev` `d070aeca5e735a416a540001ad9ddd5e444928d2`, 2026-12-25)
 
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
