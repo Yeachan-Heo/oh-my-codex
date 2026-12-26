@@ -255,4 +255,27 @@ describe('code-review skill contract', () => {
       assert.match(codeReviewSkill, /Missing or unverifiable bindings never establish approval/i);
     });
   });
+
+  describe('optional review reaction', () => {
+    const section = codeReviewSkill.split('## Optional: 👀 reaction while reviewing')[1]?.split('\n## ')[0] ?? '';
+
+    it('is opt-in and limited to one item under review', () => {
+      assert.match(section, /Off by default/);
+      assert.match(section, /never react during list inventory or broad searches, or in a read-only review/);
+      assert.match(section, /`batch-child` never adds or removes one/);
+    });
+
+    it('removes only a reaction this review created, including on failure', () => {
+      assert.match(section, /-X POST repos\/<owner>\/<repo>\/issues\/<number>\/reactions -f content=eyes/);
+      assert.match(section, /`200` means\s+the account had already reacted: leave that reaction in place/);
+      assert.match(section, /remove only the recorded `id` from a `201` response/);
+      assert.match(section, /fails, is cancelled, or stops early/);
+      assert.match(section, /-X DELETE repos\/<owner>\/<repo>\/issues\/<number>\/reactions\/<reaction-id>/);
+    });
+
+    it('never changes the review outcome', () => {
+      assert.match(section, /continue the review and mention the failure/);
+      assert.match(section, /never affects findings, gates, or the recommendation/);
+    });
+  });
 });
