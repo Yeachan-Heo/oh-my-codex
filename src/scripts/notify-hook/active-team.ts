@@ -1,7 +1,7 @@
 import { existsSync } from 'fs';
 import { readdir } from 'fs/promises';
 import { join } from 'path';
-import { readTeamManifestV2Snapshot, readTeamPhase } from '../../team/state.js';
+import { readTeamManifestV2Snapshot, readTeamPhase, type TeamPhaseState } from '../../team/state.js';
 import { resolveCanonicalTeamStateRoot } from '../../team/state-root.js';
 import { TEAM_NAME_SAFE_PATTERN } from '../../team/contracts.js';
 import { isTerminalPhase, safeString } from './utils.js';
@@ -9,6 +9,7 @@ import { isTerminalPhase, safeString } from './utils.js';
 export interface NotifyCanonicalActiveTeam {
   teamName: string;
   phase: string;
+  phaseState: TeamPhaseState;
   ownerSessionId: string;
   path: string;
   source: 'canonical_fallback';
@@ -17,6 +18,7 @@ export interface NotifyCanonicalActiveTeam {
 export async function listNotifyCanonicalActiveTeams(
   cwd: string,
   currentSessionId: string,
+  skipTeamNames: ReadonlySet<string> | undefined = undefined,
 ): Promise<NotifyCanonicalActiveTeam[]> {
   const sessionId = safeString(currentSessionId).trim();
   if (!sessionId) return [];
@@ -30,6 +32,7 @@ export async function listNotifyCanonicalActiveTeams(
     if (!entry.isDirectory()) continue;
     const teamName = entry.name.trim();
     if (!teamName || !TEAM_NAME_SAFE_PATTERN.test(teamName)) continue;
+    if (skipTeamNames?.has(teamName)) continue;
 
     const [manifest, phaseState] = await Promise.all([
       readTeamManifestV2Snapshot(teamName, cwd),
@@ -46,6 +49,7 @@ export async function listNotifyCanonicalActiveTeams(
     teams.push({
       teamName,
       phase,
+      phaseState,
       ownerSessionId,
       path: join(teamsRoot, teamName, 'phase.json'),
       source: 'canonical_fallback',

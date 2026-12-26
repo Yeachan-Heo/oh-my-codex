@@ -19,7 +19,13 @@ const tscBin = process.platform === 'win32'
 const nodeModulesDir = join(process.cwd(), 'node_modules');
 
 function runNpm(args, env = process.env) {
-  return spawnSync(npmBin, args, {
+  const command = process.platform === 'win32'
+    ? (env.ComSpec || env.comspec || 'cmd.exe')
+    : npmBin;
+  const commandArgs = process.platform === 'win32'
+    ? ['/d', '/s', '/c', npmBin, ...args]
+    : args;
+  return spawnSync(command, commandArgs, {
     cwd: process.cwd(),
     stdio: process.env.npm_config_json === 'true' ? ['inherit', 'ignore', 'inherit'] : 'inherit',
     env,
@@ -66,11 +72,7 @@ const pathWithLocalBins = [
   process.env.PATH ?? '',
 ].filter(Boolean).join(delimiter);
 
-const buildResult = spawnSync(npmBin, ['run', 'build'], {
-  cwd: process.cwd(),
-  stdio: process.env.npm_config_json === 'true' ? ['inherit', 'ignore', 'inherit'] : 'inherit',
-  env: { ...process.env, PATH: pathWithLocalBins },
-});
+const buildResult = runNpm(['run', 'build'], { ...process.env, PATH: pathWithLocalBins });
 exitOnFailure(buildResult, 'npm build');
 
 if (shouldCleanupBootstrappedDependencies) {
