@@ -49,3 +49,6 @@ snapshot.json
 
 # Entire local configuration and runtime state
 .entire/
+
+# Local Beads issue database and synchronization state
+.beads/
