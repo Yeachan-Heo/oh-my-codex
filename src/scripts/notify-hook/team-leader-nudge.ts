@@ -827,6 +827,7 @@ export async function maybeNudgeTeamLeader({
     // signal already says the leader is fresh, skip those git probes.
     const extraProgressEvidenceMs = await readLatestTeamProgressEvidenceMs(cwd, teamName, stateDir, {
       includeGitActivity: leaderStale,
+      nudgeProgressMs: previousProgressAtMs,
     }).catch(() => Number.NaN);
     const effectiveProgressAtMs = progressChanged || !Number.isFinite(previousProgressAtMs)
       ? nowMs
