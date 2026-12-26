@@ -52,7 +52,7 @@ success, verification, retrieval, latency or token values have been recorded.
 | recovery | recovery | user/legacy/enabled | available | read-persisted-state-before-acting | unobserved |
 | unavailable hooks | unavailable-hooks | project/legacy/disabled | unavailable | detect-missing-hook-and-use-l0-guidance | unobserved |
 
-## Baseline (`dev` `e71f47b074d4cb23e4cf6cc2475d5af6ed937ed3`, 2026-12-25)
+## Baseline (`dev` `c8a135eb04d899e466071c6a304632689908c5e7`, 2026-12-25)
 
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
@@ -73,8 +73,12 @@ statuses from the canonical template only; a target with no candidate yet is
 | Target | Range | Measured | Status |
 | --- | --- | ---: | --- |
 | Canonical bootstrap template | 15–18 KB (15,000–18,000 B) | 18,971 B | **Not met** — 971 B above the 18 KB upper bound |
-| Staged template after workflow/role activation | 8–12 KB (8,000–12,000 B) | none | **Blocked / no candidate** |
-| L0 core alone (subset) | 5–8 KB (5,000–8,000 B) | none | **Blocked / no candidate** |
+| Staged template after workflow/role activation | 8–12 KB (8,000–12,000 B) | 13,101 B (offline module estimate) | **Not reachable** — 1,101 B above the 12 KB upper bound |
+| L0 core alone (subset) | 5–8 KB (5,000–8,000 B) | 9,411 B (offline module estimate) | **Not reachable** — 1,411 B above the 8 KB upper bound |
+
+No rendered or delivered candidate template exists; the staged and L0 numbers are
+offline canonical-template module estimates described under
+[Offline candidate layer budget](#offline-candidate-layer-budget).
 
 For context, the production render before the generated marker/model table is
 15,077–17,323 B (inside the 15–18 KB range for rendered outputs), but the
@@ -169,29 +173,59 @@ stay with the preceding module so the partition sums to the template size.
 separately. Placement prose follows the #4524 migration map and does not split
 mixed sections.
 
-| Module | Bytes | Proposed placement |
+| Module | Bytes | Candidate layer | Proposed placement |
+| --- | ---: | --- | --- |
+| autonomy-directive | 568 | L0 | L0: one decision boundary for proceeding, asking and stopping |
+| intro | 1,238 | L0 | L0: identity, discovery and required anchors |
+| guidance_schema_contract | 306 | L0 | L0: retain machine markers and required anchors; move maintainer instructions to schema docs |
+| authority | 474 | L0 | L0: RFC 2119 terms and authority boundary; operating principles nested below |
+| operating_principles | 1,947 | L0 | L0: shared principles once |
+| roles | 8 | L0 | L0/L2 container: role boundaries at L0; specialist detail at L2 (child modules below) |
+| child_agent_protocol | 640 | L2 | L0/L2: role limits at L0; worker-specific execution at L2 |
+| model_routing | 323 | L2 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
+| specialist_routing | 1,698 | L2 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
+| agent_catalog | 245 | L2 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
+| workflows | 12 | L1 | L0/L1 container: workflow selection at L0; workflow procedures at L1 (child modules below) |
+| delegation_rules | 2,862 | L2 | L0/L2: mode choice and leader accountability at L0; worker details at L2 |
+| keyword_detection | 1,015 | L1 | L0/L1: explicit invocation, hook priority and fallback at L0; workflow prerequisites at L1 |
+| skills | 637 | L0 | L0: skill discovery and loading boundary; workflow details in installed skills |
+| verification | 1,048 | L1 | L0/L1: one evidence loop at L0; stage checks at L1 |
+| execution_protocols | 465 | L0 | L0: mode selection, stop/escalate, output and continuation rules |
+| working-agreements | 1,177 | L1 | L0/L1: shared change and cleanup principles at L0; refactor procedure at L1 |
+| cancellation | 241 | L1 | L0/L1: stop and ownership boundary at L0; cancellation procedure at L1 |
+| state_management | 197 | L1 | L0/L1: stop and ownership boundary at L0; pointer to canonical invariants |
+| durable-runtime-invariants-canonical-ssot | 3,768 | L0 | L0: keep the canonical section and anchor intact for the first experiment |
+| setup | 102 | operator | Operator docs or a short discovery pointer |
+
+### Offline candidate layer budget
+
+`measure.mjs` assigns every measured template module to one offline candidate
+layer using the #4524 migration map and reports exact layer bytes. Modules
+whose placement spans layers are assigned whole to the later layer (`L0/L1` to
+`L1`, `L0/L2` to `L2`) and retained in `L1` for the staged estimate; this is a
+whole-module estimate, not a content split, and gives a lower-bound `L0` byte
+total. It measures canonical template bytes only: no candidate template is
+rendered, no installed, session or worker delivery changes, and no live metric
+becomes observed.
+
+| Layer | Bytes | Modules |
 | --- | ---: | --- |
-| autonomy-directive | 568 | L0: one decision boundary for proceeding, asking and stopping |
-| intro | 1,238 | L0: identity, discovery and required anchors |
-| guidance_schema_contract | 306 | L0: retain machine markers and required anchors; move maintainer instructions to schema docs |
-| authority | 474 | L0: RFC 2119 terms and authority boundary; operating principles nested below |
-| operating_principles | 1,947 | L0: shared principles once |
-| roles | 8 | L0/L2 container: role boundaries at L0; specialist detail at L2 (child modules below) |
-| child_agent_protocol | 640 | L0/L2: role limits at L0; worker-specific execution at L2 |
-| model_routing | 323 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
-| specialist_routing | 1,698 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
-| agent_catalog | 245 | L0/L2: concise selection summary at L0; detailed specialist guidance at L2 |
-| workflows | 12 | L0/L1 container: workflow selection at L0; workflow procedures at L1 (child modules below) |
-| delegation_rules | 2,862 | L0/L2: mode choice and leader accountability at L0; worker details at L2 |
-| keyword_detection | 1,015 | L0/L1: explicit invocation, hook priority and fallback at L0; workflow prerequisites at L1 |
-| skills | 637 | L0: skill discovery and loading boundary; workflow details in installed skills |
-| verification | 1,048 | L0/L1: one evidence loop at L0; stage checks at L1 |
-| execution_protocols | 465 | L0: mode selection, stop/escalate, output and continuation rules |
-| working-agreements | 1,177 | L0/L1: shared change and cleanup principles at L0; refactor procedure at L1 |
-| cancellation | 241 | L0/L1: stop and ownership boundary at L0; cancellation procedure at L1 |
-| state_management | 197 | L0/L1: stop and ownership boundary at L0; pointer to canonical invariants |
-| durable-runtime-invariants-canonical-ssot | 3,768 | L0: keep the canonical section and anchor intact for the first experiment |
-| setup | 102 | Operator docs or a short discovery pointer |
+| L0 | 9,411 | autonomy-directive, intro, guidance_schema_contract, authority, operating_principles, roles, skills, execution_protocols, durable-runtime-invariants-canonical-ssot |
+| L1 | 3,690 | workflows, keyword_detection, verification, working-agreements, cancellation, state_management |
+| L2 | 5,768 | child_agent_protocol, model_routing, specialist_routing, agent_catalog, delegation_rules |
+| operator | 102 | setup |
+| unclassified | 0 | none |
+| Total | 18,971 | all modules (matches canonical template bytes) |
+
+The **L0-only** estimate is 9,411 B (sum of L0 modules), 1,411 B above the 8 KB
+target upper bound; the **staged (L0+L1)** estimate is 13,101 B, 1,101 B above
+the 12 KB target upper bound. Neither provisional target is reachable by
+whole-module relocation alone: reaching 5–8 KB requires condensing or
+relocating mandatory L0 content (for example the 3,768-byte canonical durable
+section or the 1,947-byte operating principles), and reaching 8–12 KB requires
+further condensation beyond moving the 5,768 bytes of L2 modules out. These are
+offline template estimates only; full rendered and delivered totals for a real
+candidate remain **unmeasured** because no candidate exists.
 
 ## SessionStart session-context delivery (#4808)
 
@@ -259,7 +293,11 @@ experiments outside this static slice:
 - Agree acceptable task-success and retrieval-cost differences before trials:
   **not decided**. Byte targets alone do not decide acceptance.
 
-The staged (8–12 KB) and L0-only (5–8 KB) candidates do not exist yet and are
-not part of this slice. The generation, ownership and worker-duplication
-tickets #4522, #4523 and #4521 and the compaction/channel research #4310 are
-closed; #4524 remains the evaluation/design gate.
+The staged (8–12 KB) and L0-only (5–8 KB) candidate templates do not exist yet
+and are not part of this slice. The offline module-level layer budget shows
+neither provisional target is reachable by whole-module relocation alone (L0
+9,411 B, staged 13,101 B); a real candidate needs intra-module condensing and
+must publish rendered and delivered totals alongside the subset number. The
+generation, ownership and worker-duplication tickets #4522, #4523 and #4521 and
+the compaction/channel research #4310 are closed; #4524 remains the
+evaluation/design gate.

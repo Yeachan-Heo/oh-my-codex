@@ -287,9 +287,9 @@ export async function syncSkillStateFromTurn(stateDir, payload, invocationSessio
 }
 
 
-export async function isDeepInterviewStateActive(stateDir, sessionId) {
+export async function isDeepInterviewStateActive(stateDir, sessionId, options?: { candidateDirs?: readonly string[] }) {
   const modeState = typeof sessionId === 'string' && sessionId.trim()
-    ? await readScopedJsonIfExists(stateDir, 'deep-interview-state.json', sessionId, null)
+    ? await readScopedJsonIfExists(stateDir, 'deep-interview-state.json', sessionId, null, options)
     : await readJsonIfExists(join(stateDir, 'deep-interview-state.json'), null);
   return Boolean(modeState && modeState.active === true);
 }

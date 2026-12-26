@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readFile, writeFile, mkdir, readdir, rename, unlink } from 'fs/promises';
 import { existsSync } from 'fs';
 import { join, resolve } from 'path';
-import { readUsableSessionState } from '../../hooks/session.js';
+import { isSessionStateUsable, readUsableSessionState, type SessionState } from '../../hooks/session.js';
 import { asNumber, safeString, isTerminalPhase } from './utils.js';
 import { readJsonIfExists, getScopedStateDirsForCurrentSession } from './state-io.js';
 import { runProcess } from './process-runner.js';
@@ -270,8 +270,8 @@ export async function checkWorkerPanesAlive(tmuxTarget, workerPaneIds = []) {
   }
 }
 
-export async function isLeaderStale(stateDir, thresholdMs, nowMs) {
-  return isLeaderRuntimeStale(stateDir, thresholdMs, nowMs);
+export async function isLeaderStale(stateDir, thresholdMs, nowMs, scopedDirs = undefined as readonly string[] | undefined) {
+  return isLeaderRuntimeStale(stateDir, thresholdMs, nowMs, scopedDirs);
 }
 
 function resolveTerminalAtFromPhaseDoc(parsed, fallbackIso) {
@@ -334,7 +334,7 @@ async function syncScopedTeamStateFromPhase(teamStatePath, teamName, phaseSnapsh
   }
 }
 
-async function resolveCurrentSessionId(cwd) {
+async function resolveCurrentSessionId(cwd, preComputedSessionState) {
   const fromEnv = safeString(
     process.env.OMX_SESSION_ID
     || process.env.CODEX_SESSION_ID
@@ -343,6 +343,13 @@ async function resolveCurrentSessionId(cwd) {
   ).trim();
   const envSessionId = normalizeValidSessionId(fromEnv);
   if (envSessionId) return envSessionId;
+  if (preComputedSessionState !== undefined) {
+    return normalizeValidSessionId(
+      preComputedSessionState && isSessionStateUsable(preComputedSessionState, cwd)
+        ? preComputedSessionState.session_id
+        : '',
+    );
+  }
   return normalizeValidSessionId((await readUsableSessionState(cwd))?.session_id);
 }
 
@@ -662,6 +669,8 @@ export async function maybeNudgeTeamLeader({
     alive: boolean;
     paneCount: number;
   } | undefined,
+  preComputedSessionState = undefined as SessionState | null | undefined,
+  preComputedScopedStateDirs = undefined as readonly string[] | undefined,
   allowFreshMailboxNudges = true,
   source = 'notify_hook',
 }) {
@@ -686,15 +695,19 @@ export async function maybeNudgeTeamLeader({
   }
 
   const candidateTeamNames = new Set();
-  const currentSessionId = await resolveCurrentSessionId(cwd);
+  const currentSessionId = await resolveCurrentSessionId(cwd, preComputedSessionState);
+  const deepInterviewGateOptions = preComputedScopedStateDirs
+    ? { candidateDirs: preComputedScopedStateDirs }
+    : undefined;
   const deepInterviewActive = currentSessionId
-    ? await isDeepInterviewStateActive(stateDir, currentSessionId).catch(() => false)
+    ? await isDeepInterviewStateActive(stateDir, currentSessionId, deepInterviewGateOptions).catch(() => false)
     : await isDeepInterviewStateActive(stateDir, undefined).catch(() => false);
   if (deepInterviewActive) {
     return;
   }
   try {
-    const scopedDirs = await getScopedStateDirsForCurrentSession(stateDir);
+    const scopedDirs = preComputedScopedStateDirs
+      ?? await getScopedStateDirsForCurrentSession(stateDir);
     const candidateStateDirs = [...new Set([...scopedDirs, stateDir])];
     for (const scopedDir of candidateStateDirs) {
       const teamStatePath = join(scopedDir, 'team-state.json');
