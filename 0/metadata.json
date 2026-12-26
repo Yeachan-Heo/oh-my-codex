@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "01MARA7EZTBQ2WF2D1YKSRXDNV",
+  "session_id": "01a2a39a-f1e6-7051-b7d7-65e5a8df3ff1",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-26T04:37:30.985973Z",
+  "branch": "codex/ignore-entire-local-settings",
+  "checkpoints_count": 6,
+  "save_step_count": 6,
+  "files_touched": [
+    ".gitignore"
+  ],
+  "agent": "Codex",
+  "model": "gpt-6-luna",
+  "turn_id": "7b0e06c28140",
+  "checkpoint_transcript_start": 1489,
+  "transcript_lines_at_start": 1489,
+  "compact_transcript_start": 209,
+  "session_token_usage": {
+    "input_tokens": 528711,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 16739844,
+    "output_tokens": 123641,
+    "api_call_count": 153,
+    "subagent_tokens": {
+      "input_tokens": 331867,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 4396889,
+      "output_tokens": 19103,
+      "api_call_count": 40
+    },
+    "subagent_tokens_complete": true
+  },
+  "redaction": {
+    "replacements": 16,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 17,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 6
+  }
+}
