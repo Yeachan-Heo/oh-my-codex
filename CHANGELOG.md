@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.31.1] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: reuses the active team state already loaded by the notify fallback watcher in the leader nudge cycle without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify fallback watcher now passes the already parsed active `team-state.json` path and state from `runLeaderNudgeTick()` into `maybeNudgeTeamLeader()`, so an idle active-team cycle reads the active team state once instead of twice while standalone callers keep the existing file read and removed team-state files are still skipped (#4981; #4326).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.0...v0.31.1
+
 ## [0.31.0] - 2026-12-26
 
 Minor release per owner directives 2026-12-16: the `code-review` skill adds a temporary 👀 reaction while reviewing one specific GitHub issue or PR by default (with opt-out), the notify fallback watcher reads `team-leader-nudge.json` once per idle active-team cycle, and `.gitignore` ignores local Entire, OMX, and Beads state.
