@@ -175,6 +175,8 @@ const REQUIRED_SETUP_PROFILES = [
   'project/plugin/disabled',
 ];
 const KNOWN_RENDER_INVARIANTS = Object.keys(renderInvariants(''));
+const KNOWN_GUIDANCE_LAYERS = ['L0', 'L1', 'L2', 'L3'];
+const TEMPLATE_MEASURED_LAYERS = ['L0', 'L1', 'L2'];
 
 function invalidCorpus(message) {
   console.error(`Invalid evaluation corpus: ${message}`);
@@ -295,12 +297,23 @@ function validateEvaluationCorpus(candidate) {
         `scenario ${scenario.id} fixture.requiredInvariants must use known invariants: ${KNOWN_RENDER_INVARIANTS.join(', ')}`,
       );
     }
+    if (new Set(scenarioFixture.requiredInvariants).size !== scenarioFixture.requiredInvariants.length) {
+      invalidCorpus(`scenario ${scenario.id} fixture.requiredInvariants must not contain duplicates`);
+    }
     if (
       !Array.isArray(scenarioFixture.expectedGuidanceLayers)
       || scenarioFixture.expectedGuidanceLayers.length === 0
       || scenarioFixture.expectedGuidanceLayers.some((value) => typeof value !== 'string' || value.length === 0)
     ) {
       invalidCorpus(`scenario ${scenario.id} fixture.expectedGuidanceLayers must be a non-empty string array`);
+    }
+    if (new Set(scenarioFixture.expectedGuidanceLayers).size !== scenarioFixture.expectedGuidanceLayers.length) {
+      invalidCorpus(`scenario ${scenario.id} fixture.expectedGuidanceLayers must not contain duplicates`);
+    }
+    if (scenarioFixture.expectedGuidanceLayers.some((value) => !KNOWN_GUIDANCE_LAYERS.includes(value))) {
+      invalidCorpus(
+        `scenario ${scenario.id} fixture.expectedGuidanceLayers must use known guidance layers: ${KNOWN_GUIDANCE_LAYERS.join(', ')}`,
+      );
     }
   }
   for (const required of REQUIRED_CORPUS_SCENARIOS) {
@@ -791,8 +804,66 @@ const setupProfiles = renders.map((render) => {
   };
 });
 
+const renderByProfile = new Map(
+  renders.map((entry) => [`${entry.scope}/${entry.installMode}/${entry.teamMode}`, entry]),
+);
+const setupProfileByProfile = new Map(setupProfiles.map((entry) => [entry.profile, entry]));
+const scenarioEvidence = evaluationCorpus.scenarios.map((scenario) => {
+  const profile = scenario.fixture.setupProfile;
+  const render = renderByProfile.get(profile);
+  const profileTotals = setupProfileByProfile.get(profile);
+  if (!render || !profileTotals) {
+    console.error(`Missing measured setup profile for scenario ${scenario.id}: ${profile}`);
+    process.exit(1);
+  }
+  const expectedGuidanceLayers = scenario.fixture.expectedGuidanceLayers;
+  const measuredTemplateLayers = expectedGuidanceLayers.filter((layer) =>
+    TEMPLATE_MEASURED_LAYERS.includes(layer));
+  const unmeasuredRuntimeLayers = expectedGuidanceLayers.filter((layer) =>
+    !TEMPLATE_MEASURED_LAYERS.includes(layer));
+  const renderedLayerBytes = Object.fromEntries(
+    measuredTemplateLayers.map((layer) => [layer, render.renderedLayerBudget.bytesByLayer[layer]]),
+  );
+  const renderedTemplateSubsetBytes = measuredTemplateLayers.reduce(
+    (total, layer) => total + renderedLayerBytes[layer],
+    0,
+  );
+  const requiredInvariants = Object.fromEntries(
+    scenario.fixture.requiredInvariants.map((invariant) => [invariant, render.invariants[invariant] === true]),
+  );
+  const hooksAvailable = scenario.fixture.hooks === 'available';
+  return {
+    scenarioId: scenario.id,
+    acceptanceCriterion: scenario.acceptanceCriterion,
+    setupProfile: profile,
+    hooks: scenario.fixture.hooks,
+    sessionEvent: scenario.fixture.sessionEvent,
+    activeWorkflow: scenario.fixture.activeWorkflow,
+    expectedGuidanceLayers,
+    measuredTemplateLayers,
+    unmeasuredRuntimeLayers,
+    renderedLayerBytes,
+    renderedTemplateSubsetBytes,
+    requiredInvariants,
+    allRequiredInvariantsPresent: Object.values(requiredInvariants).every(Boolean),
+    staticDelivery: {
+      renderedTemplateBytes: render.renderedBytes,
+      installedBytes: render.productionOutputBytes,
+      fixedSessionBytes: hooksAvailable ? profileTotals.staticBytes.session.fixed : 0,
+      fixedSessionScope: hooksAvailable
+        ? `fixed root/leader SessionStart fragments for ${profile}; excludes dynamic and dirty-worktree-conditional fragments`
+        : 'hooks unavailable: no SessionStart fragments delivered; installed durable AGENTS.md remains the measured static guidance',
+      workerBaseBytes: profileTotals.staticBytes.worker.base,
+      workerRoleBytes: profileTotals.staticBytes.worker.role,
+      workerScope: profileTotals.staticBytes.worker.scope,
+    },
+    liveStatus: 'unobserved',
+    note: `Static offline fixture checks only; live metrics remain unobserved and blocked until ${evaluationCorpus.liveTrialsBlockedUntil}. L3 runtime guidance depends on dynamic session state and is not statically measurable here.`,
+  };
+});
+
 const report = {
-  schemaVersion: 5,
+  schemaVersion: 6,
   mode: 'offline-static-measurement',
   scope: 'Template, production-generated renders, fixed SessionStart fragments and fixed evaluation corpus only; no model calls, task trials or runtime instrumentation.',
   template: {
@@ -842,6 +913,7 @@ const report = {
       note: 'Unobserved: no live model calls or task trials have been executed; all live metric values are null.',
     },
     scenarios: evaluationCorpus.scenarios,
+    scenarioEvidence,
   },
   setupProfiles,
   targets: {
@@ -962,6 +1034,21 @@ if (json) {
     console.log(
       `  ${scenario.id}\t${scenario.acceptanceCriterion}\t${scenario.fixture.setupProfile}\t` +
       `hooks=${scenario.fixture.hooks}\tlive=${scenario.liveStatus}`,
+    );
+  }
+  console.log('Offline scenario evidence (static only; L3 runtime and live metrics unobserved):');
+  for (const evidence of report.corpus.scenarioEvidence) {
+    const layerBytes = evidence.measuredTemplateLayers
+      .map((layer) => `${layer}=${evidence.renderedLayerBytes[layer]} B`)
+      .join(' ');
+    const invariants = Object.entries(evidence.requiredInvariants)
+      .map(([name, present]) => `${name}:${present ? 'present' : 'missing'}`)
+      .join(',');
+    console.log(
+      `  ${evidence.scenarioId}\t${evidence.setupProfile}\t` +
+      `layers=${evidence.expectedGuidanceLayers.join(',')}\t${layerBytes || 'layers=none'}\t` +
+      `invariants=${invariants}\tsession=${evidence.staticDelivery.fixedSessionBytes} B\t` +
+      `live=${evidence.liveStatus}`,
     );
   }
   console.log('Static byte totals per setup profile (observed model input unobserved):');
