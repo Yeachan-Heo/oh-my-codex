@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -50,6 +50,11 @@ function isPidAlive(pid: number | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+async function writeJson(path: string, value: unknown): Promise<void> {
+  await mkdir(join(path, '..'), { recursive: true });
+  await writeFile(path, JSON.stringify(value, null, 2));
 }
 
 async function waitForExit(child: ReturnType<typeof spawn>, timeoutMs = 4000): Promise<void> {
@@ -128,6 +133,122 @@ describe('notify-fallback watcher interactive gate steady state', () => {
       assert.ok(
         gateReads.length <= idleCycles + 2,
         `idle watcher cycles should read the deep-interview gate once per cycle; got ${gateReads.length} reads for ${idleCycles} cycles`,
+      );
+    } finally {
+      if (child && isPidAlive(child.pid)) {
+        child.kill('SIGTERM');
+        await waitForExit(child, 4000).catch(() => {});
+      }
+      await rm(wd, { recursive: true, force: true });
+      await rm(tempHome, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses the deep-interview gate result across an idle active-team cycle', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-interactive-gate-team-'));
+    const tempHome = await mkdtemp(join(tmpdir(), 'omx-fallback-interactive-gate-team-home-'));
+    const fakeBinDir = join(wd, 'fakebin');
+    const stateDir = join(wd, '.omx', 'state');
+    const teamDir = join(stateDir, 'team', 'alpha');
+    const readLog = join(wd, 'reads.log');
+    const preloadPath = join(wd, 'read-preload.mjs');
+    const watcherStatePath = join(stateDir, 'notify-fallback-state.json');
+    let child: ReturnType<typeof spawn> | undefined;
+
+    try {
+      await mkdir(join(wd, '.omx', 'logs'), { recursive: true });
+      await mkdir(join(teamDir, 'workers', 'w1'), { recursive: true });
+      await mkdir(join(teamDir, 'tasks'), { recursive: true });
+      await mkdir(fakeBinDir, { recursive: true });
+      const fakeTmux = join(fakeBinDir, 'tmux');
+      await writeFile(fakeTmux, '#!/bin/sh\necho "%7 99999"\necho "%1 1234"\n');
+      await chmod(fakeTmux, 0o755);
+      const fakeGit = join(fakeBinDir, 'git');
+      await writeFile(fakeGit, '#!/bin/sh\nexit 0\n');
+      await chmod(fakeGit, 0o755);
+
+      const now = new Date().toISOString();
+      await writeJson(join(stateDir, 'team-state.json'), {
+        active: true,
+        team_name: 'alpha',
+        current_phase: 'executing',
+      });
+      await writeJson(join(teamDir, 'phase.json'), {
+        current_phase: 'executing',
+        updated_at: now,
+      });
+      await writeJson(join(teamDir, 'manifest.v2.json'), {
+        tmux_session: 'team-sess:0',
+        leader_pane_id: '%1',
+        leader_pane_pid: 1234,
+        tmux_pane_owner_id: 'owner1',
+        leader: { session_id: 'sess1' },
+        workers: [{ name: 'w1', pane_id: '%7' }],
+      });
+      await writeJson(join(teamDir, 'workers', 'w1', 'status.json'), {
+        state: 'running',
+        current_task_id: '1',
+      });
+      await writeJson(join(stateDir, 'hud-state.json'), {
+        last_turn_at: now,
+        turn_count: 1,
+        last_agent_output: 'hello',
+      });
+      await writeFile(preloadPath, [
+        "import { appendFileSync } from 'node:fs';",
+        "import fsp from 'node:fs/promises';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        "const logPath = process.env.OMX_TEST_READ_LOG || '';",
+        "const original = fsp.readFile;",
+        "fsp.readFile = function patchedReadFile(path, ...args) {",
+        '  if (logPath) appendFileSync(logPath, `${String(path)}\\n`);',
+        '  return original.call(this, path, ...args);',
+        '};',
+        'syncBuiltinESMExports();',
+        '',
+      ].join('\n'));
+
+      const priorNodeOptions = process.env.NODE_OPTIONS?.trim();
+      child = spawn(
+        process.execPath,
+        [
+          watcherScript,
+          '--cwd', wd,
+          '--notify-script', notifyHook,
+          '--poll-ms', '50',
+          '--idle-max-poll-ms', '50',
+          '--parent-pid', String(process.pid),
+          '--max-lifetime-ms', '10000',
+        ],
+        {
+          cwd: wd,
+          stdio: 'ignore',
+          env: buildCleanNotifyEnv({
+            HOME: tempHome,
+            PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+            NODE_OPTIONS: `${priorNodeOptions ? `${priorNodeOptions} ` : ''}--import=${pathToFileURL(preloadPath).href}`,
+            OMX_TEST_READ_LOG: readLog,
+          }),
+        },
+      );
+
+      await waitFor(async () => {
+        try {
+          const watcherState = JSON.parse(await readFile(watcherStatePath, 'utf-8'));
+          return (watcherState.adaptive_poll?.idle_streak ?? 0) >= 6;
+        } catch {
+          return false;
+        }
+      });
+
+      const watcherState = JSON.parse(await readFile(watcherStatePath, 'utf-8'));
+      const idleCycles = watcherState.adaptive_poll?.idle_streak ?? 0;
+      assert.equal(watcherState.leader_nudge?.last_error, null, 'active team fixture should reach leader nudge evaluation');
+      const reads = (await readFile(readLog, 'utf-8')).split('\n').filter(Boolean);
+      const gateReads = reads.filter((path) => path.endsWith(join('state', 'deep-interview-state.json')));
+      assert.ok(
+        gateReads.length <= idleCycles + 2,
+        `idle active-team cycles should read the deep-interview gate once per cycle; got ${gateReads.length} reads for ${idleCycles} cycles`,
       );
     } finally {
       if (child && isPidAlive(child.pid)) {
