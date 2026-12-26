@@ -666,6 +666,7 @@ export async function maybeNudgeTeamLeader({
   } | undefined,
   preComputedSessionState = undefined as SessionState | null | undefined,
   preComputedScopedStateDirs = undefined as readonly string[] | undefined,
+  preComputedRootDeepInterviewActive = undefined as boolean | undefined,
   allowFreshMailboxNudges = true,
   source = 'notify_hook',
 }) {
@@ -696,7 +697,9 @@ export async function maybeNudgeTeamLeader({
     : undefined;
   const deepInterviewActive = currentSessionId
     ? await isDeepInterviewStateActive(stateDir, currentSessionId, deepInterviewGateOptions).catch(() => false)
-    : await isDeepInterviewStateActive(stateDir, undefined).catch(() => false);
+    : typeof preComputedRootDeepInterviewActive === 'boolean'
+      ? preComputedRootDeepInterviewActive
+      : await isDeepInterviewStateActive(stateDir, undefined).catch(() => false);
   if (deepInterviewActive) {
     return;
   }

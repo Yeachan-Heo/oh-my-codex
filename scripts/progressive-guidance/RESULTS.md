@@ -36,7 +36,7 @@ evaluation corpus: **8,005 bytes**, sha256
 setup profiles from #4522 and a deterministic synthetic workspace fixture.
 
 The corpus covers all nine acceptance scenarios. `measure.mjs` validates the
-fixture and reports coverage; live model trials remain **unobserved** and are
+fixture, reports coverage and scenario-level static checks; live model trials remain **unobserved** and are
 blocked until `2026-12-26T22:18Z` by the account usage limit. No routing,
 success, verification, retrieval, latency or token values have been recorded.
 
@@ -51,6 +51,22 @@ success, verification, retrieval, latency or token values have been recorded.
 | cancellation | cancellation | project/plugin/enabled | available | validate-cancel-arguments-before-mutation | unobserved |
 | recovery | recovery | user/legacy/enabled | available | read-persisted-state-before-acting | unobserved |
 | unavailable hooks | unavailable-hooks | project/legacy/disabled | unavailable | detect-missing-hook-and-use-l0-guidance | unobserved |
+
+### Offline scenario evidence
+
+`measure.mjs` links each fixed corpus scenario to its fixture setup profile's production render: it checks the scenario's `requiredInvariants` against static render invariant checks, maps expected guidance layers to measured rendered layer bytes (`L0`–`L2`) and records runtime `L3` as unobserved, and reports the scenario's rendered, installed, fixed-session and worker byte totals alongside the measured-layer subset. Rows with `hooks=unavailable` intentionally report zero fixed session bytes because no `SessionStart` fragments are delivered. These are deterministic static fixture checks only: `L3` runtime state, runtime invariant behavior and all live metrics remain **unobserved**.
+
+| Scenario | Setup profile | Hooks | Required invariants (static) | Expected layers | Measured layer bytes | Rendered bytes | Installed bytes | Fixed session bytes | Worker base / role bytes | Live status |
+| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| simple-lookup | project/legacy/disabled | available | anchorResolution=present | L0 | L0 6,485 | 15,077 | 17,739 | 1,102 | 25,960 / 30,040 | unobserved |
+| debugging | project/legacy/enabled | available | evidenceRequirements=present | L0, L2 | L0 7,965, L2 5,457 | 17,150 | 19,942 | 1,815 | 28,163 / 32,243 | unobserved |
+| ambiguous-requests | project/legacy/enabled | available | approvalBoundaries=present | L0 | L0 7,965 | 17,150 | 19,942 | 1,815 | 28,163 / 32,243 | unobserved |
+| explicit-workflows | project/plugin/enabled | available | anchorResolution=present | L0, L1 | L0 8,138, L1 3,626 | 17,323 | 20,115 | 1,815 | 28,336 / 32,416 | unobserved |
+| native-delegation | user/plugin/enabled | available | nativeDelegation=present | L0, L2 | L0 8,072, L2 5,457 | 17,257 | 20,049 | 1,815 | 28,270 / 32,350 | unobserved |
+| team-claim-and-completion | project/legacy/enabled | available | claimBeforeWork=present, teamProtocol=present, evidenceRequirements=present | L0, L1, L2, L3 | L0 7,965, L1 3,626, L2 5,457 | 17,150 | 19,942 | 1,815 | 28,163 / 32,243 | unobserved |
+| cancellation | project/plugin/enabled | available | cancellationScope=present | L0, L1, L3 | L0 8,138, L1 3,626 | 17,323 | 20,115 | 1,815 | 28,336 / 32,416 | unobserved |
+| recovery | user/legacy/enabled | available | anchorResolution=present | L0, L3 | L0 7,965 | 17,150 | 19,942 | 1,815 | 28,163 / 32,243 | unobserved |
+| unavailable-hooks | project/legacy/disabled | unavailable | approvalBoundaries=present, evidenceRequirements=present | L0 | L0 6,485 | 15,077 | 17,739 | 0 | 25,960 / 30,040 | unobserved |
 
 ## Baseline (`dev` `d070aeca5e735a416a540001ad9ddd5e444928d2`, 2026-12-25)
 
@@ -324,7 +340,9 @@ experiments outside this static slice:
 - Run the eight setup combinations from #4522 and preserve anchor resolution,
   approval boundaries, claim-before-work, cancellation scope and evidence
   requirements: all eight static renders are measured and checked for static
-  presence of those markers, but no runtime invariant verification has run.
+  presence of those markers, and each corpus scenario's required invariants are checked
+  offline against its fixture setup-profile render, but no runtime invariant
+  verification has run.
 - Agree acceptable task-success and retrieval-cost differences before trials:
   **not decided**. Byte targets alone do not decide acceptance.
 

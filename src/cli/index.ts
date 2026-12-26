@@ -78,7 +78,6 @@ import {
 } from "./constants.js";
 import {
   getBaseStateDir,
-  getBaseStateDirWithSource,
   getStateDir,
   isModeStateFilename,
   listModeStateFilesWithScopePreference,
@@ -171,6 +170,13 @@ import {
   type EstablishmentCleanupEvidence,
   type SessionState,
 } from "../hooks/session.js";
+
+import {
+  isSessionPointerAbortPointerStatus,
+  reportSessionPointerNextSteps,
+  sessionPointerGuidanceStatusFromAbort,
+  sessionPointerGuidanceStatusFromPointerStatus,
+} from "./session-pointer-guidance.js";
 
 import { probeActualTmuxInstanceEvidence, tmuxEvidenceBindsCandidate } from "../scripts/notify-hook/managed-tmux.js";
 import {
@@ -3447,28 +3453,23 @@ function isMissingTmuxLaunchNoise(error: unknown): boolean {
   return error instanceof Error && /spawnSync tmux ENOENT/i.test(error.message);
 }
 
-function reportOrdinaryLaunchRootConflict(
+function reportSessionPointerLaunchAbortGuidance(
   error: unknown,
   cwd: string,
-  ordinaryLaunch: boolean,
+  options: { resumeLaunch: boolean; allowDistinctRootGuidance: boolean },
 ): void {
-  if (!ordinaryLaunch || !isSessionPointerLaunchAbort(error)
-    || error.code !== "session_pointer_owner_conflict"
-    || getBaseStateDirWithSource(cwd).rootSource !== "cwd-default") return;
-
-  console.error(
-    "[omx] concurrent conversations in this checkout require distinct user-specified OMX_ROOT values.\n" +
-      "[omx] Choose a distinct directory and set OMX_ROOT before launching the additional conversation.\n" +
-      "[omx] POSIX: OMX_ROOT=\"$HOME/.omx/instances/second-conversation\" omx\n" +
-      "[omx] PowerShell: $env:OMX_ROOT = \"$HOME/.omx/instances/second-conversation\"; omx\n" +
-      "[omx] cmd.exe: set \"OMX_ROOT=%USERPROFILE%\\.omx\\instances\\second-conversation\" && omx\n" +
-      "[omx] The selected OMX_ROOT is used literally; OMX does not reroute or allocate one automatically.",
-  );
+  if (!isSessionPointerLaunchAbort(error)) return;
+  reportSessionPointerNextSteps({
+    status: sessionPointerGuidanceStatusFromAbort(error),
+    cwd,
+    resumeLaunch: options.resumeLaunch,
+    allowDistinctRootGuidance: options.allowDistinctRootGuidance,
+  });
 }
 /**
  * #3578: a detached leader's session-pointer abort previously died with the
  * leader pane. The validated abort code now reaches the outer launcher; print
- * the same bounded, actionable guidance the ordinary launch path prints.
+ * the same bounded, status-aware next steps the ordinary launch path prints.
  * `cwd` selects the root that produced the conflict, mirroring the ordinary
  * path's cwd-default gating without weakening any ownership check.
  */
@@ -3479,32 +3480,14 @@ export function reportDetachedSessionPointerGuidance(
 ): void {
   const candidate = findDetachedSessionPointerAbort(error);
   if (!candidate) return;
-  if (candidate.code === "session_pointer_owner_conflict") {
-    if (resumeLaunch) {
-      console.error("[omx] resume conflicts with an existing OMX runtime owner. Check `omx doctor` and identify that owner's session before resuming. Do not kill the other process or delete its pointer; use a distinct OMX_ROOT only for a genuinely independent conversation.");
-      return;
-    }
-    // Rebuild a well-formed SessionPointerLaunchAbort so reportOrdinaryLaunchRootConflict's
-    // isSessionPointerLaunchAbort gate (name/committed/cwd/operation/code) accepts it,
-    // then reuse the ordinary path's exact OMX_ROOT guidance block unchanged.
-    reportOrdinaryLaunchRootConflict(
-      Object.assign(new Error("Session pointer sess-live-owner conflicts with an active session; launch aborted"), {
-        name: "SessionPointerLaunchAbort",
-        committed: false as const,
-        cwd,
-        operation: "detached-leader-pre-bind",
-        code: candidate.code,
-      }),
-      cwd,
-      true,
-    );
-    return;
-  }
-  if (candidate.code === "session_pointer_unusable") {
-    console.error(resumeLaunch
-      ? "[omx] resume was refused because the existing OMX session pointer is unusable. Run `omx doctor` and `omx session pointer recover --cwd \"$PWD\" --json` to inspect recovery evidence; recovery is refused if owner liveness is uncertain. Do not delete the pointer or kill an unrelated Codex session."
-      : "[omx] the selected session pointer is unusable; run `omx doctor` for the exact pointer status and bounded recovery steps.");
-  }
+  reportSessionPointerNextSteps({
+    status: candidate.code === "session_pointer_owner_conflict"
+      ? "usable"
+      : sessionPointerGuidanceStatusFromAbort({ code: candidate.code, pointerStatus: candidate.pointerStatus }),
+    cwd,
+    resumeLaunch,
+    allowDistinctRootGuidance: !resumeLaunch,
+  });
 }
 
 function logCliOperationFailure(error: unknown): void {
@@ -5763,9 +5746,21 @@ export async function launchWithHud(args: string[]): Promise<void> {
   if (isResumeCodexLaunch(normalizedArgs)) {
     const selected = await readSessionPointer(resolveSessionPointerContext(cwd));
     if (selected.status === "usable" || selected.status === "identity-indeterminate") {
+      reportSessionPointerNextSteps({
+        status: sessionPointerGuidanceStatusFromPointerStatus(selected.status),
+        cwd,
+        resumeLaunch: true,
+        allowDistinctRootGuidance: false,
+      });
       throw new Error(`[omx] session_pointer_owner_conflict: resume cannot start a second OMX runtime under the occupied state root (${selected.status}). Finish that runtime before resuming. The pointer and its owner were preserved.`);
     }
     if (!["absent", "non-runtime-owner", "stale-dead"].includes(selected.status)) {
+      reportSessionPointerNextSteps({
+        status: sessionPointerGuidanceStatusFromPointerStatus(selected.status),
+        cwd,
+        resumeLaunch: true,
+        allowDistinctRootGuidance: false,
+      });
       throw new Error(`[omx] resume refused because the selected session pointer is ${selected.status}. No new OMX runtime was started and the pointer was preserved. Inspect recoverability with omx session pointer recover --json; never delete an uncertain owner's pointer.`);
     }
   }
@@ -5831,11 +5826,23 @@ export async function launchWithHud(args: string[]): Promise<void> {
       const recovery = await recoverDeadSessionPointer(cwd);
       if (!recovery.recovered) {
         await cleanupRuntimeCodexHome(preparedCodexHome.runtimeCodexHomeForCleanup, projectLocalCodexHomeForCleanup).catch(logCliOperationFailure);
+        reportSessionPointerNextSteps({
+          status: sessionPointerGuidanceStatusFromPointerStatus(current.status),
+          cwd,
+          resumeLaunch: true,
+          allowDistinctRootGuidance: false,
+        });
         throw new Error(`[omx] resume cannot recover verified-dead session pointer: ${recovery.reason}`);
       }
       console.error(`[omx] recovered verified-dead session pointer before resume; forensic state preserved at ${recovery.quarantinePath}`);
     } else if (current.status !== "absent" && current.status !== "non-runtime-owner") {
       await cleanupRuntimeCodexHome(preparedCodexHome.runtimeCodexHomeForCleanup, projectLocalCodexHomeForCleanup).catch(logCliOperationFailure);
+      reportSessionPointerNextSteps({
+        status: sessionPointerGuidanceStatusFromPointerStatus(current.status),
+        cwd,
+        resumeLaunch: true,
+        allowDistinctRootGuidance: false,
+      });
       throw new Error(`[omx] resume refused because the session pointer changed to ${current.status} during launch preparation. The pointer was preserved.`);
     }
   }
@@ -5869,11 +5876,10 @@ export async function launchWithHud(args: string[]): Promise<void> {
       logEstablishmentCleanupEvidence(err);
       if (isSessionPointerLaunchAbort(err)) {
         console.error(`[omx] session pointer launch aborted: ${err.code}`);
-        reportOrdinaryLaunchRootConflict(
-          err,
-          cwd,
-          cwd === launchCwd && !parsedWorktree.mode.enabled && !isResumeCodexLaunch(normalizedArgs),
-        );
+        reportSessionPointerLaunchAbortGuidance(err, cwd, {
+          resumeLaunch: isResumeCodexLaunch(normalizedArgs),
+          allowDistinctRootGuidance: cwd === launchCwd && !parsedWorktree.mode.enabled && !isResumeCodexLaunch(normalizedArgs),
+        });
       }
       restoreInsideTmuxControlPlane?.();
       await cleanupRuntimeCodexHome(
@@ -6102,6 +6108,10 @@ export async function execWithOverlay(args: string[]): Promise<void> {
     logEstablishmentCleanupEvidence(err);
     if (isSessionPointerLaunchAbort(err)) {
       console.error(`[omx] session pointer launch aborted: ${err.code}`);
+      reportSessionPointerLaunchAbortGuidance(err, cwd, {
+        resumeLaunch: isResumeCodexLaunch(normalizedArgs),
+        allowDistinctRootGuidance: cwd === launchCwd && !parsedWorktree.mode.enabled && !isResumeCodexLaunch(normalizedArgs),
+      });
     }
     await cleanupRuntimeCodexHome(
       preparedCodexHome.runtimeCodexHomeForCleanup,
@@ -6758,29 +6768,33 @@ interface DetachedLeaderReport {
   error?: string;
   /** Session-pointer abort code carried from a leader-side SessionPointerLaunchAbort (#3578). */
   abortCode?: string;
+  /** Bounded pointer classification carried beside the abort code. */
+  pointerStatus?: string;
   finalized?: boolean;
   exitStatus?: number;
   hud?: DetachedHudAuthority;
 }
 
 /**
- * #3578: forward only the bounded machine-readable abort code of a leader-side
+ * #3578: forward only the bounded machine-readable abort evidence of a leader-side
  * session-pointer abort into the failed report. The human reason travels in
  * `error`; nothing else from the nested error object is copied, so arbitrary
  * nested errors are never dumped into the report.
  */
-function detachedSessionPointerAbortCode(failure: unknown): { abortCode?: string } {
-  if (isSessionPointerLaunchAbort(failure)) return { abortCode: failure.code };
-  // #3578: the leader's terminal catch wraps non-finalized failures in an
-  // AggregateError (launch + lifecycle errors). The session-pointer abort can
-  // only be the launch-side member, never the lifecycle error, so a bounded
-  // one-level unwrap keeps the code without copying anything else.
-  if (failure instanceof AggregateError) {
-    for (const member of failure.errors) {
-      if (isSessionPointerLaunchAbort(member)) return { abortCode: member.code };
-    }
-  }
-  return {};
+function detachedSessionPointerAbortFields(
+  failure: unknown,
+): { abortCode?: string; pointerStatus?: string } {
+  const abort = isSessionPointerLaunchAbort(failure)
+    ? failure
+    : failure instanceof AggregateError
+      ? failure.errors.find(isSessionPointerLaunchAbort)
+      : undefined;
+  if (!abort) return {};
+  const pointerStatus = (abort as { pointerStatus?: unknown }).pointerStatus;
+  return {
+    abortCode: abort.code,
+    ...(isSessionPointerAbortPointerStatus(pointerStatus) ? { pointerStatus } : {}),
+  };
 }
 /**
  * #3578: rebuild a leader-side session-pointer abort (code + reason only) from
@@ -6791,9 +6805,16 @@ function detachedSessionPointerAbortCode(failure: unknown): { abortCode?: string
 function detachedLeaderFailureError(report: DetachedLeaderReport): Error {
   const reason = report.error || "detached leader setup failed";
   if (!report.abortCode) return new Error(reason);
-  const error = new Error(reason) as Error & { code?: string; abortedSessionPointer?: true };
+  const error = new Error(reason) as Error & {
+    code?: string;
+    abortedSessionPointer?: true;
+    pointerStatus?: string;
+  };
   error.code = report.abortCode;
   error.abortedSessionPointer = true;
+  if (isSessionPointerAbortPointerStatus(report.pointerStatus)) {
+    error.pointerStatus = report.pointerStatus;
+  }
   return error;
 }
 
@@ -6801,6 +6822,7 @@ function detachedLeaderFailureError(report: DetachedLeaderReport): Error {
 export function detachedLeaderFailureErrorForTest(report: {
   error?: string;
   abortCode?: string;
+  pointerStatus?: string;
 }): Error {
   return detachedLeaderFailureError({
     version: 1, kind: "failed", nonce: "test", sessionId: "test-session", sessionName: "test-name",
@@ -6814,13 +6836,24 @@ export function detachedLeaderFailureErrorForTest(report: {
  * outer launcher sees it; without this unwrap the actionable abort code would be
  * invisible to the guidance printer.
  */
-function findDetachedSessionPointerAbort(error: unknown): { code: string } | undefined {
+function findDetachedSessionPointerAbort(
+  error: unknown,
+): { code: string; pointerStatus?: string } | undefined {
   const candidates: unknown[] = [error];
   if (error instanceof AggregateError) candidates.push(...error.errors);
   for (const candidate of candidates) {
-    const marker = candidate as { code?: unknown; abortedSessionPointer?: unknown } | undefined;
+    const marker = candidate as {
+      code?: unknown;
+      abortedSessionPointer?: unknown;
+      pointerStatus?: unknown;
+    } | undefined;
     if (marker && marker.abortedSessionPointer === true && typeof marker.code === "string") {
-      return { code: marker.code };
+      return {
+        code: marker.code,
+        ...(isSessionPointerAbortPointerStatus(marker.pointerStatus)
+          ? { pointerStatus: marker.pointerStatus }
+          : {}),
+      };
     }
   }
   return undefined;
@@ -6941,6 +6974,7 @@ function readDetachedLeaderReport(path: string): DetachedLeaderReport | undefine
     if (report.leaderPid !== undefined && (!Number.isSafeInteger(report.leaderPid) || Number(report.leaderPid) <= 0)) return undefined;
     if (report.exitStatus !== undefined && (!Number.isSafeInteger(report.exitStatus) || Number(report.exitStatus) < 0 || Number(report.exitStatus) > 255)) return undefined;
     if (report.abortCode !== undefined && (typeof report.abortCode !== "string" || report.abortCode.length > 128 || !/^[a-z_]+$/.test(report.abortCode))) return undefined;
+    if (report.pointerStatus !== undefined && !isSessionPointerAbortPointerStatus(report.pointerStatus)) return undefined;
     return report as unknown as DetachedLeaderReport;
   } catch { return undefined; }
 }
@@ -9253,7 +9287,7 @@ async function runDetachedSessionLeader(payload: DetachedLeaderPayload): Promise
         version: 1, kind: "failed", nonce, sessionId: payload.sessionId, sessionName: payload.sessionName,
         paneId: pane,
         leaderPid: process.pid, error: describeDetachedLeaderFailure(error),
-        ...detachedSessionPointerAbortCode(error),
+        ...detachedSessionPointerAbortFields(error),
       });
     }
     cleanupDetachedLeaderSessionAfterFailure(pane, payload);
@@ -9436,7 +9470,7 @@ async function runDetachedSessionLeader(payload: DetachedLeaderPayload): Promise
       version: 1, kind: "failed", nonce, sessionId: payload.sessionId, sessionName: payload.sessionName,
       paneId: pane,
       leaderPid: process.pid, finalized, error: failure instanceof Error ? failure.message : String(failure),
-      ...detachedSessionPointerAbortCode(failure),
+      ...detachedSessionPointerAbortFields(failure),
     });
     if (!readyReportWritten) cleanupDetachedLeaderSessionAfterFailure(pane, payload);
     throw failure;
