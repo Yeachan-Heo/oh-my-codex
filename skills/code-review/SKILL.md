@@ -337,11 +337,12 @@ not when the lanes return. Monitoring is a separate, session-scoped continuation
 under Post-publication follow-through above. For local, read-only, or batch-child
 reviews, stop after returning the report or receipt without publishing or monitoring.
 
-## Optional: 👀 reaction while reviewing
+## 👀 reaction while reviewing
 
-Off by default. Use it only when the user's request or the repository's agent
-instructions ask for a review reaction. It marks one specific GitHub issue or PR as being
-looked at; never react during list inventory or broad searches, or in a read-only review.
+Do this by default, without asking the user, when reviewing one specific GitHub issue or
+PR. It is best effort: a failed reaction never stops the review. Skip it if the user or the
+repository's agent instructions opt out. Never react during list inventory or broad
+searches, or in a read-only review.
 In batch mode the coordinator owns the reaction for the PR currently under review;
 a `batch-child` never adds or removes one.
 
@@ -362,8 +363,8 @@ a `batch-child` never adds or removes one.
    gh api -X DELETE repos/<owner>/<repo>/issues/<number>/reactions/<reaction-id>
    ```
 
-Cleanup is best effort: a killed session can leave the reaction behind. If adding or
-removing it fails, continue the review and mention the failure in the report to the user.
+If adding or removing it fails, continue the review without asking the user to act, and
+mention the failure in the report. A killed session can leave the reaction behind.
 The reaction never affects findings, gates, or the recommendation.
 
 ## GitHub PR publication

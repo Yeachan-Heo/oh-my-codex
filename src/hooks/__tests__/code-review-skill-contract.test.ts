@@ -256,12 +256,13 @@ describe('code-review skill contract', () => {
     });
   });
 
-  describe('optional review reaction', () => {
-    const section = codeReviewSkill.split('## Optional: 👀 reaction while reviewing')[1]?.split('\n## ')[0] ?? '';
+  describe('review reaction', () => {
+    const section = codeReviewSkill.split('## 👀 reaction while reviewing')[1]?.split('\n## ')[0] ?? '';
 
-    it('is opt-in and limited to one item under review', () => {
-      assert.match(section, /Off by default/);
-      assert.match(section, /never react during list inventory or broad searches, or in a read-only review/);
+    it('is on by default and limited to one item under review', () => {
+      assert.match(section, /by default, without asking the user/);
+      assert.match(section, /agent instructions opt out/);
+      assert.match(section, /Never react during list inventory or broad\s+searches, or in a read-only review/);
       assert.match(section, /`batch-child` never adds or removes one/);
     });
 
@@ -274,7 +275,7 @@ describe('code-review skill contract', () => {
     });
 
     it('never changes the review outcome', () => {
-      assert.match(section, /continue the review and mention the failure/);
+      assert.match(section, /a failed reaction never stops the review/);
       assert.match(section, /never affects findings, gates, or the recommendation/);
     });
   });
