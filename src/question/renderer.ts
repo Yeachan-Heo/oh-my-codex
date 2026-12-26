@@ -994,6 +994,19 @@ export async function launchQuestionRenderer(
     );
   }
 
+  if (strategy === 'inside-tmux') {
+    if (!ownershipProbe) {
+      ownershipProbe = probeTmuxPaneOwnership(execTmux, platform);
+    }
+    const runtimeOwners = collectRuntimeOwnedPanes(ownershipProbe);
+    if (runtimeOwners.length > 0) {
+      assertPaneClaimsMatchOwnedPane(runtimeOwners, claims);
+      const combinedOwners = [...persistedOwners, ...runtimeOwners];
+      assertPaneClaimsMatchOwnedPane(combinedOwners, claims);
+      returnTarget = initialReturnTargetFrom(combinedOwners, claims, persistedPaneInfo.rootPane);
+    }
+  }
+
   const commandArgs = buildQuestionUiTmuxArgs(options.recordPath, {
     cwd: options.cwd,
     env: options.env,
@@ -1025,17 +1038,6 @@ export async function launchQuestionRenderer(
       throw new Error(
         'omx question cannot open a visible renderer because this tmux session has no attached client. Run omx question from an attached tmux pane.',
       );
-    }
-
-    if (!ownershipProbe) {
-      ownershipProbe = probeTmuxPaneOwnership(execTmux, platform);
-    }
-    const runtimeOwners = collectRuntimeOwnedPanes(ownershipProbe);
-    if (runtimeOwners.length > 0) {
-      assertPaneClaimsMatchOwnedPane(runtimeOwners, claims);
-      const combinedOwners = [...persistedOwners, ...runtimeOwners];
-      assertPaneClaimsMatchOwnedPane(combinedOwners, claims);
-      returnTarget = initialReturnTargetFrom(combinedOwners, claims, persistedPaneInfo.rootPane);
     }
 
     await supersedeLiveQuestionsForSession(options.cwd, options.sessionId, execTmux, {
