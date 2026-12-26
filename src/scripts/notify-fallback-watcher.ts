@@ -280,6 +280,8 @@ interface ActiveTeamResult {
   team_name: string;
   pane_count: number;
   tmux_session?: string;
+  team_config_path?: string;
+  team_config?: Record<string, unknown> | null;
 }
 
 interface FallbackAutoNudgeState {
@@ -820,6 +822,8 @@ async function resolveActiveTeamState(cycleScope?: CycleSessionScope): Promise<A
       team_name: teamName,
       pane_count: paneStatus.paneCount,
       tmux_session: tmuxSession,
+      team_config_path: teamConfigPath,
+      team_config: teamConfig,
     };
   }
 
@@ -2208,7 +2212,14 @@ async function runLeaderNudgeTick(
       } : {}),
       ...(typeof preComputedRootDeepInterviewActive === 'boolean' ? { preComputedRootDeepInterviewActive } : {}),
       ...(activeTeam.path && activeTeam.state
-        ? { preComputedActiveTeamState: { path: activeTeam.path, state: activeTeam.state } }
+        ? {
+          preComputedActiveTeamState: {
+            path: activeTeam.path,
+            state: activeTeam.state,
+            ...(activeTeam.team_config_path ? { teamConfigPath: activeTeam.team_config_path } : {}),
+            ...(activeTeam.team_config !== undefined ? { teamConfig: activeTeam.team_config } : {}),
+          },
+        }
         : {}),
       preComputedWorkerPaneStatus: activeTeam.tmux_session
         ? {
