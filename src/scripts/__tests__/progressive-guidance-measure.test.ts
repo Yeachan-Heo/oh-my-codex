@@ -95,7 +95,7 @@ describe('progressive guidance offline measurement', () => {
       >;
     };
 
-    assert.equal(report.schemaVersion, 4);
+    assert.equal(report.schemaVersion, 5);
     const template = readFileSync(templatePath);
     assert.equal(report.template.bytes, template.byteLength);
     assert.equal(
@@ -364,6 +364,158 @@ describe('progressive guidance offline measurement', () => {
     }
   });
 
+  it('reports production-rendered module layer budgets for every setup profile', () => {
+    const result = runMeasure();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout) as {
+      template: { bytes: number };
+      candidateLayers: {
+        bytesByLayer: Record<string, number>;
+      };
+      renders: Array<{
+        scope: string;
+        installMode: string;
+        teamMode: string;
+        renderedBytes: number;
+        renderedLayerBudget: {
+          kind: string;
+          method: string;
+          scope: string;
+          mixedModulePolicy: string;
+          complete: boolean;
+          layers: Array<{ layer: string; bytes: number; modules: Array<{ id: string; bytes: number }> }>;
+          bytesByLayer: Record<string, number>;
+          totals: {
+            renderedTemplate: number;
+            l0Only: number;
+            stagedTemplate: number;
+            extractedToL2: number;
+            extractedToOperator: number;
+            unclassified: number;
+          };
+          deltaFromCanonical: {
+            total: number;
+            l0Only: number;
+            stagedTemplate: number;
+            byLayer: Record<string, number>;
+          };
+          provisionalRange: {
+            l0Only: {
+              minBytes: number;
+              maxBytes: number;
+              bytes: number;
+              withinRange: boolean;
+              overByBytes: number;
+              underByBytes: number;
+            };
+            stagedTemplate: {
+              minBytes: number;
+              maxBytes: number;
+              bytes: number;
+              withinRange: boolean;
+              overByBytes: number;
+              underByBytes: number;
+            };
+            note: string;
+          };
+        };
+      }>;
+    };
+    assert.equal(report.renders.length, 8);
+    for (const entry of report.renders) {
+      const label = `${entry.scope}/${entry.installMode}/${entry.teamMode}`;
+      const budget = entry.renderedLayerBudget;
+      assert.ok(budget, `missing rendered layer budget for ${label}`);
+      assert.equal(budget.kind, 'offline-rendered-profile-subset-estimate');
+      assert.equal(budget.method, 'offline-rendered-module-layer-assignment');
+      assert.match(budget.scope, /production-rendered template bytes/);
+      assert.match(budget.mixedModulePolicy, /lower-bound L0/);
+      assert.equal(budget.complete, true, `rendered layer budget must be complete for ${label}`);
+      assert.deepEqual(
+        budget.layers.map((layer) => layer.layer),
+        ['L0', 'L1', 'L2', 'operator', 'unclassified'],
+      );
+      let total = 0;
+      for (const layer of budget.layers) {
+        assert.equal(
+          layer.bytes,
+          layer.modules.reduce((sum, module) => sum + module.bytes, 0),
+          `rendered ${layer.layer} module bytes stale for ${label}`,
+        );
+        assert.equal(budget.bytesByLayer[layer.layer], layer.bytes);
+        total += layer.bytes;
+      }
+      assert.equal(total, entry.renderedBytes, `rendered modules must partition ${label} exactly`);
+      assert.equal(budget.totals.renderedTemplate, entry.renderedBytes);
+      assert.equal(budget.totals.l0Only, budget.bytesByLayer.L0);
+      assert.equal(
+        budget.totals.stagedTemplate,
+        budget.bytesByLayer.L0 + budget.bytesByLayer.L1,
+      );
+      assert.equal(budget.totals.extractedToL2, budget.bytesByLayer.L2);
+      assert.equal(budget.totals.extractedToOperator, budget.bytesByLayer.operator);
+      assert.equal(budget.totals.unclassified, 0);
+      for (const layer of ['L0', 'L1', 'L2', 'operator', 'unclassified']) {
+        assert.equal(
+          budget.deltaFromCanonical.byLayer[layer],
+          budget.bytesByLayer[layer] - report.candidateLayers.bytesByLayer[layer],
+          `rendered canonical delta stale for ${layer} in ${label}`,
+        );
+        assert.ok(
+          budget.bytesByLayer[layer] <= report.candidateLayers.bytesByLayer[layer],
+          `rendering must not grow ${layer} bytes in ${label}`,
+        );
+      }
+      assert.equal(budget.deltaFromCanonical.total, entry.renderedBytes - report.template.bytes);
+      assert.equal(
+        budget.deltaFromCanonical.l0Only,
+        budget.totals.l0Only - report.candidateLayers.bytesByLayer.L0,
+      );
+      assert.equal(
+        budget.deltaFromCanonical.stagedTemplate,
+        budget.totals.stagedTemplate
+          - (report.candidateLayers.bytesByLayer.L0 + report.candidateLayers.bytesByLayer.L1),
+      );
+      const range = budget.provisionalRange;
+      assert.match(range.note, /evidence only/);
+      for (const [name, target, measured] of [
+        ['l0Only', range.l0Only, budget.totals.l0Only],
+        ['stagedTemplate', range.stagedTemplate, budget.totals.stagedTemplate],
+      ] as const) {
+        assert.equal(target.bytes, measured, `rendered ${name} range bytes stale for ${label}`);
+        assert.equal(
+          target.withinRange,
+          target.bytes >= target.minBytes && target.bytes <= target.maxBytes,
+          `rendered ${name} range status stale for ${label}`,
+        );
+        assert.equal(target.overByBytes, Math.max(0, target.bytes - target.maxBytes));
+        assert.equal(target.underByBytes, Math.max(0, target.minBytes - target.bytes));
+      }
+      assert.equal(range.l0Only.minBytes, 5_000);
+      assert.equal(range.l0Only.maxBytes, 8_000);
+      assert.equal(range.stagedTemplate.minBytes, 8_000);
+      assert.equal(range.stagedTemplate.maxBytes, 12_000);
+    }
+    for (const scope of ['user', 'project']) {
+      for (const installMode of ['legacy', 'plugin']) {
+        const enabled = report.renders.find((entry) =>
+          entry.scope === scope && entry.installMode === installMode && entry.teamMode === 'enabled');
+        const disabled = report.renders.find((entry) =>
+          entry.scope === scope && entry.installMode === installMode && entry.teamMode === 'disabled');
+        assert.ok(enabled && disabled);
+        assert.ok(
+          disabled.renderedLayerBudget.totals.l0Only < enabled.renderedLayerBudget.totals.l0Only,
+          `team-disabled L0 must be smaller for ${scope}/${installMode}`,
+        );
+        assert.ok(
+          disabled.renderedLayerBudget.totals.stagedTemplate
+            < enabled.renderedLayerBudget.totals.stagedTemplate,
+          `team-disabled staged must be smaller for ${scope}/${installMode}`,
+        );
+      }
+    }
+  });
+
   it('recomputes the offline layer budget from candidate template module bytes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-layers-'));
     try {
@@ -374,6 +526,19 @@ describe('progressive guidance offline measurement', () => {
           bytesByLayer: Record<string, number>;
           totals: { l0Only: number; stagedTemplate: number };
         };
+        renders: Array<{
+          scope: string;
+          installMode: string;
+          teamMode: string;
+          renderedLayerBudget: {
+            bytesByLayer: Record<string, number>;
+            totals: { renderedTemplate: number; l0Only: number; stagedTemplate: number };
+            provisionalRange: {
+              l0Only: { bytes: number; withinRange: boolean };
+              stagedTemplate: { bytes: number; withinRange: boolean };
+            };
+          };
+        }>;
         targets: {
           l0Only: { candidateEstimate: { bytes: number } };
           stagedTemplate: { candidateEstimate: { bytes: number } };
@@ -406,6 +571,39 @@ describe('progressive guidance offline measurement', () => {
         report.targets.stagedTemplate.candidateEstimate.bytes,
         base.candidateLayers.totals.stagedTemplate + added,
       );
+      assert.equal(report.renders.length, base.renders.length);
+      for (let index = 0; index < base.renders.length; index += 1) {
+        const before = base.renders[index]!;
+        const after = report.renders[index]!;
+        assert.equal(
+          `${after.scope}/${after.installMode}/${after.teamMode}`,
+          `${before.scope}/${before.installMode}/${before.teamMode}`,
+        );
+        assert.equal(
+          after.renderedLayerBudget.bytesByLayer.L0,
+          before.renderedLayerBudget.bytesByLayer.L0 + added,
+        );
+        assert.equal(
+          after.renderedLayerBudget.totals.renderedTemplate,
+          before.renderedLayerBudget.totals.renderedTemplate + added,
+        );
+        assert.equal(
+          after.renderedLayerBudget.totals.l0Only,
+          before.renderedLayerBudget.totals.l0Only + added,
+        );
+        assert.equal(
+          after.renderedLayerBudget.totals.stagedTemplate,
+          before.renderedLayerBudget.totals.stagedTemplate + added,
+        );
+        assert.equal(
+          after.renderedLayerBudget.provisionalRange.l0Only.bytes,
+          before.renderedLayerBudget.provisionalRange.l0Only.bytes + added,
+        );
+        assert.equal(
+          after.renderedLayerBudget.provisionalRange.stagedTemplate.bytes,
+          before.renderedLayerBudget.provisionalRange.stagedTemplate.bytes + added,
+        );
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -1182,6 +1380,15 @@ describe('progressive guidance offline measurement', () => {
         renderedBytes: number;
         generatedModelTableBytes: number;
         productionOutputBytes: number;
+        renderedLayerBudget: {
+          bytesByLayer: Record<string, number>;
+          totals: { renderedTemplate: number; l0Only: number; stagedTemplate: number };
+          deltaFromCanonical: { total: number; l0Only: number };
+          provisionalRange: {
+            l0Only: { bytes: number; withinRange: boolean; overByBytes: number };
+            stagedTemplate: { bytes: number; withinRange: boolean; overByBytes: number };
+          };
+        };
       }>;
       modules: Array<{ id: string; bytes: number; candidateLayer: string }>;
       candidateLayers: {
@@ -1245,6 +1452,8 @@ describe('progressive guidance offline measurement', () => {
       'utf8',
     );
     const comma = (value: number): string => value.toLocaleString('en-US');
+    const escapeRegExp = (value: string): string =>
+      value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
     const baseline = results.match(
       /- `templates\/AGENTS\.md`: \*\*([\d,]+) bytes\*\* \(([\d.]+) KB\), (\d+) lines, sha256\n  `([0-9a-f]{64})`\./,
@@ -1466,6 +1675,66 @@ describe('progressive guidance offline measurement', () => {
       assert.equal(row[3], comma(entry.productionOutputBytes), `output bytes stale for ${entry.scope}/${entry.installMode}/${entry.teamMode}`);
     }
 
+    for (const entry of report.renders) {
+      const profile = `${entry.scope}/${entry.installMode}/${entry.teamMode}`;
+      const budget = entry.renderedLayerBudget;
+      const row = results.match(
+        new RegExp(
+          `^\\| ${escapeRegExp(profile)} \\| ([\\d,]+) \\| ([\\d,]+) \\| ([\\d,]+) \\| ` +
+          `([\\d,]+) \\| ([\\d,]+) \\| ([\\d,]+) \\|$`,
+          'm',
+        ),
+      );
+      assert.ok(row, `RESULTS.md is missing rendered layer row for ${profile}`);
+      assert.equal(row[1], comma(budget.bytesByLayer.L0), `rendered L0 stale for ${profile}`);
+      assert.equal(row[2], comma(budget.bytesByLayer.L1), `rendered L1 stale for ${profile}`);
+      assert.equal(row[3], comma(budget.bytesByLayer.L2), `rendered L2 stale for ${profile}`);
+      assert.equal(row[4], comma(budget.bytesByLayer.operator), `rendered operator stale for ${profile}`);
+      assert.equal(row[5], comma(budget.totals.renderedTemplate), `rendered total stale for ${profile}`);
+      assert.equal(row[6], comma(budget.totals.stagedTemplate), `rendered staged stale for ${profile}`);
+    }
+    const normalizedResults = results.replace(/\s+/g, ' ');
+    const l0Reductions = report.renders.map((entry) => -entry.renderedLayerBudget.deltaFromCanonical.l0Only);
+    const totalReductions = report.renders.map((entry) => -entry.renderedLayerBudget.deltaFromCanonical.total);
+    assert.ok(
+      normalizedResults.includes(
+        `Production rendering removes ${comma(Math.min(...l0Reductions))}–${comma(Math.max(...l0Reductions))} B from the L0 partition and ` +
+        `${comma(Math.min(...totalReductions))}–${comma(Math.max(...totalReductions))} B from the rendered template across profiles`,
+      ),
+      'RESULTS.md rendered layer reduction prose must match the measurement',
+    );
+    const l0Inside = report.renders
+      .map((entry) => entry.renderedLayerBudget.provisionalRange.l0Only)
+      .filter((range) => range.withinRange)
+      .map((range) => range.bytes);
+    assert.equal(l0Inside.length, 6);
+    assert.ok(
+      normalizedResults.includes(
+        `rendered L0 subset is inside 5–8 KB for six of eight profiles (${comma(Math.min(...l0Inside))}–${comma(Math.max(...l0Inside))} B)`,
+      ),
+      'RESULTS.md rendered L0 inside-range count and range must match the measurement',
+    );
+    const l0Outside = report.renders.filter(
+      (entry) => !entry.renderedLayerBudget.provisionalRange.l0Only.withinRange,
+    );
+    for (const entry of l0Outside) {
+      const profile = `${entry.scope}/${entry.installMode}/${entry.teamMode}`;
+      const range = entry.renderedLayerBudget.provisionalRange.l0Only;
+      assert.ok(
+        normalizedResults.includes(`\`${profile}\` ${comma(range.bytes)} B, ${comma(range.overByBytes)} B over`),
+        `RESULTS.md rendered L0 outside-range prose stale for ${profile}`,
+      );
+    }
+    const stagedRanges = report.renders.map((entry) => entry.renderedLayerBudget.provisionalRange.stagedTemplate);
+    assert.ok(stagedRanges.every((range) => range.withinRange));
+    const stagedBytes = stagedRanges.map((range) => range.bytes);
+    assert.ok(
+      normalizedResults.includes(
+        `rendered L0+L1 subset is inside 8–12 KB for all eight profiles (${comma(Math.min(...stagedBytes))}–${comma(Math.max(...stagedBytes))} B)`,
+      ),
+      'RESULTS.md rendered staged inside-range prose must match the measurement',
+    );
+
     for (const fragment of report.sessionContext.fixedFragments) {
       const row = results.match(new RegExp(`^\\| ${fragment.id} \\| ([\\d,]+) \\|`, 'm'));
       assert.ok(row, `RESULTS.md is missing SessionStart fragment row ${fragment.id}`);
@@ -1517,8 +1786,6 @@ describe('progressive guidance offline measurement', () => {
     assert.equal(renderedRange[4], comma(Math.min(...outputBytes)));
     assert.equal(renderedRange[5], comma(Math.max(...outputBytes)));
 
-    const escapeRegExp = (value: string): string =>
-      value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const corpusRecord = results.match(
       /`scripts\/progressive-guidance\/evaluation-corpus\.json` pins the fixed #4524\nevaluation corpus: \*\*([\d,]+) bytes\*\*, sha256\n`([0-9a-f]{64})`, corpus id\n`([^`]+)`\./,
     );

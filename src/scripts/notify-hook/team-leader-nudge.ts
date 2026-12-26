@@ -369,11 +369,6 @@ async function readWorkerStatusSnapshot(stateDir, teamName, workerName) {
   }
 }
 
-async function readWorkerStatusState(stateDir, teamName, workerName) {
-  const snapshot = await readWorkerStatusSnapshot(stateDir, teamName, workerName);
-  return snapshot.state;
-}
-
 async function readWorkerHeartbeatSnapshot(stateDir, teamName, workerName) {
   if (!workerName) return { turn_count: null, missing: true };
   const path = join(stateDir, 'team', teamName, 'workers', workerName, 'heartbeat.json');
@@ -813,11 +808,9 @@ export async function maybeNudgeTeamLeader({
         ? { alive: preComputedWorkerPaneStatus.alive, paneCount: preComputedWorkerPaneStatus.paneCount }
         : await checkWorkerPanesAlive(tmuxSession, workerPaneIds)
       : { alive: false, paneCount: 0 };
-    const workerStates = workerNames.length > 0
-      ? await Promise.all(workerNames.map((workerName) => readWorkerStatusState(stateDir, teamName, workerName)))
-      : [];
-    const allWorkersIdle = workerStates.length > 0 && workerStates.every((state) => state === 'idle' || state === 'done');
     const progressSnapshot = await readTeamProgressSnapshot(stateDir, teamName, workerNames);
+    const allWorkersIdle = progressSnapshot.workerSnapshot.length > 0
+      && progressSnapshot.workerSnapshot.every((worker) => worker.state === 'idle' || worker.state === 'done');
     const prevProgress = nudgeState.progress_by_team[teamName] && typeof nudgeState.progress_by_team[teamName] === 'object'
       ? nudgeState.progress_by_team[teamName]
       : {};
