@@ -1,28 +1,27 @@
-# oh-my-codex v0.29.4
+# oh-my-codex v0.29.5
 
-Original target date: 2026-12-25
+Original target date: 2026-12-26
 
 ## Highlights
 
-- **Disposable runtime CODEX_HOME cleanup coordinated:** before removing a disposable runtime CODEX_HOME, `omx` now stops the managed Codex app-server daemon with a home-scoped `CODEX_HOME`, terminates verified leftover app-server daemon/updater processes whose executable lives under the runtime home release tree, and retries transient Windows removal errors (#4953; refs #4945).
-- **Progressive-guidance evaluation corpus pinned and setup totals recorded:** the offline measurement script now validates a pinned fixed evaluation corpus fixture (nine required scenarios, seven required metrics, model/CLI/install/role pins, and the eight setup profiles) via `--corpus` and records per-setup-profile static byte totals in `RESULTS.md` while keeping live trials explicitly unobserved (#4954; #4524).
-- **HUD mutation authority accepts pane-id leader owners:** HUD mutation authority now accepts canonical tmux pane IDs (`%N`) as leader owner IDs, matching the Team HUD launch fallback when no session env is available (#4957; #4326).
-- **Edited four-column legacy model-table headers preserved:** refreshing recordless legacy model-table-only `AGENTS.md` files now treats an edited four-column model-table header as a local-edit conflict to preserve instead of migrating it as stale generated content, while ignoring narrow placeholder model tables (#4956; #4578).
+- **Offline progressive-guidance candidate layer budget reported:** the offline measurement script now assigns every measured canonical template module to its proposed candidate layer from the #4524 migration map, reports exact L0/L1/L2/operator/unclassified byte totals (report schema version 4), and adds offline target estimates to the report. The budget shows L0 at 9,411 B and staged L0+L1 at 13,101 B, so neither provisional 5–8 KB / 8–12 KB target is reachable by whole-module relocation alone; this remains static template accounting with no rendered candidate or runtime delivery change (#4959; #4524).
+- **Legacy four-column model-table heading and role edits preserved:** refreshing recordless legacy four-column model-table-only `AGENTS.md` files now treats edited headings, separator rows, and role rows as local-edit conflicts instead of migrating them as stale generated content, while still normalizing the legacy provider note and ignoring narrow placeholder tables (#4960; #4578; refs #4523).
+- **Watcher reuses cycle session scope for active-team nudge:** the notify fallback watcher now passes its cycle session state and scoped state directories into the active-team leader nudge, deep-interview gate, and HUD staleness check, avoiding repeated `session.json` pointer reads and state-dir rescoping within an idle cycle (#4961; #4326).
 
 ## Versioning
 
-Patch bump from `0.29.3` to `0.29.4` per owner directives (decide version from actual change content, not conventional-commit prefix, and keep patch bumps for fix-only releases). Included PRs: #4953, #4954, #4957, #4956. All four are fixes or internal measurement/documentation updates with no new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability, so this is a patch release.
+Patch bump from `0.29.4` to `0.29.5` per owner directives (decide version from actual change content, not conventional-commit prefix, and keep patch bumps for fix-only releases). Included PRs: #4959, #4960, #4961. #4959 extends internal offline measurement reporting and documentation with no user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability; #4960 and #4961 are fixes, so this is a patch release.
 
 ## Compatibility
 
-No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. Disposable runtime CODEX_HOME cleanup now stops the managed Codex app-server daemon and attempts verified leftover daemon/updater termination before removal while retrying transient Windows removal errors. HUD mutation authority now accepts canonical tmux pane IDs in addition to alphanumeric owner IDs. Recordless legacy model-table-only `AGENTS.md` files with edited four-column headers now report a conflict instead of being refreshed, and narrow placeholder model tables are ignored.
+No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. Recordless legacy four-column model-table-only `AGENTS.md` files with edited headings or roles now report a conflict instead of being refreshed, and the legacy provider note is normalized during migration. The progressive-guidance layer budget is internal measurement tooling only. The notify fallback watcher reuses the cycle session scope for active-team leader nudge evaluation with no user-visible behavior change.
 
 ## Verification
 
-`release/v0.29.4` carries `dev` `c8a135eb04d899e466071c6a304632689908c5e7` (PRs #4953, #4954, #4957, #4956) merged on top of `main` `201496960a2e5961338e6106fbae180c1688c4af` (v0.29.3). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.4`, and `RELEASE_BODY.md` carries the v0.29.4 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.4.md`.
+`release/v0.29.5` carries `dev` `ce2f141aae6041861effca0ac739b27695087e2b` (PRs #4959, #4960, #4961) merged on top of `main` `9b0b343da48f0c5ffeeac23981a741aa1fcf1d27` (v0.29.4). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.5`, and `RELEASE_BODY.md` carries the v0.29.5 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.5.md`.
 
 ## Contributors
 
 Thanks to Bellman.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.3...v0.29.4
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.4...v0.29.5

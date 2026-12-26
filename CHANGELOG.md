@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.29.5] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: reports the offline candidate layer budget for progressive guidance, preserves legacy four-column model-table heading and role edits in recordless AGENTS.md files, and reuses the watcher cycle session scope for active-team leader nudge without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Refreshing recordless legacy four-column model-table-only AGENTS.md files now treats edited headings, separator rows, and role rows as local-edit conflicts instead of migrating them as stale generated content, while normalizing the legacy provider note and ignoring narrow placeholder tables (#4960; #4578; refs #4523).
+- The notify fallback watcher now reuses its cycle session scope for the active-team leader nudge, deep-interview gate, and HUD staleness check instead of re-reading `session.json` and rescoping state directories within an idle cycle (#4961; #4326).
+
+### Documentation
+
+- Progressive-guidance offline measurement now assigns every canonical template module to a proposed candidate layer, reports exact L0/L1/L2/operator byte totals and target estimates (report schema version 4), and records that neither provisional target is reachable by whole-module relocation alone (#4959; #4524).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.4...v0.29.5
+
 ## [0.29.4] - 2026-12-25
 
 Patch release per owner directives 2026-12-16: coordinates disposable runtime CODEX_HOME cleanup with managed Codex daemon shutdown and verified updater termination, pins the progressive-guidance evaluation corpus and records per-setup-profile static totals, accepts pane-id leader owners in HUD mutation authority, and preserves edited four-column legacy model-table headers without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
