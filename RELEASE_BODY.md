@@ -1,27 +1,27 @@
-# oh-my-codex v0.29.5
+# oh-my-codex v0.29.6
 
 Original target date: 2026-12-26
 
 ## Highlights
 
-- **Offline progressive-guidance candidate layer budget reported:** the offline measurement script now assigns every measured canonical template module to its proposed candidate layer from the #4524 migration map, reports exact L0/L1/L2/operator/unclassified byte totals (report schema version 4), and adds offline target estimates to the report. The budget shows L0 at 9,411 B and staged L0+L1 at 13,101 B, so neither provisional 5–8 KB / 8–12 KB target is reachable by whole-module relocation alone; this remains static template accounting with no rendered candidate or runtime delivery change (#4959; #4524).
-- **Legacy four-column model-table heading and role edits preserved:** refreshing recordless legacy four-column model-table-only `AGENTS.md` files now treats edited headings, separator rows, and role rows as local-edit conflicts instead of migrating them as stale generated content, while still normalizing the legacy provider note and ignoring narrow placeholder tables (#4960; #4578; refs #4523).
-- **Watcher reuses cycle session scope for active-team nudge:** the notify fallback watcher now passes its cycle session state and scoped state directories into the active-team leader nudge, deep-interview gate, and HUD staleness check, avoiding repeated `session.json` pointer reads and state-dir rescoping within an idle cycle (#4961; #4326).
+- **Rendered progressive-guidance candidate layer budgets reported per setup profile:** the offline measurement script now partitions each production `renderAgentsTemplate` output through the existing module parser and whole-module candidate layer assignment, adding rendered L0/L1/L2/operator budgets, canonical deltas, and provisional range evidence for all eight setup profiles (report schema version 5). Baseline production renders put the rendered L0 subset inside 5–8 KB for six of eight profiles (6,485–7,965 B) and the rendered L0+L1 subset inside 8–12 KB for all eight profiles (9,844–11,764 B), while the two plugin/Team-enabled profiles exceed 8 KB for rendered L0; no extracted candidate template exists and live trials remain unobserved (#4965; #4524).
+- **Worker status read once per leader nudge cycle:** the notify hook leader nudge now derives `allWorkersIdle` from the team progress snapshot it already reads instead of reading each worker's `status.json` separately, so each worker status is read once per idle active-team cycle (#4964; #4326).
+- **Progressive-guidance baseline revision refreshed:** `scripts/progressive-guidance/RESULTS.md` now records the baseline `dev` revision matching the measured source after the #4960 legacy model-table migration change (#4963; #4578).
 
 ## Versioning
 
-Patch bump from `0.29.4` to `0.29.5` per owner directives (decide version from actual change content, not conventional-commit prefix, and keep patch bumps for fix-only releases). Included PRs: #4959, #4960, #4961. #4959 extends internal offline measurement reporting and documentation with no user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability; #4960 and #4961 are fixes, so this is a patch release.
+Patch bump from `0.29.5` to `0.29.6` per owner directives (decide version from actual change content, not conventional-commit prefix, and keep patch bumps for fix-only releases). Included PRs: #4963, #4964, #4965. #4965 extends internal offline measurement reporting and documentation with no user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability; #4963 is a documentation baseline refresh and #4964 is a fix, so this is a patch release.
 
 ## Compatibility
 
-No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. Recordless legacy four-column model-table-only `AGENTS.md` files with edited headings or roles now report a conflict instead of being refreshed, and the legacy provider note is normalized during migration. The progressive-guidance layer budget is internal measurement tooling only. The notify fallback watcher reuses the cycle session scope for active-team leader nudge evaluation with no user-visible behavior change.
+No breaking changes to existing configuration schemas, hooks, CLI commands, or runtime delivery behavior. The rendered layer budget is internal measurement tooling only. The notify hook leader nudge reuses the team progress snapshot for worker idle status with no user-visible behavior change.
 
 ## Verification
 
-`release/v0.29.5` carries `dev` `ce2f141aae6041861effca0ac739b27695087e2b` (PRs #4959, #4960, #4961) merged on top of `main` `9b0b343da48f0c5ffeeac23981a741aa1fcf1d27` (v0.29.4). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.5`, and `RELEASE_BODY.md` carries the v0.29.5 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.5.md`.
+`release/v0.29.6` carries `dev` `eb1ec50d625f2c2080e6d5409aa91ca3e0e11a66` (PRs #4963, #4964, #4965) merged on top of `main` `77beb52a54b65e53575eb017962791a3b2ecdcf2` (v0.29.5). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.29.6`, and `RELEASE_BODY.md` carries the v0.29.6 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.29.6.md`.
 
 ## Contributors
 
 Thanks to Bellman.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.4...v0.29.5
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.5...v0.29.6

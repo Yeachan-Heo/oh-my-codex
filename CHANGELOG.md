@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.29.6] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: reports production-rendered progressive-guidance candidate layer budgets for every setup profile, reads worker status once per leader nudge cycle, and refreshes the progressive-guidance baseline revision without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify hook leader nudge now derives all-workers-idle from the team progress snapshot instead of reading each worker's `status.json` separately, so each worker status is read once per idle active-team cycle (#4964; #4326).
+
+### Documentation
+
+- Progressive-guidance offline measurement now partitions each production `renderAgentsTemplate` output through the existing module parser and candidate layer assignment, reporting rendered L0/L1/L2/operator budgets, canonical deltas, and provisional range evidence for all eight setup profiles (report schema version 5); rendered L0 is inside 5–8 KB for six of eight profiles and rendered L0+L1 is inside 8–12 KB for all eight, while live trials remain unobserved (#4965; #4524).
+- Refreshed the progressive-guidance baseline revision in `RESULTS.md` to match the measured source after the legacy model-table migration change (#4963; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.5...v0.29.6
+
 ## [0.29.5] - 2026-12-26
 
 Patch release per owner directives 2026-12-16: reports the offline candidate layer budget for progressive guidance, preserves legacy four-column model-table heading and role edits in recordless AGENTS.md files, and reuses the watcher cycle session scope for active-team leader nudge without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
