@@ -69,11 +69,13 @@ export async function readLatestTeamProgressEvidenceMs(
   cwd: string,
   teamName: string,
   stateDir: string = getBaseStateDir(cwd),
-  options: { includeGitActivity?: boolean } = {},
+  options: { includeGitActivity?: boolean; nudgeProgressMs?: number } = {},
 ): Promise<number> {
   const worktreePaths = await readTeamWorktreePaths(cwd, teamName, stateDir);
   const [nudgeProgressMs, gitActivityMs, baselineMs] = await Promise.all([
-    readTeamNudgeProgressMs(stateDir, teamName),
+    options.nudgeProgressMs !== undefined
+      ? Promise.resolve(options.nudgeProgressMs)
+      : readTeamNudgeProgressMs(stateDir, teamName),
     options.includeGitActivity === false
       ? Promise.resolve([] as number[])
       : Promise.all(worktreePaths.map((worktreePath) => readBranchGitActivityMsForPathCached(worktreePath))),

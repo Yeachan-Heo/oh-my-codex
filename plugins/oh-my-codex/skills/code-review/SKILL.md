@@ -337,6 +337,36 @@ not when the lanes return. Monitoring is a separate, session-scoped continuation
 under Post-publication follow-through above. For local, read-only, or batch-child
 reviews, stop after returning the report or receipt without publishing or monitoring.
 
+## 👀 reaction while reviewing
+
+Do this by default, without asking the user, when reviewing one specific GitHub issue or
+PR. It is best effort: a failed reaction never stops the review. Skip it if the user or the
+repository's agent instructions opt out. Never react during list inventory or broad
+searches, or in a read-only review.
+In batch mode the coordinator owns the reaction for the PR currently under review;
+a `batch-child` never adds or removes one.
+
+1. When the inspection of that item starts, add the reaction and keep the response
+   status and reaction `id` (PRs use the same `issues` endpoint):
+
+   ```sh
+   gh api -i -X POST repos/<owner>/<repo>/issues/<number>/reactions -f content=eyes
+   ```
+
+   `201` means this review created the reaction, so this review removes it. `200` means
+   the account had already reacted: leave that reaction in place.
+2. When the review ends, remove only the recorded `id` from a `201` response. This applies
+   after publication and also when the review fails, is cancelled, or stops early.
+   Follow-through monitoring does not keep the reaction.
+
+   ```sh
+   gh api -X DELETE repos/<owner>/<repo>/issues/<number>/reactions/<reaction-id>
+   ```
+
+If adding or removing it fails, continue the review without asking the user to act, and
+mention the failure in the report. A killed session can leave the reaction behind.
+The reaction never affects findings, gates, or the recommendation.
+
 ## GitHub PR publication
 
 When the user provides a GitHub PR link for a standalone review (or asks to review one),
