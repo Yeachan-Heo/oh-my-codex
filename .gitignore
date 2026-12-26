@@ -47,5 +47,5 @@ snapshot.json
 .gjc/_session-*/
 .gjc/state/
 
-# Local Entire configuration (may contain user-specific settings)
-/.entire/settings.json
+# Entire local configuration and runtime state
+/.entire/
