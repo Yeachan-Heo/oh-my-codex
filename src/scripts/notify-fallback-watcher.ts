@@ -638,6 +638,29 @@ async function resolveCycleSessionScope(): Promise<CycleSessionScope> {
   };
 }
 
+interface CycleHudState {
+  scoped: Record<string, unknown> | null;
+  forLeader: Record<string, unknown> | null;
+}
+
+async function resolveCycleHudState(cycleScope?: CycleSessionScope): Promise<CycleHudState | undefined> {
+  if (!cycleScope) return undefined;
+  const scoped = await readScopedJsonIfExists(
+    stateDir,
+    'hud-state.json',
+    undefined,
+    null,
+    { candidateDirs: cycleScope.scopedDirs },
+  ) as Record<string, unknown> | null;
+  if (scoped !== null) return { scoped, forLeader: scoped };
+  const rootHudPath = join(stateDir, 'hud-state.json');
+  if (!existsSync(rootHudPath)) return { scoped: null, forLeader: null };
+  const root = await readFile(rootHudPath, 'utf-8')
+    .then((content) => JSON.parse(content) as Record<string, unknown>)
+    .catch(() => null);
+  return { scoped: null, forLeader: root };
+}
+
 interface ActiveModeResult {
   active: boolean;
   reason: string;
@@ -1489,16 +1512,21 @@ async function readAutoNudgeState(): Promise<Record<string, unknown> | null> {
   return readScopedJsonIfExists(stateDir, 'auto-nudge-state.json', undefined, null);
 }
 
-async function runFallbackAutoNudgeTick(cycleScope?: CycleSessionScope): Promise<void> {
+async function runFallbackAutoNudgeTick(
+  cycleScope?: CycleSessionScope,
+  preComputedHudState?: Record<string, unknown> | null,
+): Promise<void> {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
-  const hudState = await readScopedJsonIfExists(
-    stateDir,
-    'hud-state.json',
-    undefined,
-    null,
-    cycleScope ? { candidateDirs: cycleScope.scopedDirs } : {},
-  );
+  const hudState = preComputedHudState !== undefined
+    ? preComputedHudState
+    : await readScopedJsonIfExists(
+      stateDir,
+      'hud-state.json',
+      undefined,
+      null,
+      cycleScope ? { candidateDirs: cycleScope.scopedDirs } : {},
+    );
 
   lastFallbackAutoNudge = {
     ...lastFallbackAutoNudge,
@@ -2128,6 +2156,7 @@ async function pollFiles(): Promise<number> {
 async function runLeaderNudgeTick(
   cycleScope?: CycleSessionScope,
   preComputedRootDeepInterviewActive?: boolean,
+  preComputedHudState?: Record<string, unknown> | null,
 ): Promise<boolean> {
   const startedIso = new Date().toISOString();
   const leaderOnly = safeString(process.env.OMX_TEAM_WORKER || '').trim() === '';
@@ -2161,7 +2190,13 @@ async function runLeaderNudgeTick(
   }
 
   try {
-    const preComputedLeaderStale = await isLeaderStale(stateDir, staleThresholdMs, Date.now(), cycleScope?.scopedDirs);
+    const preComputedLeaderStale = await isLeaderStale(
+      stateDir,
+      staleThresholdMs,
+      Date.now(),
+      cycleScope?.scopedDirs,
+      preComputedHudState,
+    );
     await maybeNudgeTeamLeader({
       cwd,
       stateDir,
@@ -2300,8 +2335,13 @@ async function pumpTeamControlPlaneTick(cycleScope?: CycleSessionScope): Promise
       interactive_suppressed: true,
     };
   }
-  const leaderActive = await runLeaderNudgeTick(cycleScope, interactiveGate.rootDeepInterviewStateActive);
-  await runFallbackAutoNudgeTick(cycleScope);
+  const cycleHudState = await resolveCycleHudState(cycleScope);
+  const leaderActive = await runLeaderNudgeTick(
+    cycleScope,
+    interactiveGate.rootDeepInterviewStateActive,
+    cycleHudState?.forLeader,
+  );
+  await runFallbackAutoNudgeTick(cycleScope, cycleHudState?.scoped);
   const autoNudgeActive = lastFallbackAutoNudge.last_reason === 'sent';
   if (dispatchActive) return { active: true, reason: 'dispatch_drain' };
   if (leaderActive) return { active: true, reason: 'leader_nudge' };

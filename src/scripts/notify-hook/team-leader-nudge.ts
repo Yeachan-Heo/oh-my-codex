@@ -270,8 +270,14 @@ export async function checkWorkerPanesAlive(tmuxTarget, workerPaneIds = []) {
   }
 }
 
-export async function isLeaderStale(stateDir, thresholdMs, nowMs, scopedDirs = undefined as readonly string[] | undefined) {
-  return isLeaderRuntimeStale(stateDir, thresholdMs, nowMs, scopedDirs);
+export async function isLeaderStale(
+  stateDir,
+  thresholdMs,
+  nowMs,
+  scopedDirs = undefined as readonly string[] | undefined,
+  preComputedHudState = undefined as Record<string, unknown> | null | undefined,
+) {
+  return isLeaderRuntimeStale(stateDir, thresholdMs, nowMs, scopedDirs, preComputedHudState);
 }
 
 function resolveTerminalAtFromPhaseDoc(parsed, fallbackIso) {
