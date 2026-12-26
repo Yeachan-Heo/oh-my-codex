@@ -327,7 +327,22 @@ try {
 }
 validateEvaluationCorpus(evaluationCorpus);
 
-function measureCandidateLayers(modules) {
+const PROVISIONAL_RANGES = {
+  canonicalBootstrap: { minBytes: 15_000, maxBytes: 18_000 },
+  stagedTemplate: { minBytes: 8_000, maxBytes: 12_000 },
+  l0Only: { minBytes: 5_000, maxBytes: 8_000 },
+};
+const MIXED_MODULE_POLICY =
+  'Modules whose migration-map placement spans layers are assigned whole to the later layer (L0/L1 -> L1, L0/L2 -> L2) and retained in L1 for the staged estimate, giving a lower-bound L0 byte estimate; real extraction needs intra-module splits.';
+
+function attachCandidateLayers(modules) {
+  return modules.map((module) => ({
+    ...module,
+    candidateLayer: CANDIDATE_LAYER_PLACEMENT[module.id] ?? 'unclassified',
+  }));
+}
+
+function summarizeLayerBytes(modules) {
   const byLayer = new Map(
     CANDIDATE_LAYER_ORDER.map((layer) => [layer, { layer, bytes: 0, modules: [] }]),
   );
@@ -350,21 +365,86 @@ function measureCandidateLayers(modules) {
   const stagedBytes = bytesByLayer.L0 + bytesByLayer.L1;
   const totalBytes = layers.reduce((total, entry) => total + entry.bytes, 0);
   return {
-    method: 'offline-whole-module-layer-assignment',
-    scope:
-      'Offline estimate of canonical template bytes by proposed layer only; assignment is whole-module and does not render a candidate template or measure installed, session or worker delivery.',
-    mixedModulePolicy:
-      'Modules whose migration-map placement spans layers are assigned whole to the later layer (L0/L1 -> L1, L0/L2 -> L2) and retained in L1 for the staged estimate, giving a lower-bound L0 byte estimate; real extraction needs intra-module splits.',
     complete: bytesByLayer.unclassified === 0,
     layers,
     bytesByLayer,
     totals: {
-      template: totalBytes,
+      total: totalBytes,
       l0Only: l0OnlyBytes,
       stagedTemplate: stagedBytes,
       extractedToL2: bytesByLayer.L2,
       extractedToOperator: bytesByLayer.operator,
       unclassified: bytesByLayer.unclassified,
+    },
+  };
+}
+
+function measureCandidateLayers(modules, summary = summarizeLayerBytes(modules)) {
+  return {
+    method: 'offline-whole-module-layer-assignment',
+    scope:
+      'Offline estimate of canonical template bytes by proposed layer only; assignment is whole-module and does not render a candidate template or measure installed, session or worker delivery.',
+    mixedModulePolicy: MIXED_MODULE_POLICY,
+    complete: summary.complete,
+    layers: summary.layers,
+    bytesByLayer: summary.bytesByLayer,
+    totals: {
+      template: summary.totals.total,
+      l0Only: summary.totals.l0Only,
+      stagedTemplate: summary.totals.stagedTemplate,
+      extractedToL2: summary.totals.extractedToL2,
+      extractedToOperator: summary.totals.extractedToOperator,
+      unclassified: summary.totals.unclassified,
+    },
+  };
+}
+
+function compareRange(bytes, range) {
+  return {
+    minBytes: range.minBytes,
+    maxBytes: range.maxBytes,
+    bytes,
+    withinRange: bytes >= range.minBytes && bytes <= range.maxBytes,
+    overByBytes: Math.max(0, bytes - range.maxBytes),
+    underByBytes: Math.max(0, range.minBytes - bytes),
+  };
+}
+
+function measureRenderedLayers(renderedModules, canonicalSummary) {
+  const summary = summarizeLayerBytes(attachCandidateLayers(renderedModules));
+  return {
+    kind: 'offline-rendered-profile-subset-estimate',
+    method: 'offline-rendered-module-layer-assignment',
+    scope:
+      'Offline estimate of production-rendered template bytes by proposed layer for this setup profile; partitions renderAgentsTemplate output with the same module parser and whole-module layer assignment. No candidate template was extracted, and installed, session or worker delivery was not re-measured.',
+    mixedModulePolicy: MIXED_MODULE_POLICY,
+    complete: summary.complete,
+    layers: summary.layers,
+    bytesByLayer: summary.bytesByLayer,
+    totals: {
+      renderedTemplate: summary.totals.total,
+      l0Only: summary.totals.l0Only,
+      stagedTemplate: summary.totals.stagedTemplate,
+      extractedToL2: summary.totals.extractedToL2,
+      extractedToOperator: summary.totals.extractedToOperator,
+      unclassified: summary.totals.unclassified,
+    },
+    deltaFromCanonical: {
+      total: summary.totals.total - canonicalSummary.totals.total,
+      l0Only: summary.totals.l0Only - canonicalSummary.totals.l0Only,
+      stagedTemplate: summary.totals.stagedTemplate - canonicalSummary.totals.stagedTemplate,
+      byLayer: Object.fromEntries(
+        CANDIDATE_LAYER_ORDER.map((layer) => [
+          layer,
+          summary.bytesByLayer[layer] - canonicalSummary.bytesByLayer[layer],
+        ]),
+      ),
+    },
+    provisionalRange: {
+      l0Only: compareRange(summary.totals.l0Only, PROVISIONAL_RANGES.l0Only),
+      stagedTemplate: compareRange(summary.totals.stagedTemplate, PROVISIONAL_RANGES.stagedTemplate),
+      note:
+        'Compares this rendered profile subset estimate with the provisional #4524 ranges for evidence only; canonical-template target statuses remain no-candidate because no extracted candidate exists.',
     },
   };
 }
@@ -414,6 +494,10 @@ function measureModules(content) {
   return modules;
 }
 
+const modules = attachCandidateLayers(measureModules(template));
+const canonicalLayerSummary = summarizeLayerBytes(modules);
+const candidateLayers = measureCandidateLayers(modules, canonicalLayerSummary);
+
 const noCodexHome = join(scriptDir, '__no_codex_home__');
 const modelContext = modelTable.resolveAgentsModelTableContext('', {
   codexHomeOverride: noCodexHome,
@@ -452,6 +536,7 @@ for (const scope of ['user', 'project']) {
         renderedBytes: byteLength(rendered),
         renderedLines: lineCount(rendered),
         renderedSha256: sha256(rendered),
+        renderedLayerBudget: measureRenderedLayers(measureModules(rendered), canonicalLayerSummary),
         generatedMarkerBytes: byteLength(generated) - byteLength(rendered),
         generatedModelTableBytes: byteLength(modelBlock),
         productionOutputBytes: byteLength(productionOutput),
@@ -606,11 +691,6 @@ try {
   await rm(workerFixtureRoot, { recursive: true, force: true });
 }
 
-const modules = measureModules(template).map((module) => ({
-  ...module,
-  candidateLayer: CANDIDATE_LAYER_PLACEMENT[module.id] ?? 'unclassified',
-}));
-const candidateLayers = measureCandidateLayers(modules);
 const teamOrchestratorOverlay = await sessionContext.readTeamOrchestratorOverlay();
 const fixedSessionContextFragments = [
   {
@@ -712,7 +792,7 @@ const setupProfiles = renders.map((render) => {
 });
 
 const report = {
-  schemaVersion: 4,
+  schemaVersion: 5,
   mode: 'offline-static-measurement',
   scope: 'Template, production-generated renders, fixed SessionStart fragments and fixed evaluation corpus only; no model calls, task trials or runtime instrumentation.',
   template: {
@@ -766,31 +846,43 @@ const report = {
   setupProfiles,
   targets: {
     canonicalBootstrap: {
-      minBytes: 15_000,
-      maxBytes: 18_000,
+      minBytes: PROVISIONAL_RANGES.canonicalBootstrap.minBytes,
+      maxBytes: PROVISIONAL_RANGES.canonicalBootstrap.maxBytes,
       measuredBytes: templateBytes,
-      status: targetStatus(15_000, 18_000, templateBytes),
+      status: targetStatus(
+        PROVISIONAL_RANGES.canonicalBootstrap.minBytes,
+        PROVISIONAL_RANGES.canonicalBootstrap.maxBytes,
+        templateBytes,
+      ),
     },
     stagedTemplate: {
-      minBytes: 8_000,
-      maxBytes: 12_000,
+      minBytes: PROVISIONAL_RANGES.stagedTemplate.minBytes,
+      maxBytes: PROVISIONAL_RANGES.stagedTemplate.maxBytes,
       measuredBytes: null,
-      status: targetStatus(8_000, 12_000, null),
+      status: targetStatus(
+        PROVISIONAL_RANGES.stagedTemplate.minBytes,
+        PROVISIONAL_RANGES.stagedTemplate.maxBytes,
+        null,
+      ),
       candidateEstimate: candidateTargetEstimate(
-        8_000,
-        12_000,
+        PROVISIONAL_RANGES.stagedTemplate.minBytes,
+        PROVISIONAL_RANGES.stagedTemplate.maxBytes,
         candidateLayers.totals.stagedTemplate,
         ['L0', 'L1'],
       ),
     },
     l0Only: {
-      minBytes: 5_000,
-      maxBytes: 8_000,
+      minBytes: PROVISIONAL_RANGES.l0Only.minBytes,
+      maxBytes: PROVISIONAL_RANGES.l0Only.maxBytes,
       measuredBytes: null,
-      status: targetStatus(5_000, 8_000, null),
+      status: targetStatus(
+        PROVISIONAL_RANGES.l0Only.minBytes,
+        PROVISIONAL_RANGES.l0Only.maxBytes,
+        null,
+      ),
       candidateEstimate: candidateTargetEstimate(
-        5_000,
-        8_000,
+        PROVISIONAL_RANGES.l0Only.minBytes,
+        PROVISIONAL_RANGES.l0Only.maxBytes,
         candidateLayers.totals.l0Only,
         ['L0'],
       ),
@@ -814,6 +906,18 @@ if (json) {
       `  ${entry.scope}/${entry.installMode}/${entry.teamMode}\t` +
       `rendered=${entry.renderedBytes} B\tmodel-table=${entry.generatedModelTableBytes} B\t` +
       `with-model-table=${entry.productionOutputBytes} B`,
+    );
+  }
+  console.log('Rendered module-level candidate layer budgets (production renderAgentsTemplate output; no extracted candidate):');
+  for (const entry of report.renders) {
+    const budget = entry.renderedLayerBudget;
+    console.log(
+      `  ${entry.scope}/${entry.installMode}/${entry.teamMode}\t` +
+      `L0=${budget.bytesByLayer.L0} B\tL1=${budget.bytesByLayer.L1} B\tL2=${budget.bytesByLayer.L2} B\t` +
+      `operator=${budget.bytesByLayer.operator} B\tL0+L1=${budget.totals.stagedTemplate} B\t` +
+      `rendered=${budget.totals.renderedTemplate} B\t` +
+      `L0-range=${budget.provisionalRange.l0Only.withinRange ? 'inside' : 'outside'}\t` +
+      `staged-range=${budget.provisionalRange.stagedTemplate.withinRange ? 'inside' : 'outside'}`,
     );
   }
   console.log('Targets:');
