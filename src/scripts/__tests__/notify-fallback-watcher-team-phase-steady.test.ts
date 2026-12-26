@@ -98,7 +98,7 @@ async function waitForExit(child: ReturnType<typeof spawn>, timeoutMs = 4000): P
 }
 
 describe('notify-fallback watcher team phase steady state', () => {
-  it('reads team phase.json once per idle active-team cycle', async () => {
+  it('reads team phase.json at most six times per idle active-team cycle', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-team-phase-'));
     const tempHome = await mkdtemp(join(tmpdir(), 'omx-fallback-team-phase-home-'));
     const fakeBinDir = join(wd, 'fakebin');
@@ -188,9 +188,10 @@ describe('notify-fallback watcher team phase steady state', () => {
       assert.equal(watcherState.leader_nudge?.last_error, null, 'active team fixture should reach leader nudge evaluation');
       const reads = (await readFile(readLog, 'utf-8')).split('\n').filter(Boolean);
       const phaseReads = reads.filter((path) => path.endsWith(join('.omx', 'state', 'team', 'alpha', 'phase.json')));
+      const maxPhaseReads = idleCycles * 6 + 2;
       assert.ok(
-        phaseReads.length <= idleCycles + 2,
-        `idle active-team cycles should read team phase.json once per cycle; got ${phaseReads.length} reads for ${idleCycles} cycles`,
+        phaseReads.length <= maxPhaseReads,
+        `idle active-team cycles should read team phase.json at most six times per cycle; got ${phaseReads.length} reads for ${idleCycles} cycles (max ${maxPhaseReads})`,
       );
     } finally {
       if (child && isPidAlive(child.pid)) {

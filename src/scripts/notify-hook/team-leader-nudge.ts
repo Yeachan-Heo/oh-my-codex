@@ -27,6 +27,7 @@ import { validateSessionId } from '../../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN } from '../../team/contracts.js';
 import { isDeepInterviewStateActive } from './auto-nudge.js';
 import { confirmTeamNoticeWake, registerTeamNotice, releaseTeamNoticeWake } from '../../team/notice-ledger.js';
+import type { TeamPhaseState } from '../../team/state.js';
 const LEADER_PANE_MISSING_NO_INJECTION_REASON = 'leader_pane_missing_no_injection';
 const LEADER_PANE_SHELL_NO_INJECTION_REASON = 'leader_pane_shell_no_injection';
 const TEAM_SHUTDOWN_NO_INJECTION_REASON = 'team_state_gone_or_shutdown';
@@ -109,12 +110,12 @@ function phaseDocAllowsLeaderNudge(phase) {
   return !(phase?.terminal_epoch || (currentPhase && isTerminalPhase(currentPhase)));
 }
 
-async function teamStateAllowsLeaderNudge(stateDir, teamName, readPhaseDoc = null) {
+async function teamStateAllowsLeaderNudge(stateDir, teamName) {
   const teamDir = join(stateDir, 'team', teamName);
   if (!existsSync(teamDir)) return false;
   if (existsSync(join(teamDir, 'shutdown.json'))) return false;
 
-  const phase = readPhaseDoc ? await readPhaseDoc() : await readJsonIfExists(join(teamDir, 'phase.json'), null);
+  const phase = await readJsonIfExists(join(teamDir, 'phase.json'), null);
   return phaseDocAllowsLeaderNudge(phase);
 }
 
@@ -674,7 +675,7 @@ export async function maybeNudgeTeamLeader({
     teamConfigPath?: string;
     teamConfig?: Record<string, unknown> | null;
     teamPhasePath?: string;
-    teamPhaseState?: Record<string, unknown> | null;
+    teamPhaseState?: TeamPhaseState | Record<string, unknown> | null;
   } | undefined,
   preComputedRootDeepInterviewActive = undefined as boolean | undefined,
   allowFreshMailboxNudges = true,
@@ -721,8 +722,6 @@ export async function maybeNudgeTeamLeader({
     }
     return teamPhaseSnapshots.get(teamName);
   };
-  const teamStateAllowsLeaderNudgeCached = (teamName) =>
-    teamStateAllowsLeaderNudge(stateDir, teamName, () => readTeamPhaseDocOnce(teamName));
 
   const candidateTeamNames = new Set();
   const currentSessionId = await resolveCurrentSessionId(cwd, preComputedSessionState);
@@ -776,7 +775,7 @@ export async function maybeNudgeTeamLeader({
   const leaderStale = typeof preComputedLeaderStale === 'boolean' ? preComputedLeaderStale : false;
 
   for (const teamName of candidateTeamNames) {
-    if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+    if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
       await recordSuppressedLeaderNudge({
         logsDir,
         source,
@@ -982,7 +981,7 @@ export async function maybeNudgeTeamLeader({
     };
 
     const persistLeaderNudgeBookkeeping = async ({ orchestrationIntent = null, recordLastNudged = false } = {}) => {
-      if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+      if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
         await recordShutdownSuppression(orchestrationIntent);
         return false;
       }
@@ -1021,7 +1020,7 @@ export async function maybeNudgeTeamLeader({
               if (leaderNudgeTestHooks.beforeLeaderAttentionRename) {
                 await leaderNudgeTestHooks.beforeLeaderAttentionRename({ stateDir, teamName, tempPath });
               }
-              if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+              if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
                 throw new Error('team_state_gone_or_shutdown_before_leader_attention_rename');
               }
             },
@@ -1038,7 +1037,7 @@ export async function maybeNudgeTeamLeader({
         }
       }
 
-      if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+      if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
         await cleanupTeamPersistence();
         await recordShutdownSuppression(orchestrationIntent);
         return false;
@@ -1096,7 +1095,7 @@ export async function maybeNudgeTeamLeader({
               if (leaderNudgeTestHooks.beforeGlobalNudgeStateRename) {
                 await leaderNudgeTestHooks.beforeGlobalNudgeStateRename({ stateDir, teamName, tempPath });
               }
-              if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+              if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
                 throw new Error('team_state_gone_or_shutdown_before_nudge_state_rename');
               }
             },
@@ -1113,7 +1112,7 @@ export async function maybeNudgeTeamLeader({
         }
       }
 
-      if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+      if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
         await cleanupTeamPersistence();
         await recordShutdownSuppression(orchestrationIntent);
         return false;
@@ -1124,7 +1123,7 @@ export async function maybeNudgeTeamLeader({
     };
 
     if (!nudgeReason) {
-      if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+      if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
         await recordShutdownSuppression();
         continue;
       }
@@ -1132,7 +1131,7 @@ export async function maybeNudgeTeamLeader({
       continue;
     }
     const orchestrationIntent = resolveLeaderNudgeIntent({ nudgeReason, leaderActionState });
-    if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+    if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
       await recordShutdownSuppression(orchestrationIntent);
       continue;
     }
@@ -1148,7 +1147,7 @@ export async function maybeNudgeTeamLeader({
       : `${nudgeReason}:${progressSnapshot.signature}:${prevIdleAtIso || prevAtIso || 'initial'}`;
 
     if (!tmuxTarget) {
-      if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+      if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
         await recordShutdownSuppression(orchestrationIntent);
         continue;
       }
@@ -1204,7 +1203,7 @@ export async function maybeNudgeTeamLeader({
       const deferredReason = paneGuard.reason === 'pane_running_shell'
         ? LEADER_PANE_SHELL_NO_INJECTION_REASON
         : paneGuard.reason;
-      if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+      if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
         await recordShutdownSuppression(orchestrationIntent);
         continue;
       }
@@ -1250,7 +1249,7 @@ export async function maybeNudgeTeamLeader({
     }
 
     if (paneAlreadyShowsVisibleLeaderState(paneGuard.paneCapture, text)) {
-      if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+      if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
         await recordShutdownSuppression(orchestrationIntent);
         continue;
       }
@@ -1291,7 +1290,7 @@ export async function maybeNudgeTeamLeader({
       continue;
     }
 
-    if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+    if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
       await recordShutdownSuppression(orchestrationIntent);
       continue;
     }
@@ -1350,7 +1349,7 @@ export async function maybeNudgeTeamLeader({
           throw new Error(sendResult.error || sendResult.reason);
         }
       }
-      if (await teamStateAllowsLeaderNudgeCached(teamName)) {
+      if (await teamStateAllowsLeaderNudge(stateDir, teamName)) {
         if (!(await persistLeaderNudgeBookkeeping({ orchestrationIntent, recordLastNudged: true }))) {
           continue;
         }
@@ -1390,7 +1389,7 @@ export async function maybeNudgeTeamLeader({
       if (queuedNoticeRegistration?.targetKey && queuedNoticeRegistration?.wakeId) {
         await releaseTeamNoticeWake(stateDir, queuedNoticeRegistration.targetKey, queuedNoticeRegistration.wakeId).catch(() => {});
       }
-      if (!(await teamStateAllowsLeaderNudgeCached(teamName))) {
+      if (!(await teamStateAllowsLeaderNudge(stateDir, teamName))) {
         await recordShutdownSuppression(orchestrationIntent);
         continue;
       }

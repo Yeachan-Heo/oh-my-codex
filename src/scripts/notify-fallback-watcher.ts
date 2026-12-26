@@ -39,6 +39,7 @@ import { listNotifyCanonicalActiveTeams } from './notify-hook/active-team.js';
 import { sameFilePath } from '../utils/paths.js';
 import { getBaseStateDir, validateSessionId } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN } from '../team/contracts.js';
+import type { TeamPhaseState } from '../team/state.js';
 import { shouldContinueRun } from '../runtime/run-loop.js';
 import { deliverNotifyFallback, compactNotifyFallbackDeliveries, NOTIFY_FALLBACK_LEASE_MS } from './notify-fallback-delivery.js';
 import { OMX_RALPH_PANE_OWNER_OPTION } from '../state/mode-state-context.js';
@@ -283,7 +284,7 @@ interface ActiveTeamResult {
   team_config_path?: string;
   team_config?: Record<string, unknown> | null;
   team_phase_path?: string;
-  team_phase_state?: Record<string, unknown> | null;
+  team_phase_state?: TeamPhaseState | Record<string, unknown> | null;
 }
 
 interface FallbackAutoNudgeState {
@@ -867,7 +868,7 @@ async function resolveActiveTeamState(cycleScope?: CycleSessionScope): Promise<A
       pane_count: paneStatus.paneCount,
       tmux_session: tmuxSession,
       team_phase_path: join(stateDir, 'team', teamName, 'phase.json'),
-      team_phase_state: { current_phase: team.phase },
+      team_phase_state: team.phaseState,
     };
   }
 

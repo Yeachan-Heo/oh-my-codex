@@ -139,6 +139,91 @@ async function withProcessEnv(env: Record<string, string>, run: () => Promise<vo
   }
 }
 
+async function writeTerminalEpochPhase(stateDir: string, teamName: string): Promise<void> {
+  const now = new Date().toISOString();
+  await writeJson(join(stateDir, 'team', teamName, 'phase.json'), {
+    current_phase: 'team-exec',
+    updated_at: now,
+    transitions: [],
+    terminal_epoch: now,
+    terminal_reason: 'shutdown_gate_passed',
+  });
+}
+
+async function assertTerminalEpochPersistenceRace(
+  boundary: 'beforeLeaderAttentionRename' | 'beforeGlobalNudgeStateRename' | 'afterGlobalNudgeStateRename',
+): Promise<void> {
+  await withTempWorkingDir(async (cwd) => {
+    const stateDir = join(cwd, '.omx', 'state');
+    const logsDir = join(cwd, '.omx', 'logs');
+    const teamName = `term-race-${
+      boundary === 'beforeLeaderAttentionRename'
+        ? 'before-attention'
+        : boundary === 'beforeGlobalNudgeStateRename'
+          ? 'before-global'
+          : 'after-global'
+    }`;
+    const teamDir = join(stateDir, 'team', teamName);
+
+    await writeLeaderNudgeRaceFixture(cwd, teamName);
+    await writeJson(join(teamDir, 'phase.json'), {
+      current_phase: 'team-exec',
+      updated_at: new Date().toISOString(),
+      transitions: [],
+    });
+
+    const triggerShutdown = async () => {
+      await writeTerminalEpochPhase(stateDir, teamName);
+    };
+    try {
+      if (boundary === 'beforeLeaderAttentionRename') {
+        setLeaderNudgeTestHooksForTests({ beforeLeaderAttentionRename: triggerShutdown });
+      } else if (boundary === 'beforeGlobalNudgeStateRename') {
+        setLeaderNudgeTestHooksForTests({ beforeGlobalNudgeStateRename: triggerShutdown });
+      } else {
+        setLeaderNudgeTestHooksForTests({ afterGlobalNudgeStateRename: triggerShutdown });
+      }
+      await maybeNudgeTeamLeader({
+        cwd,
+        stateDir,
+        logsDir,
+        preComputedLeaderStale: false,
+        preComputedWorkerPaneStatus: {
+          teamName,
+          tmuxSession: `${teamName}:0`,
+          alive: true,
+          paneCount: 1,
+        },
+        allowFreshMailboxNudges: false,
+        source: 'notify_fallback_watcher',
+      });
+    } finally {
+      setLeaderNudgeTestHooksForTests();
+    }
+
+    assert.equal(
+      existsSync(join(teamDir, 'leader-attention.json')),
+      false,
+      `terminal_epoch shutdown at ${boundary} must not leave leader-attention.json behind`,
+    );
+    const nudgeStatePath = join(stateDir, 'team-leader-nudge.json');
+    if (existsSync(nudgeStatePath)) {
+      const nudgeState = JSON.parse(await readFile(nudgeStatePath, 'utf-8'));
+      assert.equal(nudgeState.progress_by_team?.[teamName], undefined);
+      assert.equal(nudgeState.last_nudged_by_team?.[teamName], undefined);
+      assert.equal(nudgeState.last_idle_nudged_by_team?.[teamName], undefined);
+    }
+    const deliveryLog = await readTeamDeliveryLog(cwd);
+    assert.ok(deliveryLog.some((entry) =>
+      entry.event === 'nudge_triggered'
+      && entry.team === teamName
+      && entry.to_worker === 'leader-fixed'
+      && entry.result === 'suppressed'
+      && entry.reason === 'team_state_gone_or_shutdown',
+    ), `terminal_epoch shutdown at ${boundary} should record diagnostic suppression`);
+  });
+}
+
 async function writeLeaderNudgeRaceFixture(cwd: string, teamName: string): Promise<void> {
   const stateDir = join(cwd, '.omx', 'state');
   const logsDir = join(cwd, '.omx', 'logs');
@@ -1506,6 +1591,18 @@ exit 0
       assert.equal(nudgeState.last_nudged_by_team?.[preservedTeam]?.at, '2026-02-14T00:00:00.000Z');
       assert.equal(nudgeState.last_idle_nudged_by_team?.[preservedTeam]?.at, '2026-02-14T00:00:00.000Z');
     });
+  });
+
+  it('revalidates terminal_epoch before leader-attention rename', async () => {
+    await assertTerminalEpochPersistenceRace('beforeLeaderAttentionRename');
+  });
+
+  it('revalidates terminal_epoch before global nudge-state rename', async () => {
+    await assertTerminalEpochPersistenceRace('beforeGlobalNudgeStateRename');
+  });
+
+  it('revalidates terminal_epoch after global nudge-state rename and rolls back', async () => {
+    await assertTerminalEpochPersistenceRace('afterGlobalNudgeStateRename');
   });
 
   it('injects leader nudge into a busy live Codex pane so the message can queue', async () => {
