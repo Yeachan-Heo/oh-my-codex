@@ -60,7 +60,7 @@ Outcome-first framing: apply outcome-first framing, concise visible updates for 
 
 <Tool_Usage>
 - `omx explore` is deprecated. Use normal repository inspection; `omx sparkshell` only for explicit shell-native evidence
-- In attached OMX tmux, use `omx question` with `OMX_QUESTION_RETURN_PANE` set to the current pane. Outside tmux, use native structured input when available; otherwise ask one concise plain-text question and wait for the answer
+- In attached OMX tmux, use `omx question` bound to the verified session-owned pane (or set `OMX_QUESTION_RETURN_PANE` to an explicit verified `%pane`, never an unverified inherited `$TMUX_PANE`). Outside tmux, use native structured input when available; otherwise ask one concise plain-text question and wait for the answer
 - Use only the host's exposed native subagent tools with the installed `planner`/`analyst`/`critic` roles when the selected planning step needs them; report an unavailable required reviewer instead of inventing a tool
 </Tool_Usage>
 

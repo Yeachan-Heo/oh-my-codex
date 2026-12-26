@@ -299,6 +299,8 @@ describe("issue #3497 hook simplification / Codex App capability warnings", () =
         });
         assert.ok(output, command);
         assert.match(String(output.systemMessage ?? ""), /preserve the leader pane return target/i);
+        assert.match(String(output.systemMessage ?? ""), /explicit verified `%pane` value/i);
+        assert.doesNotMatch(String(output.systemMessage ?? ""), /OMX_QUESTION_RETURN_PANE=\$TMUX_PANE/i);
       }
 
       const allowed = buildNativePreToolUseOutput({

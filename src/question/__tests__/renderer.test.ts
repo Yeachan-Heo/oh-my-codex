@@ -10,6 +10,7 @@ import {
   computeAdaptiveQuestionPaneHeight,
   findLiveQuestionsForSession,
   launchQuestionRenderer,
+  QuestionRendererLaunchError,
   resolveQuestionRendererStrategy,
   estimateQuestionRenderFootprint,
   shouldOpenQuestionInNewWindow,
@@ -1436,6 +1437,143 @@ describe('launchQuestionRenderer', () => {
     } finally {
       process.argv[1] = originalArgv1;
     }
+  });
+});
+
+describe('question pane ownership (#4987)', () => {
+  it('fails closed when explicit and inherited panes conflict with the session-owned pane across two windows', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-question-ownership-state-'));
+    try {
+      const stateDir = join(cwd, '.omx', 'state');
+      const sessionDir = join(stateDir, 'sessions', 'sess-owner');
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: 'sess-owner',
+        cwd,
+        tmux_pane_id: '%20',
+      }, null, 2));
+      writeFileSync(join(sessionDir, 'deep-interview-state.json'), JSON.stringify({
+        active: true,
+        mode: 'deep-interview',
+        current_phase: 'intent-first',
+        tmux_pane_id: '%20',
+      }, null, 2));
+
+      const calls: string[][] = [];
+      await assert.rejects(
+        () => launchQuestionRenderer(
+          {
+            cwd,
+            recordPath: join(sessionDir, 'questions', 'question-conflict.json'),
+            sessionId: 'sess-owner',
+            env: {
+              TMUX: '/tmp/tmux-two-windows',
+              TMUX_PANE: '%10',
+              OMX_QUESTION_RETURN_PANE: '%10',
+            } as NodeJS.ProcessEnv,
+          },
+          {
+            strategy: 'inside-tmux',
+            execTmux: (args) => {
+              calls.push(args);
+              if (args[0] === 'list-panes' && args.includes('-a')) return '%10\t101\t0\n%20\t202\t0\n';
+              if (args[0] === 'display-message') return '1\n';
+              if (args[0] === 'split-window' || args[0] === 'new-window') return '%99\n';
+              if (args[0] === 'list-panes') return '0\t%99\n';
+              return '';
+            },
+            sleepSync: () => {},
+          },
+        ),
+        (error) => {
+          assert.ok(error instanceof QuestionRendererLaunchError);
+          assert.equal(error.code, 'question_pane_ownership_conflict');
+          assert.match(error.message, /%10/);
+          assert.match(error.message, /%20/);
+          assert.match(error.message, /session-owned pane/i);
+          assert.match(error.message, /another tmux window/i);
+          return true;
+        },
+      );
+      // Neither UI placement nor a return target may be created for the wrong window.
+      assert.equal(calls.some((call) => call[0] === 'split-window' || call[0] === 'new-window'), false);
+      assert.deepEqual(calls, []);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when TMUX_PANE conflicts with the process-owned pane even without OMX_SESSION_ID', async () => {
+    const calls: string[][] = [];
+    await assert.rejects(
+      () => launchQuestionRenderer(
+        {
+          cwd: '/repo',
+          recordPath: '/repo/.omx/state/questions/question-process-conflict.json',
+          env: {
+            TMUX: '/tmp/tmux-two-windows',
+            TMUX_PANE: '%10',
+          } as NodeJS.ProcessEnv,
+        },
+        {
+          strategy: 'inside-tmux',
+          execTmux: (args) => {
+            calls.push(args);
+            if (args[0] === 'display-message') return '1\n';
+            if (args[0] === 'list-panes' && args.includes('-a')) {
+              return `%10\t101\t0\n%20\t${process.pid}\t0\n`;
+            }
+            if (args[0] === 'split-window' || args[0] === 'new-window') return '%99\n';
+            if (args[0] === 'list-panes') return '0\t%99\n';
+            return '';
+          },
+          sleepSync: () => {},
+        },
+      ),
+      (error) => {
+        assert.ok(error instanceof QuestionRendererLaunchError);
+        assert.equal(error.code, 'question_pane_ownership_conflict');
+        assert.match(error.message, /TMUX_PANE pane %10/i);
+        assert.match(error.message, /%20/);
+        assert.match(error.message, /requesting process ancestry/i);
+        return true;
+      },
+    );
+    assert.equal(calls.some((call) => call[0] === 'split-window' || call[0] === 'new-window'), false);
+  });
+
+  it('refuses to substitute the active tmux window when no pane ownership can be proven', async () => {
+    const calls: string[][] = [];
+    await assert.rejects(
+      () => launchQuestionRenderer(
+        {
+          cwd: '/repo',
+          recordPath: '/repo/.omx/state/questions/question-unverified.json',
+          env: { TMUX: '/tmp/tmux-two-windows' } as NodeJS.ProcessEnv,
+        },
+        {
+          strategy: 'inside-tmux',
+          execTmux: (args) => {
+            calls.push(args);
+            if (args[0] === 'list-panes' && args.includes('-a')) return '%41\t101\t0\n%42\t202\t0\n';
+            if (args[0] === 'display-message' && args.includes('#{pane_id}')) return '%41\n';
+            if (args[0] === 'display-message') return '1\n';
+            if (args[0] === 'split-window' || args[0] === 'new-window') return '%99\n';
+            return '';
+          },
+          sleepSync: () => {},
+        },
+      ),
+      (error) => {
+        assert.ok(error instanceof QuestionRendererLaunchError);
+        assert.equal(error.code, 'question_pane_ownership_unverified');
+        assert.match(error.message, /active tmux window/i);
+        assert.match(error.message, /OMX_QUESTION_RETURN_PANE/);
+        return true;
+      },
+    );
+    assert.equal(calls.some((call) => call[0] === 'split-window' || call[0] === 'new-window'), false);
+    assert.equal(calls.some((call) => call.includes('#{pane_id}')), false);
   });
 });
 
