@@ -1,6 +1,7 @@
 import { after, before, describe, it } from 'node:test';
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { appendFile, chmod, mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,12 +78,14 @@ async function writeCanonicalWatcherTeamFixture(
     ownerSessionId = sessionId,
     coarseState = 'missing',
     terminal = false,
+    terminalEpoch = false,
   }: {
     teamName?: string;
     sessionId?: string;
     ownerSessionId?: string;
     coarseState?: 'missing' | 'inactive' | 'active';
     terminal?: boolean;
+    terminalEpoch?: boolean;
   } = {},
 ): Promise<void> {
   const stateDir = join(wd, '.omx', 'state');
@@ -163,6 +166,10 @@ async function writeCanonicalWatcherTeamFixture(
     current_phase: terminal ? 'complete' : 'team-exec',
     updated_at: nowIso,
     transitions: terminal ? [{ from: 'team-exec', to: 'complete', at: nowIso }] : [],
+    ...(terminalEpoch ? {
+      terminal_epoch: nowIso,
+      terminal_reason: 'shutdown_gate_passed',
+    } : {}),
   }, null, 2));
 }
 
@@ -1500,6 +1507,65 @@ describe('notify-fallback watcher', () => {
 
       const tmuxLog = await readFile(tmuxLogPath, 'utf8');
       assert.match(tmuxLog, /send-keys -t %42 -l Team dispatch-team: leader stale, \d+ worker pane\(s\) still active\./);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('suppresses leader nudge for canonical fallback teams with terminal_epoch set', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-fallback-leader-nudge-canonical-terminal-epoch-'));
+    const fakeBinDir = join(wd, 'fake-bin');
+    const tmuxLogPath = join(wd, 'tmux.log');
+    try {
+      await mkdir(fakeBinDir, { recursive: true });
+      await writeCanonicalWatcherTeamFixture(wd, {
+        teamName: 'dispatch-team',
+        sessionId: 'sess-canonical-terminal-epoch',
+        ownerSessionId: 'sess-canonical-terminal-epoch',
+        coarseState: 'inactive',
+        terminalEpoch: true,
+      });
+      await writeFile(join(fakeBinDir, 'tmux'), buildFakeTmux(tmuxLogPath));
+      await chmod(join(fakeBinDir, 'tmux'), 0o755);
+
+      const watcherScript = new URL('../../../dist/scripts/notify-fallback-watcher.js', import.meta.url).pathname;
+      const notifyHook = new URL('../../../dist/scripts/notify-hook.js', import.meta.url).pathname;
+      const result = spawnSync(
+        process.execPath,
+        [watcherScript, '--once', '--cwd', wd, '--notify-script', notifyHook],
+        {
+          encoding: 'utf-8',
+          env: buildCleanNotifyEnv({
+            PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+            OMX_SESSION_ID: 'sess-canonical-terminal-epoch',
+          }),
+        },
+      );
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+
+      const tmuxLog = await readFile(tmuxLogPath, 'utf8').catch(() => '');
+      assert.doesNotMatch(tmuxLog, /send-keys -t %42 -l Team dispatch-team/);
+      assert.equal(
+        existsSync(join(wd, '.omx', 'state', 'team', 'dispatch-team', 'leader-attention.json')),
+        false,
+        'shutting-down canonical fallback team must not receive active leader-attention bookkeeping',
+      );
+      const nudgeStatePath = join(wd, '.omx', 'state', 'team-leader-nudge.json');
+      if (existsSync(nudgeStatePath)) {
+        const nudgeState = JSON.parse(await readFile(nudgeStatePath, 'utf-8'));
+        assert.equal(nudgeState.progress_by_team?.['dispatch-team'], undefined);
+        assert.equal(nudgeState.last_nudged_by_team?.['dispatch-team'], undefined);
+        assert.equal(nudgeState.last_idle_nudged_by_team?.['dispatch-team'], undefined);
+      }
+      const deliveryLogPath = join(wd, '.omx', 'logs', `team-delivery-${new Date().toISOString().slice(0, 10)}.jsonl`);
+      const deliveryEntries = await readJsonLines(deliveryLogPath);
+      assert.ok(deliveryEntries.some((entry) =>
+        entry.event === 'nudge_triggered'
+        && entry.source === 'notify_fallback_watcher'
+        && entry.team === 'dispatch-team'
+        && entry.result === 'suppressed'
+        && entry.reason === 'team_state_gone_or_shutdown'),
+      'expected terminal_epoch canonical fallback team to record diagnostic suppression');
     } finally {
       await rm(wd, { recursive: true, force: true });
     }

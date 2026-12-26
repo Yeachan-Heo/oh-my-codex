@@ -39,6 +39,7 @@ import { listNotifyCanonicalActiveTeams } from './notify-hook/active-team.js';
 import { sameFilePath } from '../utils/paths.js';
 import { getBaseStateDir, validateSessionId } from '../mcp/state-paths.js';
 import { TEAM_NAME_SAFE_PATTERN } from '../team/contracts.js';
+import type { TeamPhaseState } from '../team/state.js';
 import { shouldContinueRun } from '../runtime/run-loop.js';
 import { deliverNotifyFallback, compactNotifyFallbackDeliveries, NOTIFY_FALLBACK_LEASE_MS } from './notify-fallback-delivery.js';
 import { OMX_RALPH_PANE_OWNER_OPTION } from '../state/mode-state-context.js';
@@ -280,6 +281,10 @@ interface ActiveTeamResult {
   team_name: string;
   pane_count: number;
   tmux_session?: string;
+  team_config_path?: string;
+  team_config?: Record<string, unknown> | null;
+  team_phase_path?: string;
+  team_phase_state?: TeamPhaseState | Record<string, unknown> | null;
 }
 
 interface FallbackAutoNudgeState {
@@ -638,6 +643,29 @@ async function resolveCycleSessionScope(): Promise<CycleSessionScope> {
   };
 }
 
+interface CycleHudState {
+  scoped: Record<string, unknown> | null;
+  forLeader: Record<string, unknown> | null;
+}
+
+async function resolveCycleHudState(cycleScope?: CycleSessionScope): Promise<CycleHudState | undefined> {
+  if (!cycleScope) return undefined;
+  const scoped = await readScopedJsonIfExists(
+    stateDir,
+    'hud-state.json',
+    undefined,
+    null,
+    { candidateDirs: cycleScope.scopedDirs },
+  ) as Record<string, unknown> | null;
+  if (scoped !== null) return { scoped, forLeader: scoped };
+  const rootHudPath = join(stateDir, 'hud-state.json');
+  if (!existsSync(rootHudPath)) return { scoped: null, forLeader: null };
+  const root = await readFile(rootHudPath, 'utf-8')
+    .then((content) => JSON.parse(content) as Record<string, unknown>)
+    .catch(() => null);
+  return { scoped: null, forLeader: root };
+}
+
 interface ActiveModeResult {
   active: boolean;
   reason: string;
@@ -797,6 +825,10 @@ async function resolveActiveTeamState(cycleScope?: CycleSessionScope): Promise<A
       team_name: teamName,
       pane_count: paneStatus.paneCount,
       tmux_session: tmuxSession,
+      team_config_path: teamConfigPath,
+      team_config: teamConfig,
+      team_phase_path: phasePath,
+      team_phase_state: phaseState,
     };
   }
 
@@ -835,6 +867,8 @@ async function resolveActiveTeamState(cycleScope?: CycleSessionScope): Promise<A
       team_name: teamName,
       pane_count: paneStatus.paneCount,
       tmux_session: tmuxSession,
+      team_phase_path: join(stateDir, 'team', teamName, 'phase.json'),
+      team_phase_state: team.phaseState,
     };
   }
 
@@ -1489,16 +1523,21 @@ async function readAutoNudgeState(): Promise<Record<string, unknown> | null> {
   return readScopedJsonIfExists(stateDir, 'auto-nudge-state.json', undefined, null);
 }
 
-async function runFallbackAutoNudgeTick(cycleScope?: CycleSessionScope): Promise<void> {
+async function runFallbackAutoNudgeTick(
+  cycleScope?: CycleSessionScope,
+  preComputedHudState?: Record<string, unknown> | null,
+): Promise<void> {
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
-  const hudState = await readScopedJsonIfExists(
-    stateDir,
-    'hud-state.json',
-    undefined,
-    null,
-    cycleScope ? { candidateDirs: cycleScope.scopedDirs } : {},
-  );
+  const hudState = preComputedHudState !== undefined
+    ? preComputedHudState
+    : await readScopedJsonIfExists(
+      stateDir,
+      'hud-state.json',
+      undefined,
+      null,
+      cycleScope ? { candidateDirs: cycleScope.scopedDirs } : {},
+    );
 
   lastFallbackAutoNudge = {
     ...lastFallbackAutoNudge,
@@ -2128,6 +2167,7 @@ async function pollFiles(): Promise<number> {
 async function runLeaderNudgeTick(
   cycleScope?: CycleSessionScope,
   preComputedRootDeepInterviewActive?: boolean,
+  preComputedHudState?: Record<string, unknown> | null,
 ): Promise<boolean> {
   const startedIso = new Date().toISOString();
   const leaderOnly = safeString(process.env.OMX_TEAM_WORKER || '').trim() === '';
@@ -2161,7 +2201,13 @@ async function runLeaderNudgeTick(
   }
 
   try {
-    const preComputedLeaderStale = await isLeaderStale(stateDir, staleThresholdMs, Date.now(), cycleScope?.scopedDirs);
+    const preComputedLeaderStale = await isLeaderStale(
+      stateDir,
+      staleThresholdMs,
+      Date.now(),
+      cycleScope?.scopedDirs,
+      preComputedHudState,
+    );
     await maybeNudgeTeamLeader({
       cwd,
       stateDir,
@@ -2173,7 +2219,18 @@ async function runLeaderNudgeTick(
       } : {}),
       ...(typeof preComputedRootDeepInterviewActive === 'boolean' ? { preComputedRootDeepInterviewActive } : {}),
       ...(activeTeam.path && activeTeam.state
-        ? { preComputedActiveTeamState: { path: activeTeam.path, state: activeTeam.state } }
+        ? {
+          preComputedActiveTeamState: {
+            path: activeTeam.path,
+            state: activeTeam.state,
+            ...(activeTeam.team_config_path ? { teamConfigPath: activeTeam.team_config_path } : {}),
+            ...(activeTeam.team_config !== undefined ? { teamConfig: activeTeam.team_config } : {}),
+            ...(activeTeam.team_phase_path ? {
+              teamPhasePath: activeTeam.team_phase_path,
+              teamPhaseState: activeTeam.team_phase_state ?? null,
+            } : {}),
+          },
+        }
         : {}),
       preComputedWorkerPaneStatus: activeTeam.tmux_session
         ? {
@@ -2300,8 +2357,13 @@ async function pumpTeamControlPlaneTick(cycleScope?: CycleSessionScope): Promise
       interactive_suppressed: true,
     };
   }
-  const leaderActive = await runLeaderNudgeTick(cycleScope, interactiveGate.rootDeepInterviewStateActive);
-  await runFallbackAutoNudgeTick(cycleScope);
+  const cycleHudState = await resolveCycleHudState(cycleScope);
+  const leaderActive = await runLeaderNudgeTick(
+    cycleScope,
+    interactiveGate.rootDeepInterviewStateActive,
+    cycleHudState?.forLeader,
+  );
+  await runFallbackAutoNudgeTick(cycleScope, cycleHudState?.scoped);
   const autoNudgeActive = lastFallbackAutoNudge.last_reason === 'sent';
   if (dispatchActive) return { active: true, reason: 'dispatch_drain' };
   if (leaderActive) return { active: true, reason: 'leader_nudge' };

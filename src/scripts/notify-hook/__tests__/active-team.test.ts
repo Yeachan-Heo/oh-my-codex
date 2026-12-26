@@ -63,4 +63,51 @@ describe('notify canonical active-team discovery', () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it('preserves the full phase document including terminal_epoch in canonical fallback results', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-notify-active-team-terminal-epoch-'));
+    const teamDir = join(cwd, '.omx', 'state', 'team', 'alpha');
+    try {
+      const now = new Date().toISOString();
+      await writeJson(join(teamDir, 'manifest.v2.json'), {
+        schema_version: 2,
+        name: 'alpha',
+        task: 'inspect',
+        agent_type: 'executor',
+        worker_launch_mode: 'interactive',
+        lifecycle_profile: 'default',
+        worker_count: 1,
+        next_task_id: 1,
+        tmux_session: 'team-alpha',
+        leader_pane_id: '%1',
+        leader_pane_pid: 1234,
+        hud_pane_id: null,
+        hud_pane_pid: null,
+        resize_hook_name: null,
+        resize_hook_target: null,
+        leader: { session_id: 'sess-alpha' },
+        workers: [{ name: 'w1', pane_id: '%7' }],
+        policy: {},
+        permissions_snapshot: {},
+        created_at: now,
+      });
+      await writeJson(join(teamDir, 'phase.json'), {
+        current_phase: 'team-exec',
+        updated_at: now,
+        transitions: [],
+        terminal_epoch: now,
+        terminal_reason: 'shutdown_gate_passed',
+      });
+
+      const teams = await listNotifyCanonicalActiveTeams(cwd, 'sess-alpha');
+      assert.equal(teams.length, 1);
+      const phaseState = (teams[0] as {
+        phaseState?: { terminal_epoch?: string; terminal_reason?: string };
+      }).phaseState;
+      assert.equal(phaseState?.terminal_epoch, now);
+      assert.equal(phaseState?.terminal_reason, 'shutdown_gate_passed');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
 });

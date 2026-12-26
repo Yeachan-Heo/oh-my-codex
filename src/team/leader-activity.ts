@@ -298,10 +298,13 @@ async function readLeaderActivitySignals(
   thresholdMs: number,
   nowMs: number,
   scopedDirs?: readonly string[],
+  preComputedHudState: Record<string, unknown> | null | undefined = undefined,
 ): Promise<LeaderRuntimeSignalStatus[]> {
   const leaderActivityPath = join(stateDir, 'leader-runtime-activity.json');
   const [hudState, leaderActivity] = await Promise.all([
-    readLeaderHudState(stateDir, scopedDirs),
+    preComputedHudState !== undefined
+      ? Promise.resolve(preComputedHudState)
+      : readLeaderHudState(stateDir, scopedDirs),
     existsSync(leaderActivityPath) ? readJsonIfExists(leaderActivityPath) : Promise.resolve(null),
   ]);
   return [
@@ -342,8 +345,9 @@ export async function isLeaderRuntimeStale(
   thresholdMs: number,
   nowMs: number,
   scopedDirs?: readonly string[],
+  preComputedHudState: Record<string, unknown> | null | undefined = undefined,
 ): Promise<boolean> {
-  const activitySignals = await readLeaderActivitySignals(stateDir, thresholdMs, nowMs, scopedDirs);
+  const activitySignals = await readLeaderActivitySignals(stateDir, thresholdMs, nowMs, scopedDirs, preComputedHudState);
   // A fresh HUD turn or explicit leader activity already proves the leader is
   // active; probing the leader branch would only repeat git child processes.
   if (activitySignals.some((status) => status.fresh)) return false;

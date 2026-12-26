@@ -32,12 +32,22 @@ async function statMsIfExists(path: string): Promise<number> {
   }
 }
 
-async function readTeamWorktreePaths(cwd: string, teamName: string, stateDir: string): Promise<string[]> {
+async function readTeamWorktreePaths(
+  cwd: string,
+  teamName: string,
+  stateDir: string,
+  precomputedTeamConfig?: Record<string, unknown> | null,
+): Promise<string[]> {
   const teamRoot = join(stateDir, 'team', teamName);
-  const manifestPath = join(teamRoot, 'manifest.v2.json');
-  const configPath = join(teamRoot, 'config.json');
-  const sourcePath = existsSync(manifestPath) ? manifestPath : configPath;
-  const parsed = await readJsonIfExists(sourcePath);
+  let parsed: Record<string, unknown> | null;
+  if (precomputedTeamConfig !== undefined) {
+    parsed = precomputedTeamConfig;
+  } else {
+    const manifestPath = join(teamRoot, 'manifest.v2.json');
+    const configPath = join(teamRoot, 'config.json');
+    const sourcePath = existsSync(manifestPath) ? manifestPath : configPath;
+    parsed = await readJsonIfExists(sourcePath);
+  }
   const workers = Array.isArray(parsed?.workers) ? parsed.workers : [];
   const candidates = new Set<string>([resolve(cwd)]);
 
@@ -69,9 +79,9 @@ export async function readLatestTeamProgressEvidenceMs(
   cwd: string,
   teamName: string,
   stateDir: string = getBaseStateDir(cwd),
-  options: { includeGitActivity?: boolean; nudgeProgressMs?: number } = {},
+  options: { includeGitActivity?: boolean; nudgeProgressMs?: number; teamConfig?: Record<string, unknown> | null } = {},
 ): Promise<number> {
-  const worktreePaths = await readTeamWorktreePaths(cwd, teamName, stateDir);
+  const worktreePaths = await readTeamWorktreePaths(cwd, teamName, stateDir, options.teamConfig);
   const [nudgeProgressMs, gitActivityMs, baselineMs] = await Promise.all([
     options.nudgeProgressMs !== undefined
       ? Promise.resolve(options.nudgeProgressMs)

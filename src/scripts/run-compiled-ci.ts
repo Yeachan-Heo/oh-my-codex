@@ -30,7 +30,14 @@ function npmBin(): string {
 }
 
 function run(command: string, args: readonly string[]): void {
-  const result = spawnSync(command, [...args], {
+  const isWindowsBatch = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command);
+  const spawnCommand = isWindowsBatch
+    ? (process.env.ComSpec || process.env.comspec || "cmd.exe")
+    : command;
+  const spawnArgs = isWindowsBatch
+    ? ["/d", "/s", "/c", command, ...args]
+    : [...args];
+  const result = spawnSync(spawnCommand, spawnArgs, {
     cwd: process.cwd(),
     env: {
       ...process.env,
