@@ -57,7 +57,7 @@ describe('progressive guidance offline measurement', () => {
         generatedModelTableBytes: number;
         productionOutputBytes: number;
       }>;
-      modules: Array<{ id: string; bytes: number; proposedPlacement: string }>;
+      modules: Array<{ id: string; bytes: number; proposedPlacement: string; candidateLayer: string }>;
       sessionContext: {
         channel: string;
         fixedFragments: Array<{ id: string; bytes: number; condition: string }>;
@@ -95,7 +95,7 @@ describe('progressive guidance offline measurement', () => {
       >;
     };
 
-    assert.equal(report.schemaVersion, 3);
+    assert.equal(report.schemaVersion, 4);
     const template = readFileSync(templatePath);
     assert.equal(report.template.bytes, template.byteLength);
     assert.equal(
@@ -239,6 +239,176 @@ describe('progressive guidance offline measurement', () => {
       })),
       before,
     );
+  });
+
+  it('reports offline module-level candidate layer budgets and target reachability', () => {
+    const result = runMeasure();
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const report = JSON.parse(result.stdout) as {
+      template: { bytes: number };
+      modules: Array<{ id: string; bytes: number; candidateLayer: string }>;
+      candidateLayers: {
+        method: string;
+        scope: string;
+        mixedModulePolicy: string;
+        complete: boolean;
+        layers: Array<{ layer: string; bytes: number; modules: Array<{ id: string; bytes: number }> }>;
+        bytesByLayer: Record<string, number>;
+        totals: {
+          template: number;
+          l0Only: number;
+          stagedTemplate: number;
+          extractedToL2: number;
+          extractedToOperator: number;
+          unclassified: number;
+        };
+      };
+      targets: {
+        stagedTemplate: {
+          minBytes: number;
+          maxBytes: number;
+          measuredBytes: number | null;
+          status: string;
+          candidateEstimate: {
+            kind: string;
+            layerIds: string[];
+            bytes: number;
+            status: string;
+            reachable: boolean;
+            overByBytes: number;
+            underByBytes: number;
+            scope: string;
+          };
+        };
+        l0Only: {
+          minBytes: number;
+          maxBytes: number;
+          measuredBytes: number | null;
+          status: string;
+          candidateEstimate: {
+            kind: string;
+            layerIds: string[];
+            bytes: number;
+            status: string;
+            reachable: boolean;
+            overByBytes: number;
+            underByBytes: number;
+            scope: string;
+          };
+        };
+      };
+    };
+    assert.equal(report.candidateLayers.method, 'offline-whole-module-layer-assignment');
+    assert.match(report.candidateLayers.scope, /canonical template bytes/);
+    assert.match(report.candidateLayers.mixedModulePolicy, /lower-bound L0/);
+    assert.equal(report.candidateLayers.complete, true);
+    assert.deepEqual(
+      report.candidateLayers.layers.map((entry) => entry.layer),
+      ['L0', 'L1', 'L2', 'operator', 'unclassified'],
+    );
+    const expectedLayerBytes = new Map<string, number>();
+    const seen = new Set<string>();
+    for (const module of report.modules) {
+      assert.ok(
+        ['L0', 'L1', 'L2', 'operator'].includes(module.candidateLayer),
+        `unexpected candidate layer for ${module.id}`,
+      );
+      assert.ok(!seen.has(module.id), `duplicate module id ${module.id}`);
+      seen.add(module.id);
+      expectedLayerBytes.set(
+        module.candidateLayer,
+        (expectedLayerBytes.get(module.candidateLayer) ?? 0) + module.bytes,
+      );
+    }
+    for (const entry of report.candidateLayers.layers) {
+      assert.equal(entry.bytes, expectedLayerBytes.get(entry.layer) ?? 0);
+      assert.equal(
+        entry.modules.reduce((total, module) => total + module.bytes, 0),
+        entry.bytes,
+      );
+      assert.equal(report.candidateLayers.bytesByLayer[entry.layer], entry.bytes);
+    }
+    assert.equal(report.candidateLayers.totals.template, report.template.bytes);
+    assert.equal(report.candidateLayers.totals.l0Only, report.candidateLayers.bytesByLayer.L0);
+    assert.equal(
+      report.candidateLayers.totals.stagedTemplate,
+      report.candidateLayers.bytesByLayer.L0 + report.candidateLayers.bytesByLayer.L1,
+    );
+    assert.equal(
+      report.candidateLayers.totals.extractedToL2,
+      report.candidateLayers.bytesByLayer.L2,
+    );
+    assert.equal(
+      report.candidateLayers.totals.extractedToOperator,
+      report.candidateLayers.bytesByLayer.operator,
+    );
+    assert.equal(report.candidateLayers.totals.unclassified, 0);
+    const targets = [
+      ['stagedTemplate', ['L0', 'L1'], report.candidateLayers.totals.stagedTemplate],
+      ['l0Only', ['L0'], report.candidateLayers.totals.l0Only],
+    ] as const;
+    for (const [name, layerIds, bytes] of targets) {
+      const target = report.targets[name];
+      assert.equal(target.measuredBytes, null);
+      assert.equal(target.status, 'no-candidate');
+      const estimate = target.candidateEstimate;
+      assert.equal(estimate.kind, 'offline-module-layer-estimate');
+      assert.deepEqual(estimate.layerIds, layerIds);
+      assert.equal(estimate.bytes, bytes);
+      const expectedStatus = bytes >= target.minBytes && bytes <= target.maxBytes ? 'met' : 'not-met';
+      assert.equal(estimate.status, expectedStatus);
+      assert.equal(estimate.reachable, expectedStatus === 'met');
+      assert.equal(estimate.overByBytes, Math.max(0, bytes - target.maxBytes));
+      assert.equal(estimate.underByBytes, Math.max(0, target.minBytes - bytes));
+      assert.match(estimate.scope, /no rendered or delivered candidate exists/);
+    }
+  });
+
+  it('recomputes the offline layer budget from candidate template module bytes', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-progressive-guidance-layers-'));
+    try {
+      const baseResult = runMeasure();
+      assert.equal(baseResult.status, 0, baseResult.stderr || baseResult.stdout);
+      const base = JSON.parse(baseResult.stdout) as {
+        candidateLayers: {
+          bytesByLayer: Record<string, number>;
+          totals: { l0Only: number; stagedTemplate: number };
+        };
+        targets: {
+          l0Only: { candidateEstimate: { bytes: number } };
+          stagedTemplate: { candidateEstimate: { bytes: number } };
+        };
+      };
+      const templatePath = join(repoRoot, 'templates', 'AGENTS.md');
+      const template = readFileSync(templatePath, 'utf8');
+      const anchor = 'DO NOT WAIT FOR CONFIRMATION ON OBVIOUS NEXT STEPS.\n';
+      assert.ok(template.includes(anchor), 'fixture anchor must exist in the L0 autonomy directive');
+      const extra = 'EXTRA L0 BYTES\n';
+      const fixturePath = join(root, 'AGENTS.md');
+      await writeFile(fixturePath, template.replace(anchor, `${anchor}${extra}`));
+      const added = Buffer.byteLength(extra, 'utf8');
+
+      const result = runMeasure(['--template', fixturePath]);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const report = JSON.parse(result.stdout) as typeof base;
+      assert.equal(report.candidateLayers.bytesByLayer.L0, base.candidateLayers.bytesByLayer.L0 + added);
+      assert.equal(report.candidateLayers.totals.l0Only, base.candidateLayers.totals.l0Only + added);
+      assert.equal(
+        report.candidateLayers.totals.stagedTemplate,
+        base.candidateLayers.totals.stagedTemplate + added,
+      );
+      assert.equal(
+        report.candidateLayers.bytesByLayer.operator,
+        base.candidateLayers.bytesByLayer.operator,
+      );
+      assert.equal(report.targets.l0Only.candidateEstimate.bytes, base.candidateLayers.totals.l0Only + added);
+      assert.equal(
+        report.targets.stagedTemplate.candidateEstimate.bytes,
+        base.candidateLayers.totals.stagedTemplate + added,
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('validates the fixed #4524 evaluation corpus coverage without claiming live trials', () => {
@@ -1013,7 +1183,11 @@ describe('progressive guidance offline measurement', () => {
         generatedModelTableBytes: number;
         productionOutputBytes: number;
       }>;
-      modules: Array<{ id: string; bytes: number }>;
+      modules: Array<{ id: string; bytes: number; candidateLayer: string }>;
+      candidateLayers: {
+        layers: Array<{ layer: string; bytes: number; modules: Array<{ id: string; bytes: number }> }>;
+        totals: { template: number; l0Only: number; stagedTemplate: number };
+      };
       sessionContext: {
         fixedFragments: Array<{ id: string; bytes: number }>;
       };
@@ -1037,6 +1211,8 @@ describe('progressive guidance offline measurement', () => {
       };
       targets: {
         canonicalBootstrap: { measuredBytes: number };
+        stagedTemplate: { candidateEstimate: { bytes: number; overByBytes: number } };
+        l0Only: { candidateEstimate: { bytes: number; overByBytes: number } };
       };
       corpus: {
         bytes: number;
@@ -1241,11 +1417,40 @@ describe('progressive guidance offline measurement', () => {
       ),
       'RESULTS.md canonical target prose must match the measured template size',
     );
+    const stagedTarget = results.match(
+      /\| Staged template after workflow\/role activation \| 8–12 KB \(8,000–12,000 B\) \| ([\d,]+) B \(offline module estimate\) \| \*\*Not reachable\*\* — ([\d,]+) B above the 12 KB upper bound \|/,
+    );
+    assert.ok(stagedTarget, 'RESULTS.md must record the staged offline estimate target row');
+    assert.equal(stagedTarget[1], comma(report.targets.stagedTemplate.candidateEstimate.bytes));
+    assert.equal(stagedTarget[2], comma(report.targets.stagedTemplate.candidateEstimate.overByBytes));
+    const l0Target = results.match(
+      /\| L0 core alone \(subset\) \| 5–8 KB \(5,000–8,000 B\) \| ([\d,]+) B \(offline module estimate\) \| \*\*Not reachable\*\* — ([\d,]+) B above the 8 KB upper bound \|/,
+    );
+    assert.ok(l0Target, 'RESULTS.md must record the L0-only offline estimate target row');
+    assert.equal(l0Target[1], comma(report.targets.l0Only.candidateEstimate.bytes));
+    assert.equal(l0Target[2], comma(report.targets.l0Only.candidateEstimate.overByBytes));
+
+    for (const entry of report.candidateLayers.layers) {
+      const row = results.match(new RegExp(`^\\| ${entry.layer} \\| ([\\d,]+) \\| ([^|]+) \\|$`, 'm'));
+      assert.ok(row, `RESULTS.md is missing candidate layer row ${entry.layer}`);
+      assert.equal(row[1], comma(entry.bytes), `RESULTS.md candidate layer bytes stale for ${entry.layer}`);
+      assert.equal(
+        row[2],
+        entry.modules.length === 0 ? 'none' : entry.modules.map((module) => module.id).join(', '),
+        `RESULTS.md candidate layer modules stale for ${entry.layer}`,
+      );
+    }
+    assert.equal(
+      report.candidateLayers.totals.template,
+      report.template.bytes,
+      'candidate layer totals must sum to the measured template bytes',
+    );
 
     for (const module of report.modules) {
-      const row = results.match(new RegExp(`^\\| ${module.id} \\| ([\\d,]+) \\|`, 'm'));
+      const row = results.match(new RegExp(`^\\| ${module.id} \\| ([\\d,]+) \\| ([A-Za-z0-9]+) \\|`, 'm'));
       assert.ok(row, `RESULTS.md is missing module row ${module.id}`);
       assert.equal(row[1], comma(module.bytes), `RESULTS.md module row stale for ${module.id}`);
+      assert.equal(row[2], module.candidateLayer, `RESULTS.md module candidate layer stale for ${module.id}`);
     }
 
     for (const entry of report.renders) {
