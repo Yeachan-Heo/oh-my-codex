@@ -227,6 +227,41 @@ further condensation beyond moving the 5,768 bytes of L2 modules out. These are
 offline template estimates only; full rendered and delivered totals for a real
 candidate remain **unmeasured** because no candidate exists.
 
+### Rendered candidate layer budget
+
+The table below partitions each production `renderAgentsTemplate` output with
+the same module parser and whole-module layer assignment. Unlike the canonical
+source budget above, option markers, inactive branches and placeholder
+substitutions are already applied. This is baseline rendered profile evidence,
+not an extracted candidate: L2 content is still present in the full render and
+the L0+L1 column is a subset estimate. Live metrics remain **unobserved**.
+
+| Setup profile | Rendered L0 | Rendered L1 | Rendered L2 | Operator | Rendered total | Rendered L0+L1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| user/legacy/enabled | 7,965 | 3,626 | 5,457 | 102 | 17,150 | 11,591 |
+| user/legacy/disabled | 6,485 | 3,359 | 5,131 | 102 | 15,077 | 9,844 |
+| user/plugin/enabled | 8,072 | 3,626 | 5,457 | 102 | 17,257 | 11,698 |
+| user/plugin/disabled | 6,592 | 3,359 | 5,131 | 102 | 15,184 | 9,951 |
+| project/legacy/enabled | 7,965 | 3,626 | 5,457 | 102 | 17,150 | 11,591 |
+| project/legacy/disabled | 6,485 | 3,359 | 5,131 | 102 | 15,077 | 9,844 |
+| project/plugin/enabled | 8,138 | 3,626 | 5,457 | 102 | 17,323 | 11,764 |
+| project/plugin/disabled | 6,658 | 3,359 | 5,131 | 102 | 15,250 | 10,017 |
+
+Raw canonical layer bytes are 9,411 B for L0 and 13,101 B for L0+L1. Production
+rendering removes 1,273–2,926 B from the L0 partition and 1,648–3,894 B from the
+rendered template across profiles, chiefly through Team/install option
+selection and stripping option markers. Against the provisional ranges, the
+rendered L0 subset is inside 5–8 KB for six of eight profiles (6,485–7,965 B);
+the two plugin/Team-enabled profiles exceed 8 KB (`user/plugin/enabled` 8,072 B,
+72 B over; `project/plugin/enabled` 8,138 B, 138 B over). The rendered L0+L1
+subset is inside 8–12 KB for all eight profiles (9,844–11,764 B). These are
+module-subset estimates on baseline renders, not candidate results: no candidate
+template exists, the canonical-template target statuses above remain
+`no-candidate`, and mixed-section splits still need real extraction. They do
+show that the canonical-source overage is partly an artifact of measuring
+pre-render source (option markers and inactive branches) rather than installed
+bytes, and that a real candidate must report both scopes.
+
 ## SessionStart session-context delivery (#4808)
 
 `dev` no longer injects a session-scoped `model_instructions_file` or writes
@@ -294,10 +329,13 @@ experiments outside this static slice:
   **not decided**. Byte targets alone do not decide acceptance.
 
 The staged (8–12 KB) and L0-only (5–8 KB) candidate templates do not exist yet
-and are not part of this slice. The offline module-level layer budget shows
-neither provisional target is reachable by whole-module relocation alone (L0
-9,411 B, staged 13,101 B); a real candidate needs intra-module condensing and
-must publish rendered and delivered totals alongside the subset number. The
+and are not part of this slice. On canonical source, the offline module-level
+layer budget shows neither provisional target is reachable by whole-module
+relocation alone (L0 9,411 B, staged 13,101 B); baseline production renders put
+the same module subsets inside both ranges for six of eight L0 profiles and all
+eight staged profiles, but a real candidate still needs intra-module
+condensing/extraction and must publish rendered and delivered totals alongside
+the subset number. The
 generation, ownership and worker-duplication tickets #4522, #4523 and #4521 and
 the compaction/channel research #4310 are closed; #4524 remains the
 evaluation/design gate.
