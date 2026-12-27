@@ -1394,7 +1394,7 @@ describe('runDeferredGlobalUpdate', () => {
           ...frozenNpmOwnership,
           environment: { ...frozenNpmOwnership.environment },
         },
-        setupArgs: ['setup'],
+        setupArgs: ['setup', '--scope', 'user', '--plugin'],
       });
       assert.deepEqual(listeners, ['error']);
       assert.equal(calls[0]?.options.detached, true);
@@ -2518,7 +2518,7 @@ describe('package-manager ownership', () => {
       assert.match(deferredCalls[0]?.args[0] ?? '', /update-worker\.js$/);
       const payload = JSON.parse(await readFile(deferredCalls[0]?.args[1] ?? '', 'utf-8')) as { ownership: PackageManagerOwnership; setupArgs: string[] };
       assert.deepEqual(payload.ownership, owner);
-      assert.deepEqual(payload.setupArgs, ['setup']);
+      assert.deepEqual(payload.setupArgs, ['setup', '--scope', 'user', '--plugin']);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
