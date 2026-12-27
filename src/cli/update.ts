@@ -37,6 +37,7 @@ import { hydrateOmxRuntime, hydrateOmxRuntimeNonFatal } from '../scripts/postins
 import { publishLocalNativeBinary, resolveCachedNativeBinaryCandidatePaths } from './native-assets.js';
 import { isVerifiedCachedRuntimeBinarySync } from '../runtime/bridge.js';
 import { codexHome } from '../utils/paths.js';
+import { discoverOmxPluginCacheDirs } from './plugin-marketplace.js';
 export {
   isInstallVersionBump,
   readUserInstallStamp,
@@ -562,17 +563,19 @@ function hasExistingUserLegacyInstall(userCodexHome: string): boolean {
   return false;
 }
 
-export function resolveSetupRefreshArgs(cwd: string, userCodexHome = codexHome()): string[] {
+export async function resolveSetupRefreshArgs(cwd: string, userCodexHome = codexHome()): Promise<string[]> {
   const preferences = readPersistedSetupPreferencesSync(cwd);
   const args = ['setup'];
   const scope = preferences?.scope ?? 'user';
+  const shouldDetectUserMode = scope === 'user' && !preferences?.installMode;
+  const installedPlugin = shouldDetectUserMode && (await discoverOmxPluginCacheDirs(userCodexHome)).length > 0;
   args.push('--scope', scope);
   if (preferences?.installMode === 'plugin') {
     args.push('--plugin');
   } else if (preferences?.installMode === 'legacy') {
     args.push('--legacy');
   } else if (scope === 'user') {
-    args.push(hasExistingUserLegacyInstall(userCodexHome) ? '--legacy' : '--plugin');
+    args.push(installedPlugin || !hasExistingUserLegacyInstall(userCodexHome) ? '--plugin' : '--legacy');
   }
   if (preferences?.mcpMode) {
     args.push('--mcp', preferences.mcpMode);
@@ -623,13 +626,13 @@ interface DeferredUpdatePayload {
   setupArgs: string[] | null;
 }
 
-export function runDeferredGlobalUpdate(
+export async function runDeferredGlobalUpdate(
   cwd: string,
   spawnProcess: SpawnLike = spawn,
   platform: NodeJS.Platform = process.platform,
   parentPid = process.pid,
   ownership?: PackageManagerOwnership,
-): RunDeferredUpdateResult {
+): Promise<RunDeferredUpdateResult> {
   const logPath = join(cwd, '.omx', 'logs', formatUpdateLogPath());
   if (!isCompletePackageManagerOwnership(ownership)) {
     return { ok: false, stderr: 'The package-manager ownership transaction is incomplete.', logPath };
@@ -644,7 +647,7 @@ export function runDeferredGlobalUpdate(
     // in the same payload as ownership, not in the npm worker's environment.
     const setupArgs = process.env.OMX_DEFERRED_UPDATE_SETUP === 'external'
       ? null
-      : resolveSetupRefreshArgs(cwd, ownership.environment?.CODEX_HOME || join(homedir(), '.codex'));
+      : await resolveSetupRefreshArgs(cwd, ownership.environment?.CODEX_HOME || join(homedir(), '.codex'));
     const payload: DeferredUpdatePayload = { cwd, logPath, parentPid, ownership, setupArgs };
     const serialized = JSON.stringify(payload);
     writeFileSync(payloadPath, serialized, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
@@ -756,7 +759,7 @@ interface UpdateDependencies {
   readUserInstallStamp: typeof readUserInstallStamp;
   resolvePackageManagerOwnership: () => Promise<PackageManagerOwnership | null>;
   runGlobalUpdate: (installSource: string, ownership?: PackageManagerOwnership) => RunGlobalUpdateResult;
-  runDeferredGlobalUpdate: (cwd: string, ownership?: PackageManagerOwnership) => RunDeferredUpdateResult;
+  runDeferredGlobalUpdate: (cwd: string, ownership?: PackageManagerOwnership) => RunDeferredUpdateResult | Promise<RunDeferredUpdateResult>;
   runSetupRefresh: (cwd: string, ownership?: PackageManagerOwnership) => Promise<RunSetupRefreshResult>;
   hydrateRuntime: (ownership?: PackageManagerOwnership) => Promise<string | undefined>;
   installDevRuntime: (runtime: DevRuntimeBuild, ownership?: PackageManagerOwnership) => Promise<string | undefined>;
@@ -907,15 +910,16 @@ export async function resolveInstalledCliEntry(globalInstallRoot: string): Promi
   }
 }
 
-export function spawnInstalledSetupRefresh(
+export async function spawnInstalledSetupRefresh(
   cliEntry: string,
   cwd: string,
   spawnProcess: SpawnSyncLike = spawnSync,
   command = process.execPath,
   environment: NodeJS.ProcessEnv = process.env,
-): RunSetupRefreshResult {
+): Promise<RunSetupRefreshResult> {
   const setupCodexHome = environment.CODEX_HOME || join(homedir(), '.codex');
-  const result = spawnProcess(command, [cliEntry, ...resolveSetupRefreshArgs(cwd, setupCodexHome)], {
+  const setupArgs = await resolveSetupRefreshArgs(cwd, setupCodexHome);
+  const result = spawnProcess(command, [cliEntry, ...setupArgs], {
     cwd,
     env: environment,
     stdio: 'inherit',
@@ -1074,7 +1078,7 @@ async function executeUpdate(
   }
 
   if (!immediate) {
-    const deferredResult = dependencies.runDeferredGlobalUpdate(cwd, ownership ?? undefined);
+    const deferredResult = await dependencies.runDeferredGlobalUpdate(cwd, ownership ?? undefined);
     if (!deferredResult.ok) {
       console.log(formatDeferredUpdateFailure(deferredResult.stderr, deferredResult.logPath, ownership?.manager));
       return { status: 'failed', currentVersion: current, latestVersion: latest };

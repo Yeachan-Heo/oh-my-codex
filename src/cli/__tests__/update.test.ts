@@ -31,6 +31,7 @@ import {
   resolvePackageManagerOwnership,
   type PackageManagerOwnership,
 } from '../package-manager-ownership.js';
+import { computeOmxPluginCacheClaimDigest } from '../plugin-marketplace.js';
 
 const tmpdir = (): string => realpathSync(osTmpdir());
 
@@ -1046,7 +1047,7 @@ describe('runImmediateUpdate', () => {
         },
         runSetupRefresh: async () => {
           refreshCalls += 1;
-          assert.deepEqual(setupArgs(cwd), [
+          assert.deepEqual(await setupArgs(cwd), [
             'setup',
             '--scope',
             'user',
@@ -1357,7 +1358,7 @@ describe('runDeferredGlobalUpdate', () => {
     };
 
     try {
-      const result = runDeferredGlobalUpdate(
+      const result = await runDeferredGlobalUpdate(
         cwd,
         ((command, args, options) => {
           calls.push({ command, args: args as string[], options: (options ?? {}) as Record<string, unknown> });
@@ -1410,7 +1411,7 @@ describe('runDeferredGlobalUpdate', () => {
     let payloadPath = '';
 
     try {
-      const result = runDeferredGlobalUpdate(
+      const result = await runDeferredGlobalUpdate(
         cwd,
         ((_command, args) => {
           payloadPath = String((args as readonly string[])[1]);
@@ -1445,7 +1446,7 @@ describe('runDeferredGlobalUpdate', () => {
         JSON.stringify({ scope: 'user', installMode: 'plugin', mcpMode: 'none', teamMode: 'disabled' }, null, 2),
       );
 
-      const result = runDeferredGlobalUpdate(
+      const result = await runDeferredGlobalUpdate(
         cwd,
         ((command, args, options) => {
           calls.push({ command, args: args as string[], options: (options ?? {}) as Record<string, unknown> });
@@ -1483,7 +1484,7 @@ describe('runDeferredGlobalUpdate', () => {
         JSON.stringify({ scope: 'user', installMode: 'plugin', mcpMode: 'none', teamMode: 'disabled' }, null, 2),
       );
 
-      const result = runDeferredGlobalUpdate(
+      const result = await runDeferredGlobalUpdate(
         cwd,
         ((command, args) => {
           calls.push({ command, args: args as string[] });
@@ -1787,9 +1788,9 @@ describe('post-update setup refresh handoff', () => {
     }
   });
 
-  it('does not impose a timeout on the interactive setup refresh handoff', () => {
+  it('does not impose a timeout on the interactive setup refresh handoff', async () => {
     let receivedTimeout: unknown = Symbol('unset');
-    const result = spawnInstalledSetupRefresh(
+    const result = await spawnInstalledSetupRefresh(
       '/tmp/omx.js',
       '/tmp/project',
       ((_command, _args, options) => {
@@ -1802,13 +1803,13 @@ describe('post-update setup refresh handoff', () => {
     assert.equal(receivedTimeout, undefined);
   });
 
-  it('passes the frozen environment unchanged to the immediate update setup child', () => {
+  it('passes the frozen environment unchanged to the immediate update setup child', async () => {
     const frozenEnvironment: NodeJS.ProcessEnv = {
       CODEX_HOME: '/frozen/codex-home',
     };
     let receivedEnvironment: NodeJS.ProcessEnv | undefined;
 
-    const result = spawnInstalledSetupRefresh(
+    const result = await spawnInstalledSetupRefresh(
       '/tmp/omx.js',
       '/tmp/project',
       ((_command, _args, options) => {
@@ -1834,7 +1835,7 @@ describe('post-update setup refresh handoff', () => {
         JSON.stringify({ scope: 'user', installMode: 'plugin', mcpMode: 'none', teamMode: 'disabled' }, null, 2),
       );
 
-      const result = spawnInstalledSetupRefresh(
+      const result = await spawnInstalledSetupRefresh(
         '/tmp/omx.js',
         cwd,
         ((command, args) => {
@@ -1855,7 +1856,7 @@ describe('post-update setup refresh handoff', () => {
         'none',
         '--disable-team',
       ]);
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), [
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd), [
         'setup',
         '--scope',
         'user',
@@ -1874,7 +1875,7 @@ describe('post-update setup refresh handoff', () => {
     const userCodexHome = await mkdtemp(join(tmpdir(), 'omx-update-default-plugin-home-'));
 
     try {
-      assert.deepEqual(resolveSetupRefreshArgs(cwd, userCodexHome), [
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), [
         'setup',
         '--scope',
         'user',
@@ -1886,7 +1887,7 @@ describe('post-update setup refresh handoff', () => {
         join(cwd, '.omx', 'setup-scope.json'),
         JSON.stringify({ scope: 'user' }, null, 2),
       );
-      assert.deepEqual(resolveSetupRefreshArgs(cwd, userCodexHome), [
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), [
         'setup',
         '--scope',
         'user',
@@ -1898,7 +1899,7 @@ describe('post-update setup refresh handoff', () => {
         JSON.stringify({ scope: 'project' }, null, 2),
       );
 
-      assert.deepEqual(resolveSetupRefreshArgs(cwd, userCodexHome), [
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), [
         'setup',
         '--scope',
         'project',
@@ -1934,7 +1935,7 @@ describe('post-update setup refresh handoff', () => {
         JSON.stringify({ version: 1, skills: { 'legacy-example': { files: { 'SKILL.md': '0'.repeat(64) } } } }),
       );
 
-      assert.deepEqual(resolveSetupRefreshArgs(updateFolder, userCodexHome), [
+      assert.deepEqual(await resolveSetupRefreshArgs(updateFolder, userCodexHome), [
         'setup',
         '--scope',
         'user',
@@ -1946,18 +1947,44 @@ describe('post-update setup refresh handoff', () => {
         join(skillDir, 'SKILL.md'),
         '---\nname: legacy-example\ndescription: "[OMX] Existing user skill"\n---\n\nExisting legacy skill.\n',
       );
-      assert.deepEqual(resolveSetupRefreshArgs(updateFolder, userCodexHome), [
+      assert.deepEqual(await resolveSetupRefreshArgs(updateFolder, userCodexHome), [
         'setup',
         '--scope',
         'user',
         '--legacy',
       ]);
 
+      const pluginSnapshot = join(
+        userCodexHome,
+        'plugins',
+        'cache',
+        'oh-my-codex-local',
+        'oh-my-codex',
+        '0.31.7',
+      );
+      await mkdir(join(pluginSnapshot, '.codex-plugin'), { recursive: true });
+      await writeFile(
+        join(pluginSnapshot, '.codex-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'oh-my-codex', version: '0.31.7' }),
+      );
+      const claimDigest = await computeOmxPluginCacheClaimDigest(pluginSnapshot);
+      await writeFile(
+        join(pluginSnapshot, '.omx-complete'),
+        JSON.stringify({ version: '0.31.7', claimDigest }),
+      );
+      assert.deepEqual(await resolveSetupRefreshArgs(updateFolder, userCodexHome), [
+        'setup',
+        '--scope',
+        'user',
+        '--plugin',
+      ]);
+
+      await rm(join(userCodexHome, 'plugins'), { recursive: true, force: true });
       await rm(skillDir, { recursive: true, force: true });
       const promptDir = join(userCodexHome, 'prompts');
       await mkdir(promptDir, { recursive: true });
       await writeFile(join(promptDir, 'architect.md'), '# Existing legacy prompt\n');
-      assert.deepEqual(resolveSetupRefreshArgs(updateFolder, userCodexHome), [
+      assert.deepEqual(await resolveSetupRefreshArgs(updateFolder, userCodexHome), [
         'setup',
         '--scope',
         'user',
@@ -1981,7 +2008,7 @@ describe('post-update setup refresh handoff', () => {
         JSON.stringify({ scope: 'project-local', installMode: 'plugin', mcpMode: 'none' }, null, 2),
       );
 
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), [
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd), [
         'setup',
         '--scope',
         'project',
@@ -2002,11 +2029,11 @@ describe('persisted merge policy update replay', () => {
       await mkdir(join(cwd, '.omx'), { recursive: true });
       const statePath = join(cwd, '.omx', 'setup-scope.json');
       await writeFile(statePath, JSON.stringify({ scope: 'user', installMode: 'plugin', mergeAgents: true, force: true }));
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'user', '--plugin', '--merge-agents']);
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'user', '--plugin', '--merge-agents']);
 
       await writeFile(statePath, JSON.stringify({ scope: 'project', mcpMode: 'compat', teamMode: 'disabled', mergeAgents: false }));
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'project', '--mcp', 'compat', '--disable-team', '--no-merge-agents']);
-      assert.doesNotMatch(resolveSetupRefreshArgs(cwd).join(' '), /--force/);
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'project', '--mcp', 'compat', '--disable-team', '--no-merge-agents']);
+      assert.doesNotMatch((await resolveSetupRefreshArgs(cwd)).join(' '), /--force/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -2024,10 +2051,10 @@ describe('persisted merge policy update replay', () => {
 			[{ scope: "user", mergeAgents: "true" }, ["setup", "--scope", "user", "--plugin"]],
 		] as const) {
 			await writeFile(statePath, JSON.stringify(record));
-			assert.deepEqual(resolveSetupRefreshArgs(cwd, userCodexHome), expected);
+			assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), expected);
 		}
       await writeFile(statePath, '{ broken');
-      assert.deepEqual(resolveSetupRefreshArgs(cwd, userCodexHome), ['setup', '--scope', 'user', '--plugin']);
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), ['setup', '--scope', 'user', '--plugin']);
     } finally {
       await rm(cwd, { recursive: true, force: true });
       await rm(userCodexHome, { recursive: true, force: true });
@@ -2046,7 +2073,7 @@ describe('persisted merge policy update replay', () => {
       await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'user', mergeAgents: false, force: true }));
       for (const platform of ['linux', 'win32'] as NodeJS.Platform[]) {
         calls.length = 0;
-        const result = runDeferredGlobalUpdate(cwd, ((_, args) => {
+        const result = await runDeferredGlobalUpdate(cwd, ((_, args) => {
           calls.push({ args: args as string[] });
           return { once() { return this; }, unref() {} } as unknown as ReturnType<typeof import('node:child_process').spawn>;
         }) as typeof import('node:child_process').spawn, platform, 12345, ownership);
@@ -2580,7 +2607,7 @@ describe('package-manager ownership', () => {
         ...owner,
         environment: { ...owner.environment, CODEX_HOME: join(cwd, 'codex-home') },
       };
-      const deferred = runDeferredGlobalUpdate(cwd, ((command, args) => {
+      const deferred = await runDeferredGlobalUpdate(cwd, ((command, args) => {
         deferredCalls.push({ command, args: args as string[] });
         return { once() { return this; }, unref() {} } as unknown as ReturnType<typeof import('node:child_process').spawn>;
       }) as typeof import('node:child_process').spawn, 'linux', 12345, deferredOwner);
@@ -2625,7 +2652,7 @@ describe('package-manager ownership', () => {
         assert.deepEqual(managerCalls, []);
 
         const workerCalls: string[] = [];
-        const deferred = runDeferredGlobalUpdate(cwd, ((command) => {
+      const deferred = await runDeferredGlobalUpdate(cwd, ((command) => {
           workerCalls.push(command);
           return { once() { return this; }, unref() {} } as unknown as ReturnType<typeof import('node:child_process').spawn>;
         }) as typeof import('node:child_process').spawn, 'linux', 12345, ownership);
