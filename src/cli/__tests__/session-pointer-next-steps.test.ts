@@ -163,8 +163,8 @@ describe('status-aware startup session-pointer next steps', () => {
     }
   });
 
-  it('prints inspection-only fail-closed guidance for malformed and identity-indeterminate pointers', async () => {
-    for (const fixture of ['malformed', 'identity-indeterminate'] as const) {
+  it('prints inspection-only guidance for malformed, unknown-schema, and foreign-cwd pointers', async () => {
+    for (const fixture of ['malformed', 'identity-indeterminate', 'foreign-cwd'] as const) {
       const wd = await createRepoCwd(`omx-next-steps-${fixture}-`);
       try {
         const env = await createLaunchEnv(wd);
@@ -175,11 +175,11 @@ describe('status-aware startup session-pointer next steps', () => {
           ? '{ malformed\n'
           : JSON.stringify({
             session_id: 'indeterminate-owner',
-            cwd: wd,
+            cwd: fixture === 'foreign-cwd' ? env.HOME : wd,
             pid: process.pid,
             started_at: new Date().toISOString(),
             platform: process.platform,
-            identity_schema_version: 3,
+            ...(fixture === 'identity-indeterminate' ? { identity_schema_version: 3 } : {}),
           });
         await writeFile(pointerPath, body, 'utf-8');
 
