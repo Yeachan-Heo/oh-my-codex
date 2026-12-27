@@ -1,0 +1,41 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "01MAWVPHVPZ2JQ885DQFGG03MJ",
+  "strategy": "manual-commit",
+  "branch": "fix/update-default-plugin-user-scope",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "src/cli/__tests__/update.test.ts",
+    "src/cli/update.ts"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 203832,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 24786924,
+    "output_tokens": 69340,
+    "api_call_count": 152
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 14,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "cli_version": "0.13.5",
+  "checkpoint_id": "01MAWVPHVPZ2JQ885DQFGG03MJ",
+  "session_id": "01a2b971-7fca-7901-86b7-809473f260f7",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-27T22:59:49.927751Z",
+  "branch": "fix/update-default-plugin-user-scope",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    "src/cli/__tests__/update.test.ts",
+    "src/cli/update.ts"
+  ],
+  "agent": "Codex",
+  "model": "gpt-6-luna",
+  "turn_id": "ead3f56c9101",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 203832,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 24786924,
+    "output_tokens": 69340,
+    "api_call_count": 152
+  },
+  "session_token_usage": {
+    "input_tokens": 367506,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 32212502,
+    "output_tokens": 111218,
+    "api_call_count": 228
+  },
+  "redaction": {
+    "replacements": 14,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 0,
+      "credentialed_uri": 0,
+      "entropy": 14,
+      "key_context": 0,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "session_metrics": {
+    "turn_count": 2
+  }
+}
