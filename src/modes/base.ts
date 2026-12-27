@@ -35,6 +35,7 @@ import {
   completeRalplanSession,
   outsideStateFileWriteTransaction,
   ralplanHandoffReviewerReplacementError,
+  reconcileRalplanReplacementReasonsFromState,
   stateWriteRequestsRalplanHandoff,
   withStateFileWriteTransaction,
   writeStateFile,
@@ -546,6 +547,13 @@ async function updateModeStateUnderCanonicalLock(
     beforeCommit,
     targetPath: join(scope.stateDir, 'run-state.json'),
   });
+  if ((mode === 'ralplan' || mode === 'autopilot') && scope.sessionId) {
+    await reconcileRalplanReplacementReasonsFromState(
+      projectRoot ?? process.cwd(),
+      scope.sessionId,
+      updated as Record<string, unknown>,
+    );
+  }
   if (isTrackedWorkflowMode(mode)) {
     const cwd = projectRoot ?? process.cwd();
     const ralplanCompletionHandled = mode === 'ralplan'

@@ -92,6 +92,9 @@ export interface RalplanDispatchDecision {
   child_completion: RalplanDispatchChildCompletion;
   child_verdict: RalplanDispatchChildVerdict;
   correlated_at?: string;
+  continuation_failed?: boolean;
+  reconciled_reason_code?: RalplanLaneReasonCode;
+  reconciled_at?: string;
 }
 
 export interface RalplanDispatchTrackingState {
@@ -404,16 +407,34 @@ export function isRalplanLaneReasonCode(value: unknown): value is RalplanLaneRea
     && (RALPLAN_LANE_REASON_CODES as readonly string[]).includes(value.trim());
 }
 
-/** Return the reviewer roles explained by a recorded Ralplan new_lane_reason value. */
-export function readRalplanLaneReasonRoles(value: unknown): RalplanDispatchRole[] {
-  if (isRalplanLaneReasonCode(value)) return ['architect', 'critic'];
+export interface RalplanLaneReasonRecord {
+  role: RalplanDispatchRole;
+  reasonCode: RalplanLaneReasonCode;
+}
+
+/** Return the reviewer roles and reason codes explained by a recorded new_lane_reason value. */
+export function readRalplanLaneReasonRecords(value: unknown): RalplanLaneReasonRecord[] {
+  if (isRalplanLaneReasonCode(value)) {
+    const reasonCode = value.trim() as RalplanLaneReasonCode;
+    return [{ role: 'architect', reasonCode }, { role: 'critic', reasonCode }];
+  }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
   const candidate = value as Record<string, unknown>;
   const reasonCodeRaw = candidate.reason_code ?? candidate.reasonCode ?? candidate.new_lane_reason;
   if (!isRalplanLaneReasonCode(reasonCodeRaw)) return [];
+  const reasonCode = reasonCodeRaw.trim() as RalplanLaneReasonCode;
   const targetRoleRaw = typeof candidate.role === 'string' ? candidate.role.trim().toLowerCase() : '';
-  if (!targetRoleRaw) return ['architect', 'critic'];
-  return targetRoleRaw === 'architect' || targetRoleRaw === 'critic' ? [targetRoleRaw] : [];
+  if (!targetRoleRaw) {
+    return [{ role: 'architect', reasonCode }, { role: 'critic', reasonCode }];
+  }
+  return targetRoleRaw === 'architect' || targetRoleRaw === 'critic'
+    ? [{ role: targetRoleRaw, reasonCode }]
+    : [];
+}
+
+/** Return the reviewer roles explained by a recorded Ralplan new_lane_reason value. */
+export function readRalplanLaneReasonRoles(value: unknown): RalplanDispatchRole[] {
+  return readRalplanLaneReasonRecords(value).map((record) => record.role);
 }
 
 function normalizeRalplanDispatchReviewCycle(value: unknown): number | 'unknown' {
@@ -440,6 +461,10 @@ function normalizeRalplanDispatchDecision(input: unknown): RalplanDispatchDecisi
   const childCompletion = normalizeRalplanChildCompletion(candidate.child_completion);
   const childVerdict = normalizeRalplanChildVerdict(candidate.child_verdict);
   const correlatedAt = readOptionalTrimmedString(candidate.correlated_at);
+  const reconciledReasonCode = isRalplanLaneReasonCode(candidate.reconciled_reason_code)
+    ? candidate.reconciled_reason_code.trim() as RalplanLaneReasonCode
+    : undefined;
+  const reconciledAt = readOptionalTrimmedString(candidate.reconciled_at);
   return {
     decision_id: decisionId,
     timestamp,
@@ -457,6 +482,9 @@ function normalizeRalplanDispatchDecision(input: unknown): RalplanDispatchDecisi
     child_completion: childCompletion,
     child_verdict: childVerdict,
     ...(correlatedAt ? { correlated_at: correlatedAt } : {}),
+    ...(candidate.continuation_failed === true ? { continuation_failed: true } : {}),
+    ...(reconciledReasonCode ? { reconciled_reason_code: reconciledReasonCode } : {}),
+    ...(reconciledAt ? { reconciled_at: reconciledAt } : {}),
   };
 }
 
@@ -1624,6 +1652,97 @@ export async function rollbackRalplanDispatchSpawn(
   });
 }
 
+export interface MarkRalplanDispatchContinuationFailedInput {
+  sessionId: string;
+  decisionId?: string;
+  role?: RalplanDispatchRole;
+  timestamp?: string;
+}
+
+/** Mark a recorded continuation decision as failed so it cannot reconcile a replacement. */
+export async function markRalplanDispatchContinuationFailed(
+  cwd: string,
+  input: MarkRalplanDispatchContinuationFailedInput,
+): Promise<RalplanDispatchDecision | null> {
+  const sessionId = input.sessionId.trim();
+  if (!sessionId) return null;
+  const decisionId = input.decisionId?.trim();
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
+    const strict = readSubagentTrackingStateStrictSync(cwd);
+    if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
+    const next = normalizeSubagentTrackingState(strict.state);
+    const session = next.sessions[sessionId];
+    const dispatch = session?.ralplan_dispatch;
+    if (!session || !dispatch) return null;
+    let index = -1;
+    for (let cursor = dispatch.decisions.length - 1; cursor >= 0; cursor -= 1) {
+      const candidate = dispatch.decisions[cursor];
+      if (!candidate || candidate.action !== 'continue' || candidate.continuation_failed === true) continue;
+      if (decisionId && candidate.decision_id !== decisionId) continue;
+      if (input.role && candidate.role !== input.role) continue;
+      index = cursor;
+      break;
+    }
+    if (index < 0) return null;
+    const updated: RalplanDispatchDecision = { ...dispatch.decisions[index]!, continuation_failed: true };
+    const decisions = [...dispatch.decisions];
+    decisions[index] = updated;
+    next.sessions[sessionId] = {
+      ...session,
+      updated_at: timestamp,
+      ralplan_dispatch: { ...dispatch, decisions },
+    };
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return updated;
+  });
+}
+
+/** Persist role-scoped new_lane_reason corrections onto unexplained spawn decisions. */
+export async function reconcileRalplanReviewerReplacementsForStateReason(
+  cwd: string,
+  sessionId: string,
+  reasonValue: unknown,
+  timestamp = new Date().toISOString(),
+): Promise<RalplanDispatchDecision[]> {
+  const normalizedSessionId = sessionId.trim();
+  const records = readRalplanLaneReasonRecords(reasonValue);
+  if (!normalizedSessionId || records.length === 0) return [];
+  return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
+    const strict = readSubagentTrackingStateStrictSync(cwd);
+    if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
+    const next = normalizeSubagentTrackingState(strict.state);
+    const session = next.sessions[normalizedSessionId];
+    const dispatch = session?.ralplan_dispatch;
+    if (!session || !dispatch) return [];
+    const reconciled: RalplanDispatchDecision[] = [];
+    const decisions = dispatch.decisions.map((decision) => {
+      if (decision.action !== 'spawn' || decision.prior_child_id === 'unknown' || decision.reason_code !== 'unknown') {
+        return decision;
+      }
+      const record = records.find((candidate) => candidate.role === decision.role);
+      if (!record || decision.reconciled_reason_code === record.reasonCode) return decision;
+      const updated: RalplanDispatchDecision = {
+        ...decision,
+        reconciled_reason_code: record.reasonCode,
+        reconciled_at: timestamp,
+      };
+      reconciled.push(updated);
+      return updated;
+    });
+    if (reconciled.length === 0) return [];
+    next.sessions[normalizedSessionId] = {
+      ...session,
+      updated_at: timestamp,
+      ralplan_dispatch: { ...dispatch, decisions },
+    };
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return reconciled;
+  });
+}
+
 export interface UnexplainedRalplanReplacement {
   decision_id: string;
   timestamp: string;
@@ -1664,12 +1783,14 @@ export function findUnexplainedRalplanReviewerReplacements(
       const decisionMs = Date.parse(decision.timestamp);
       if (Number.isFinite(decisionMs) && decisionMs < startedAtMs) continue;
     }
+    if (decision.reconciled_reason_code) continue;
     if (explainedRoles.has(decision.role)) continue;
     // Later corrective evidence reconciles an earlier unexplained replacement:
     // continuing the original lane or a later justified same-role replacement.
     const reconciled = decisions.slice(index + 1).some((later) => {
       if (later.role !== decision.role) return false;
       if (later.action === 'continue') {
+        if (later.continuation_failed === true) return false;
         const target = later.resulting_child_id !== 'unknown'
           ? later.resulting_child_id
           : later.prior_child_id;

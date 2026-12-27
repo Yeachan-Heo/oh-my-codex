@@ -17,11 +17,16 @@ const NATIVE_ROOT = 'codex-issue-5001-root';
 const ARCHITECT_A = 'codex-issue-5001-architect-a';
 const ARCHITECT_B = 'codex-issue-5001-architect-b';
 const ARCHITECT_C = 'codex-issue-5001-architect-c';
+const CRITIC_A = 'codex-issue-5001-critic-a';
+const CRITIC_B = 'codex-issue-5001-critic-b';
+
+type ReviewerRole = 'architect' | 'critic';
 
 async function writeAgentTranscript(
   cwd: string,
   childId: string,
   filename: string,
+  role: ReviewerRole = 'architect',
 ): Promise<string> {
   const transcriptPath = join(cwd, filename);
   await writeFile(
@@ -35,8 +40,8 @@ async function writeAgentTranscript(
           subagent: {
             thread_spawn: {
               parent_thread_id: NATIVE_ROOT,
-              agent_nickname: 'Architect',
-              agent_role: 'architect',
+              agent_nickname: role === 'architect' ? 'Architect' : 'Critic',
+              agent_role: role,
             },
           },
         },
@@ -102,7 +107,7 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     assert.equal(stderr.length, 0);
   }
 
-  async function spawnArchitect(prompt: string, toolUseId: string): Promise<void> {
+  async function spawnReviewer(role: ReviewerRole, prompt: string, toolUseId: string): Promise<void> {
     const result = await dispatchCodexNativeHook({
       hook_event_name: 'PreToolUse',
       cwd,
@@ -110,41 +115,54 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
       thread_id: NATIVE_ROOT,
       tool_use_id: toolUseId,
       tool_name: 'collaboration.spawn_agent',
-      tool_input: { agent_role: 'architect', prompt },
+      tool_input: { agent_role: role, prompt },
     }, { cwd });
     assert.equal(result.outputJson?.decision, undefined);
   }
 
-  async function startAgentChild(childId: string, transcriptPath: string, turnId: string): Promise<void> {
+  async function spawnArchitect(prompt: string, toolUseId: string): Promise<void> {
+    await spawnReviewer('architect', prompt, toolUseId);
+  }
+
+  async function startAgentChild(
+    childId: string,
+    transcriptPath: string,
+    turnId: string,
+    role: ReviewerRole = 'architect',
+  ): Promise<void> {
     const result = await dispatchCodexNativeHook({
       hook_event_name: 'SubagentStart',
       cwd,
       session_id: NATIVE_ROOT,
       thread_id: NATIVE_ROOT,
       agent_id: childId,
-      agent_type: 'architect',
+      agent_type: role,
       transcript_path: transcriptPath,
       turn_id: turnId,
     }, { cwd });
     assert.equal(result.outputJson, null);
   }
 
-  async function stopAgentChild(childId: string, turnId: string): Promise<void> {
+  async function stopAgentChild(
+    childId: string,
+    turnId: string,
+    role: ReviewerRole = 'architect',
+  ): Promise<void> {
     const result = await dispatchCodexNativeHook({
       hook_event_name: 'SubagentStop',
       cwd,
       session_id: NATIVE_ROOT,
       thread_id: NATIVE_ROOT,
       agent_id: childId,
-      agent_type: 'architect',
+      agent_type: role,
       turn_id: turnId,
       last_assistant_message: 'ITERATE: plan needs another review iteration',
     }, { cwd });
     assert.equal(result.outputJson, null);
   }
 
-  async function continueArchitect(target: string, toolUseId: string): Promise<void> {
-    const result = await dispatchCodexNativeHook({
+  function continuationPayload(target: string, toolUseId: string): Record<string, unknown> {
+    return {
       hook_event_name: 'PreToolUse',
       cwd,
       session_id: NATIVE_ROOT,
@@ -152,16 +170,35 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
       tool_use_id: toolUseId,
       tool_name: 'collaboration.followup_task',
       tool_input: { target, message: 'PRIVATE_CONTINUE_PROMPT' },
-    }, { cwd });
+    };
+  }
+
+  async function continueArchitect(target: string, toolUseId: string): Promise<void> {
+    const result = await dispatchCodexNativeHook(continuationPayload(target, toolUseId), { cwd });
     assert.equal(result.outputJson?.decision, undefined);
   }
 
-  async function writeReplacementReason(reasonCode: 'requirements_changed' | 'continuation_unavailable'): Promise<void> {
+  async function failContinueArchitect(target: string, toolUseId: string): Promise<void> {
+    const payload = continuationPayload(target, toolUseId);
+    const pre = await dispatchCodexNativeHook(payload, { cwd });
+    assert.equal(pre.outputJson?.decision, undefined);
+    const post = await dispatchCodexNativeHook({
+      ...payload,
+      hook_event_name: 'PostToolUse',
+      tool_response: { success: false, error: 'unknown tool: collaboration.followup_task is unavailable' },
+    }, { cwd });
+    assert.equal(post.outputJson?.decision, undefined);
+  }
+
+  async function writeReplacementReason(
+    reasonCode: 'requirements_changed' | 'continuation_unavailable',
+    role: ReviewerRole = 'architect',
+  ): Promise<void> {
     const response = await executeStateOperation('state_write', {
       workingDirectory: cwd,
       session_id: CANONICAL_SESSION,
       mode: 'ralplan',
-      new_lane_reason: { role: 'architect', reason_code: reasonCode },
+      new_lane_reason: { role, reason_code: reasonCode },
     });
     assert.notEqual(response.isError, true, JSON.stringify(response.payload));
   }
@@ -511,6 +548,69 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     const state = await readRalplanState(cwd);
     assert.equal(state.active, false);
     assert.equal(state.current_phase, 'cancelled');
+  });
+
+  it('does not clear the rejection when continuing the original lane fails', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'failed-continue-a.jsonl');
+    const transcriptB = await writeAgentTranscript(cwd, ARCHITECT_B, 'failed-continue-b.jsonl');
+
+    await spawnArchitect('PRIVATE_FAILED_CONTINUE_FIRST_PROMPT', 'failed-continue-first');
+    await startAgentChild(ARCHITECT_A, transcriptA, 'failed-continue-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'failed-continue-turn-1');
+    await spawnArchitect('PRIVATE_FAILED_CONTINUE_REPLACEMENT_PROMPT', 'failed-continue-replacement');
+    await startAgentChild(ARCHITECT_B, transcriptB, 'failed-continue-turn-2');
+    await stopAgentChild(ARCHITECT_B, 'failed-continue-turn-2');
+
+    await failContinueArchitect(ARCHITECT_A, 'failed-continue-tool');
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions[2]?.action, 'continue');
+    assert.equal(decisions[2]?.continuation_failed, true);
+
+    const rejected = await writeTerminalHandoff(ARCHITECT_A);
+    assert.equal(rejected.isError, true, 'a failed continuation must not reconcile the replacement');
+    assert.match(JSON.stringify(rejected.payload), /new_lane_reason/);
+
+    await continueArchitect(ARCHITECT_A, 'successful-continue-tool');
+    const response = await writeTerminalHandoff(ARCHITECT_A);
+    assert.notEqual(response.isError, true, JSON.stringify(response.payload));
+    assert.equal((await readRalplanState(cwd)).active, false);
+  });
+
+  it('persists role-scoped structured corrections for both reviewers', async () => {
+    await setupRalplanFixture();
+    const architectA = await writeAgentTranscript(cwd, ARCHITECT_A, 'scoped-architect-a.jsonl');
+    const architectB = await writeAgentTranscript(cwd, ARCHITECT_B, 'scoped-architect-b.jsonl');
+    const criticA = await writeAgentTranscript(cwd, CRITIC_A, 'scoped-critic-a.jsonl', 'critic');
+    const criticB = await writeAgentTranscript(cwd, CRITIC_B, 'scoped-critic-b.jsonl', 'critic');
+
+    await spawnArchitect('PRIVATE_SCOPED_ARCHITECT_FIRST_PROMPT', 'scoped-architect-first');
+    await startAgentChild(ARCHITECT_A, architectA, 'scoped-architect-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'scoped-architect-turn-1');
+    await spawnArchitect('PRIVATE_SCOPED_ARCHITECT_REPLACEMENT_PROMPT', 'scoped-architect-replacement');
+    await startAgentChild(ARCHITECT_B, architectB, 'scoped-architect-turn-2');
+    await stopAgentChild(ARCHITECT_B, 'scoped-architect-turn-2');
+    await spawnReviewer('critic', 'PRIVATE_SCOPED_CRITIC_FIRST_PROMPT', 'scoped-critic-first');
+    await startAgentChild(CRITIC_A, criticA, 'scoped-critic-turn-1', 'critic');
+    await stopAgentChild(CRITIC_A, 'scoped-critic-turn-1', 'critic');
+    await spawnReviewer('critic', 'PRIVATE_SCOPED_CRITIC_REPLACEMENT_PROMPT', 'scoped-critic-replacement');
+    await startAgentChild(CRITIC_B, criticB, 'scoped-critic-turn-2', 'critic');
+    await stopAgentChild(CRITIC_B, 'scoped-critic-turn-2', 'critic');
+
+    const before = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(before.length, 4);
+    assert.equal(before[1]?.role, 'architect');
+    assert.equal(before[3]?.role, 'critic');
+
+    await writeReplacementReason('continuation_unavailable', 'architect');
+    await writeReplacementReason('requirements_changed', 'critic');
+    const after = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(after[1]?.reconciled_reason_code, 'continuation_unavailable');
+    assert.equal(after[3]?.reconciled_reason_code, 'requirements_changed');
+
+    const response = await writeTerminalHandoff(ARCHITECT_B);
+    assert.notEqual(response.isError, true, JSON.stringify(response.payload));
+    assert.equal((await readRalplanState(cwd)).active, false);
   });
 
   it('uses the restarted Ralplan start for Autopilot handoff validation', async () => {

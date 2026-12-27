@@ -68,6 +68,7 @@ import { normalizeAutopilotPhase } from '../autopilot/fsm.js';
 import {
   ralplanReviewerReplacementHandoffError,
   readRalplanLaneReasonRoles,
+  reconcileRalplanReviewerReplacementsForStateReason,
   type RalplanDispatchRole,
 } from '../subagents/tracker.js';
 export const SUPPORTED_STATE_READ_MODES = [
@@ -393,6 +394,19 @@ function readRecordedRalplanLaneReasonRoles(
     }
   }
   return [...roles];
+}
+
+export async function reconcileRalplanReplacementReasonsFromState(
+  cwd: string,
+  sessionId: string | undefined,
+  state: Record<string, unknown>,
+): Promise<void> {
+  if (!sessionId?.trim()) return;
+  await reconcileRalplanReviewerReplacementsForStateReason(
+    cwd,
+    sessionId,
+    stateFieldForHandoff(state, 'new_lane_reason'),
+  ).catch(() => {});
 }
 
 export async function ralplanHandoffReviewerReplacementError(
@@ -1084,6 +1098,9 @@ export async function executeStateOperation(
           }
         if (validationError) {
           return;
+        }
+        if ((mode === 'ralplan' || mode === 'autopilot') && effectiveSessionId) {
+          await reconcileRalplanReplacementReasonsFromState(cwd, effectiveSessionId, merged);
         }
 
         if (mode === SKILL_ACTIVE_STATE_MODE) {
