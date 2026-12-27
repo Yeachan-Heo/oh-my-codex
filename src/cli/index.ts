@@ -3608,7 +3608,10 @@ export async function reportDetachedSessionPointerGuidance(
       const reportedOwner = normalizeDetachedOmxSessionId(candidate.ownerOmxSessionId);
       const currentNative = normalizeDetachedNativeSessionId(pointer.state?.native_session_id);
       const reportedNative = normalizeDetachedNativeSessionId(candidate.nativeSessionId);
-      if (!currentOwner || !reportedOwner || currentOwner !== reportedOwner
+      if (pointer.status === "absent") {
+        // No pointer remains at this cwd; keep the bounded abort-derived status so
+        // the carried owner-conflict guidance stays actionable.
+      } else if (!currentOwner || !reportedOwner || currentOwner !== reportedOwner
         || (candidate.nativeSessionId !== undefined && (!reportedNative || currentNative !== reportedNative))) {
         status = pointer.status === "identity-indeterminate" ? "identity-indeterminate" : "uncertain";
       } else if (pointer.status === "stale-dead") {
@@ -5566,6 +5569,8 @@ if (command !== "launch" && command !== "resume") {
     if (err instanceof DetachedLaunchSafetyError) {
       console.error(`Error: ${err.message}`);
       console.error(`[omx] detached launch safety report: ${renderDetachedLaunchSafetyReport(err)}`);
+      const carriedAbort = findDetachedSessionPointerAbort(err.cause);
+      if (carriedAbort) console.error(`[omx] session pointer launch aborted: ${carriedAbort.code}`);
       await reportDetachedSessionPointerGuidance(err.cause, process.cwd(), findResumeCodexSubcommandIndex(args) >= 0);
     } else {
       console.error(`Error: ${err instanceof Error ? err.message : err}`);

@@ -87,6 +87,15 @@ export function formatSessionPointerNextSteps(options: SessionPointerNextStepsOp
   const lines: string[] = [];
   const ownerOmxSessionId = safeOmxSessionId(options.ownerOmxSessionId);
   const nativeSessionId = safeNativeSessionId(options.nativeSessionId);
+  const pushDistinctRootGuidance = (): void => {
+    if (options.allowDistinctRootGuidance !== true || !cwdDefault(cwd)) return;
+    lines.push('[omx] concurrent conversations in this checkout require distinct user-specified OMX_ROOT values.');
+    lines.push('[omx] Choose a distinct directory and set OMX_ROOT before launching the additional conversation.');
+    lines.push('[omx] POSIX: OMX_ROOT="$HOME/.omx/instances/second-conversation" omx');
+    lines.push('[omx] PowerShell: $env:OMX_ROOT = "$HOME/.omx/instances/second-conversation"; omx');
+    lines.push('[omx] cmd.exe: set "OMX_ROOT=%USERPROFILE%\\.omx\\instances\\second-conversation" && omx');
+    lines.push('[omx] The selected OMX_ROOT is used literally; OMX does not reroute or allocate one automatically.');
+  };
 
   if (options.status === 'stale-dead') {
     if (ownerOmxSessionId && nativeSessionId) {
@@ -115,14 +124,7 @@ export function formatSessionPointerNextSteps(options: SessionPointerNextStepsOp
     }
     lines.push('[omx] Next steps (live session pointer owner):');
     lines.push('[omx]   Attach to the existing owner session when available; finish it before starting another conversation under this root.');
-    if (options.allowDistinctRootGuidance === true && cwdDefault(cwd)) {
-      lines.push('[omx] concurrent conversations in this checkout require distinct user-specified OMX_ROOT values.');
-      lines.push('[omx] Choose a distinct directory and set OMX_ROOT before launching the additional conversation.');
-      lines.push('[omx] POSIX: OMX_ROOT="$HOME/.omx/instances/second-conversation" omx');
-      lines.push('[omx] PowerShell: $env:OMX_ROOT = "$HOME/.omx/instances/second-conversation"; omx');
-      lines.push('[omx] cmd.exe: set "OMX_ROOT=%USERPROFILE%\\.omx\\instances\\second-conversation" && omx');
-      lines.push('[omx] The selected OMX_ROOT is used literally; OMX does not reroute or allocate one automatically.');
-    }
+    pushDistinctRootGuidance();
     return lines.join('\n');
   }
 
@@ -135,6 +137,7 @@ export function formatSessionPointerNextSteps(options: SessionPointerNextStepsOp
     } else {
       lines.push('[omx]   Attach to the existing owner with `omx doctor` guidance.');
     }
+    pushDistinctRootGuidance();
     return lines.join('\n');
   }
   if (options.status === 'live-unattached') {
@@ -142,6 +145,7 @@ export function formatSessionPointerNextSteps(options: SessionPointerNextStepsOp
     if (ownerOmxSessionId) lines.push(`[omx]   OMX session: ${ownerOmxSessionId}`);
     if (nativeSessionId) lines.push(`[omx]   Native Codex session: ${nativeSessionId}`);
     lines.push('[omx]   Inspect the existing owner with `omx doctor` before continuing.');
+    pushDistinctRootGuidance();
     return lines.join('\n');
   }
 

@@ -140,12 +140,20 @@ describe('status-aware startup session-pointer next steps', () => {
       const output = result.stderr;
       assert.match(output, /\[omx\] Next steps \((?:live unattached|uncertain identity-indeterminate) session pointer/);
       assert.match(output, /omx doctor/);
-      assert.doesNotMatch(output, /distinct user-specified OMX_ROOT values/);
+      if (process.platform === 'linux') {
+        assert.match(output, /distinct user-specified OMX_ROOT values/);
+      } else {
+        assert.doesNotMatch(output, /distinct user-specified OMX_ROOT values/);
+      }
       assert.doesNotMatch(output, /omx resume/);
 
       const resume = runOmx(wd, ['--direct', 'resume'], env);
       assert.notEqual(resume.status, 0, resume.error || resume.stderr || resume.stdout);
-      assert.match(resume.stderr, /Next steps \(uncertain identity-indeterminate session pointer\)/);
+      if (process.platform === 'linux') {
+        assert.match(resume.stderr, /Next steps \(live session pointer owner\)/);
+      } else {
+        assert.match(resume.stderr, /Next steps \(uncertain identity-indeterminate session pointer\)/);
+      }
       assert.match(resume.stderr, /omx doctor/);
       assert.doesNotMatch(resume.stderr, /POSIX: OMX_ROOT/);
       assert.doesNotMatch(resume.stderr, /omx resume/);

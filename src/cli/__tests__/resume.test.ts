@@ -1103,7 +1103,7 @@ fi | sort
       await mkdir(join(t.wd, 'home', '.codex'), { recursive: true });
       const result = runOmx(t.wd, ['resume', '--last'], t.env);
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /no previous sessions found/);
+      assert.match(result.stderr, /no eligible OMX sessions found/);
       assert.doesNotMatch(result.stderr, /recovered verified-dead/);
       assert.equal(await readFile(t.pointer, 'utf8'), t.bytes);
       assert.deepEqual(await t.quarantines(), []);
