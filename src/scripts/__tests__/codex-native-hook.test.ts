@@ -49,6 +49,7 @@ import {
 	writeSessionStart,
 } from "../../hooks/session.js";
 import { neutralizeOwnedRoutingRalplan } from '../../ralplan/documented-leader-preflight.js';
+import { WRITABLE_STATE_SCOPE_ERRORS } from '../../mcp/state-paths.js';
 import { resetTriageConfigCache } from "../../hooks/triage-config.js";
 import { executeStateOperation } from "../../state/operations.js";
 import { HUD_TMUX_HEIGHT_LINES } from "../../hud/constants.js";
@@ -166,6 +167,112 @@ function buildExactByteHookPayload(eventName: "PreToolUse" | "PostToolUse", byte
 async function writeJson(path: string, value: unknown): Promise<void> {
 	await mkdir(dirname(path), { recursive: true }).catch(() => {});
 	await writeFile(path, JSON.stringify(value, null, 2));
+}
+
+function stopTranscriptLine(type: string, payload: unknown): string {
+	return JSON.stringify({ timestamp: "2026-12-27T00:00:00.000Z", type, payload });
+}
+
+function stopCheckpointCallLine(callId: string, command = "omx ultragoal checkpoint --goal-id G001-demo --status complete --evidence done --json"): string {
+	return stopTranscriptLine("response_item", {
+		type: "function_call",
+		name: "exec_command",
+		call_id: callId,
+		arguments: JSON.stringify({ cmd: command, workdir: "/tmp/worktree" }),
+	});
+}
+
+function stopExecCallLine(callId: string, command: string): string {
+	return stopTranscriptLine("response_item", {
+		type: "function_call",
+		name: "exec_command",
+		call_id: callId,
+		arguments: JSON.stringify({ cmd: command, workdir: "/tmp/worktree" }),
+	});
+}
+
+function stopCallOutputLine(callId: string, output: string): string {
+	return stopTranscriptLine("response_item", {
+		type: "function_call_output",
+		call_id: callId,
+		output,
+	});
+}
+
+function stopWritableScopeFailureOutput(): string {
+	return [
+		"Chunk ID: 000000",
+		"Wall time: 0.1000 seconds",
+		"Process exited with code 1",
+		"Final output:",
+		`[ultragoal] Refusing a durable ultragoal mutation before writable lifecycle authority is restored: ${WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch} Restore the state root used by the OMX launcher or attach to the recorded owner session, then retry.`,
+	].join("\n");
+}
+
+async function writeUltragoalStopScopeFixture(cwd: string): Promise<void> {
+	await writeJson(join(cwd, ".omx", "ultragoal", "goals.json"), {
+		version: 1,
+		activeGoalId: "G001-demo",
+		goals: [
+			{ id: "G001-demo", status: "in_progress", objective: "Demo goal" },
+		],
+	});
+	await writeJson(join(cwd, ".omx", "state", "session.json"), {
+		session_id: "sess-worktree-tool-shell",
+		cwd,
+	});
+}
+
+async function writeStopTranscript(cwd: string, name: string, lines: string[]): Promise<string> {
+	const path = join(cwd, name);
+	await writeFile(path, `${lines.join("\n")}\n`);
+	return path;
+}
+
+async function withHealthyHookStateRoot<T>(
+	cwd: string,
+	sessionId: string,
+	run: (isolatedRoot: string) => Promise<T>,
+): Promise<T> {
+	const isolatedRoot = await mkdtemp(join(tmpdir(), "omx-stop-isolated-root-"));
+	const keys = ["OMX_ROOT", "OMX_STATE_ROOT", "OMX_TEAM_STATE_ROOT", "OMX_SESSION_ID"] as const;
+	const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+	try {
+		await writeJson(join(isolatedRoot, ".omx", "state", "session.json"), {
+			session_id: sessionId,
+			cwd,
+			state_root: join(isolatedRoot, ".omx", "state"),
+		});
+		process.env.OMX_ROOT = isolatedRoot;
+		delete process.env.OMX_STATE_ROOT;
+		delete process.env.OMX_TEAM_STATE_ROOT;
+		process.env.OMX_SESSION_ID = sessionId;
+		return await run(isolatedRoot);
+	} finally {
+		for (const key of keys) {
+			const value = previous[key];
+			if (typeof value === "string") process.env[key] = value;
+			else delete process.env[key];
+		}
+		await rm(isolatedRoot, { recursive: true, force: true });
+	}
+}
+
+async function dispatchUltragoalStopTranscriptCase(
+	cwd: string,
+	transcriptPath: string,
+	overrides: Record<string, unknown> = {},
+) {
+	return withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => dispatchCodexNativeHook({
+		hook_event_name: "Stop",
+		cwd,
+		session_id: "sess-isolated-owner",
+		thread_id: "thread-stop-scope",
+		turn_id: "turn-current",
+		transcript_path: transcriptPath,
+		last_assistant_message: "Goal complete.",
+		...overrides,
+	}, { cwd }));
 }
 
 function readLinuxStartTicks(pid: number): number | null {
@@ -9339,6 +9446,285 @@ standardMaxRounds = 15
         else delete process.env[key];
       }
       await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("surfaces current-turn transcript writable scope failure when the hook root is healthy", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-scope-stop-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const pointerPath = join(cwd, ".omx", "state", "session.json");
+      const pointerBefore = await readFile(pointerPath, "utf-8");
+      const transcriptPath = await writeStopTranscript(cwd, "rollout-stop-scope.jsonl", [
+        stopTranscriptLine("session_meta", { id: "thread-stop-scope", session_id: "thread-stop-scope", cwd }),
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-checkpoint"),
+        stopCallOutputLine("call-checkpoint", stopWritableScopeFailureOutput()),
+      ]);
+      const payload = {
+        hook_event_name: "Stop",
+        cwd,
+        session_id: "sess-isolated-owner",
+        thread_id: "thread-stop-scope",
+        turn_id: "turn-current",
+        transcript_path: transcriptPath,
+        last_assistant_message: "Goal complete.",
+      };
+
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const result = await dispatchCodexNativeHook(payload, { cwd });
+        assert.equal(result.outputJson?.decision, "block");
+        assert.equal(result.outputJson?.stopReason, "ultragoal_writable_scope_unresolved");
+        const systemMessage = String(result.outputJson?.systemMessage);
+        assert.ok(systemMessage.includes(WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch));
+        assert.match(systemMessage, /code: sessionBindingMismatch/);
+        assert.match(systemMessage, /tool invocation failed with this writable state scope error in the transcript/);
+        assert.match(systemMessage, /Do not repeat the same checkpoint command/);
+        assert.match(systemMessage, /omx session pointer recover/);
+        assert.equal(await readFile(pointerPath, "utf-8"), pointerBefore);
+
+        const replayed = await dispatchCodexNativeHook({ ...payload, stop_hook_active: true }, { cwd });
+        assert.equal(replayed.outputJson, null);
+        assert.equal(await readFile(pointerPath, "utf-8"), pointerBefore);
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("does not infer a root mismatch from prior-turn or superseded checkpoint evidence", async () => {
+    const cases: Array<[string, string[]]> = [
+      ["prior-turn mismatch only", [
+        stopTranscriptLine("session_meta", { id: "thread-stop-scope", session_id: "thread-stop-scope", cwd: "/tmp/worktree" }),
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-prior" }),
+        stopCheckpointCallLine("call-prior"),
+        stopCallOutputLine("call-prior", stopWritableScopeFailureOutput()),
+        stopTranscriptLine("event_msg", { type: "task_complete", turn_id: "turn-prior" }),
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+      ]],
+      ["older failed checkpoint before a newer successful checkpoint", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-older"),
+        stopCallOutputLine("call-older", stopWritableScopeFailureOutput()),
+        stopCheckpointCallLine("call-newer"),
+        stopCallOutputLine("call-newer", "Process exited with code 0\nFinal output:\nok"),
+      ]],
+      ["older failed checkpoint before a newer invocation without output", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-older"),
+        stopCallOutputLine("call-older", stopWritableScopeFailureOutput()),
+        stopCheckpointCallLine("call-newer"),
+      ]],
+      ["unrelated later output contains the mismatch code after a successful checkpoint", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-checkpoint"),
+        stopCallOutputLine("call-checkpoint", "Process exited with code 0\nFinal output:\nok"),
+        stopExecCallLine("call-unrelated", "echo done"),
+        stopCallOutputLine("call-unrelated", stopWritableScopeFailureOutput()),
+      ]],
+    ];
+
+    for (const [label, lines] of cases) {
+      const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-noninfer-"));
+      try {
+        await writeUltragoalStopScopeFixture(cwd);
+        const transcriptPath = await writeStopTranscript(cwd, "rollout-stop-scope.jsonl", lines);
+        const result = await dispatchUltragoalStopTranscriptCase(cwd, transcriptPath);
+        assert.equal(result.outputJson?.decision, "block", label);
+        assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", label);
+        assert.doesNotMatch(
+          String(result.outputJson?.systemMessage),
+          /writable state scope cannot be resolved/,
+          label,
+        );
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("pairs the current-turn checkpoint output even when a later unrelated tool output follows", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-paired-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const transcriptPath = await writeStopTranscript(cwd, "rollout-stop-scope.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-checkpoint"),
+        stopCallOutputLine("call-checkpoint", stopWritableScopeFailureOutput()),
+        stopExecCallLine("call-unrelated", "echo done"),
+        stopCallOutputLine("call-unrelated", "Process exited with code 0\nFinal output:\ndone"),
+      ]);
+      const result = await dispatchUltragoalStopTranscriptCase(cwd, transcriptPath);
+      assert.equal(result.outputJson?.decision, "block");
+      assert.equal(result.outputJson?.stopReason, "ultragoal_writable_scope_unresolved");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores checkpoint examples and writable-scope diagnostics printed from heredoc bodies", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-heredoc-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const heredocCommand = [
+        "cat <<'EOF'",
+        "omx ultragoal checkpoint --goal-id G001-demo --status complete --evidence done --json",
+        WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch,
+        "EOF",
+      ].join("\n");
+      const transcriptPath = await writeStopTranscript(cwd, "rollout-stop-scope.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopExecCallLine("call-heredoc", heredocCommand),
+        stopCallOutputLine(
+          "call-heredoc",
+          `${heredocCommand.replace(/^cat <<'EOF'\n/, "").replace(/\nEOF$/, "")}\nProcess exited with code 0`,
+        ),
+      ]);
+      const result = await dispatchUltragoalStopTranscriptCase(cwd, transcriptPath);
+      assert.equal(result.outputJson?.decision, "block");
+      assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+      assert.doesNotMatch(
+        String(result.outputJson?.systemMessage),
+        /writable state scope cannot be resolved/,
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("fails closed on missing, malformed, duplicate, or conflicting current-turn boundary evidence", async () => {
+    const mismatchOutput = stopWritableScopeFailureOutput();
+    const checkpointLines = [
+      stopCheckpointCallLine("call-checkpoint"),
+      stopCallOutputLine("call-checkpoint", mismatchOutput),
+    ];
+    const cases: Array<[string, string[], Record<string, unknown>?]> = [
+      ["missing turn boundary", [
+        stopTranscriptLine("session_meta", { id: "thread-stop-scope", session_id: "thread-stop-scope" }),
+        ...checkpointLines,
+      ]],
+      ["missing matching turn boundary", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-other" }),
+        ...checkpointLines,
+      ]],
+      ["malformed boundary turn id", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: 42 }),
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        ...checkpointLines,
+      ]],
+      ["duplicate matching boundaries", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        ...checkpointLines,
+      ]],
+      ["later conflicting turn start", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-newer" }),
+        ...checkpointLines,
+      ]],
+      ["conflicting payload turn_id aliases", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        ...checkpointLines,
+      ], { turn_id: "turn-current", turnId: "turn-other" }],
+      ["malformed transcript record", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        "{not json",
+        ...checkpointLines,
+      ]],
+      ["checkpoint output after the current turn terminal boundary", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-checkpoint"),
+        stopTranscriptLine("event_msg", { type: "task_complete", turn_id: "turn-current" }),
+        stopCallOutputLine("call-checkpoint", mismatchOutput),
+      ]],
+      ["duplicate matching terminal boundaries", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopTranscriptLine("event_msg", { type: "task_complete", turn_id: "turn-current" }),
+        stopTranscriptLine("event_msg", { type: "turn_aborted", turn_id: "turn-current" }),
+        ...checkpointLines,
+      ]],
+    ];
+
+    for (const [label, lines, overrides] of cases) {
+      const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-boundary-"));
+      try {
+        await writeUltragoalStopScopeFixture(cwd);
+        const transcriptPath = await writeStopTranscript(cwd, "rollout-stop-scope.jsonl", lines);
+        const result = await dispatchUltragoalStopTranscriptCase(cwd, transcriptPath, overrides);
+        assert.equal(result.outputJson?.decision, "block", label);
+        assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", label);
+        assert.doesNotMatch(
+          String(result.outputJson?.systemMessage),
+          /writable state scope cannot be resolved/,
+          label,
+        );
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("fails closed on ambiguous checkpoint invocation/output correlation", async () => {
+    const mismatchOutput = stopWritableScopeFailureOutput();
+    const cases: Array<[string, string[]]> = [
+      ["checkpoint invocation without call_id", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopTranscriptLine("response_item", {
+          type: "function_call",
+          name: "exec_command",
+          arguments: JSON.stringify({ cmd: "omx ultragoal checkpoint --goal-id G001-demo --status complete --json" }),
+        }),
+        stopCallOutputLine("call-checkpoint", mismatchOutput),
+      ]],
+      ["duplicate invocation call_id", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-checkpoint"),
+        stopCheckpointCallLine("call-checkpoint"),
+        stopCallOutputLine("call-checkpoint", mismatchOutput),
+      ]],
+      ["duplicate output call_id", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-checkpoint"),
+        stopCallOutputLine("call-checkpoint", mismatchOutput),
+        stopCallOutputLine("call-checkpoint", "ok"),
+      ]],
+      ["output before invocation", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCallOutputLine("call-checkpoint", mismatchOutput),
+        stopCheckpointCallLine("call-checkpoint"),
+      ]],
+      ["mismatched output record type", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("call-checkpoint"),
+        stopTranscriptLine("response_item", {
+          type: "custom_tool_call_output",
+          call_id: "call-checkpoint",
+          output: mismatchOutput,
+        }),
+      ]],
+      ["checkpoint command quoted in an unrelated invocation", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopExecCallLine("call-unrelated", "echo 'omx ultragoal checkpoint --goal-id G001-demo --status complete --json'"),
+        stopCallOutputLine("call-unrelated", mismatchOutput),
+      ]],
+    ];
+
+    for (const [label, lines] of cases) {
+      const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-correlation-"));
+      try {
+        await writeUltragoalStopScopeFixture(cwd);
+        const transcriptPath = await writeStopTranscript(cwd, "rollout-stop-scope.jsonl", lines);
+        const result = await dispatchUltragoalStopTranscriptCase(cwd, transcriptPath);
+        assert.equal(result.outputJson?.decision, "block", label);
+        assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", label);
+        assert.doesNotMatch(
+          String(result.outputJson?.systemMessage),
+          /writable state scope cannot be resolved/,
+          label,
+        );
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
     }
   });
 

@@ -2,6 +2,548 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.31.5] - 2026-12-27
+
+Patch release per owner directives 2026-12-16: revalidates HUD state immediately before the notify fallback watcher's fallback auto-nudge so a leader turn completed during the leader nudge tick is not mistaken for a stalled turn, on top of the v0.31.4 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify fallback watcher's fallback auto-nudge tick now re-reads scoped `hud-state.json` once immediately before the side-effecting `maybeAutoNudge()` call when the tick was seeded with the shared cycle HUD snapshot; if the HUD state is missing or its `last_turn_at`/`turn_count` changed during the leader nudge tick, it records `hud_state_changed` and skips the nudge instead of nudging a leader that completed a turn mid-tick, while an unchanged stalled turn is still nudged once per eligible signature (#4997; #4326).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.4...v0.31.5
+
+## [0.31.4] - 2026-12-27
+
+Patch release per owner directives 2026-12-16: hardens `omx resume` OMX session selector resolution and session-pointer guidance, keeps inspection-only guidance for unusable session pointers, and prefers the installed plugin worker skill on top of the v0.31.3 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- `omx resume` now resolves explicit OMX session IDs (`omx-...`) and `omx resume --last` through validated lifecycle records, a unique native Codex UUID mapping, and matching transcript/cwd evidence before launch: selectors are validated before resume home preparation, lifecycle records are read once per resolution, lifecycle cwd is distinguished from the launched effective cwd (`OMX_EFFECTIVE_CWD`), the mapping is revalidated before launch, and missing, malformed, ambiguous, or changed mappings fail closed instead of forwarding an unverified selector to Codex; detached failures now carry validated owner IDs and print liveness-aware session-pointer next steps (live-attached with tmux attach guidance, live-unattached, verified-dead resume hint, or inspection-only) plus distinct-root `OMX_ROOT` guidance (#4992).
+- Startup and recovery session-pointer handling again reports inspection-only guidance for malformed, unknown-schema, and foreign-cwd pointers while keeping owner-conflict aborts for usable pointers and supported-schema occupied pointers whose liveness is unobservable; both paths still abort before any pointer write (#4994).
+- Team worker bootstrap instructions now direct workers to load the enabled plugin skill `oh-my-codex:worker` from its discovered `SKILL.md` path first, falling back to the legacy `~/.codex/skills/worker/SKILL.md`, `.codex/skills/worker/SKILL.md`, and repo `skills/worker/SKILL.md` paths; the plugin mirror, capabilities lock digest, and measured progressive-guidance baseline were refreshed (#4995), and the released baseline revision and measured-source fingerprint are pinned to the merged `dev` commit after #4992 changed a measured source.
+
+### Contributors
+
+Thanks to Bellman, @iqdoctor, and @ev78394.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.3...v0.31.4
+
+## [0.31.3] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: binds `omx question` UI placement and answer return to the verified session-owned tmux pane on top of the v0.31.2 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- `omx question` now resolves the pane owning the requesting session (session-scoped state, explicit bridge, or process-ancestry probe) before building renderer launch arguments and the split/new-window target, failing closed with `question_pane_ownership_conflict` or `question_pane_ownership_unverified` instead of routing the UI or answer return to another tmux window; runtime process ownership is finalized before launch arguments are built, and the hook advisory wording no longer recommends an unverified inherited `$TMUX_PANE` (#4990; closes #4987).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.2...v0.31.3
+
+## [0.31.2] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: reduces idle notify fallback watcher reads and fixes Windows `npm.cmd` spawning without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify fallback watcher now resolves `hud-state.json` once per idle active-team cycle and passes it to leader staleness and fallback auto-nudge, reducing `hud-state.json` reads from two to one per idle cycle while preserving the legacy root fallback and interactive-suppressed skip (#4983; #4326).
+- The notify fallback watcher now threads the active team config already loaded during watcher active-team resolution into leader nudge evaluation and `readLatestTeamProgressEvidenceMs()`, and skips already-candidate team names in the canonical fallback scan, reducing `manifest.v2.json` reads from four to one per idle cycle while standalone callers keep existing reads (#4985; #4326).
+- The notify fallback watcher candidate team-state scan now reuses the phase document already read by watcher team resolution (memoized per leader-nudge evaluation), reducing `phase.json` reads from about seven to about six per idle cycle because terminal/shutdown guards must still re-read it; shutdown `terminal_epoch` writes at persistence race boundaries are detected, and canonical-fallback teams now preserve the full phase document including `terminal_epoch` instead of a synthetic `{ current_phase }` document (#4986; #4326).
+- Windows build and compiled-CI scripts now route `.cmd`/`.bat` launches such as `npm.cmd` through `cmd.exe` (`ComSpec`) with `/d /s /c` instead of spawning `npm.cmd` directly, avoiding `EINVAL` on Node.js >= 20; non-Windows behavior is unchanged (#4984).
+
+### Contributors
+
+Thanks to Bellman and @luxiaoyu070.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.1...v0.31.2
+
+## [0.31.1] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: reuses the active team state already loaded by the notify fallback watcher in the leader nudge cycle without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify fallback watcher now passes the already parsed active `team-state.json` path and state from `runLeaderNudgeTick()` into `maybeNudgeTeamLeader()`, so an idle active-team cycle reads the active team state once instead of twice while standalone callers keep the existing file read and removed team-state files are still skipped (#4981; #4326).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.0...v0.31.1
+
+## [0.31.0] - 2026-12-26
+
+Minor release per owner directives 2026-12-16: the `code-review` skill adds a temporary 👀 reaction while reviewing one specific GitHub issue or PR by default (with opt-out), the notify fallback watcher reads `team-leader-nudge.json` once per idle active-team cycle, and `.gitignore` ignores local Entire, OMX, and Beads state.
+
+### Added
+
+- The `code-review` skill now adds a temporary 👀 reaction when reviewing one specific GitHub issue or PR and removes only the reaction it created (`201`) when the review ends, including failed, cancelled, or stopped reviews; the behavior is on by default with opt-out through the user or repository agent instructions, is best effort, is skipped for list inventory, broad searches, read-only reviews, and `batch-child` lanes (the coordinator owns it in batch mode), and never affects findings, gates, or the recommendation (#4976; closes #4967).
+
+### Fixed
+
+- The notify fallback watcher's active-team leader nudge now passes the already parsed `previousProgressAtMs` into `readLatestTeamProgressEvidenceMs` through an optional `nudgeProgressMs` input, so an idle active-team cycle reads `team-leader-nudge.json` once instead of twice while standalone callers keep the existing read (#4978; #4326).
+
+### Changed
+
+- Repository `.gitignore` now ignores local `.entire/`, `.omx` (any depth), and `.beads/` state so local Entire settings, OMX runtime state, and Beads issue databases are not committed (#4974, #4979, #4975).
+
+### Contributors
+
+Thanks to Bellman and Valeriy Pavlovich.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.30.0...v0.31.0
+
+## [0.30.0] - 2026-12-26
+
+Minor release per owner directives 2026-12-16: adds status-aware CLI next steps for session-pointer conflicts, links the fixed evaluation corpus to static render evidence, prepends validated Slack mentions, keeps latest trace entries on tied timestamps, and reuses the deep-interview gate in active-team leader nudge.
+
+### Added
+
+- CLI launch, resume, detached-leader, and `omx auth` hotswap session-pointer aborts now print bounded status-aware next steps for stale-dead, live owner, non-runtime-owner, malformed, identity-indeterminate, foreign-cwd, and uncertain pointers while preserving pointer evidence; `stale-dead` is now surfaced as an unusable pointer status (#4973; #4966).
+
+### Fixed
+
+- Slack webhook notifications now prepend a validated configured mention (`<!here>`, `<!channel>`, `<!everyone>`, or `<@USER_ID>`) to the message text and ignore invalid mentions (#4971).
+- Trace-server `readLogFiles` now retains the latest entries when timestamps tie instead of dropping the newest tied entry (#4972).
+- The notify fallback watcher now reuses the deep-interview gate result computed in a cycle for the active-team leader nudge instead of re-reading the gate state, so a root deep-interview suppresses the leader nudge for that cycle (#4970; #4326).
+
+### Documentation
+
+- Progressive-guidance offline measurement now links each fixed evaluation corpus scenario to its fixture setup profile's production render, checking required invariants statically, mapping expected guidance layers to rendered layer bytes, and reporting static delivery totals in report schema version 6 with a RESULTS.md evidence table; L3 runtime and live metrics remain unobserved (#4969; #4524).
+
+### Contributors
+
+Thanks to Bellman and zhengqiuyang.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.6...v0.30.0
+
+## [0.29.6] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: reports production-rendered progressive-guidance candidate layer budgets for every setup profile, reads worker status once per leader nudge cycle, and refreshes the progressive-guidance baseline revision without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify hook leader nudge now derives all-workers-idle from the team progress snapshot instead of reading each worker's `status.json` separately, so each worker status is read once per idle active-team cycle (#4964; #4326).
+
+### Documentation
+
+- Progressive-guidance offline measurement now partitions each production `renderAgentsTemplate` output through the existing module parser and candidate layer assignment, reporting rendered L0/L1/L2/operator budgets, canonical deltas, and provisional range evidence for all eight setup profiles (report schema version 5); rendered L0 is inside 5–8 KB for six of eight profiles and rendered L0+L1 is inside 8–12 KB for all eight, while live trials remain unobserved (#4965; #4524).
+- Refreshed the progressive-guidance baseline revision in `RESULTS.md` to match the measured source after the legacy model-table migration change (#4963; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.5...v0.29.6
+
+## [0.29.5] - 2026-12-26
+
+Patch release per owner directives 2026-12-16: reports the offline candidate layer budget for progressive guidance, preserves legacy four-column model-table heading and role edits in recordless AGENTS.md files, and reuses the watcher cycle session scope for active-team leader nudge without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Refreshing recordless legacy four-column model-table-only AGENTS.md files now treats edited headings, separator rows, and role rows as local-edit conflicts instead of migrating them as stale generated content, while normalizing the legacy provider note and ignoring narrow placeholder tables (#4960; #4578; refs #4523).
+- The notify fallback watcher now reuses its cycle session scope for the active-team leader nudge, deep-interview gate, and HUD staleness check instead of re-reading `session.json` and rescoping state directories within an idle cycle (#4961; #4326).
+
+### Documentation
+
+- Progressive-guidance offline measurement now assigns every canonical template module to a proposed candidate layer, reports exact L0/L1/L2/operator byte totals and target estimates (report schema version 4), and records that neither provisional target is reachable by whole-module relocation alone (#4959; #4524).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.4...v0.29.5
+
+## [0.29.4] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: coordinates disposable runtime CODEX_HOME cleanup with managed Codex daemon shutdown and verified updater termination, pins the progressive-guidance evaluation corpus and records per-setup-profile static totals, accepts pane-id leader owners in HUD mutation authority, and preserves edited four-column legacy model-table headers without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Disposable runtime CODEX_HOME cleanup now stops the managed Codex app-server daemon with a home-scoped CODEX_HOME, terminates verified leftover daemon/updater processes under the runtime home release tree, and retries transient Windows removal errors (#4953; refs #4945).
+- HUD mutation authority now accepts canonical tmux pane IDs as leader owner IDs in addition to alphanumeric owner IDs (#4957; #4326).
+- Refreshing recordless legacy model-table-only AGENTS.md files now treats edited four-column model-table headers as local-edit conflicts instead of migrating them as stale content, while ignoring narrow placeholder model tables (#4956; #4578).
+
+### Documentation
+
+- Progressive-guidance offline measurement now validates a pinned fixed evaluation corpus fixture and records per-setup-profile static byte totals while keeping live trials unobserved (#4954; #4524).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.3...v0.29.4
+
+## [0.29.3] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: measures progressive-guidance worker instruction composition, reuses runtime authority probes in team dispatch, preserves edited legacy model-table headers, balances the Ralph pane authority format, counts mirrored session-search hits once, and keeps Windows runtime CODEX_HOME socket paths under SUN_LEN without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance static measurement now covers production single-workspace worker instruction composition and a duplicate-scope fixture (#4947; #4524).
+- Team dispatch in the notify fallback watcher now reuses the runtime authority result within an idle cycle instead of probing runtime authority files repeatedly (#4948; #4326).
+- Refreshing a recordless legacy model-table-only AGENTS.md now treats an edited model-table header as a local-edit conflict to preserve instead of migrating it as stale generated content (#4950; #4578).
+- The notify fallback watcher now emits a balanced Ralph pane authority tmux format expression (#4943; #4937).
+- Session search now counts mirrored event and response hits once before applying the result limit, pairing message content, ordered images, and message phase while preserving distinct attachments and repeated real messages (#4951).
+- Windows runtime CODEX_HOME selection now keeps the managed app-server control socket under the 108-byte SUN_LEN limit, falling back to short temporary runtime homes and reporting a clear error when no candidate fits (#4952; #4946).
+
+### Contributors
+
+Thanks to Bellman and wufei-png.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.2...v0.29.3
+
+## [0.29.2] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: refreshes the progressive-guidance baseline revisions and sources, hardens legacy AGENTS.md model-table merging, reduces notify watcher state reads, keeps session search snippets UTF-16 safe, withholds the active subagent summary from subagent children, settles tmux text before Hermes submit keys, and records the accepted composer boundary without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance baseline revisions and measured-source assertions now track the latest measured sources and Team-worker delivery changes (#4930, #4932, #4939; #4524, #4863).
+- Merging legacy AGENTS.md now preserves deleted legacy model-table row edits and detects legacy model-table use-case edits instead of overwriting or missing them (#4933, #4941; #4578).
+- The notify fallback watcher now reuses the interactive gate result within a cycle and reads `session.json` once per idle cycle (#4934, #4942; #4326).
+- Queue-first busy worker-stop handling now sends a queue-first leader nudge when a Codex worker stops (#4935; #4330).
+- Session search snippets now walk context by code point so emoji and other surrogate-pair characters stay intact (#4936).
+- Session-context native hooks now withhold the active subagent summary from subagent children so the `[Subagents]` marker stays leader-only (#4940; #4863).
+- The Hermes bridge now waits for tmux text to settle before sending submit keys (#4944).
+
+### Documentation
+
+- Recorded the accepted composer boundary and marked the #4330 research notes as historical (#4938).
+
+### Contributors
+
+Thanks to Bellman and Oscar.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.1...v0.29.2
+
+## [0.29.1] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: aligns the progressive-guidance baseline with its measured sources, withholds shared context from Team workers, caches already-nudged stalled HUD turns, sends one Enter after queue-first Tab, and preserves model-table edits when merging legacy AGENTS.md without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The progressive-guidance baseline now cites the measured source revision and includes `src/scripts/codex-native-hook.ts` in the measured sources (#4925; #4524).
+- Session-context guidance now withholds shared context from Team workers as well as native subagents (#4926; #4863).
+- The notify fallback watcher now caches the already-nudged result for stalled HUD turns instead of repeating state and config reads on every idle tick (#4927; #4326).
+- Queue-first notify-hook sends now press Enter once after the queued Tab when the leader is busy (#4928; #4330).
+- Merging legacy AGENTS.md now preserves local model-table edits by treating mismatched legacy model tables as a conflict instead of overwriting them (#4929; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.29.0...v0.29.1
+
+## [0.29.0] - 2026-12-25
+
+Minor release per owner directives (decide version from actual change content, not conventional-commit prefix): adds exact native subagent final-output references and the user-facing `omx subagents output` helper (#4823; #4244), so this release requires a minor bump from `0.28.15` to `0.29.0`.
+
+### Added
+
+- Native subagent tracking now records exact final-output references from Codex rollout files, verified by sha256, and the new `omx subagents output <thread-id> [--turn <turn-id>]` command prints the exact final report of a completed native subagent turn (#4823; #4244).
+
+### Fixed
+
+- Session-context shared memory, priority notes, and wiki context are withheld from native subagents (#4919; #4863).
+- The progressive-guidance baseline now cites the source revision matching the measured template (#4920; #4524).
+- The notify watcher now keeps terminal dispatch requests idle (#4921; #4326).
+- Guidance inspect now warns on non-object setup preferences instead of treating them as an object (#4922; #4578).
+- Notify-hook dispatch is now queue-first when a Codex worker is busy (#4923; #4330).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.15...v0.29.0
+
+## [0.28.15] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: frames session-context compaction guidance for the next compaction, corrects the #4795 historical baseline revision and reduction delta, ignores transcript trigger history in dispatch draft checks, reuses the runtime compatibility preflight across dispatch ticks, and shows ownership baseline state in guidance inspect text without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Session-context compaction guidance now frames the instruction for the next context compaction (#4912; #4863).
+- The progressive-guidance historical baseline now cites the correct #4795 revision, starting byte count, and reduction delta (#4913; #4524).
+- Dispatch draft detection now ignores echoed transcript trigger history outside the active composer (#4914; #4330).
+- The runtime bridge now reuses the compatibility preflight and default bridge per state/environment across dispatch ticks (#4916; #4326).
+- Guidance inspect text now shows ownership baseline state and record columns (#4917; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.14...v0.28.15
+
+## [0.28.14] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: aligns the progressive-guidance baseline revision with its measurement, skips the Ralph steer lock when progress is fresh, constrains native leaf guards on AGENTS.md duties, adds the current instruction delivery matrix, ignores scrollback trigger history in worker draft checks, skips dangling AGENTS.md backup symlinks, and defines clean Silver Rule context for `fork_turns` without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The progressive-guidance measurement baseline now cites the revision and date matching the measured template (#4905; #4524).
+- The notify watcher now skips creating the Ralph steer lock when progress is fresh (#4906; #4326).
+- Native leaf subagent guards now constrain AGENTS.md ask-the-user and orchestration duties (#4907; #4863).
+- The current instruction delivery matrix is now documented in `docs/guidance-schema.md` (#4909; #4863).
+- Team worker draft checks now ignore scrollback trigger history outside the active composer (#4910; #4330).
+- Setup now treats dangling AGENTS.md backup symlinks as existing entries when choosing backup paths (#4911; #4578).
+- The leader Silver Rule now defines clean context for `fork_turns` and keeps the reviewer reference unambiguous (#4908; #4863).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.13...v0.28.14
+
+## [0.28.13] - 2026-12-25
+
+Patch release per owner directives 2026-12-16: reuses the cached active-team pane probe across idle watcher cycles, removes the unused runtime-overlay contract and maintainer path, updates the progressive-guidance baseline for current template compaction, matches baselines with six padded policy blocks, and guards code simplifier composer sends without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify fallback watcher now reuses the cached active-team pane probe across idle cycles (#4899; #4326).
+- The unused runtime-overlay contract and maintainer path are now removed (#4898; #4863).
+- The progressive-guidance measurement baseline now accounts for current template compaction (#4900; #4524).
+- Managed baseline matching now accepts six padded policy blocks (#4902; #4578).
+- Code simplifier composer sends are now guarded before logging the trigger (#4901; #4330).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.12...v0.28.13
+
+## [0.28.12] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: syncs the progressive-guidance measurement baseline after template edits, shell-quotes the AGENTS.md backup recovery command, skips unchanged deferred dispatch request writes, withholds the leader-only Ralph gate and launch appendix from child sessions, and queues busy leader idle reminders with Tab without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance measurement baseline is now kept in sync after template edits (#4891; #4524).
+- AGENTS.md backup recovery command is now shell-quoted (#4892; #4578).
+- The notify watcher now skips unchanged deferred dispatch request writes (#4893; #4326).
+- Leader-only Ralph gate and launch appendix are now withheld from child sessions (#4894; #4863).
+- Busy leader idle reminders are now queued with Tab (#4895; #4330).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.11...v0.28.12
+
+## [0.28.11] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: keeps progressive-guidance measurement baseline docs and tests in sync, matches legacy guidance baselines with padded adjacent policy blocks, consolidates AGENTS delegation and verification statements, honors adaptive poll intervals for authority health, documents opt-in shared registry stdio setup with Claude-Mem, and keeps queue-first Tab on dispatch retries without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance measurement baseline docs and tests are now kept in sync (#4883; #4524).
+- Legacy guidance baseline matching now accepts padded adjacent policy blocks (#4885; #4578).
+- AGENTS guidance now uses single delegation and verification statements (#4886; #4863).
+- The authority-health watcher now honors the adaptive poll interval (#4887; #4326).
+- Opt-in shared registry stdio setup with Claude-Mem is now documented (#4888).
+- Queue-first Tab behavior is now kept on dispatch retries (#4889; #4330).
+
+### Contributors
+
+Thanks to Bellman and AJ Green.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.10...v0.28.11
+
+## [0.28.10] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: fixes AGENTS ask-boundary rendering, unchanged leader nudge bookkeeping writes in the notify watcher, root-only SessionStart fragment delivery to Team workers, CRLF handling in Team paste composer payloads, and pristine model-table provider-note drift without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- AGENTS renders now share a single ask boundary across managed and legacy guidance surfaces (#4878; #4863).
+- The notify watcher now skips unchanged leader nudge bookkeeping writes (#4879; #4326).
+- Root-only `SessionStart` fragments are now withheld from Team workers (#4880; #4524).
+- Team paste composer payloads now collapse CRLF line endings (#4881; #4330).
+- Pristine model-table provider-note drift is now refreshed (#4882; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.9...v0.28.10
+
+## [0.28.9] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: fixes progressive-guidance measurement documentation, lock-free canonical team reads in the notify watcher, CR/LF handling in guarded tmux literal composer payloads, padded policy block handling in pristine legacy guidance checks, and Team orchestrator overlay delivery to native subagents without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The progressive-guidance measurement harness now describes the dirty-worktree current-check behavior in `RESULTS.md` and `measure.mjs` (#4871; #4524).
+- The notify watcher now reads canonical team manifests through lock-free snapshots so active-team discovery does not take membership locks (#4874; #4326).
+- Guarded literal tmux composer payloads now normalize CR, LF, and CRLF to spaces before sending so newlines cannot act as submit keypresses (#4875; #4330).
+- Pristine legacy guidance checks now accept files containing multiple independently padded policy blocks and compare managed/model-only baselines against all known variants (#4876; #4578).
+- The Team orchestrator session-context overlay is withheld from native subagent sessions (#4872; #4863).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.8...v0.28.9
+
+## [0.28.8] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: fixes MCP notepad section mapping, Rust direct-literal newline handling, measurement anchor verification, managed digest separator matching, leader git probe overhead, agent TOML escaping, plugin AGENTS model-table refresh, SessionStart worktree guidance, and wiki YAML flow array parsing without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- `notepad_read` / notepad section operations now map `working` to the `WORKING MEMORY` heading and match Markdown section headers on whole lines (#4857).
+- Rust direct literal tmux sends now replace CR, LF, and CRLF with spaces, matching the TypeScript transport (#4858; #4330).
+- The progressive-guidance measurement harness now verifies the durable runtime invariants anchor heading target as well as the canonical link and supports a `--template` override (#4859; #4524).
+- Managed digest baseline matching now normalizes whitespace-padded policy separators into canonical blank-line variants (#4861; #4578).
+- The notify fallback watcher and leader activity checks now skip leader branch git probes when HUD or leader runtime activity is already fresh (#4862; #4326).
+- Generated native agent TOML now escapes backslashes and control characters in basic and multi-line strings (#4866).
+- Setup now auto-refreshes generated-only plugin `AGENTS.md` drift limited to the model capability table (#4867; #4865).
+- `SessionStart` now re-checks current worktree dirtiness before emitting persisted dirty-worktree guidance (#4868; #4864).
+- Dirty-worktree guidance is now scoped to root startup sessions and tells agents to preserve user changes rather than committing, stashing, or discarding them (#4869; #4863).
+- Wiki YAML flow-array parsing now respects quoted boundaries, escapes, and doubled single quotes when splitting entries (#4870).
+
+### Contributors
+
+Thanks to Bellman and 程序员青戈.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.7...v0.28.8
+
+## [0.28.7] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: keeps CR/LF out of direct tmux literal send argv, matches managed baselines containing multiple padded policy blocks, skips the idle team dispatch lock preflight, and checks static render invariants in the progressive-guidance measurement harness without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Direct tmux `send-keys` literal argv now replaces CR, LF, and CRLF with spaces before encoding so newlines cannot act as submit keypresses (#4853; #4330).
+- Managed baseline matching now handles files containing multiple independently padded user policy blocks by raising the bounded standalone-block variant state limit (#4854; #4523).
+- Team dispatch now skips the locked preflight for idle teams when there are no runtime finalizations, no dispatch lock, and no pending local dispatch requests (#4855; #4326).
+- Progressive-guidance measurement now records static render invariants for rendered output and reads the team orchestrator overlay through the session context (#4856; #4524).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.6...v0.28.7
+
+## [0.28.6] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: corrects progressive-guidance measurement attribution for canonical-session subagent `SessionStart` fragments and reuses the read-only process observation cache in the notify fallback watcher without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Progressive-guidance measurement now attributes `SessionStart` fragments delivered to belonging native subagent sessions to the canonical leader session, and `RESULTS.md` documents that delivery condition (#4850; #4524).
+- The notify fallback watcher now enables the read-only process observation cache at startup, reusing matching live process observations across cycles for the 30s TTL instead of re-running platform process-identity probes every tick (#4851; #4326).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.5...v0.28.6
+
+## [0.28.5] - 2026-12-24
+
+Patch release per owner directives 2026-12-16: updates the analyze skill to preserve source-provided forms verbatim, fixes HUD/watcher leader-activity and pane-probe reuse, fixes progressive-guidance measurement attribution, normalizes lone CR in tmux composer insertion, and ignores padded user policy blocks in the managed digest and baselines without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- The analyze skill now preserves source-provided forms verbatim (#4837).
+
+### Fixed
+
+- The notify fallback watcher reuses the active-team worker pane probe from resolved team state instead of probing panes again for leader nudges (#4839; #4326).
+- Progressive-guidance measurement scopes measured `SessionStart` fragments to root sessions (#4840; #4524).
+- Managed-digest stripping now ignores a blank-padded user policy block at the start of the digest (#4841; #4578).
+- The HUD reuses the tick's validated pane snapshot for the tmux half of the authority liveness recheck (#4842; #4326).
+- Progressive-guidance measurement now attributes Team-worker `SessionStart` fragments correctly (#4843; #4524).
+- Tmux composer insertion now normalizes lone CR (as well as LF and CRLF) to a space so carriage returns cannot act as submit keypresses in literal payloads (#4844; #4330).
+- Managed-digest stripping now ignores user policy blocks padded with multiple blank lines (#4845; #4578).
+- Progressive-guidance measurement scopes conditional `SessionStart` fragment attribution (#4846; #4524).
+- Managed baseline matching now handles policy blocks padded with blank lines (#4847; #4578).
+- Leader-activity checks now read session-scoped HUD state (`sessions/<sessionId>/hud-state.json`) before falling back to the legacy root file, preventing stale leader nudges while the leader is active (#4848; #4326).
+
+### Contributors
+
+Thanks to Bellman and Valeriy Pavlovich.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.4...v0.28.5
+
+## [0.28.4] - 2026-12-23
+
+Patch release per owner directives 2026-12-16: fixes literal payload encoding for guarded and native tmux sends, reuses the git activity cache for team progress evidence, preserves external policy projection placement on refresh, and ignores blank-padded user policy at the end of the managed digest without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Guarded and native tmux sends now route literal payloads through the shared literal argv encoder and quote `;` command separators, preserving trailing `;` payloads and passing literal text after `--` (#4833; #4330).
+- Team progress evidence reuses a short-lived per-path git activity cache when polling the same worktrees on each tick, avoiding repeated git activity reads (#4834; #4326).
+- Managed `AGENTS.md` refresh now preserves an external user policy projection located outside the managed block instead of relocating it when regenerating the managed content (#4835; #4523).
+- Managed-digest stripping now recognizes a user policy block padded with blank lines at the end of the digest and removes both surrounding separators, ignoring the blank-padded policy block (#4836; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.3...v0.28.4
+
+## [0.28.3] - 2026-12-23
+
+Patch release per owner directives 2026-12-16: fixes literal tmux send argv encoding, watcher leader-nudge state resolution from the selected root, managed-digest policy block separator preservation, and guidance inspect source scope text output without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Direct tmux `send-keys` argv now encodes literal prompt payloads through the shared tmux literal encoder, preserving trailing `;` separators and ensuring the literal payload is passed after `--` (#4828; #4330).
+- The watcher leader nudge reads session identity from the selected root (`cwd`) and emits team nudge events under the resolved state directory, so nudges follow the selected project root (#4829; #4326).
+- Managed-digest stripping now preserves a single trailing blank line after a standalone policy block when it separates generated paragraphs, instead of dropping the separator from the following content (#4830; #4523).
+- `omx guidance inspect` text output now includes a `Scope` column for each source alongside the JSON snapshot, rendering existing per-source scope data (#4831; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.2...v0.28.3
+
+## [0.28.2] - 2026-12-23
+
+Patch release per owner directives 2026-12-16: fixes guidance inspection, tmux separator buffering, watcher compaction cadence, managed-digest block stripping, and Team worker instruction-override warnings without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Changed
+
+- Progressive guidance static measurement (epic #4578 slice S6) is rebased onto current `dev` after template compaction and native `SessionStart` delivery, updating `scripts/progressive-guidance/RESULTS.md`, the measurement script, and its tests (#4821; #4524).
+
+### Fixed
+
+- Direct tmux argv encoding now preserves a trailing `;` separator for `team set-buffer` as well as `send-keys` literal payloads (#4822; #4330).
+- The notify fallback watcher rate-limits delivery-store compaction to once per hour per process instead of compacting on every watcher cycle (#4824; #4326).
+- Managed-digest stripping no longer removes a previous blank line when a standalone policy block without a trailing blank is followed by more content (#4825; #4523).
+- `omx guidance inspect --profile worker` now warns that an active `OMX_MODEL_INSTRUCTIONS_FILE` override (with `OMX_BYPASS_DEFAULT_SYSTEM_PROMPT` not set to `0`) was not inspected (#4826; #4578).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.1...v0.28.2
+
+## [0.28.1] - 2026-12-23
+
+Patch release per owner directives 2026-12-16: fixes existing HUD session duration rounding display without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- HUD session duration now rounds elapsed time to whole minutes once before splitting into hours and minutes, so 59m40s renders `session:1h0m` instead of `session:60m` and 2h59m40s renders `session:3h0m` instead of `session:2h60m` (#4819).
+
+### Contributors
+
+Thanks to @SwastikTripathi.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.28.0...v0.28.1
+
 ## [0.28.0] - 2026-12-23
 
 Minor release per owner directives 2026-12-16: #4808 changes user-visible launch and session-context behavior (removes default `-c model_instructions_file` injection and delivers OMX leader context solely through native `SessionStart` hooks), and #4814 adds native Ralplan dispatch telemetry with a replacement advisory and structured replacement-reason recording, alongside HUD lifecycle fixes #4815 and Ralplan test/doc waves #4811 and #4816.
