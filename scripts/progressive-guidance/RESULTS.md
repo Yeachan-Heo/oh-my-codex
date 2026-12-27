@@ -73,6 +73,10 @@ success, verification, retrieval, latency or token values have been recorded.
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
 - Plugin mirror: byte-identical.
+- Measured sources: sha256 `c988d99212c817bb9ba5f02fd7d91c84c2e2be7c29a432e7f6fec895dc62c3c9`.
+  Refresh this fingerprint from `measuredSources.sha256` in the measurement
+  JSON when measured sources change. The baseline commit records provenance.
+  The test also checks its source bytes and date when that commit is available.
 - #4795 reduced the canonical template from 27,023 bytes at
   `7383fcdceb58b12b751df3e892ddff6c6556cce4` by 7,547 bytes (-27.9%) and moved
   Team model-resolution, composition and pipeline detail into
