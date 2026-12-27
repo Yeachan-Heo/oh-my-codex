@@ -1,0 +1,9 @@
+ping
+
+---
+
+call
+
+---
+
+call subagent with question: your model?
