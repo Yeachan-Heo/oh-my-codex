@@ -119,6 +119,8 @@ import {
   getStatePath,
   isWritableStateScopeError,
   resolveWritableStateScope,
+  WRITABLE_STATE_SCOPE_ERRORS,
+  type WritableStateScopeErrorCode,
 } from "../mcp/state-paths.js";
 import {
   classifyKeywordInput,
@@ -3648,21 +3650,267 @@ async function buildGoalWorkflowReconciliationPromptWarning(cwd: string, prompt:
   ].filter(Boolean).join(" ");
 }
 
-async function resolveGoalWorkflowWritableScopeRecovery(cwd: string): Promise<string | null> {
+const MAX_STOP_EVIDENCE_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+const STOP_TRANSCRIPT_BOUNDARY_TYPES = new Set(["task_started", "task_complete", "turn_aborted"]);
+const STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES: readonly WritableStateScopeErrorCode[] = [
+  "sessionBindingMismatch",
+  "unusableSession",
+  "unboundEnvironment",
+];
+
+function readStrictStopPayloadTurnId(payload: CodexHookPayload): string | null {
+  const snake = payload.turn_id;
+  const camel = payload.turnId;
+  if (snake !== undefined && typeof snake !== "string") return null;
+  if (camel !== undefined && typeof camel !== "string") return null;
+  const snakeTurnId = typeof snake === "string" ? snake.trim() : "";
+  const camelTurnId = typeof camel === "string" ? camel.trim() : "";
+  if (snakeTurnId && camelTurnId && snakeTurnId !== camelTurnId) return null;
+  return snakeTurnId || camelTurnId || null;
+}
+
+function readStrictTranscriptRecordString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+function parseExecCommandTranscriptArguments(rawArguments: unknown): string | null {
+  if (typeof rawArguments !== "string") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawArguments);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const command = (parsed as Record<string, unknown>).cmd;
+  return typeof command === "string" && command.trim() ? command : null;
+}
+
+function commandInvokesUltragoalCheckpoint(command: string): boolean {
+  for (const segment of splitShellCommandSegments(command)) {
+    const words = tokenizeShellWords(segment);
+    for (const { commandIndex, argumentProducingWrapper } of collectShellCliInvocations(words)) {
+      if (argumentProducingWrapper) continue;
+      const commandName = commandNameFromShellWord(words[commandIndex] ?? "");
+      if (commandName !== "omx" && commandName !== "gjc") continue;
+      const invocation = collectConductorInvocationWords(words, commandIndex).map(shellWordLiteral);
+      if (invocation[0] === "ultragoal" && invocation[1] === "checkpoint") return true;
+    }
+  }
+  return false;
+}
+
+function collectTranscriptOutputText(value: unknown, fragments: string[], depth = 0): void {
+  if (depth > 6 || fragments.length > 128) return;
+  if (typeof value === "string") {
+    fragments.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectTranscriptOutputText(item, fragments, depth + 1);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    collectTranscriptOutputText(child, fragments, depth + 1);
+  }
+}
+
+interface StopEvidenceBoundary {
+  line: number;
+  kind: "task_started" | "task_complete" | "turn_aborted";
+  turnId: string;
+}
+
+interface StopEvidenceToolInvocation {
+  line: number;
+  callId: string;
+  kind: "function_call" | "custom_tool_call";
+  isUltragoalCheckpoint: boolean;
+}
+
+interface StopEvidenceToolOutput {
+  line: number;
+  callId: string;
+  kind: "function_call_output" | "custom_tool_call_output";
+  text: string;
+}
+
+interface StopEvidenceWritableScopeFailure {
+  code: WritableStateScopeErrorCode;
+  message: string;
+}
+
+/**
+ * Read only paired, current-turn Ultragoal checkpoint tool evidence from the
+ * Stop payload transcript. Turn identity requires exactly one matching
+ * `event_msg`/`task_started` boundary for the Stop payload `turn_id`; malformed,
+ * duplicate, or conflicting boundary records fail closed. A checkpoint
+ * invocation is a `response_item` `function_call` named `exec_command` whose
+ * JSON `arguments.cmd` shell command directly invokes `omx`/`gjc ultragoal
+ * checkpoint`; its output must be the unique later `function_call_output` with
+ * the same non-empty `call_id`. Missing or conflicting correlation fails closed.
+ */
+async function detectCurrentTurnUltragoalCheckpointWritableScopeFailure(
+  payload: CodexHookPayload,
+): Promise<StopEvidenceWritableScopeFailure | null> {
+  try {
+    const turnId = readStrictStopPayloadTurnId(payload);
+    if (!turnId) return null;
+    const transcriptPath = readStrictStopPayloadTranscriptPath(payload);
+    if (!transcriptPath || !isAbsolute(transcriptPath)) return null;
+
+    let transcriptStat: Awaited<ReturnType<typeof lstat>>;
+    try {
+      transcriptStat = await lstat(transcriptPath);
+    } catch {
+      return null;
+    }
+    if (transcriptStat.isSymbolicLink() || !transcriptStat.isFile()) return null;
+    if (transcriptStat.size > MAX_STOP_EVIDENCE_TRANSCRIPT_BYTES) return null;
+
+    let raw: string;
+    try {
+      raw = await readFile(transcriptPath, "utf-8");
+    } catch {
+      return null;
+    }
+
+    const records: Array<{ line: number; record: Record<string, unknown> }> = [];
+    for (const [index, line] of raw.split(/\r?\n/).entries()) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        return null;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      records.push({ line: index + 1, record: parsed as Record<string, unknown> });
+    }
+
+    const boundaries: StopEvidenceBoundary[] = [];
+    for (const { line, record } of records) {
+      if (record.type !== "event_msg") continue;
+      const eventPayload = record.payload;
+      if (!eventPayload || typeof eventPayload !== "object" || Array.isArray(eventPayload)) return null;
+      const eventType = (eventPayload as Record<string, unknown>).type;
+      if (typeof eventType !== "string" || !STOP_TRANSCRIPT_BOUNDARY_TYPES.has(eventType)) continue;
+      const boundaryTurnId = readStrictTranscriptRecordString((eventPayload as Record<string, unknown>).turn_id);
+      if (!boundaryTurnId) return null;
+      boundaries.push({
+        line,
+        kind: eventType as StopEvidenceBoundary["kind"],
+        turnId: boundaryTurnId,
+      });
+    }
+
+    const startBoundaries = boundaries.filter((boundary) => boundary.kind === "task_started");
+    const matchingStarts = startBoundaries.filter((boundary) => boundary.turnId === turnId);
+    if (matchingStarts.length !== 1) return null;
+    const currentTurnStart = matchingStarts[0]!;
+    if (startBoundaries.some((boundary) => boundary.line > currentTurnStart.line)) return null;
+    const matchingEnds = boundaries.filter((boundary) =>
+      boundary.kind !== "task_started" && boundary.turnId === turnId
+    );
+    if (matchingEnds.length > 1) return null;
+    const currentTurnEnd = matchingEnds[0];
+    if (currentTurnEnd && currentTurnEnd.line < currentTurnStart.line) return null;
+    const currentTurnEndLine = currentTurnEnd?.line ?? Number.POSITIVE_INFINITY;
+
+    const invocationsById = new Map<string, StopEvidenceToolInvocation[]>();
+    const outputsById = new Map<string, StopEvidenceToolOutput[]>();
+    for (const { line, record } of records) {
+      if (line <= currentTurnStart.line || line >= currentTurnEndLine || record.type !== "response_item") continue;
+      const item = record.payload;
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const itemPayload = item as Record<string, unknown>;
+      const itemType = itemPayload.type;
+      if (itemType === "function_call" || itemType === "custom_tool_call") {
+        const callId = readStrictTranscriptRecordString(itemPayload.call_id);
+        let isUltragoalCheckpoint = false;
+        if (itemType === "function_call" && itemPayload.name === "exec_command") {
+          const command = parseExecCommandTranscriptArguments(itemPayload.arguments);
+          isUltragoalCheckpoint = command !== null && commandInvokesUltragoalCheckpoint(command);
+        }
+        if (!callId) {
+          if (isUltragoalCheckpoint) return null;
+          continue;
+        }
+        const existing = invocationsById.get(callId) ?? [];
+        existing.push({ line, callId, kind: itemType, isUltragoalCheckpoint });
+        invocationsById.set(callId, existing);
+      } else if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
+        const callId = readStrictTranscriptRecordString(itemPayload.call_id);
+        if (!callId) continue;
+        const fragments: string[] = [];
+        collectTranscriptOutputText(itemPayload.output, fragments);
+        const existing = outputsById.get(callId) ?? [];
+        existing.push({ line, callId, kind: itemType, text: fragments.join("\n") });
+        outputsById.set(callId, existing);
+      }
+    }
+
+    let latestCheckpoint: StopEvidenceToolInvocation | null = null;
+    for (const invocations of invocationsById.values()) {
+      for (const invocation of invocations) {
+        if (!invocation.isUltragoalCheckpoint) continue;
+        if (!latestCheckpoint || invocation.line > latestCheckpoint.line) latestCheckpoint = invocation;
+      }
+    }
+    if (!latestCheckpoint) return null;
+
+    const matchingInvocations = invocationsById.get(latestCheckpoint.callId) ?? [];
+    if (
+      matchingInvocations.length !== 1
+      || matchingInvocations[0] !== latestCheckpoint
+      || !latestCheckpoint.isUltragoalCheckpoint
+    ) return null;
+
+    const matchingOutputs = outputsById.get(latestCheckpoint.callId) ?? [];
+    if (matchingOutputs.length !== 1) return null;
+    const output = matchingOutputs[0]!;
+    if (output.line <= latestCheckpoint.line) return null;
+    const expectedOutputKind = latestCheckpoint.kind === "function_call"
+      ? "function_call_output"
+      : "custom_tool_call_output";
+    if (output.kind !== expectedOutputKind) return null;
+
+    for (const code of STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES) {
+      const message = WRITABLE_STATE_SCOPE_ERRORS[code];
+      if (output.text.includes(message)) return { code, message };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveGoalWorkflowWritableScopeRecovery(payload: CodexHookPayload, cwd: string): Promise<string | null> {
+  const recoveryInstructions = [
+    "Restore the state root and OMX_SESSION_ID binding used by the OMX launcher (for example re-export OMX_ROOT in the tool shell or open a fresh `omx`/`omx resume` session); the selected session pointer was preserved.",
+    "Run `omx doctor` to inspect the binding, or `omx session pointer recover --cwd <cwd>` only when the selected pointer is verified-dead or owned by a managed Codex daemon; see docs/troubleshooting.md.",
+  ];
   try {
     await resolveWritableStateScope(cwd);
-    return null;
   } catch (error) {
     if (!isWritableStateScopeError(error)) return null;
     // Existing Ultragoal plans keep the documented unbound-environment compatibility
     // path used by assertUltragoalWritableLifecycleAuthority and checkpointUltragoal.
-    if (error.code === "unboundEnvironment") return null;
-    return [
-      error.message,
-      "Restore the state root and OMX_SESSION_ID binding used by the OMX launcher (for example re-export OMX_ROOT in the tool shell or open a fresh `omx`/`omx resume` session); the selected session pointer was preserved.",
-      "Run `omx doctor` to inspect the binding, or `omx session pointer recover --cwd <cwd>` only when the selected pointer is verified-dead or owned by a managed Codex daemon; see docs/troubleshooting.md.",
-    ].join(" ");
+    // UnboundEnvironment still checks the transcript for a current-turn tool-shell failure.
+    if (error.code !== "unboundEnvironment") {
+      return [error.message, ...recoveryInstructions].join(" ");
+    }
   }
+  const transcriptFailure = await detectCurrentTurnUltragoalCheckpointWritableScopeFailure(payload);
+  if (!transcriptFailure) return null;
+  return [
+    `${transcriptFailure.message} (code: ${transcriptFailure.code})`,
+    "The current turn's paired `omx ultragoal checkpoint` tool invocation failed with this writable state scope error in the transcript, while the hook process resolved its own writable state scope; the checkpoint tool shell may have lost the launcher's state-root or session binding.",
+    ...recoveryInstructions,
+  ].join(" ");
 }
 
 async function buildGoalWorkflowReconciliationStopOutput(
@@ -3686,7 +3934,7 @@ async function buildGoalWorkflowReconciliationStopOutput(
     };
   }
   const writableScopeRecovery = requirement.workflow === "ultragoal"
-    ? await resolveGoalWorkflowWritableScopeRecovery(cwd)
+    ? await resolveGoalWorkflowWritableScopeRecovery(payload, cwd)
     : null;
   if (writableScopeRecovery) {
     const systemMessage = [
