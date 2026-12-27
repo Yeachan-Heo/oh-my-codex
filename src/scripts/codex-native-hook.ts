@@ -22304,15 +22304,39 @@ async function recordNativeSubagentHookActivity(
 // verified for the current Ralplan reviewer lane.
 const RALPLAN_CONTINUATION_TOOL_PATTERN = /(?:^|\.)(?:followup_task|resume_agent)$/;
 const RALPLAN_SEND_INPUT_TOOL_PATTERN = /(?:^|\.)send_input$/;
+const RALPLAN_CONTINUATION_TARGET_ALIASES = [
+  "target",
+  "id",
+  "agent_id",
+  "agentId",
+  "thread_id",
+  "threadId",
+  "child_id",
+  "childId",
+] as const;
 const RALPLAN_REVIEW_VERB_SOURCE = "(?:(?:re-?)?(?:review(?:ing)?|evaluat(?:e|ing|ion)|assess(?:ment)?)|verdict)";
 const RALPLAN_NEGATED_REVIEW_PATTERN = new RegExp(
   `\\b(?:non[-\\s]?|no[-\\s]?|not[-\\s]+|without\\s+|never\\s+|(?:do|does|did|would|should|could|must|need|will|can)\\s+not\\s+|cannot\\s+|\\w+n['’]t\\s+|avoid\\s+)\\s*(?:(?:a|an|the|any|be|have|need|going|supposed|required|meant)\\s+)*(?:to\\s+)?(?:${RALPLAN_REVIEW_VERB_SOURCE})\\b`,
   "i",
 );
-const RALPLAN_REVIEW_VERB_PATTERN = new RegExp(`\\b${RALPLAN_REVIEW_VERB_SOURCE}\\b`, "i");
-const RALPLAN_REVIEW_ASSIGNMENT_CUE_PATTERN = /\b(?:please|return|provide|give|report|emit|respond|reply|continue|re-?review|review\s+(?:the|this|our|current|revised|updated|new|saved))\b/i;
+const RALPLAN_REVIEW_ASSIGNMENT_PATTERN = new RegExp(
+  `(?:^|[.!?;:\\n]\\s*|\\b(?:please|kindly)\\s+|\\b(?:and|then|now|also)\\s+)`
+    + `(?:(?:as|act\\s+as|role\\s*[:=])\\s*(?:the\\s+)?(?:architect|critic)\\b\\s*[,:]?\\s*)?`
+    + `(?:(?:the\\s+)?(?:architect|critic)\\s*[,:]\\s*)?`
+    + `(?:(?:please|kindly)\\s+)?`
+    + `(?:(?:can|could|would|will)\\s+you\\s+)?`
+    + `(?:(?:i\\s+(?:need|want|would\\s+like)\\s+you\\s+to|you\\s+(?:should|must|need\\s+to|are\\s+(?:asked|expected|required)\\s+to))\\s+)?`
+    + `(?:(?:have|ask|let|tell|request|instruct|direct)\\s+(?:the\\s+)?(?:architect|critic)\\s*(?:to\\s+)?)?`
+    + `(?:${RALPLAN_REVIEW_VERB_SOURCE})\\b`,
+  "i",
+);
 const RALPLAN_REVIEW_TARGET_PATTERN = /\b(?:plan|draft|revision|architecture|architectural|quality|criteria|prd|spec|verdict|approve|iterate|reject|iteration)\b|\b(?:architect|critic)\s+(?:review|evaluation|lane|iteration)\b/i;
-const RALPLAN_EXPLICIT_REVIEW_ROLE_PATTERN = /\b(?:as|act\s+as|role\s*[:=])\s*(?:the\s+)?(architect|critic)\b/i;
+const RALPLAN_EXPLICIT_REVIEW_ROLE_PATTERNS = [
+  /\b(?:as|act\s+as|role\s*[:=])\s*(?:the\s+)?(architect|critic)\b/gi,
+  /\b(?:have|ask|let|tell|request|instruct|direct)\s+(?:the\s+)?(architect|critic)\b/gi,
+  /(?:^|[.!?;:\n]\s*|\bto\s+)(?:the\s+)?(architect|critic)\s*[,:]/gi,
+  /\b(?:the\s+)?(architect|critic)\s+(?:should|must|needs?\s+to|is\s+to|will)\s+(?:re-?)?(?:review|evaluate|assess)\b/gi,
+];
 
 function isRalplanContinuationToolName(name: string): boolean {
   const canonical = canonicalizeNativeCollaborationToolName(name.trim());
@@ -22351,6 +22375,18 @@ function readRalplanSendInputText(payload: CodexHookPayload): string {
   return parts.join("\n").trim();
 }
 
+function readRalplanExplicitReviewRoles(text: string): RalplanDispatchRole[] {
+  const roles = new Set<RalplanDispatchRole>();
+  for (const pattern of RALPLAN_EXPLICIT_REVIEW_ROLE_PATTERNS) {
+    pattern.lastIndex = 0;
+    for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+      const explicitRole = normalizeRalplanDispatchRole(match[1]);
+      if (explicitRole) roles.add(explicitRole);
+    }
+  }
+  return [...roles];
+}
+
 function hasVerifiedRalplanSendInputReviewAssignment(
   payload: CodexHookPayload,
   role: RalplanDispatchRole,
@@ -22360,14 +22396,10 @@ function hasVerifiedRalplanSendInputReviewAssignment(
   if (input.interrupt === true || safeString(input.interrupt).trim().toLowerCase() === "true") return false;
   const text = readRalplanSendInputText(payload);
   if (!text) return false;
-  const explicitRoleMatch = RALPLAN_EXPLICIT_REVIEW_ROLE_PATTERN.exec(text);
-  if (explicitRoleMatch) {
-    const explicitRole = normalizeRalplanDispatchRole(explicitRoleMatch[1]);
-    if (!explicitRole || explicitRole !== role) return false;
-  }
+  const explicitRoles = readRalplanExplicitReviewRoles(text);
+  if (explicitRoles.some((explicitRole) => explicitRole !== role)) return false;
   if (RALPLAN_NEGATED_REVIEW_PATTERN.test(text)) return false;
-  if (!RALPLAN_REVIEW_VERB_PATTERN.test(text)) return false;
-  if (!RALPLAN_REVIEW_ASSIGNMENT_CUE_PATTERN.test(text)) return false;
+  if (!RALPLAN_REVIEW_ASSIGNMENT_PATTERN.test(text)) return false;
   return RALPLAN_REVIEW_TARGET_PATTERN.test(text);
 }
 
@@ -22388,18 +22420,44 @@ function readRalplanDispatchRoleFromToolInput(payload: CodexHookPayload): Ralpla
   return normalizeRalplanDispatchRole(readPayloadAgentRole(payload));
 }
 
-function readRalplanContinuationTarget(payload: CodexHookPayload): string {
+function readRalplanContinuationTargetAliases(payload: CodexHookPayload): string[] {
   const input = safeObject(payload.tool_input ?? payload.toolInput);
-  return safeString(
-    input?.target
-      ?? input?.id
-      ?? input?.agent_id
-      ?? input?.agentId
-      ?? input?.thread_id
-      ?? input?.threadId
-      ?? input?.child_id
-      ?? input?.childId,
-  ).trim();
+  if (!input) return [];
+  const aliases = new Set<string>();
+  for (const key of RALPLAN_CONTINUATION_TARGET_ALIASES) {
+    const value = safeString(input[key]).trim();
+    if (value) aliases.add(value);
+  }
+  return [...aliases];
+}
+
+function resolveRalplanContinuationTarget(
+  trackingState: SubagentTrackingState,
+  sessionId: string,
+  aliases: string[],
+): { ok: boolean; target: string; thread: TrackedSubagentThread | null } {
+  if (aliases.length === 0) return { ok: true, target: "", thread: null };
+  if (aliases.length === 1) {
+    const alias = aliases[0]!;
+    return {
+      ok: true,
+      target: alias,
+      thread: findTrackedThreadForChild(trackingState, sessionId, alias),
+    };
+  }
+  let matchedThread: TrackedSubagentThread | null = null;
+  for (const alias of aliases) {
+    const candidate = findTrackedThreadForChild(trackingState, sessionId, alias);
+    if (!candidate) return { ok: false, target: "", thread: null };
+    if (!matchedThread) {
+      matchedThread = candidate;
+      continue;
+    }
+    if (candidate.thread_id !== matchedThread.thread_id) {
+      return { ok: false, target: "", thread: null };
+    }
+  }
+  return { ok: true, target: matchedThread?.thread_id ?? "", thread: matchedThread };
 }
 
 function findTrackedThreadForChild(
@@ -22698,16 +22756,30 @@ async function evaluateRalplanNativeSkillDispatch(input: {
   if (!trackingState) return null;
 
   let continuationTarget = "";
+  let continuationTargetThread: TrackedSubagentThread | null = null;
   if (action === "continue") {
-    continuationTarget = readRalplanContinuationTarget(payload);
+    const resolvedTarget = resolveRalplanContinuationTarget(
+      trackingState,
+      sessionId,
+      readRalplanContinuationTargetAliases(payload),
+    );
+    if (!resolvedTarget.ok) return null;
+    continuationTarget = resolvedTarget.target;
+    continuationTargetThread = resolvedTarget.thread;
     if (isSendInputContinuation) {
       if (!continuationTarget) return null;
-      role = resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
+      role = continuationTargetThread
+        ? normalizeRalplanDispatchRole(continuationTargetThread.role)
+          ?? normalizeRalplanDispatchRole(continuationTargetThread.mode)
+        : resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
       if (!role) return null;
       if (!hasVerifiedRalplanSendInputReviewAssignment(payload, role)) return null;
     } else {
       if (!role && continuationTarget) {
-        role = resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
+        role = continuationTargetThread
+          ? normalizeRalplanDispatchRole(continuationTargetThread.role)
+            ?? normalizeRalplanDispatchRole(continuationTargetThread.mode)
+          : resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
       }
       if (!role) return null;
     }

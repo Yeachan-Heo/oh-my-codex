@@ -433,4 +433,161 @@ describe('#5003 Ralplan V1 send_input continuation', () => {
     assert.equal(resumeDecision?.role, 'critic');
     assert.equal(resumeDecision?.prior_child_id, CRITIC_A);
   });
+
+  it('rejects descriptive V1 send_input traffic that does not assign the next review', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const descriptiveMessages = [
+      'Please note that the plan needs review.',
+      'Please summarize the previous review of the revised plan and return the summary.',
+    ];
+    for (const [index, message] of descriptiveMessages.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `descriptive-traffic-${index}`,
+        toolInput: { target: ARCHITECT_A, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null, message);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+
+    const replacement = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_use_id: 'descriptive-replacement',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_DESCRIPTIVE_REPLACEMENT' },
+    }, { cwd });
+    assert.match(String(replacement.outputJson?.systemMessage ?? ''), new RegExp(ARCHITECT_A));
+    const afterReplacement = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(afterReplacement[1]?.action, 'spawn');
+    assert.equal(afterReplacement[1]?.continuation_attempted, false);
+  });
+
+  it('rejects V1 send_input assignments explicitly addressed to the other reviewer role', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+    await spawnAndCompleteRole(CRITIC_A, 'critic');
+
+    const conflictingRoleMessages: Array<{ target: string; message: string }> = [
+      {
+        target: ARCHITECT_A,
+        message: 'Please have the Critic review the revised plan and return APPROVE or ITERATE.',
+      },
+      {
+        target: ARCHITECT_A,
+        message: 'Please ask the Critic to review the revised plan and return APPROVE or ITERATE.',
+      },
+      {
+        target: ARCHITECT_A,
+        message: 'Critic: please review the revised plan and return APPROVE or ITERATE.',
+      },
+      {
+        target: ARCHITECT_A,
+        message: 'To the Critic: please review the revised plan and return APPROVE or ITERATE.',
+      },
+      {
+        target: CRITIC_A,
+        message: 'Please have the Architect review the revised plan and return APPROVE or ITERATE.',
+      },
+    ];
+    for (const [index, payload] of conflictingRoleMessages.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `conflicting-role-${index}`,
+        toolInput: payload,
+      }), { cwd });
+      assert.equal(result.outputJson, null, payload.message);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+  });
+
+  it('accepts explicit addressee forms that match the tracked reviewer role', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(CRITIC_A, 'critic');
+
+    const message = 'Please have the Critic review the revised plan and return APPROVE or ITERATE.';
+    const result = await dispatchCodexNativeHook(sendInputPayload({
+      toolUseId: 'matching-addressee',
+      toolInput: { target: CRITIC_A, message },
+    }), { cwd });
+    assert.equal(result.outputJson, null);
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.action, 'continue');
+    assert.equal(decisions[1]?.role, 'critic');
+    assert.equal(decisions[1]?.prior_child_id, CRITIC_A);
+    assert.equal(decisions[1]?.resulting_child_id, CRITIC_A);
+  });
+
+  it('rejects conflicting continuation target aliases', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+    await spawnAndCompleteRole(CRITIC_A, 'critic');
+
+    const reviewMessage = 'Please review the revised plan and return APPROVE or ITERATE.';
+    const conflictingInputs: Array<{ toolName?: string; toolInput: Record<string, unknown> }> = [
+      {
+        toolInput: { target: ARCHITECT_A, id: CRITIC_A, message: reviewMessage },
+      },
+      {
+        toolInput: { target: CRITIC_A, agent_id: ARCHITECT_A, message: reviewMessage },
+      },
+      {
+        toolInput: { target: ARCHITECT_A, thread_id: 'unknown-child', message: reviewMessage },
+      },
+      {
+        toolName: 'collaboration.followup_task',
+        toolInput: { target: ARCHITECT_A, id: CRITIC_A, message: 'PRIVATE_FOLLOWUP_CONFLICT' },
+      },
+    ];
+    for (const [index, input] of conflictingInputs.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolName: input.toolName,
+        toolUseId: `conflicting-target-${index}`,
+        toolInput: input.toolInput,
+      }), { cwd });
+      assert.equal(result.outputJson, null, JSON.stringify(input.toolInput));
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+  });
+
+  it('accepts continuation when target aliases identify the same tracked child', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const result = await dispatchCodexNativeHook(sendInputPayload({
+      toolUseId: 'matching-target-aliases',
+      toolInput: {
+        target: ARCHITECT_A,
+        id: ARCHITECT_A,
+        message: 'Please review the revised plan and return APPROVE or ITERATE.',
+      },
+    }), { cwd });
+    assert.equal(result.outputJson, null);
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.action, 'continue');
+    assert.equal(decisions[1]?.role, 'architect');
+    assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_A);
+  });
 });
