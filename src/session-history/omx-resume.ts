@@ -212,33 +212,38 @@ export async function resolveLatestOmxResumeSession(options: {
 }): Promise<LatestOmxResumeMapping> {
   const records = await readLifecycleRecords(options.lifecycleLogDirectory);
   const starts = lifecycleStartRecords(records);
-  const eligible: LatestOmxResumeMapping[] = [];
-  for (const [omxSessionId, timestamps] of starts) {
-    // Repeated or conflicting original starts for the same OMX identity are
-    // ambiguous; do not make timestamp or history-order guesses.
-    if (timestamps.size !== 1) continue;
-    try {
-      const mapping = await resolveMapping(
-        omxSessionId,
-        options.lifecycleLogDirectory,
-        options.codexHomeDirs,
-        records,
-      );
-      eligible.push({ ...mapping, startedAt: [...timestamps][0]! });
-    } catch (error) {
-      if (error instanceof OmxResumeResolutionError) continue;
-      throw error;
+  const candidates = [...starts.entries()]
+    .filter(([, timestamps]) => timestamps.size === 1)
+    .map(([omxSessionId, timestamps]) => ({ omxSessionId, startedAt: [...timestamps][0]! }))
+    .sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt));
+
+  // Resolve only the newest timestamp group that can still win. A normal
+  // history has a unique newest launch, so its transcripts are scanned once
+  // instead of rescanning every rollout for every older lifecycle entry.
+  for (let index = 0; index < candidates.length;) {
+    const startedAt = candidates[index]!.startedAt;
+    const eligible: LatestOmxResumeMapping[] = [];
+    while (index < candidates.length && candidates[index]!.startedAt === startedAt) {
+      const { omxSessionId } = candidates[index++]!;
+      try {
+        const mapping = await resolveMapping(
+          omxSessionId,
+          options.lifecycleLogDirectory,
+          options.codexHomeDirs,
+          records,
+        );
+        eligible.push({ ...mapping, startedAt });
+      } catch (error) {
+        if (!(error instanceof OmxResumeResolutionError)) throw error;
+      }
     }
+    if (eligible.length > 1) {
+      throw new OmxResumeResolutionError('omx resume --last: newest eligible OMX session is ambiguous because multiple launches share the same start time.');
+    }
+    if (eligible.length === 1) return eligible[0]!;
   }
-  if (eligible.length === 0) {
-    throw new OmxResumeResolutionError('omx resume --last: no eligible OMX sessions found for this context.');
-  }
-  eligible.sort((left, right) => Date.parse(right.startedAt) - Date.parse(left.startedAt));
-  const newest = eligible[0]!;
-  if (eligible[1] && eligible[1].startedAt === newest.startedAt) {
-    throw new OmxResumeResolutionError('omx resume --last: newest eligible OMX session is ambiguous because multiple launches share the same start time.');
-  }
-  return newest;
+
+  throw new OmxResumeResolutionError('omx resume --last: no eligible OMX sessions found for this context.');
 }
 
 /** Re-read lifecycle and transcript provenance at the launch boundary. */
