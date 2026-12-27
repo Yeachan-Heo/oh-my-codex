@@ -9245,7 +9245,62 @@ standardMaxRounds = 15
 		}
 	});
 
-	it("does not block ultragoal Stop for ordinary prose about a goal to complete work", async () => {
+  it("surfaces writable state scope recovery instead of looping an unachievable ultragoal checkpoint Stop", async () => {
+    const cwd = await mkdtemp(
+      join(tmpdir(), "omx-native-hook-ultragoal-scope-recovery-stop-"),
+    );
+    const previousSessionId = process.env.OMX_SESSION_ID;
+    const previousRoot = process.env.OMX_ROOT;
+    try {
+      await writeJson(join(cwd, ".omx", "ultragoal", "goals.json"), {
+        version: 1,
+        activeGoalId: "G001-demo",
+        goals: [
+          { id: "G001-demo", status: "in_progress", objective: "Demo goal" },
+        ],
+      });
+      const stateDir = join(cwd, ".omx", "state");
+      await mkdir(stateDir, { recursive: true });
+      const pointerBody = JSON.stringify({ session_id: "sess-stop-pointer", cwd });
+      const pointerPath = join(stateDir, "session.json");
+      await writeFile(pointerPath, pointerBody);
+      process.env.OMX_SESSION_ID = "sess-other-root";
+      delete process.env.OMX_ROOT;
+      const payload = {
+        hook_event_name: "Stop",
+        cwd,
+        session_id: "sess-stop-pointer",
+        thread_id: "thread-stop-pointer",
+        last_assistant_message: "Goal complete.",
+      };
+
+      const first = await dispatchCodexNativeHook(payload, { cwd });
+      assert.equal(first.outputJson?.decision, "block");
+      assert.equal(first.outputJson?.stopReason, "ultragoal_writable_scope_unresolved");
+      const systemMessage = String(first.outputJson?.systemMessage);
+      assert.match(systemMessage, /OMX_SESSION_ID does not match the live session recorded in session\.json/);
+      assert.ok(systemMessage.includes(`Selected state root: ${stateDir}`));
+      assert.match(systemMessage, /source: cwd-default/);
+      assert.match(systemMessage, /Do not repeat the same checkpoint command/);
+      assert.match(systemMessage, /omx session pointer recover/);
+      assert.equal(await readFile(pointerPath, "utf-8"), pointerBody);
+
+      const replayed = await dispatchCodexNativeHook(
+        { ...payload, stop_hook_active: true },
+        { cwd },
+      );
+      assert.equal(replayed.outputJson, null);
+      assert.equal(await readFile(pointerPath, "utf-8"), pointerBody);
+    } finally {
+      if (typeof previousSessionId === "string") process.env.OMX_SESSION_ID = previousSessionId;
+      else delete process.env.OMX_SESSION_ID;
+      if (typeof previousRoot === "string") process.env.OMX_ROOT = previousRoot;
+      else delete process.env.OMX_ROOT;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("does not block ultragoal Stop for ordinary prose about a goal to complete work", async () => {
 		const cwd = await mkdtemp(
 			join(tmpdir(), "omx-native-hook-ultragoal-ordinary-stop-"),
 		);
