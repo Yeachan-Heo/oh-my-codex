@@ -71,6 +71,76 @@ export const WRITABLE_STATE_SCOPE_ERRORS = {
   scopeChangedDuringWrite: 'Cannot commit the state write: the writable state scope changed while the write was in progress.',
 } as const;
 
+export type WritableStateScopeErrorCode = keyof typeof WRITABLE_STATE_SCOPE_ERRORS;
+
+export interface WritableStateScopeErrorDetails {
+  selectedStateRoot?: string;
+  rootSource?: StateRootSource;
+  pointerStatus?: CanonicalSessionBindingStatus;
+  selectedSessionJson?: string;
+}
+
+function describeStateRootSource(source: StateRootSource): string {
+  switch (source) {
+    case 'team-env':
+      return 'team-env=OMX_TEAM_STATE_ROOT';
+    case 'omx-root-env':
+      return 'omx-root-env=OMX_ROOT';
+    case 'omx-state-root-env':
+      return 'omx-state-root-env=OMX_STATE_ROOT';
+    case 'session-authority':
+      return 'session-authority';
+    case 'cwd-default':
+      return 'cwd-default (OMX_TEAM_STATE_ROOT, OMX_ROOT, and OMX_STATE_ROOT unset)';
+  }
+}
+
+export function formatWritableStateScopeErrorMessage(
+  code: WritableStateScopeErrorCode,
+  details: WritableStateScopeErrorDetails = {},
+): string {
+  const base = WRITABLE_STATE_SCOPE_ERRORS[code];
+  const diagnostics: string[] = [];
+  if (details.selectedStateRoot) {
+    const source = details.rootSource ? `; source: ${describeStateRootSource(details.rootSource)}` : '';
+    diagnostics.push(`Selected state root: ${details.selectedStateRoot}${source}.`);
+  } else if (details.rootSource) {
+    diagnostics.push(`Selected state root source: ${describeStateRootSource(details.rootSource)}.`);
+  }
+  if (details.selectedSessionJson && !details.selectedStateRoot) {
+    diagnostics.push(`Selected session.json: ${details.selectedSessionJson}.`);
+  }
+  if (details.pointerStatus) {
+    diagnostics.push(`Selected session.json status: ${details.pointerStatus}.`);
+  }
+  return diagnostics.length > 0 ? `${base} ${diagnostics.join(' ')}` : base;
+}
+
+export class WritableStateScopeError extends Error {
+  readonly code: WritableStateScopeErrorCode;
+  readonly selectedStateRoot?: string;
+  readonly rootSource?: StateRootSource;
+  readonly pointerStatus?: CanonicalSessionBindingStatus;
+  readonly selectedSessionJson?: string;
+
+  constructor(code: WritableStateScopeErrorCode, details: WritableStateScopeErrorDetails = {}) {
+    super(formatWritableStateScopeErrorMessage(code, details));
+    this.name = 'WritableStateScopeError';
+    this.code = code;
+    this.selectedStateRoot = details.selectedStateRoot;
+    this.rootSource = details.rootSource;
+    this.pointerStatus = details.pointerStatus;
+    this.selectedSessionJson = details.selectedSessionJson;
+  }
+}
+
+export function isWritableStateScopeError(
+  error: unknown,
+  code?: WritableStateScopeErrorCode,
+): error is WritableStateScopeError {
+  return error instanceof WritableStateScopeError && (code === undefined || error.code === code);
+}
+
 
 export type StateRootSource = 'team-env' | 'omx-root-env' | 'omx-state-root-env' | 'session-authority' | 'cwd-default';
 export type SessionScopeSource = 'explicit' | 'env' | 'session-json' | 'native-alias' | 'root';
@@ -961,6 +1031,14 @@ export async function resolveWritableStateScope(
   const cwd = resolveWorkingDirectoryForState(workingDirectory);
   const canonicalSnapshot = await readCanonicalSessionBindingSnapshot(cwd);
   const baseStateDir = canonicalSnapshot.baseStateDir ?? getBaseStateDir(cwd);
+  const selectedStateRootSource = canonicalSnapshot.rootSource ?? getBaseStateDirWithSource(cwd).rootSource;
+  const selectedSessionJson = canonicalSnapshot.selectedSessionJson ?? join(baseStateDir, 'session.json');
+  const scopeErrorDetails: WritableStateScopeErrorDetails = {
+    selectedStateRoot: baseStateDir,
+    rootSource: selectedStateRootSource,
+    selectedSessionJson,
+    ...(canonicalSnapshot.status !== 'resolution-error' ? { pointerStatus: canonicalSnapshot.status } : {}),
+  };
   let selectedDecisionSnapshotReadOrdinalForTests = 0;
   let recoveryStabilityRereadOrdinalForTests = 0;
   const snapshot = await readAuthoritativeSessionSnapshotFromBaseStateDir(cwd, baseStateDir, canonicalSnapshot);
@@ -1019,10 +1097,10 @@ export async function resolveWritableStateScope(
           }
         }
       }
-      throw new Error(WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+      throw new WritableStateScopeError('unusableSession', scopeErrorDetails);
     }
     if (normalizeSessionId(process.env[OMX_SESSION_ID_ENV])) {
-      throw new Error(WRITABLE_STATE_SCOPE_ERRORS.unboundEnvironment);
+      throw new WritableStateScopeError('unboundEnvironment', scopeErrorDetails);
     }
     return {
       source: 'root',
@@ -1040,7 +1118,7 @@ export async function resolveWritableStateScope(
   }
 
   if (!isKnownSessionAlias(envSessionId, metadata)) {
-    throw new Error(WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch);
+    throw new WritableStateScopeError('sessionBindingMismatch', scopeErrorDetails);
   }
   return {
     source: 'session',

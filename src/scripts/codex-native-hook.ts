@@ -34,6 +34,7 @@ import {
   recordSubagentTurnForSessionPartitions,
   correlateRalplanDispatchSpawn,
   completeRalplanDispatchChild,
+  markRalplanDispatchContinuationFailed,
   rollbackRalplanDispatchSpawn,
   repairPersistedRootIdentity,
   quarantinePersistedRootAuthority,
@@ -117,8 +118,10 @@ import {
   getBaseStateDir,
   getStateFilePath,
   getStatePath,
+  isWritableStateScopeError,
   resolveWritableStateScope,
   WRITABLE_STATE_SCOPE_ERRORS,
+  type WritableStateScopeErrorCode,
 } from "../mcp/state-paths.js";
 import {
   classifyKeywordInput,
@@ -337,10 +340,10 @@ async function resolveVerifiedOwnerOmxSessionId(): Promise<string | undefined> {
 }
 
 function isImplicitWritableScopeFailure(error: unknown): boolean {
-  return error instanceof Error
-    && (error.message === WRITABLE_STATE_SCOPE_ERRORS.unboundEnvironment
-      || error.message === WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch
-      || error.message === WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+  return isWritableStateScopeError(error)
+    && (error.code === "unboundEnvironment"
+      || error.code === "sessionBindingMismatch"
+      || error.code === "unusableSession");
 }
 
 function safeObject(value: unknown): Record<string, unknown> {
@@ -1297,7 +1300,21 @@ async function readCanonicalTerminalRunStateForStop(
   if (!safeString(sessionId).trim()) return null;
   const runState = await readRunState(cwd, sessionId).catch(() => null);
   const runRecord = runState as unknown as Record<string, unknown> | null;
-  return shouldHonorCanonicalTerminalRunState(runRecord, mode) ? runRecord : null;
+  if (!shouldHonorCanonicalTerminalRunState(runRecord, mode)) return null;
+  if (mode === "autopilot" && sessionId && safeString(runRecord?.started_at).trim()) {
+    const path = getStateFilePath("autopilot-state.json", cwd, sessionId);
+    const current = (await hookCancelPinnedRead(path, MAX_STOP_SUPERVISOR_BYTES))?.value;
+    // Preserve the legacy terminal fence when either generation is unknown.
+    // Two distinct starts do not need to be ordered by the wall clock.
+    if (current?.active === true && current.mode === mode
+      && [current.session_id, current.owner_omx_session_id].every(id => id === undefined || id === sessionId)
+      && [current.cwd, current.workingDirectory, current.working_directory, current.project_path]
+        .every(dir => dir === undefined || (typeof dir === "string" && isAbsolute(dir) && sameFilePath(dir, cwd)))
+      && modeStateMatchesSkillStopContext(current, cwd, sessionId)
+      && safeString(current.started_at).trim()
+      && safeString(current.started_at).trim() !== safeString(runRecord?.started_at).trim()) return null;
+  }
+  return runRecord;
 }
 
 async function isVisibleRalphActiveForSession(stateDir: string, sessionId: string): Promise<boolean> {
@@ -2905,6 +2922,7 @@ function buildAdditionalContextMessage(
       && skillState?.active === true
       && Boolean(continuedSkill);
     if (!eligibleMarkedContinuation && !eligibleOrdinaryContinuation) return null;
+    if (skillState?.transition_error) return skillState.transition_error;
     const deepInterviewPromptActivationNote = skillState?.initialized_mode === "deep-interview"
       ? buildDeepInterviewQuestionBridgeInstruction(cwd, payload)
       : null;
@@ -3648,6 +3666,269 @@ async function buildGoalWorkflowReconciliationPromptWarning(cwd: string, prompt:
   ].filter(Boolean).join(" ");
 }
 
+const MAX_STOP_EVIDENCE_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
+const STOP_TRANSCRIPT_BOUNDARY_TYPES = new Set(["task_started", "task_complete", "turn_aborted"]);
+const STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES: readonly WritableStateScopeErrorCode[] = [
+  "sessionBindingMismatch",
+  "unusableSession",
+  "unboundEnvironment",
+];
+
+function readStrictStopPayloadTurnId(payload: CodexHookPayload): string | null {
+  const snake = payload.turn_id;
+  const camel = payload.turnId;
+  if (snake !== undefined && typeof snake !== "string") return null;
+  if (camel !== undefined && typeof camel !== "string") return null;
+  const snakeTurnId = typeof snake === "string" ? snake.trim() : "";
+  const camelTurnId = typeof camel === "string" ? camel.trim() : "";
+  if (snakeTurnId && camelTurnId && snakeTurnId !== camelTurnId) return null;
+  return snakeTurnId || camelTurnId || null;
+}
+
+function readStrictTranscriptRecordString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : null;
+}
+
+function parseExecCommandTranscriptArguments(rawArguments: unknown): string | null {
+  if (typeof rawArguments !== "string") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawArguments);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const command = (parsed as Record<string, unknown>).cmd;
+  return typeof command === "string" && command.trim() ? command : null;
+}
+
+function commandInvokesUltragoalCheckpoint(command: string): boolean {
+  for (const segment of splitShellCommandSegments(stripHeredocBodiesForCommandScan(command))) {
+    const words = tokenizeShellWords(segment);
+    for (const { commandIndex, argumentProducingWrapper } of collectShellCliInvocations(words)) {
+      if (argumentProducingWrapper) continue;
+      const commandName = commandNameFromShellWord(words[commandIndex] ?? "");
+      if (commandName !== "omx" && commandName !== "gjc") continue;
+      const invocation = collectConductorInvocationWords(words, commandIndex).map(shellWordLiteral);
+      if (invocation[0] === "ultragoal" && invocation[1] === "checkpoint") return true;
+    }
+  }
+  return false;
+}
+
+function collectTranscriptOutputText(value: unknown, fragments: string[], depth = 0): void {
+  if (depth > 6 || fragments.length > 128) return;
+  if (typeof value === "string") {
+    fragments.push(value);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectTranscriptOutputText(item, fragments, depth + 1);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    collectTranscriptOutputText(child, fragments, depth + 1);
+  }
+}
+
+interface StopEvidenceBoundary {
+  line: number;
+  kind: "task_started" | "task_complete" | "turn_aborted";
+  turnId: string;
+}
+
+interface StopEvidenceToolInvocation {
+  line: number;
+  callId: string;
+  kind: "function_call" | "custom_tool_call";
+  isUltragoalCheckpoint: boolean;
+}
+
+interface StopEvidenceToolOutput {
+  line: number;
+  callId: string;
+  kind: "function_call_output" | "custom_tool_call_output";
+  text: string;
+}
+
+interface StopEvidenceWritableScopeFailure {
+  code: WritableStateScopeErrorCode;
+  message: string;
+}
+
+/**
+ * Read only paired, current-turn Ultragoal checkpoint tool evidence from the
+ * Stop payload transcript. Turn identity requires exactly one matching
+ * `event_msg`/`task_started` boundary for the Stop payload `turn_id`; malformed,
+ * duplicate, or conflicting boundary records fail closed. A checkpoint
+ * invocation is a `response_item` `function_call` named `exec_command` whose
+ * JSON `arguments.cmd` shell command directly invokes `omx`/`gjc ultragoal
+ * checkpoint`; its output must be the unique later `function_call_output` with
+ * the same non-empty `call_id`. Missing or conflicting correlation fails closed.
+ */
+async function detectCurrentTurnUltragoalCheckpointWritableScopeFailure(
+  payload: CodexHookPayload,
+): Promise<StopEvidenceWritableScopeFailure | null> {
+  try {
+    const turnId = readStrictStopPayloadTurnId(payload);
+    if (!turnId) return null;
+    const transcriptPath = readStrictStopPayloadTranscriptPath(payload);
+    if (!transcriptPath || !isAbsolute(transcriptPath)) return null;
+
+    let transcriptStat: Awaited<ReturnType<typeof lstat>>;
+    try {
+      transcriptStat = await lstat(transcriptPath);
+    } catch {
+      return null;
+    }
+    if (transcriptStat.isSymbolicLink() || !transcriptStat.isFile()) return null;
+    if (transcriptStat.size > MAX_STOP_EVIDENCE_TRANSCRIPT_BYTES) return null;
+
+    let raw: string;
+    try {
+      raw = await readFile(transcriptPath, "utf-8");
+    } catch {
+      return null;
+    }
+
+    const records: Array<{ line: number; record: Record<string, unknown> }> = [];
+    for (const [index, line] of raw.split(/\r?\n/).entries()) {
+      if (!line.trim()) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        return null;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+      records.push({ line: index + 1, record: parsed as Record<string, unknown> });
+    }
+
+    const boundaries: StopEvidenceBoundary[] = [];
+    for (const { line, record } of records) {
+      if (record.type !== "event_msg") continue;
+      const eventPayload = record.payload;
+      if (!eventPayload || typeof eventPayload !== "object" || Array.isArray(eventPayload)) return null;
+      const eventType = (eventPayload as Record<string, unknown>).type;
+      if (typeof eventType !== "string" || !STOP_TRANSCRIPT_BOUNDARY_TYPES.has(eventType)) continue;
+      const boundaryTurnId = readStrictTranscriptRecordString((eventPayload as Record<string, unknown>).turn_id);
+      if (!boundaryTurnId) return null;
+      boundaries.push({
+        line,
+        kind: eventType as StopEvidenceBoundary["kind"],
+        turnId: boundaryTurnId,
+      });
+    }
+
+    const startBoundaries = boundaries.filter((boundary) => boundary.kind === "task_started");
+    const matchingStarts = startBoundaries.filter((boundary) => boundary.turnId === turnId);
+    if (matchingStarts.length !== 1) return null;
+    const currentTurnStart = matchingStarts[0]!;
+    if (startBoundaries.some((boundary) => boundary.line > currentTurnStart.line)) return null;
+    const matchingEnds = boundaries.filter((boundary) =>
+      boundary.kind !== "task_started" && boundary.turnId === turnId
+    );
+    if (matchingEnds.length > 1) return null;
+    const currentTurnEnd = matchingEnds[0];
+    if (currentTurnEnd && currentTurnEnd.line < currentTurnStart.line) return null;
+    const currentTurnEndLine = currentTurnEnd?.line ?? Number.POSITIVE_INFINITY;
+
+    const invocationsById = new Map<string, StopEvidenceToolInvocation[]>();
+    const outputsById = new Map<string, StopEvidenceToolOutput[]>();
+    for (const { line, record } of records) {
+      if (line <= currentTurnStart.line || line >= currentTurnEndLine || record.type !== "response_item") continue;
+      const item = record.payload;
+      if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+      const itemPayload = item as Record<string, unknown>;
+      const itemType = itemPayload.type;
+      if (itemType === "function_call" || itemType === "custom_tool_call") {
+        const callId = readStrictTranscriptRecordString(itemPayload.call_id);
+        let isUltragoalCheckpoint = false;
+        if (itemType === "function_call" && itemPayload.name === "exec_command") {
+          const command = parseExecCommandTranscriptArguments(itemPayload.arguments);
+          isUltragoalCheckpoint = command !== null && commandInvokesUltragoalCheckpoint(command);
+        }
+        if (!callId) {
+          if (isUltragoalCheckpoint) return null;
+          continue;
+        }
+        const existing = invocationsById.get(callId) ?? [];
+        existing.push({ line, callId, kind: itemType, isUltragoalCheckpoint });
+        invocationsById.set(callId, existing);
+      } else if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
+        const callId = readStrictTranscriptRecordString(itemPayload.call_id);
+        if (!callId) continue;
+        const fragments: string[] = [];
+        collectTranscriptOutputText(itemPayload.output, fragments);
+        const existing = outputsById.get(callId) ?? [];
+        existing.push({ line, callId, kind: itemType, text: fragments.join("\n") });
+        outputsById.set(callId, existing);
+      }
+    }
+
+    let latestCheckpoint: StopEvidenceToolInvocation | null = null;
+    for (const invocations of invocationsById.values()) {
+      for (const invocation of invocations) {
+        if (!invocation.isUltragoalCheckpoint) continue;
+        if (!latestCheckpoint || invocation.line > latestCheckpoint.line) latestCheckpoint = invocation;
+      }
+    }
+    if (!latestCheckpoint) return null;
+
+    const matchingInvocations = invocationsById.get(latestCheckpoint.callId) ?? [];
+    if (
+      matchingInvocations.length !== 1
+      || matchingInvocations[0] !== latestCheckpoint
+      || !latestCheckpoint.isUltragoalCheckpoint
+    ) return null;
+
+    const matchingOutputs = outputsById.get(latestCheckpoint.callId) ?? [];
+    if (matchingOutputs.length !== 1) return null;
+    const output = matchingOutputs[0]!;
+    if (output.line <= latestCheckpoint.line) return null;
+    const expectedOutputKind = latestCheckpoint.kind === "function_call"
+      ? "function_call_output"
+      : "custom_tool_call_output";
+    if (output.kind !== expectedOutputKind) return null;
+
+    for (const code of STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES) {
+      const message = WRITABLE_STATE_SCOPE_ERRORS[code];
+      if (output.text.includes(message)) return { code, message };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveGoalWorkflowWritableScopeRecovery(payload: CodexHookPayload, cwd: string): Promise<string | null> {
+  const recoveryInstructions = [
+    "Restore the state root and OMX_SESSION_ID binding used by the OMX launcher (for example re-export OMX_ROOT in the tool shell or open a fresh `omx`/`omx resume` session); the selected session pointer was preserved.",
+    "Run `omx doctor` to inspect the binding, or `omx session pointer recover --cwd <cwd>` only when the selected pointer is verified-dead or owned by a managed Codex daemon; see docs/troubleshooting.md.",
+  ];
+  try {
+    await resolveWritableStateScope(cwd);
+  } catch (error) {
+    if (!isWritableStateScopeError(error)) return null;
+    // Existing Ultragoal plans keep the documented unbound-environment compatibility
+    // path used by assertUltragoalWritableLifecycleAuthority and checkpointUltragoal.
+    // UnboundEnvironment still checks the transcript for a current-turn tool-shell failure.
+    if (error.code !== "unboundEnvironment") {
+      return [error.message, ...recoveryInstructions].join(" ");
+    }
+  }
+  const transcriptFailure = await detectCurrentTurnUltragoalCheckpointWritableScopeFailure(payload);
+  if (!transcriptFailure) return null;
+  return [
+    `${transcriptFailure.message} (code: ${transcriptFailure.code})`,
+    "The current turn's paired `omx ultragoal checkpoint` tool invocation failed with this writable state scope error in the transcript, while the hook process resolved its own writable state scope; the checkpoint tool shell may have lost the launcher's state-root or session binding.",
+    ...recoveryInstructions,
+  ].join(" ");
+}
+
 async function buildGoalWorkflowReconciliationStopOutput(
   payload: CodexHookPayload,
   cwd: string,
@@ -3665,6 +3946,24 @@ async function buildGoalWorkflowReconciliationStopOutput(
       decision: "block",
       reason: systemMessage,
       stopReason: `${requirement.workflow}_paused`,
+      systemMessage,
+    };
+  }
+  const writableScopeRecovery = requirement.workflow === "ultragoal"
+    ? await resolveGoalWorkflowWritableScopeRecovery(payload, cwd)
+    : null;
+  if (writableScopeRecovery) {
+    const systemMessage = [
+      "OMX ultragoal checkpoint cannot run because the writable state scope cannot be resolved in this environment.",
+      writableScopeRecovery,
+      requirement.command ? `After restoring the state root, retry: ${requirement.command}.` : "",
+      "Do not repeat the same checkpoint command; surface this recovery path instead.",
+      "Hooks must not mutate Codex goal state.",
+    ].filter(Boolean).join(" ");
+    return {
+      decision: "block",
+      reason: systemMessage,
+      stopReason: "ultragoal_writable_scope_unresolved",
       systemMessage,
     };
   }
@@ -3965,6 +4264,7 @@ export interface HookCancelTransactionResult {
 }
 
 const HOOK_CANCEL_MAX_STATE_BYTES = 1024 * 1024;
+const MAX_STOP_SUPERVISOR_BYTES = 8 * 1024 * 1024;
 const HOOK_CANCEL_LOCK_FILE = ".hook-cancel.lock";
 const HOOK_CANCEL_JOURNAL_FILE = ".hook-cancel-transaction.json";
 
@@ -3986,8 +4286,8 @@ function hookCancelTargetMatches(left: HookCancelTargetIdentity, right: HookCanc
 }
 
 function hookCancelDigest(bytes: Buffer): string { return createHash("sha256").update(bytes).digest("hex"); }
-function hookCancelObject(bytes: Buffer): Record<string, unknown> | null {
-  if (bytes.length === 0 || bytes.length > HOOK_CANCEL_MAX_STATE_BYTES) return null;
+function hookCancelObject(bytes: Buffer, limit = HOOK_CANCEL_MAX_STATE_BYTES): Record<string, unknown> | null {
+  if (bytes.length === 0 || bytes.length > limit) return null;
   try { const value = JSON.parse(bytes.toString("utf8")); return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null; } catch { return null; }
 }
 function hookCancelString(value: unknown): string { return typeof value === "string" ? value.trim() : ""; }
@@ -4154,19 +4454,25 @@ async function hookCancelFsyncDirectory(path: string): Promise<void> {
   if (hookCancelPlatform() === "win32") return;
   const handle = await open(path, "r"); try { await handle.sync(); } finally { await handle.close(); }
 }
-async function hookCancelPinnedRead(path: string): Promise<HookCancelPinnedFile | null> {
+async function hookCancelPinnedRead(path: string, limit = HOOK_CANCEL_MAX_STATE_BYTES): Promise<HookCancelPinnedFile | null> {
   let before: Awaited<ReturnType<typeof lstat>>;
   try { before = await lstat(path); } catch { return null; }
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || !hookCancelOwnerMatches(before)) return null;
   let handle: Awaited<ReturnType<typeof open>>;
-  try { handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW); } catch { return null; }
+  if (before.size <= 0 || before.size > limit) return null;
+  try { handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); } catch { return null; }
   try {
     const opened = await handle.stat();
     if (!opened.isFile() || !hookCancelIdentityMatches(hookCancelIdentity(before), hookCancelIdentity(opened))) return null;
-    const bytes = await handle.readFile(); const after = await handle.stat();
-    if (!hookCancelIdentityMatches(hookCancelIdentity(opened), hookCancelIdentity(after))) return null;
+    const bytes = Buffer.alloc(opened.size);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    const after = await handle.stat();
+    const visible = await lstat(path);
+    if (bytesRead !== bytes.length || after.nlink !== 1 || visible.nlink !== 1 || !visible.isFile()
+      || !hookCancelIdentityMatches(hookCancelIdentity(opened), hookCancelIdentity(after))
+      || !hookCancelIdentityMatches(hookCancelIdentity(visible), hookCancelIdentity(after))) return null;
     if (process.env.NODE_ENV === "test" && process.env.OMX_NATIVE_HOOK_TEST_CANCEL_TRANSACTION_FAIL_AFTER === "preflight-instability") return null;
-    const value = hookCancelObject(bytes); return value ? { path, bytes, identity: hookCancelIdentity(after), value } : null;
+    const value = hookCancelObject(bytes, limit); return value ? { path, bytes, identity: hookCancelIdentity(after), value } : null;
   } catch { return null; } finally { await handle.close(); }
 }
 function hookCancelPreparedWorkflow(value: Record<string, unknown>, nowIso: string): Record<string, unknown> {
@@ -22095,14 +22401,18 @@ async function buildStopHookOutput(
     );
     const goalWorkflowStopOutput = await buildGoalWorkflowReconciliationStopOutput(payload, cwd);
     if (goalWorkflowStopOutput) {
+      const goalWorkflowStopReason = safeString(goalWorkflowStopOutput.stopReason);
       return await returnPersistentStopBlock(
         payload,
         stateDir,
         "goal-workflow-reconciliation-stop",
-        safeString(goalWorkflowStopOutput.stopReason),
+        goalWorkflowStopReason,
         goalWorkflowStopOutput,
         canonicalSessionId,
-        { allowRepeatDuringStopHook: safeString(goalWorkflowStopOutput.stopReason) !== "ultragoal_paused" },
+        {
+          allowRepeatDuringStopHook: goalWorkflowStopReason !== "ultragoal_paused"
+            && goalWorkflowStopReason !== "ultragoal_writable_scope_unresolved",
+        },
       );
     }
     const ordinaryNoProgressOutput = await maybeBuildOrdinaryStopNoProgressOutput(
@@ -22849,7 +23159,7 @@ async function restoreRalplanLaneReason(input: {
   }
 }
 
-async function rollbackFailedRalplanSpawnFromPostToolUse(input: {
+async function reconcileFailedRalplanDispatchFromPostToolUse(input: {
   payload: CodexHookPayload;
   cwd: string;
   policyCwd: string;
@@ -22860,11 +23170,36 @@ async function rollbackFailedRalplanSpawnFromPostToolUse(input: {
   const canonicalTool = canonicalizeNativeCollaborationToolName(
     safeString(input.payload.tool_name ?? input.payload.toolName).trim(),
   );
-  if (!isNativeSubagentSpawnToolName(canonicalTool)) return;
+  const isSpawn = isNativeSubagentSpawnToolName(canonicalTool);
+  const isContinue = !isSpawn && isRalplanContinuationToolName(canonicalTool);
+  if (!isSpawn && !isContinue) return;
   if (!isFailedNativeSubagentToolCall(input.payload)) return;
   const role = readRalplanDispatchRoleFromToolInput(input.payload) ?? undefined;
   const toolUseId = safeString(input.payload.tool_use_id ?? input.payload.toolUseId).trim();
   try {
+    if (isContinue) {
+      const failed = await markRalplanDispatchContinuationFailed(input.cwd, {
+        sessionId: input.sessionId,
+        ...(toolUseId ? { decisionId: toolUseId } : {}),
+        ...(role ? { role } : {}),
+        timestamp: new Date().toISOString(),
+      });
+      if (!failed) return;
+      await appendToLog(input.cwd, {
+        event: "ralplan_dispatch_continue_failed",
+        session_id: input.sessionId,
+        decision_id: failed.decision_id,
+        action: failed.action,
+        dispatch_path: failed.dispatch_path,
+        role: failed.role,
+        prior_child_id: failed.prior_child_id,
+        review_cycle: failed.review_cycle,
+        continuation_failed: true,
+        non_authoritative: true,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
+      return;
+    }
     const removed = await rollbackRalplanDispatchSpawn(input.cwd, {
       sessionId: input.sessionId,
       ...(toolUseId ? { decisionId: toolUseId } : {}),
@@ -23985,7 +24320,7 @@ export async function dispatchCodexNativeHook(
       await recordNativeSubagentCapacityBlocker(cwd, stateDir, payload).catch(() => {});
       await recordNativeSubagentSupportBlocker(cwd, stateDir, payload).catch(() => {});
       if (canonicalSessionId) {
-        await rollbackFailedRalplanSpawnFromPostToolUse({
+        await reconcileFailedRalplanDispatchFromPostToolUse({
           payload,
           cwd,
           policyCwd,

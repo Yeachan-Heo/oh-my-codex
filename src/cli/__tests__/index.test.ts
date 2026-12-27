@@ -877,6 +877,7 @@ describe("normalizeCodexLaunchArgs", () => {
   it("maps --madmax to codex bypass flag", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--madmax"]), [
       "--dangerously-bypass-approvals-and-sandbox",
+      "--no-daemon",
     ]);
   });
 
@@ -888,6 +889,7 @@ describe("normalizeCodexLaunchArgs", () => {
         "gpt-5",
         "--yolo",
         "--dangerously-bypass-approvals-and-sandbox",
+        "--no-daemon",
       ],
     );
   });
@@ -898,7 +900,7 @@ describe("normalizeCodexLaunchArgs", () => {
         "--dangerously-bypass-approvals-and-sandbox",
         "--madmax",
       ]),
-      ["--dangerously-bypass-approvals-and-sandbox"],
+      ["--dangerously-bypass-approvals-and-sandbox", "--no-daemon"],
     );
   });
 
@@ -910,7 +912,7 @@ describe("normalizeCodexLaunchArgs", () => {
         "--madmax",
         "--dangerously-bypass-approvals-and-sandbox",
       ]),
-      ["--dangerously-bypass-approvals-and-sandbox"],
+      ["--dangerously-bypass-approvals-and-sandbox", "--no-daemon"],
     );
   });
 
@@ -919,6 +921,7 @@ describe("normalizeCodexLaunchArgs", () => {
       "--model",
       "gpt-5",
       "--yolo",
+      "--no-daemon",
     ]);
   });
 
@@ -926,6 +929,7 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--low"]), [
       "-c",
       'model_reasoning_effort="low"',
+      "--no-daemon",
     ]);
   });
 
@@ -933,6 +937,7 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--medium"]), [
       "-c",
       'model_reasoning_effort="medium"',
+      "--no-daemon",
     ]);
   });
 
@@ -940,6 +945,7 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--high"]), [
       "-c",
       'model_reasoning_effort="high"',
+      "--no-daemon",
     ]);
   });
 
@@ -947,6 +953,7 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--xhigh"]), [
       "-c",
       'model_reasoning_effort="xhigh"',
+      "--no-daemon",
     ]);
   });
 
@@ -954,6 +961,7 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--xhigh", "--", "--max"]), [
       "-c",
       'model_reasoning_effort="xhigh"',
+      "--no-daemon",
       "--",
       "--max",
     ]);
@@ -973,6 +981,7 @@ describe("normalizeCodexLaunchArgs", () => {
         "--dangerously-bypass-approvals-and-sandbox",
         "-c",
         'model_reasoning_effort="xhigh"',
+        "--no-daemon",
         "--",
         "-c",
         'model_reasoning_effort="ultra"',
@@ -985,6 +994,7 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--high", "--xhigh"]), [
       "-c",
       'model_reasoning_effort="xhigh"',
+      "--no-daemon",
     ]);
   });
 
@@ -992,14 +1002,17 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--low", "--high"]), [
       "-c",
       'model_reasoning_effort="high"',
+      "--no-daemon",
     ]);
     assert.deepEqual(normalizeCodexLaunchArgs(["--medium", "--xhigh", "--low"]), [
       "-c",
       'model_reasoning_effort="low"',
+      "--no-daemon",
     ]);
     assert.deepEqual(normalizeCodexLaunchArgs(["--xhigh", "--medium"]), [
       "-c",
       'model_reasoning_effort="medium"',
+      "--no-daemon",
     ]);
   });
 
@@ -1032,7 +1045,12 @@ describe("normalizeCodexLaunchArgs", () => {
       "-c",
       "model_reasoning_effort=future",
     ];
-    assert.deepEqual(normalizeCodexLaunchArgs(args), args);
+    assert.deepEqual(normalizeCodexLaunchArgs(args), [
+      "-c",
+      "model_reasoning_effort=MAX",
+      "--no-daemon",
+      ...args.slice(2),
+    ]);
   });
 
   it("preserves post-marker OMX flags as literal Codex arguments", () => {
@@ -1063,7 +1081,7 @@ describe("normalizeCodexLaunchArgs", () => {
       explicitCodexHome: undefined,
       projectOnly: false,
     });
-    assert.deepEqual(normalizeCodexLaunchArgs(notifyTempResult.passthroughArgs), args);
+    assert.deepEqual(normalizeCodexLaunchArgs(notifyTempResult.passthroughArgs), ["--no-daemon", ...args]);
   });
 
   it("parses resume-owned selectors only before the end-of-options marker", () => {
@@ -1216,28 +1234,32 @@ describe("normalizeCodexLaunchArgs", () => {
       "--dangerously-bypass-approvals-and-sandbox",
       "-c",
       'model_reasoning_effort="xhigh"',
+      "--no-daemon",
     ]);
   });
 
   it("--spark is stripped from leader args (model goes to workers only)", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--spark", "--yolo"]), [
       "--yolo",
+      "--no-daemon",
     ]);
   });
 
   it("--spark alone produces no leader args", () => {
-    assert.deepEqual(normalizeCodexLaunchArgs(["--spark"]), []);
+    assert.deepEqual(normalizeCodexLaunchArgs(["--spark"]), ["--no-daemon"]);
   });
 
   it("--madmax-spark adds bypass flag to leader args and is otherwise consumed", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--madmax-spark"]), [
       "--dangerously-bypass-approvals-and-sandbox",
+      "--no-daemon",
     ]);
   });
 
   it("--madmax-spark deduplicates bypass when --madmax also present", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--madmax", "--madmax-spark"]), [
       "--dangerously-bypass-approvals-and-sandbox",
+      "--no-daemon",
     ]);
   });
 
@@ -1256,13 +1278,14 @@ describe("normalizeCodexLaunchArgs", () => {
   it("strips detached worktree flag from leader codex args", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--worktree", "--yolo"]), [
       "--yolo",
+      "--no-daemon",
     ]);
   });
 
   it("strips named worktree flag from leader codex args", () => {
     assert.deepEqual(
       normalizeCodexLaunchArgs(["--worktree=feature/demo", "--model", "gpt-5"]),
-      ["--model", "gpt-5"],
+      ["--model", "gpt-5", "--no-daemon"],
     );
   });
 
@@ -1282,23 +1305,27 @@ describe("normalizeCodexLaunchArgs", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(parsed.passthroughArgs), [
       "--model",
       "gpt-5",
+      "--no-daemon",
     ]);
   });
 
   it("strips --tmux from leader codex args", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--tmux", "--yolo"]), [
       "--yolo",
+      "--no-daemon",
     ]);
   });
 
   it("strips --direct from leader codex args", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--direct", "--yolo"]), [
       "--yolo",
+      "--no-daemon",
     ]);
   });
 
   it("preserves literal --tmux after -- in leader codex args", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--", "--tmux", "--yolo"]), [
+      "--no-daemon",
       "--",
       "--tmux",
       "--yolo",
@@ -1307,10 +1334,45 @@ describe("normalizeCodexLaunchArgs", () => {
 
   it("preserves literal --direct after -- in leader codex args", () => {
     assert.deepEqual(normalizeCodexLaunchArgs(["--", "--direct", "--yolo"]), [
+      "--no-daemon",
       "--",
       "--direct",
       "--yolo",
     ]);
+  });
+
+  it("adds --no-daemon only once to local interactive launches", () => {
+    assert.deepEqual(normalizeCodexLaunchArgs(["--no-daemon", "--yolo"]), [
+      "--no-daemon",
+      "--yolo",
+    ]);
+  });
+
+  it("does not add --no-daemon for exec or remote launches", () => {
+    assert.deepEqual(normalizeCodexLaunchArgs(["--yolo"], { localInteractive: false }), [
+      "--yolo",
+    ]);
+    assert.deepEqual(
+      normalizeCodexLaunchArgs(["--remote", "ws://127.0.0.1:4500", "--yolo"]),
+      ["--remote", "ws://127.0.0.1:4500", "--yolo"],
+    );
+    assert.deepEqual(
+      normalizeCodexLaunchArgs(["--remote=ws://127.0.0.1:4500", "resume"]),
+      ["--remote=ws://127.0.0.1:4500", "resume"],
+    );
+    assert.deepEqual(normalizeCodexLaunchArgs(["app-server"]), ["app-server"]);
+    for (const nonInteractive of [
+      ["review", "--uncommitted"],
+      ["exec", "--json"],
+      ["e", "--json"],
+      ["exec-server"],
+      ["doctor"],
+      ["queue"],
+      ["remote-control"],
+    ]) {
+      assert.deepEqual(normalizeCodexLaunchArgs([...nonInteractive]), [...nonInteractive]);
+    }
+    assert.deepEqual(normalizeCodexLaunchArgs(["resume"]), ["resume", "--no-daemon"]);
   });
 });
 

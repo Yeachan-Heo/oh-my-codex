@@ -27,7 +27,8 @@ import {
 import { evaluateRalphCompletionAuditEvidence } from '../ralph/completion-audit.js';
 import { ensureCanonicalRalphArtifacts } from '../ralph/persistence.js';
 import { RALPH_PHASES, validateAndNormalizeRalphState } from '../ralph/contract.js';
-import { applyRunOutcomeContract } from '../runtime/run-outcome.js';
+import { applyRunOutcomeContract, inferTerminalLifecycleOutcome, normalizeRunOutcome } from '../runtime/run-outcome.js';
+import { canResumeAutopilot, captureAutopilotSummary, readAutopilotRunIdentity, refreshAutopilotRunState } from '../runtime/run-state.js';
 import { normalizeTerminalWorkflowState } from './terminal-normalization.js';
 import {
   hasCleanAutopilotReviewAndQaEvidence,
@@ -64,6 +65,13 @@ import {
 } from './workflow-transition.js';
 import { reconcileWorkflowTransition } from './workflow-transition-reconcile.js';
 import { readCurrentRalplanAdvisory, validateAdvisoryInactiveState, validateAdvisoryPreparedInactiveWrite } from '../ralplan/advisory.js';
+import { normalizeAutopilotPhase } from '../autopilot/fsm.js';
+import {
+  ralplanReviewerReplacementHandoffError,
+  readRalplanLaneReasonRoles,
+  reconcileRalplanReviewerReplacementsForStateReason,
+  type RalplanDispatchRole,
+} from '../subagents/tracker.js';
 export const SUPPORTED_STATE_READ_MODES = [
   'autopilot',
   'autoresearch',
@@ -248,6 +256,20 @@ async function initializeStateEnvironment(
   await ensureTmuxHookInitialized(cwd);
 }
 
+// A timestamp alone cannot turn delayed progress into a new activation.
+// Accept the documented initial state whether its fields are nested or flat.
+function isAutopilotSeed(input: Record<string, unknown>): boolean {
+  const cycle = input.phase_cycle;
+  const artifacts = input.handoff_artifacts;
+  return (input.current_phase ?? input.currentPhase) === 'deep-interview'
+    && Array.isArray(cycle) && cycle[0] === 'deep-interview' && cycle[1] === 'ralplan' && cycle[2] === 'ultragoal'
+    && artifacts != null && typeof artifacts === 'object' && !Array.isArray(artifacts)
+    && ['deep_interview', 'ralplan', 'ultragoal'].every(key =>
+      Object.prototype.hasOwnProperty.call(artifacts, key) && (artifacts as Record<string, unknown>)[key] === null)
+    && Object.values(artifacts).every(value => value === null)
+    && input.return_to_ralplan_reason === null;
+}
+
 function hasExplicitStateField(
   fields: Record<string, unknown>,
   customState: unknown,
@@ -335,6 +357,101 @@ function appendAutopilotCompletionAdvisory(
   if (skippedGates.length === 0) return;
   state.skipped_gates = skippedGates;
   if (isAutopilotSuccessfulTerminalState(state)) state.completion_status = 'complete-with-skipped-gates';
+}
+
+function stateFieldForHandoff(state: Record<string, unknown>, key: string): unknown {
+  if (Object.prototype.hasOwnProperty.call(state, key)) return state[key];
+  return objectRecord(state.state)[key];
+}
+
+const RALPLAN_NON_HANDOFF_CLOSEOUT_PHASES = new Set(['cancelled', 'canceled', 'failed', 'cleared']);
+
+function normalizedRalplanHandoffPhase(state: Record<string, unknown>): string {
+  return stringValue(stateFieldForHandoff(state, 'current_phase') ?? stateFieldForHandoff(state, 'currentPhase'))
+    .trim()
+    .toLowerCase();
+}
+
+function isRalplanNonHandoffCloseoutPhase(state: Record<string, unknown>): boolean {
+  return RALPLAN_NON_HANDOFF_CLOSEOUT_PHASES.has(normalizedRalplanHandoffPhase(state));
+}
+
+function ralplanStateRequestsHandoff(state: Record<string, unknown>): boolean {
+  if (isRalplanNonHandoffCloseoutPhase(state)) return false;
+  const phase = normalizedRalplanHandoffPhase(state);
+  const gate = objectRecord(stateFieldForHandoff(state, 'ralplan_consensus_gate'));
+  const execution = objectRecord(stateFieldForHandoff(state, 'ralplan_execution_handoff'));
+  return (state.active === false && phase === 'complete')
+    || gate.complete === true
+    || execution.authorized === true;
+}
+
+export function stateWriteRequestsRalplanHandoff(
+  mode: string,
+  current: Record<string, unknown>,
+  next: Record<string, unknown>,
+): boolean {
+  if (mode === 'ralplan') return ralplanStateRequestsHandoff(next);
+  if (mode === 'autopilot') return autopilotStateRequestsRalplanHandoff(current, next);
+  return false;
+}
+
+function autopilotStateRequestsRalplanHandoff(
+  current: Record<string, unknown>,
+  next: Record<string, unknown>,
+): boolean {
+  if (isRalplanNonHandoffCloseoutPhase(next)) return false;
+  const currentPhase = normalizeAutopilotPhase(stateFieldForHandoff(current, 'current_phase'));
+  const nextPhase = normalizeAutopilotPhase(stateFieldForHandoff(next, 'current_phase'));
+  if (currentPhase !== 'ralplan' && nextPhase !== 'ultragoal') return false;
+  if (currentPhase === 'ralplan' && nextPhase === 'ultragoal') return true;
+  const gate = objectRecord(stateFieldForHandoff(next, 'ralplan_consensus_gate'));
+  const execution = objectRecord(stateFieldForHandoff(next, 'ralplan_execution_handoff'));
+  return gate.complete === true || execution.authorized === true;
+}
+
+function readRecordedRalplanLaneReasonRoles(
+  ...states: Array<Record<string, unknown> | null | undefined>
+): RalplanDispatchRole[] {
+  const roles = new Set<RalplanDispatchRole>();
+  for (const state of states) {
+    if (!state) continue;
+    for (const role of readRalplanLaneReasonRoles(stateFieldForHandoff(state, 'new_lane_reason'))) {
+      roles.add(role);
+    }
+  }
+  return [...roles];
+}
+
+export async function reconcileRalplanReplacementReasonsFromState(
+  cwd: string,
+  sessionId: string | undefined,
+  state: Record<string, unknown>,
+): Promise<void> {
+  if (!sessionId?.trim()) return;
+  await reconcileRalplanReviewerReplacementsForStateReason(
+    cwd,
+    sessionId,
+    stateFieldForHandoff(state, 'new_lane_reason'),
+  ).catch(() => {});
+}
+
+export async function ralplanHandoffReviewerReplacementError(
+  cwd: string,
+  sessionId: string | undefined,
+  state: Record<string, unknown>,
+): Promise<string | null> {
+  const ralplanState = sessionId
+    ? await readJsonRecordIfExists(getStatePath('ralplan', cwd, sessionId))
+    : null;
+  // Inside Autopilot, state.started_at is the enclosing session start. Prefer
+  // the persisted Ralplan run start so cancelled/restarted planning attempts
+  // do not inherit abandoned replacements from the broader Autopilot window.
+  const startedAt = stringValue(ralplanState?.started_at).trim()
+    || stringValue(stateFieldForHandoff(state, 'started_at')).trim()
+    || undefined;
+  const explainedRoles = readRecordedRalplanLaneReasonRoles(ralplanState, state);
+  return ralplanReviewerReplacementHandoffError(cwd, sessionId, startedAt, { explainedRoles });
 }
 
 function isCompleteRalplanTerminalState(state: Record<string, unknown>): boolean {
@@ -549,6 +666,15 @@ export async function completeRalplanSession(options: {
       ? validateAdvisoryPreparedInactiveWrite(options.state, advisoryProjection)
       : validateAdvisoryInactiveState(options.state, advisoryProjection);
     if (validationError) throw new Error(validationError);
+  }
+  if (stateWriteRequestsRalplanHandoff('ralplan', {}, options.state)) {
+    const replacementError = await ralplanReviewerReplacementHandoffError(
+      options.cwd,
+      sessionId ?? optionalSessionId(options.state.session_id),
+      stringValue(options.state.started_at).trim() || undefined,
+      { explainedRoles: readRecordedRalplanLaneReasonRoles(options.state) },
+    );
+    if (replacementError) throw new Error(replacementError);
   }
   const beforeCommit = options.beforeCommit ?? createWritableCommitRevalidator({
     operation: 'completeRalplanSession',
@@ -812,12 +938,43 @@ export async function executeStateOperation(
             }
           }
 
-          const mergedRaw = {
-            ...existing,
-            ...fields,
-            ...((customState as Record<string, unknown>) || {}),
-          } as Record<string, unknown>;
+          const submitted = { ...fields, ...customStateRecord };
+          const startingAutopilot = mode === 'autopilot' && existing.active !== true
+            && submitted.active === true && isAutopilotSeed(submitted);
+          if (mode === 'autopilot' && existing.active === false && !startingAutopilot) {
+            const cancelled = inferTerminalLifecycleOutcome(existing) === 'userinterlude'
+              || normalizeRunOutcome(existing.current_phase).outcome === 'cancelled';
+            const repeatCancel = submitted.active === false && inferTerminalLifecycleOutcome(submitted) === 'userinterlude';
+            if (cancelled && !repeatCancel) {
+              validationError = 'Cancelled Autopilot requires an explicit fresh start.';
+              return;
+            }
+          }
+          // Keep ownership checks but never reuse evidence or completion fields
+          // from a previous run when publishing a new supervisor.
+          const retained = startingAutopilot ? {
+            session_id: existing.session_id, workingDirectory: existing.workingDirectory,
+            owner_omx_session_id: existing.owner_omx_session_id, owner_codex_session_id: existing.owner_codex_session_id,
+          } : existing;
+          const mergedRaw = { ...retained, ...submitted } as Record<string, unknown>;
+          if (mode === 'autopilot' && [fields, customStateRecord, mergedRaw].some(input =>
+            input.owner_omx_session_id !== undefined && input.owner_omx_session_id !== effectiveSessionId)) {
+            validationError = 'autopilot.owner_omx_session_id must match the selected writable session scope';
+            return;
+          }
           normalizeCurrentPhaseAliasForWrite(mergedRaw, fields, customState);
+          if (mode === 'autopilot') {
+            // Legacy question state can omit the mode. A supplied or existing
+            // marker must still agree with the selected supervisor file.
+            if (startingAutopilot || Object.hasOwn(mergedRaw, 'mode')) mergedRaw.mode = mode;
+            delete mergedRaw.run_summary_retry;
+          }
+          const establishedStart = stringValue(existing.started_at).trim();
+          if (mode === 'autopilot' && !startingAutopilot && establishedStart
+            && [fields, customStateRecord].some(input => 'started_at' in input && stringValue(input.started_at).trim() !== establishedStart)) {
+            validationError = 'Autopilot updates cannot change the established run start.';
+            return;
+          }
           delete mergedRaw.trustedPipelineProgress;
           if (!hasExplicitStateField(fields, customState, 'run_outcome')) {
             delete mergedRaw.run_outcome;
@@ -883,6 +1040,51 @@ export async function executeStateOperation(
             Object.assign(mergedRaw, terminalNormalization.state);
           }
 
+          if (mode === 'autopilot' && mergedRaw.active === true) {
+            delete mergedRaw.completed_at;
+            const suppliedStart = hasExplicitStateField(fields, customState, 'started_at');
+            if (!startingAutopilot && !await canResumeAutopilot(stateScope.stateDir, existing, effectiveSessionId)) {
+              validationError = 'A terminal Autopilot run requires an explicit fresh start.';
+              return;
+            }
+            if (existing.active !== true && (startingAutopilot || !establishedStart)) {
+              // After a clear, validate caller-supplied IDs against the retained
+              // summary. A documented start without an ID can still recover
+              // when that optional record is unreadable.
+              let previousStart: string | undefined = establishedStart;
+              if (startingAutopilot && !previousStart) {
+                try {
+                  previousStart = (await readAutopilotRunIdentity(stateScope.stateDir, effectiveSessionId))?.startedAt;
+                } catch (error) {
+                  if (suppliedStart) throw error;
+                  // A generated start can recover without this evidence.
+                  // Report a persistent failure after publication.
+                }
+              }
+              if (suppliedStart) {
+                const requestedStart = stringValue(mergedRaw.started_at).trim();
+                if (!Number.isFinite(Date.parse(requestedStart)) || requestedStart === previousStart) {
+                  validationError = 'A fresh Autopilot start requires a distinct start identifier.';
+                  return;
+                }
+                mergedRaw.started_at = requestedStart;
+              } else {
+                const now = new Date();
+                // A millisecond also identifies a run. Avoid a collision on fast restarts.
+                if (now.toISOString() === previousStart) now.setTime(now.getTime() + 1);
+                mergedRaw.started_at = now.toISOString();
+              }
+              // Publish the recovery marker with the primary, before the
+              // summary can fail. Only a successful replacement consumes it.
+              if (startingAutopilot) {
+                mergedRaw.run_summary_retry = await captureAutopilotSummary(stateScope.stateDir, existing);
+              }
+            } else {
+              if (establishedStart) mergedRaw.started_at = establishedStart;
+              if (existing.run_summary_retry) mergedRaw.run_summary_retry = existing.run_summary_retry;
+            }
+          }
+
           if (mode === 'autopilot') {
             const nestedSessionId = typeof customStateRecord.session_id === 'string' ? customStateRecord.session_id.trim() : '';
             if (nestedSessionId && effectiveSessionId && nestedSessionId !== effectiveSessionId) {
@@ -920,7 +1122,7 @@ export async function executeStateOperation(
             const existingHandoffs = requirePersistedHandoffCarrier(existing.handoff_artifacts, 'stored handoff_artifacts carrier');
             const nextHandoffs = requirePersistedHandoffCarrier(mergedRaw.handoff_artifacts, 'state_write handoff_artifacts carrier');
             if (Object.keys(existingHandoffs).length > 0 || Object.keys(nextHandoffs).length > 0) {
-              mergedRaw.handoff_artifacts = { ...existingHandoffs, ...nextHandoffs };
+              mergedRaw.handoff_artifacts = startingAutopilot ? nextHandoffs : { ...existingHandoffs, ...nextHandoffs };
             }
             normalizeCleanAutopilotCompletionEvidence(mergedRaw);
           }
@@ -931,6 +1133,14 @@ export async function executeStateOperation(
               await readCurrentRalplanAdvisory(cwd, effectiveSessionId ?? String(mergedRaw.session_id ?? '')),
             );
             if (validationError) return;
+          }
+
+          if (stateWriteRequestsRalplanHandoff(mode, existing, mergedRaw)) {
+            const replacementError = await ralplanHandoffReviewerReplacementError(cwd, effectiveSessionId, mergedRaw);
+            if (replacementError) {
+              validationError = replacementError;
+              return;
+            }
           }
 
 
@@ -992,6 +1202,9 @@ export async function executeStateOperation(
         if (validationError) {
           return;
         }
+        if ((mode === 'ralplan' || mode === 'autopilot') && effectiveSessionId) {
+          await reconcileRalplanReplacementReasonsFromState(cwd, effectiveSessionId, merged);
+        }
 
         if (mode === SKILL_ACTIVE_STATE_MODE) {
           if (!skillActivePrimaryCommitted) {
@@ -1026,6 +1239,24 @@ export async function executeStateOperation(
               source: 'state-operations',
               beforeCommit,
             });
+          }
+          // A derived-summary failure must never prevent canonical skill cleanup.
+          if (mode === 'autopilot') {
+            try {
+              const retrySeed = !!existing.run_summary_retry && submitted.active === true && isAutopilotSeed(submitted);
+              const published = await refreshAutopilotRunState(
+                stateScope.stateDir, data, effectiveSessionId, beforeCommit, existing,
+                startingAutopilot ? 'start' : retrySeed ? 'retry' : undefined,
+              );
+              if (published && data.run_summary_retry) {
+                await beforeCommit({ site: 'mode.primary', kind: 'write', path });
+                if (await readFile(path, 'utf8') !== payload) throw new Error('Primary changed before summary acknowledgement');
+                delete data.run_summary_retry;
+                await writeStateFile(path, JSON.stringify(data, null, 2));
+              }
+            } catch (error) {
+              throw new Error(`State committed but run summary refresh failed: ${(error as Error).message}`, { cause: error });
+            }
           }
           }
         }, baseStateDir);

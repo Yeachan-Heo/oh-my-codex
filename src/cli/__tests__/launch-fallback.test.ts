@@ -675,11 +675,12 @@ exit 42
       if (shouldSkipForSpawnPermissions(result.error)) return;
       assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
       const capturedArgv = JSON.parse(await readFile(fakeCapturePath, 'utf-8')) as string[];
-      assert.equal(capturedArgv.indexOf('--'), 2);
+      assert.equal(capturedArgv.indexOf('--'), 3);
       assert.equal(capturedArgv.filter((arg) => arg.startsWith('model_instructions_file=')).length, 0);
       assert.deepEqual(capturedArgv, [
         '-c',
         'model_reasoning_effort=MAX',
+        '--no-daemon',
         '--',
         '--max',
         '--ultra',
@@ -741,7 +742,7 @@ exit 42
         argv: string[];
         startupHint: string | null;
       };
-      assert.deepEqual(captured.argv, args.slice(1));
+      assert.deepEqual(captured.argv, [...args.slice(1), '--no-daemon']);
       assert.equal(captured.argv.filter((arg) => arg.startsWith('model_instructions_file=')).length, 1);
       assert.equal(captured.startupHint, null);
     } finally {
@@ -809,7 +810,7 @@ exec "$NODE_BINARY" -e 'const fs = require("node:fs"); const path = require("nod
           argv: string[];
           hasResumeSqlite: boolean;
         };
-        assert.deepEqual(captured.argv, testCase.args);
+        assert.deepEqual(captured.argv, [...testCase.args, '--no-daemon']);
         assert.equal(captured.hasResumeSqlite, testCase.resumes, JSON.stringify(testCase.args));
       }
     } finally {
@@ -855,7 +856,7 @@ exec "$NODE_BINARY" -e 'const fs = require("node:fs"); const path = require("nod
         argv: string[];
         globalAgents: string;
       };
-      assert.deepEqual(captured.argv, ['resume']);
+      assert.deepEqual(captured.argv, ['resume', '--no-daemon']);
       assert.equal(captured.globalAgents, 'project resume global guidance\n');
     } finally {
       await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });

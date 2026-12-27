@@ -47,6 +47,9 @@ snapshot.json
 .gjc/_session-*/
 .gjc/state/
 
+# Local OMX project memory (never commit)
+/.omx/project-memory.json
+
 # Entire local configuration and runtime state
 .entire/
 

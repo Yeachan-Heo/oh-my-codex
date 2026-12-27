@@ -1,7 +1,12 @@
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
-import { normalizeSessionId, resolveWritableStateScope, WRITABLE_STATE_SCOPE_ERRORS } from '../mcp/state-paths.js';
+import {
+  isWritableStateScopeError,
+  normalizeSessionId,
+  resolveWritableStateScope,
+  WRITABLE_STATE_SCOPE_ERRORS,
+} from '../mcp/state-paths.js';
 import type { ResolvedStateScope } from '../mcp/state-paths.js';
 import {
   formatCodexGoalReconciliation,
@@ -908,21 +913,21 @@ export async function assertUltragoalWritableLifecycleAuthority(
     // Existing-plan mutators keep the documented unbound compatibility path.
     // Bootstrap callers opt out so failed state activation cannot create a new durable plan.
     if (
-      error instanceof Error
-      && error.message === WRITABLE_STATE_SCOPE_ERRORS.unboundEnvironment
+      isWritableStateScopeError(error, 'unboundEnvironment')
       && options.allowUnboundEnvironment !== false
     ) {
       return { kind: 'no-pointer-compat' };
     }
     if (
-      error instanceof Error
-      && (
-        error.message === WRITABLE_STATE_SCOPE_ERRORS.unusableSession
-        || error.message === WRITABLE_STATE_SCOPE_ERRORS.unboundEnvironment
-      )
+      isWritableStateScopeError(error, 'unusableSession')
+      || isWritableStateScopeError(error, 'unboundEnvironment')
+      || isWritableStateScopeError(error, 'sessionBindingMismatch')
     ) {
+      const recovery = error.code === 'sessionBindingMismatch'
+        ? 'Restore the state root used by the OMX launcher (for example export OMX_ROOT from the launcher environment) or attach to the recorded owner session, then retry; the selected session pointer was preserved. See docs/troubleshooting.md (session pointer recovery).'
+        : 'Restore the authoritative session binding so OMX_SESSION_ID matches the current session.json before retrying; see docs/troubleshooting.md (stale session pointer recovery).';
       throw new UltragoalError(
-        `Refusing a durable ultragoal mutation before writable lifecycle authority is restored: ${error.message} Restore the authoritative session binding so OMX_SESSION_ID matches the current session.json before retrying; see docs/troubleshooting.md (stale session pointer recovery).`,
+        `Refusing a durable ultragoal mutation before writable lifecycle authority is restored: ${error.message} ${recovery}`,
       );
     }
     throw error;

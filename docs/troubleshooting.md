@@ -180,6 +180,14 @@ sudo chown -R $(id -u):$(id -g) <repo>
 
 Use the repository root for `<repo>`. `omx doctor --force` attempts automatic ownership repair only when the repo root is owned by the invoking user; otherwise it leaves files unchanged and prints manual remediation guidance.
 
+## Autopilot still appears active after cancellation
+
+Check `omx autopilot status --session <id> --json` in the original workspace with its verified session ID. Compare the result with `omx state list-active --json` only when that command resolves to the same session.
+
+The session's `run-state.json` summarizes one run. It can refer to another workflow. On macOS and Linux, an Autopilot state write or ordinary CLI cancellation refreshes an existing summary for the same run. A later start can replace a terminal Autopilot summary in that session. Missing, unrelated or linked summaries stay untouched. Detached cancellation stays within its pinned files. On other platforms, use the primary status because the descriptor-based summary refresh is unavailable.
+
+If a command reports that cancellation committed but the summary refresh failed, check the supervisor before retrying. Preserve both records for diagnosis. Do not restart a task or clear another session based on the summary.
+
 ## Stale `doctor --team` or dead tmux session state
 
 `omx doctor --team`, `omx team resume`, or startup diagnostics can fail when a previous team state references a tmux session that no longer exists. The state may mention `resume_blocker`, or the dead session may be recorded under `.omx/state/team/<team-name>/config.json` or `manifest.v2.json`.
@@ -219,6 +227,11 @@ Before starting Ultragoal, run `omx doctor` in the agent workspace and check pro
 
 State writes fail closed with `Cannot resolve writable state scope: session.json is present but unusable.` when a stale-dead selected pointer lacks a valid `OMX_SESSION_ID` binding, when a live managed Codex daemon owns the pointer but is not an OMX runtime, or when the pointer is malformed, belongs to a different working directory, or has indeterminate identity without the bounded exact-session reconciliation described below. Malformed and foreign-working-directory pointers always fail closed; identity-indeterminate pointers have only the narrow exact-session recovery path described below. Durable Ultragoal mutations (`goals.json` story/goal transitions) perform point-in-time writable-authority checks at mutation entry and after lock acquisition; a later SessionStart publication can still interleave before filesystem writes.
 
+### Resumed-session state root and binding mismatch
+
+Writable-state-scope failures now append diagnostic context naming the selected state root, its source (`source: omx-root-env=OMX_ROOT`, `source: omx-state-root-env=OMX_STATE_ROOT`, `source: team-env=OMX_TEAM_STATE_ROOT`, `source: session-authority`, or `source: cwd-default`), and the selected `session.json` status (`usable`, `stale-dead`, `identity-indeterminate`, `malformed`, and so on). For example, when a resumed session's tool shell loses `OMX_ROOT` while retaining `OMX_SESSION_ID`, the resolver selects the worktree-local pointer with `source: cwd-default` and fails closed with the mismatch diagnostic instead of guessing another root from cwd.
+
+OMX-managed local interactive launches (`omx`, `omx launch`, `omx resume`) pass `--no-daemon` to Codex so an app-server daemon cannot reuse another session's environment across the tool-shell boundary (upstream context: openai/codex#53547, openai/codex#64518, openai/codex#67297). Explicit remote/server and `omx exec` paths keep their own semantics; `--no-daemon` does not isolate shared files. If a workflow command still reports a state-root mismatch, re-export the launcher's `OMX_ROOT`/`OMX_STATE_ROOT` in that shell or open a fresh `omx`/`omx resume` session. Run `omx doctor` to inspect the binding; use `omx session pointer recover` only for a verified-dead or managed-daemon pointer, since a live pointer is never overwritten. The Ultragoal Stop hook surfaces this recovery path when either the hook environment or the current turn's paired `omx ultragoal checkpoint` tool output reports the writable state scope failure (anchored to the Stop payload's `turn_id` and the tool call's `call_id`, failing closed on missing or ambiguous evidence), and suppresses repeated identical Stop blocks instead of looping an unachievable checkpoint.
 
 ### Session pointer recovery (stale-dead or managed-daemon owner)
 
