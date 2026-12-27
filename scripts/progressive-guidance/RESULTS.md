@@ -68,12 +68,12 @@ success, verification, retrieval, latency or token values have been recorded.
 | recovery | user/legacy/enabled | available | anchorResolution=present | L0, L3 | L0 7,965 | 17,150 | 19,942 | 1,815 | 28,258 / 32,338 | unobserved |
 | unavailable-hooks | project/legacy/disabled | unavailable | approvalBoundaries=present, evidenceRequirements=present | L0 | L0 6,485 | 15,077 | 17,739 | 0 | 26,055 / 30,135 | unobserved |
 
-## Baseline (`dev` `be1d039c0d58544e942cb1ae0edebdf0c47a6cf7`, 2026-12-27)
+## Baseline (`dev` `d0cc8b1743112077e012121c1b997019414ce6e9`, 2026-12-27)
 
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
 - Plugin mirror: byte-identical.
-- Measured sources: sha256 `647af84e4bb21ada5e59cbdffc97743f1407bd2abaa07571a9894b740b1ddd10`.
+- Measured sources: sha256 `b77f3a5efd23dce67b006bfbc42c84caac77821bed5a6259a30ada722f3997da`.
   Refresh this fingerprint from `measuredSources.sha256` in the measurement
   JSON when measured sources change. The baseline commit records provenance.
   The test also checks its source bytes and date when that commit is available.

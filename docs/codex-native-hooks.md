@@ -48,6 +48,8 @@ deny `PreToolUse` but return `{}` for `PostToolUse`. The tool has already run,
 so OMX skips post-tool processing (including result diagnostics) without
 asking Codex to stop. This does not indicate that the tool succeeded.
 
+For Autopilot, a terminal run summary can suppress a stale active flag for the same run. If the session supervisor and summary have different known start identifiers, Stop checks the active supervisor instead. This also applies to the plugin's oversized Stop fallback. To override a terminal summary, the supervisor must be a verifiable regular file of at most 8 MiB. If either start identifier is absent, the terminal check still applies.
+
 ### Standalone Codex Desktop
 
 The trusted OMX plugin can dispatch native hooks from a local chat opened
