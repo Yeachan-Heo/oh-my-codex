@@ -2919,6 +2919,7 @@ function buildAdditionalContextMessage(
       && skillState?.active === true
       && Boolean(continuedSkill);
     if (!eligibleMarkedContinuation && !eligibleOrdinaryContinuation) return null;
+    if (skillState?.transition_error) return skillState.transition_error;
     const deepInterviewPromptActivationNote = skillState?.initialized_mode === "deep-interview"
       ? buildDeepInterviewQuestionBridgeInstruction(cwd, payload)
       : null;

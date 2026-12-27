@@ -28,7 +28,7 @@ import { evaluateRalphCompletionAuditEvidence } from '../ralph/completion-audit.
 import { ensureCanonicalRalphArtifacts } from '../ralph/persistence.js';
 import { RALPH_PHASES, validateAndNormalizeRalphState } from '../ralph/contract.js';
 import { applyRunOutcomeContract, inferTerminalLifecycleOutcome, normalizeRunOutcome } from '../runtime/run-outcome.js';
-import { captureAutopilotSummary, previousAutopilotStart, refreshAutopilotRunState } from '../runtime/run-state.js';
+import { canResumeAutopilot, captureAutopilotSummary, readAutopilotRunIdentity, refreshAutopilotRunState } from '../runtime/run-state.js';
 import { normalizeTerminalWorkflowState } from './terminal-normalization.js';
 import {
   hasCleanAutopilotReviewAndQaEvidence,
@@ -858,8 +858,9 @@ export async function executeStateOperation(
             if (startingAutopilot || Object.hasOwn(mergedRaw, 'mode')) mergedRaw.mode = mode;
             delete mergedRaw.run_summary_retry;
           }
-          if (mode === 'autopilot' && !startingAutopilot && existing.started_at
-            && [fields, customStateRecord].some(input => 'started_at' in input && input.started_at !== existing.started_at)) {
+          const establishedStart = stringValue(existing.started_at).trim();
+          if (mode === 'autopilot' && !startingAutopilot && establishedStart
+            && [fields, customStateRecord].some(input => 'started_at' in input && stringValue(input.started_at).trim() !== establishedStart)) {
             validationError = 'Autopilot updates cannot change the established run start.';
             return;
           }
@@ -931,33 +932,35 @@ export async function executeStateOperation(
           if (mode === 'autopilot' && mergedRaw.active === true) {
             delete mergedRaw.completed_at;
             const suppliedStart = hasExplicitStateField(fields, customState, 'started_at');
-            if (existing.active !== true) {
+            if (!startingAutopilot && !await canResumeAutopilot(stateScope.stateDir, existing, effectiveSessionId)) {
+              validationError = 'A terminal Autopilot run requires an explicit fresh start.';
+              return;
+            }
+            if (existing.active !== true && (startingAutopilot || !establishedStart)) {
               // After a clear, validate caller-supplied IDs against the retained
               // summary. A documented start without an ID can still recover
               // when that optional record is unreadable.
-              let previous = existing.started_at;
-              if (!previous) {
+              let previousStart: string | undefined = establishedStart;
+              if (startingAutopilot && !previousStart) {
                 try {
-                  previous = await previousAutopilotStart(stateScope.stateDir, effectiveSessionId);
+                  previousStart = (await readAutopilotRunIdentity(stateScope.stateDir, effectiveSessionId))?.startedAt;
                 } catch (error) {
-                  if (!startingAutopilot || suppliedStart) throw error;
+                  if (suppliedStart) throw error;
                   // A generated start can recover without this evidence.
                   // Report a persistent failure after publication.
                 }
               }
-              if (!startingAutopilot && (existing.current_phase === 'cleared' || (!existing.started_at && previous))) {
-                validationError = 'Autopilot was cancelled. Start a new run explicitly instead of replaying progress.';
-                return;
-              }
-              if (suppliedStart && (typeof mergedRaw.started_at !== 'string'
-                  || !Number.isFinite(Date.parse(mergedRaw.started_at)) || mergedRaw.started_at.trim() === previous)) {
-                validationError = 'A fresh Autopilot start requires a distinct start identifier.';
-                return;
-              }
-              if (!suppliedStart) {
+              if (suppliedStart) {
+                const requestedStart = stringValue(mergedRaw.started_at).trim();
+                if (!Number.isFinite(Date.parse(requestedStart)) || requestedStart === previousStart) {
+                  validationError = 'A fresh Autopilot start requires a distinct start identifier.';
+                  return;
+                }
+                mergedRaw.started_at = requestedStart;
+              } else {
                 const now = new Date();
                 // A millisecond also identifies a run. Avoid a collision on fast restarts.
-                if (now.toISOString() === previous) now.setTime(now.getTime() + 1);
+                if (now.toISOString() === previousStart) now.setTime(now.getTime() + 1);
                 mergedRaw.started_at = now.toISOString();
               }
               // Publish the recovery marker with the primary, before the
@@ -965,8 +968,9 @@ export async function executeStateOperation(
               if (startingAutopilot) {
                 mergedRaw.run_summary_retry = await captureAutopilotSummary(stateScope.stateDir, existing);
               }
-            } else if (existing.run_summary_retry) {
-              mergedRaw.run_summary_retry = existing.run_summary_retry;
+            } else {
+              if (establishedStart) mergedRaw.started_at = establishedStart;
+              if (existing.run_summary_retry) mergedRaw.run_summary_retry = existing.run_summary_retry;
             }
           }
 
@@ -1119,7 +1123,8 @@ export async function executeStateOperation(
             try {
               const retrySeed = !!existing.run_summary_retry && submitted.active === true && isAutopilotSeed(submitted);
               const published = await refreshAutopilotRunState(
-                stateScope.stateDir, data, effectiveSessionId, beforeCommit, existing, retrySeed,
+                stateScope.stateDir, data, effectiveSessionId, beforeCommit, existing,
+                startingAutopilot ? 'start' : retrySeed ? 'retry' : undefined,
               );
               if (published && data.run_summary_retry) {
                 await beforeCommit({ site: 'mode.primary', kind: 'write', path });

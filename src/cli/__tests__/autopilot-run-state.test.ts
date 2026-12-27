@@ -87,6 +87,104 @@ async function cancel(cwd: string, route: 'state' | 'cli') {
 const supportsPinnedSummary = process.platform === 'darwin' || process.platform === 'linux';
 
 describe('Autopilot run summary', () => {
+  for (const [record, text, title] of [
+    ['active', '$code-review', 'repairs inactive detail without changing the run ID'],
+    ['cancelled', '$code-review', 'refuses a supervised repair of a cancelled run'],
+    ['other', '$code-review', 'leaves a different run untouched during supervised repair'],
+    ['other', 'continue', 'keeps the original run during a bare continuation repair'],
+  ] as const) {
+    it(title, () => fixture(async (cwd, dir) => {
+      const path = join(dir, 'autopilot-state.json');
+      const summary = join(dir, 'run-state.json');
+      const mirror = join(dir, 'skill-active-state.json');
+      const original = await readState(path);
+      const skill = await readState(mirror);
+      const entries = skill.active_skills as Record<string, unknown>[];
+      await writeFile(mirror, JSON.stringify({ ...skill, phase: 'ultragoal',
+        active_skills: entries.map(entry => ({ ...entry, phase: 'ultragoal' })) }));
+      const stale = JSON.stringify({ ...original, active: false, current_phase: 'ultragoal',
+        started_at: record === 'other' ? ` ${original.started_at} ` : original.started_at });
+      await writeFile(path, stale);
+      const terminal = JSON.stringify({ ...(await readState(summary)), active: false,
+        started_at: record === 'other' ? '2000-01-01T00:00:00Z' : original.started_at,
+        current_phase: 'cancelled', outcome: 'cancelled', lifecycle_outcome: 'userinterlude' });
+      if (record !== 'active') await writeFile(summary, terminal);
+      const next = await recordSkillActivation({
+        stateDir: join(cwd, '.omx', 'state'), sourceCwd: cwd,
+        text, sessionId, threadId: sessionId, turnId: 'repair',
+      });
+      if (record === 'cancelled') {
+        assert.equal(next, null);
+        const progress = await executeStateOperation('state_write', {
+          ...scope(cwd), active: true, current_phase: 'code-review',
+        });
+        assert.equal(progress.isError, true);
+        assert.equal(await readFile(path, 'utf8'), stale);
+        assert.equal(await readFile(summary, 'utf8'), terminal);
+        return;
+      }
+      const phase = text === 'continue' ? 'ultragoal' : 'code-review';
+      assert.equal(next?.skill, 'autopilot');
+      assert.equal(next.phase, phase);
+      const repaired = await readState(path);
+      assert.equal(repaired.active, true);
+      assert.equal(repaired.started_at, original.started_at);
+      assert.equal(repaired.current_phase, phase);
+      const current = await readState(mirror);
+      assert.equal(current.phase, phase);
+      assert.equal(current.activated_at, skill.activated_at);
+      assert.deepEqual((current.active_skills as Record<string, unknown>[]).map(entry => entry.phase), [phase]);
+      if (record === 'active') assert.equal((await readState(summary)).started_at, original.started_at);
+      else assert.equal(await readFile(summary, 'utf8'), terminal);
+    }));
+  }
+
+  it('reports unreadable cancellation evidence without changing the inactive run', () => fixture(async (cwd, dir) => {
+    const path = join(dir, 'autopilot-state.json');
+    const mirror = join(dir, 'skill-active-state.json');
+    const skill = await readFile(mirror, 'utf8');
+    const stale = JSON.stringify({ ...(await readState(path)), active: false });
+    await writeFile(path, stale);
+    const summary = join(dir, 'run-state.json');
+    const original = await readFile(summary, 'utf8');
+    await writeFile(summary, '{');
+    const next = await recordSkillActivation({
+      stateDir: join(cwd, '.omx', 'state'), sourceCwd: cwd, text: '$code-review', sessionId,
+    });
+    assert.match(next?.transition_error ?? '', /run summary/i);
+    assert.equal(await readFile(summary, 'utf8'), '{');
+    // Native owner preflight requires valid JSON. Exceed the replay reader's size limit.
+    const oversized = original + ' '.repeat(8 * 1024 * 1024);
+    await writeFile(summary, oversized);
+    for (const prompt of ['$code-review', 'continue']) {
+      const result = await dispatchCodexNativeHook({
+        hook_event_name: 'UserPromptSubmit', cwd, thread_id: sessionId,
+        turn_id: 'unreadable-' + prompt, prompt,
+      }, { cwd });
+      assert.match(result.skillState?.transition_error ?? '', /run summary/i);
+      const output = result.outputJson as { hookSpecificOutput?: { additionalContext?: string } };
+      const message = output?.hookSpecificOutput?.additionalContext ?? '';
+      assert.match(message, /run summary/i);
+      assert.doesNotMatch(message, /continued active workflow/);
+    }
+    assert.equal(await readFile(path, 'utf8'), stale);
+    assert.equal(await readFile(mirror, 'utf8'), skill);
+    assert.ok((await readFile(summary, 'utf8')) === oversized);
+  }));
+
+  it('rejects a conflicting start and assigns an ID when inactive detail has only whitespace', () => fixture(async (cwd, dir) => {
+    const path = join(dir, 'autopilot-state.json');
+    const stale = { ...(await readState(path)), active: false };
+    const progress = { ...scope(cwd), active: true, current_phase: 'code-review' };
+    await writeFile(path, JSON.stringify(stale));
+    assert.equal((await executeStateOperation('state_write', { ...progress, started_at: 'not-a-date' })).isError, true);
+    assert.deepEqual(await readState(path), stale);
+    await rm(join(dir, 'run-state.json'));
+    await writeFile(path, JSON.stringify({ ...stale, started_at: '   ' }));
+    assert.ok(!(await executeStateOperation('state_write', progress)).isError);
+    assert.ok(Number.isFinite(Date.parse(String((await readState(path)).started_at))));
+  }));
+
   it('preserves the supervisor mode across conflicting nested updates', () => fixture(async (cwd, dir) => {
     const path = join(dir, 'autopilot-state.json');
     for (const mode of ['ralplan', null]) {

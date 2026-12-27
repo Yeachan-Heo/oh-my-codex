@@ -207,7 +207,7 @@ export async function captureAutopilotSummary(stateDir: string, primary: RunStat
     if (!info.isFile() || info.nlink !== 1) return undefined;
     return {
       version: summaryVersion(info),
-      retired: primary.active === false && primary.mode === 'autopilot' ? primary.started_at : undefined,
+      retired: primary.active === false && primary.mode === 'autopilot' ? optionalString(primary.started_at) : undefined,
     };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -252,7 +252,7 @@ async function withAutopilotSummary<T>(
 }
 
 /** Replay validation is read-only, including on platforms without pinned replacement. */
-export async function previousAutopilotStart(stateDir: string, sessionId?: string): Promise<string | undefined> {
+export async function readAutopilotRunIdentity(stateDir: string, sessionId?: string) {
   const path = join(stateDir, RUN_STATE_FILENAME);
   if (!existsSync(path)) return undefined;
   const visible = await lstat(path);
@@ -270,10 +270,24 @@ export async function previousAutopilotStart(stateDir: string, sessionId?: strin
       || current.mtimeMs !== opened.mtimeMs) throw new Error('Previous run summary changed');
     const prior = JSON.parse(buffer.toString('utf8'));
     if (!isAutopilotSummary(prior, sessionId) || typeof prior.active !== 'boolean') return undefined;
-    return optionalString(prior.started_at);
+    return { startedAt: optionalString(prior.started_at), active: prior.active };
   } finally {
     await handle.close();
   }
+}
+
+/** Inactive detail can be stale. Repair only the same run, before any child writes. */
+export async function canResumeAutopilot(
+  stateDir: string, primary: RunStateLike | null, sessionId?: string,
+): Promise<boolean> {
+  if (primary?.active === true) return true;
+  if (primary && (primary.current_phase === 'cleared' || optionalString(primary.completed_at)
+    || inferTerminalLifecycleOutcome(primary) === 'userinterlude'
+    || terminalOutcomeFromPhase(optionalString(primary.current_phase)))) return false;
+  const previous = await readAutopilotRunIdentity(stateDir, sessionId);
+  if (!previous?.startedAt) return true;
+  const start = optionalString(primary?.started_at);
+  return !!start && (previous.startedAt !== start || previous.active);
 }
 
 /**
@@ -285,7 +299,7 @@ export async function previousAutopilotStart(stateDir: string, sessionId?: strin
  */
 export async function refreshAutopilotRunState(
   stateDir: string, state: RunStateLike, sessionId: string | undefined,
-  beforeCommit: BeforeWritableCommit, predecessor?: RunStateLike | null, retrySeed = false,
+  beforeCommit: BeforeWritableCommit, predecessor?: RunStateLike | null, activation?: 'start' | 'retry',
 ): Promise<boolean | undefined> {
   const path = join(stateDir, RUN_STATE_FILENAME);
   const started = optionalString(state.started_at);
@@ -293,20 +307,26 @@ export async function refreshAutopilotRunState(
   if ((state.owner_omx_session_id !== undefined && state.owner_omx_session_id !== sessionId)
     || (state.session_id !== undefined && state.session_id !== sessionId)) return;
   return withAutopilotSummary(path, sessionId, async (previous, pinned, version) => {
-    if (previous.started_at === started && previous.active === false && state.active === true) return;
-    // The locked primary, not wall-clock ordering, identifies a new
-    // activation. Old releases could leave a cancelled summary active.
-    const retry = state.run_summary_retry as { version?: string; retired?: string } | undefined;
-    if (retry && previous.started_at !== started && retry.version !== version) {
-      // A later progress update is not a request to recover the old file.
-      if (predecessor?.active === true && !retrySeed) return;
-      throw new Error('Autopilot summary was replaced before recovery');
+    const priorStart = optionalString(previous.started_at);
+    if (!priorStart) return;
+    if (priorStart === started && previous.active === false && state.active === true) return;
+    // A continuation may repair stale detail, but only an explicit start
+    // or a retry of that start may replace a different run.
+    if (priorStart !== started) {
+      const retry = state.run_summary_retry as { version?: string; retired?: string } | undefined;
+      if (retry && retry.version !== version) {
+        // A later progress update is not a request to recover the old file.
+        if (predecessor?.active === true && activation !== 'retry') return;
+        throw new Error('Autopilot summary was replaced before recovery');
+      }
+      if (!activation || state.active !== true) return;
+      const original = optionalString(predecessor?.started_at);
+      if (activation === 'start' && (predecessor?.active === true || original === started)) return;
+      // Older releases could leave the retired supervisor's summary active.
+      const retired = activation === 'retry' ? optionalString(retry?.retired)
+        : predecessor?.mode === 'autopilot' && predecessor.active === false ? original : undefined;
+      if (previous.active !== false && retired !== priorStart) return;
     }
-    const retired = (predecessor?.mode === 'autopilot' && predecessor.active === false
-      && predecessor.started_at === previous.started_at) || (retrySeed && retry?.retired === previous.started_at);
-    const successor = state.active === true && (predecessor?.active !== true || retrySeed)
-      && (previous.active === false || retired);
-    if (!optionalString(previous.started_at) || (previous.started_at !== started && !successor)) return;
     const owner = previous.owner_omx_session_id ?? state.owner_omx_session_id;
     const next = buildRunState({ ...state, owner_omx_session_id: owner });
     const payload = JSON.stringify(next, null, 2);
