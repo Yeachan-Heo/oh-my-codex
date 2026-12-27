@@ -1,0 +1,354 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, it } from 'node:test';
+import { ralplanCommand } from '../../cli/ralplan.js';
+import { writeSessionStart } from '../../hooks/session.js';
+import { readSubagentTrackingState } from '../../subagents/tracker.js';
+import { dispatchCodexNativeHook } from '../codex-native-hook.js';
+
+const CANONICAL_SESSION = 'omx-issue-5003-ralplan-session';
+const NATIVE_ROOT = 'codex-issue-5003-ralplan-root';
+const ARCHITECT_A = 'codex-issue-5003-architect-a';
+const CRITIC_A = 'codex-issue-5003-critic-a';
+
+async function writeAgentTranscript(
+  cwd: string,
+  childId: string,
+  filename: string,
+  role: 'architect' | 'critic',
+): Promise<string> {
+  const transcriptPath = join(cwd, filename);
+  await writeFile(
+    transcriptPath,
+    `${JSON.stringify({
+      type: 'session_meta',
+      payload: {
+        id: childId,
+        session_id: NATIVE_ROOT,
+        source: {
+          subagent: {
+            thread_spawn: {
+              parent_thread_id: NATIVE_ROOT,
+              agent_nickname: role === 'architect' ? 'Architect' : 'Critic',
+              agent_role: role,
+            },
+          },
+        },
+      },
+    })}\n`,
+  );
+  return transcriptPath;
+}
+
+async function readHookLogs(cwd: string): Promise<Record<string, unknown>[]> {
+  const logsDir = join(cwd, '.omx', 'logs');
+  if (!existsSync(logsDir)) return [];
+  const records: Record<string, unknown>[] = [];
+  for (const name of (await readdir(logsDir)).filter((entry) => /^omx-.*\.jsonl$/.test(entry))) {
+    const content = await readFile(join(logsDir, name), 'utf8');
+    for (const line of content.trim().split('\n').filter(Boolean)) {
+      records.push(JSON.parse(line) as Record<string, unknown>);
+    }
+  }
+  return records;
+}
+
+function dispatchDecisions(state: Awaited<ReturnType<typeof readSubagentTrackingState>>): Record<string, unknown>[] {
+  const decisions = state.sessions[CANONICAL_SESSION]?.ralplan_dispatch?.decisions;
+  return (decisions ?? []) as unknown as Record<string, unknown>[];
+}
+
+describe('#5003 Ralplan V1 send_input continuation', () => {
+  let cwd: string;
+  const originalEnv = {
+    OMX_ROOT: process.env.OMX_ROOT,
+    OMX_STATE_ROOT: process.env.OMX_STATE_ROOT,
+    OMX_TEAM_STATE_ROOT: process.env.OMX_TEAM_STATE_ROOT,
+    OMX_SESSION_ID: process.env.OMX_SESSION_ID,
+    CODEX_HOME: process.env.CODEX_HOME,
+  };
+
+  beforeEach(async () => {
+    cwd = await mkdtemp(join(tmpdir(), 'omx-issue-5003-'));
+    process.env.OMX_ROOT = cwd;
+    delete process.env.OMX_STATE_ROOT;
+    delete process.env.OMX_TEAM_STATE_ROOT;
+    delete process.env.OMX_SESSION_ID;
+    process.env.CODEX_HOME = join(cwd, 'codex-home');
+    await mkdir(process.env.CODEX_HOME, { recursive: true });
+  });
+
+  afterEach(async () => {
+    for (const [key, value] of Object.entries(originalEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(cwd, { recursive: true, force: true });
+  });
+
+  async function setupRalplanFixture(): Promise<void> {
+    await writeSessionStart(cwd, CANONICAL_SESSION, {
+      nativeSessionId: NATIVE_ROOT,
+      pid: process.pid,
+    });
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    await ralplanCommand(
+      ['start', '--task', 'native ralplan send_input continuity', '--session', CANONICAL_SESSION, '--json'],
+      {
+        cwd: () => cwd,
+        stdout: (line) => stdout.push(line),
+        stderr: (line) => stderr.push(line),
+      },
+    );
+    assert.equal(stderr.length, 0);
+    const state = JSON.parse(stdout[0] ?? '{}') as { state?: Record<string, unknown> };
+    assert.equal(state.state?.active, true);
+    assert.equal(state.state?.mode, 'ralplan');
+  }
+
+  async function spawnAndCompleteRole(
+    childId: string,
+    role: 'architect' | 'critic',
+  ): Promise<void> {
+    const transcriptPath = await writeAgentTranscript(cwd, childId, `${childId}.jsonl`, role);
+    const spawn = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_use_id: `spawn-${childId}`,
+      tool_input: { agent_role: role, prompt: `PRIVATE_SPAWN_PROMPT_${childId}` },
+    }, { cwd });
+    assert.equal(spawn.outputJson, null);
+
+    const started = await dispatchCodexNativeHook({
+      hook_event_name: 'SubagentStart',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      agent_id: childId,
+      agent_type: role,
+      transcript_path: transcriptPath,
+      turn_id: `start-${childId}`,
+    }, { cwd });
+    assert.equal(started.outputJson, null);
+
+    const stopped = await dispatchCodexNativeHook({
+      hook_event_name: 'SubagentStop',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      agent_id: childId,
+      agent_type: role,
+      turn_id: `stop-${childId}`,
+      last_assistant_message: 'ITERATE: plan needs another review iteration',
+    }, { cwd });
+    assert.equal(stopped.outputJson, null);
+  }
+
+  function sendInputPayload(input: {
+    toolName?: string;
+    toolUseId: string;
+    toolInput: Record<string, unknown>;
+  }): Parameters<typeof dispatchCodexNativeHook>[0] {
+    return {
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      turn_id: `turn-${input.toolUseId}`,
+      tool_name: input.toolName ?? 'multi_agent_v1.send_input',
+      tool_use_id: input.toolUseId,
+      tool_input: input.toolInput,
+    };
+  }
+
+  it('records a verified V1 send_input review assignment as reviewer continuation', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const message = 'PRIVATE_VERIFIED_REVIEW_ASSIGNMENT: please re-review the revised plan and return APPROVE, ITERATE, or REJECT.';
+    const result = await dispatchCodexNativeHook(sendInputPayload({
+      toolUseId: 'verified-send-input',
+      toolInput: { target: ARCHITECT_A, message },
+    }), { cwd });
+    assert.equal(result.outputJson, null);
+
+    const tracker = await readSubagentTrackingState(cwd);
+    const decisions = dispatchDecisions(tracker);
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.action, 'continue');
+    assert.equal(decisions[1]?.role, 'architect');
+    assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.continuation_capability, 'available');
+    assert.equal(decisions[1]?.continuation_attempted, true);
+    assert.equal(decisions[1]?.child_completion, 'completed');
+    // Message delivery proves an attempted continuation, not a reviewer verdict.
+    assert.equal(decisions[1]?.child_verdict, 'unknown');
+    assert.equal(decisions[1]?.prior_child_verdict, 'unknown');
+
+    const logs = await readHookLogs(cwd);
+    assert.ok(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'));
+    assert.equal(JSON.stringify({ tracker, logs }).includes(message), false);
+  });
+
+  it('accepts a verified V1 send_input review assignment delivered through items', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(CRITIC_A, 'critic');
+
+    const result = await dispatchCodexNativeHook(sendInputPayload({
+      toolUseId: 'verified-send-input-items',
+      toolInput: {
+        target: CRITIC_A,
+        items: [{ type: 'text', text: 'Please review the revised plan against the quality criteria and return APPROVE or ITERATE.' }],
+      },
+    }), { cwd });
+    assert.equal(result.outputJson, null);
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.action, 'continue');
+    assert.equal(decisions[1]?.role, 'critic');
+    assert.equal(decisions[1]?.prior_child_id, CRITIC_A);
+    assert.equal(decisions[1]?.resulting_child_id, CRITIC_A);
+  });
+
+  it('does not classify unrelated V1 send_input traffic as continuation', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    for (const [toolName, message] of [
+      ['multi_agent_v1.send_input', 'Please check the logs and summarize status.'],
+      ['collaboration.send_input', 'PRIVATE_SEND_INPUT_NON_REVIEW_MESSAGE'],
+    ] as const) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolName,
+        toolUseId: `unrelated-${toolName}`,
+        toolInput: { target: ARCHITECT_A, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+
+    const replacement = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_use_id: 'unrelated-replacement',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_UNRELATED_REPLACEMENT' },
+    }, { cwd });
+    assert.match(String(replacement.outputJson?.systemMessage ?? ''), new RegExp(ARCHITECT_A));
+    const afterReplacement = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(afterReplacement[1]?.action, 'spawn');
+    assert.equal(afterReplacement[1]?.continuation_attempted, false);
+  });
+
+  it('treats ambiguous V1 send_input calls as insufficient continuation evidence', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const cases: Array<Record<string, unknown>> = [
+      // Review verb without a concrete review assignment.
+      { target: ARCHITECT_A, message: 'Review it.' },
+      // Interrupt redirects the current turn instead of assigning the next review.
+      {
+        target: ARCHITECT_A,
+        message: 'Please re-review the revised plan and return APPROVE or ITERATE.',
+        interrupt: true,
+      },
+      // Negated review request.
+      { target: ARCHITECT_A, message: 'Do not review the plan right now.' },
+      // Missing message/items, missing target, and unknown target.
+      { target: ARCHITECT_A },
+      { message: 'Please review the revised plan and return APPROVE or ITERATE.' },
+      { target: 'unknown-child', message: 'Please review the revised plan and return APPROVE or ITERATE.' },
+      // Review assignment mismatched to the verified target lane.
+      { target: ARCHITECT_A, message: 'As Critic, review the revised plan and return APPROVE or ITERATE.' },
+    ];
+
+    for (const [index, toolInput] of cases.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `ambiguous-${index}`,
+        toolInput,
+      }), { cwd });
+      assert.equal(result.outputJson, null, JSON.stringify(toolInput));
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+  });
+
+  it('aligns continuation capability detection with exposed V1 send_input', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const replacement = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_use_id: 'capability-send-input',
+      available_tools: ['multi_agent_v1.spawn_agent', 'multi_agent_v1.send_input'],
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_CAPABILITY_REPLACEMENT' },
+    }, { cwd });
+    assert.ok(replacement.outputJson);
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions[1]?.action, 'spawn');
+    assert.equal(decisions[1]?.continuation_capability, 'available');
+    assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
+  });
+
+  it('keeps V2 followup_task and V1 resume_agent continuation behavior intact', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+    await spawnAndCompleteRole(CRITIC_A, 'critic');
+
+    const followup = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.followup_task',
+      tool_use_id: 'followup-continue',
+      tool_input: { target: ARCHITECT_A, message: 'PRIVATE_FOLLOWUP_CONTINUE' },
+    }, { cwd });
+    assert.equal(followup.outputJson, null);
+
+    const resume = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'multi_agent_v1.resume_agent',
+      tool_use_id: 'resume-continue',
+      tool_input: { id: CRITIC_A },
+    }, { cwd });
+    assert.equal(resume.outputJson, null);
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    const followupDecision = decisions.find((entry) => entry.decision_id === 'followup-continue');
+    assert.equal(followupDecision?.action, 'continue');
+    assert.equal(followupDecision?.role, 'architect');
+    assert.equal(followupDecision?.prior_child_id, ARCHITECT_A);
+    const resumeDecision = decisions.find((entry) => entry.decision_id === 'resume-continue');
+    assert.equal(resumeDecision?.action, 'continue');
+    assert.equal(resumeDecision?.role, 'critic');
+    assert.equal(resumeDecision?.prior_child_id, CRITIC_A);
+  });
+});

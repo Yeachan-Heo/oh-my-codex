@@ -22260,14 +22260,72 @@ async function recordNativeSubagentHookActivity(
 }
 
 // Generic input/message tools can carry non-review traffic, so only explicit
-// continuation/reopen tools count as review continuation evidence.
+// continuation/reopen tools count as review continuation evidence. V1
+// send_input is recognized only after the target and review assignment are
+// verified for the current Ralplan reviewer lane.
 const RALPLAN_CONTINUATION_TOOL_PATTERN = /(?:^|\.)(?:followup_task|resume_agent)$/;
+const RALPLAN_SEND_INPUT_TOOL_PATTERN = /(?:^|\.)send_input$/;
+const RALPLAN_NEGATED_REVIEW_PATTERN = /\b(?:non[-\s]?review|no[-\s]?review|not\s+(?:a\s+)?review|without\s+(?:a\s+)?review)\b/i;
+const RALPLAN_REVIEW_VERB_PATTERN = /\b(?:re-?review(?:ing)?|review(?:ing)?|evaluat(?:e|ing|ion)|reassess(?:ment)?|assess(?:ment)?|verdict)\b/i;
+const RALPLAN_REVIEW_ASSIGNMENT_CUE_PATTERN = /\b(?:please|return|provide|give|report|emit|respond|reply|continue|re-?review|review\s+(?:the|this|our|current|revised|updated|new|saved))\b/i;
+const RALPLAN_REVIEW_TARGET_PATTERN = /\b(?:plan|draft|revision|architecture|architectural|quality|criteria|prd|spec|verdict|approve|iterate|reject|iteration)\b|\b(?:architect|critic)\s+(?:review|evaluation|lane|iteration)\b/i;
+const RALPLAN_EXPLICIT_REVIEW_ROLE_PATTERN = /\b(?:as|act\s+as|role\s*[:=])\s*(?:the\s+)?(architect|critic)\b/i;
 
 function isRalplanContinuationToolName(name: string): boolean {
   const canonical = canonicalizeNativeCollaborationToolName(name.trim());
   return RALPLAN_CONTINUATION_TOOL_PATTERN.test(canonical)
     || canonical === "collaborationfollowup_task"
     || canonical === "collaborationresume_agent";
+}
+
+function isRalplanSendInputToolName(name: string): boolean {
+  const canonical = canonicalizeNativeCollaborationToolName(name.trim());
+  return RALPLAN_SEND_INPUT_TOOL_PATTERN.test(canonical)
+    || canonical === "collaborationsend_input";
+}
+
+function isRalplanContinuationCapabilityToolName(name: string): boolean {
+  return isRalplanContinuationToolName(name) || isRalplanSendInputToolName(name);
+}
+
+function readRalplanSendInputText(payload: CodexHookPayload): string {
+  const input = safeObject(payload.tool_input ?? payload.toolInput);
+  if (!input) return "";
+  const parts: string[] = [];
+  const message = safeString(input.message).trim();
+  if (message) parts.push(message);
+  const items = Array.isArray(input.items) ? input.items : [];
+  for (const item of items) {
+    if (typeof item === "string") {
+      const text = item.trim();
+      if (text) parts.push(text);
+      continue;
+    }
+    const record = safeObject(item);
+    const text = safeString(record?.text).trim();
+    if (text) parts.push(text);
+  }
+  return parts.join("\n").trim();
+}
+
+function hasVerifiedRalplanSendInputReviewAssignment(
+  payload: CodexHookPayload,
+  role: RalplanDispatchRole,
+): boolean {
+  const input = safeObject(payload.tool_input ?? payload.toolInput);
+  if (!input) return false;
+  if (input.interrupt === true || safeString(input.interrupt).trim().toLowerCase() === "true") return false;
+  const text = readRalplanSendInputText(payload);
+  if (!text) return false;
+  const explicitRoleMatch = RALPLAN_EXPLICIT_REVIEW_ROLE_PATTERN.exec(text);
+  if (explicitRoleMatch) {
+    const explicitRole = normalizeRalplanDispatchRole(explicitRoleMatch[1]);
+    if (!explicitRole || explicitRole !== role) return false;
+  }
+  if (RALPLAN_NEGATED_REVIEW_PATTERN.test(text)) return false;
+  if (!RALPLAN_REVIEW_VERB_PATTERN.test(text)) return false;
+  if (!RALPLAN_REVIEW_ASSIGNMENT_CUE_PATTERN.test(text)) return false;
+  return RALPLAN_REVIEW_TARGET_PATTERN.test(text);
 }
 
 function normalizeRalplanDispatchRole(value: unknown): RalplanDispatchRole | null {
@@ -22291,6 +22349,7 @@ function readRalplanContinuationTarget(payload: CodexHookPayload): string {
   const input = safeObject(payload.tool_input ?? payload.toolInput);
   return safeString(
     input?.target
+      ?? input?.id
       ?? input?.agent_id
       ?? input?.agentId
       ?? input?.thread_id
@@ -22522,8 +22581,8 @@ function resolveRalplanContinuationCapability(
       return safeString(record?.name ?? record?.tool_name ?? record?.toolName);
     })
     .filter(Boolean);
-  if (toolNames.some(isRalplanContinuationToolName)) return "available";
-  if (action === "continue" && isRalplanContinuationToolName(toolName)) return "available";
+  if (toolNames.some(isRalplanContinuationCapabilityToolName)) return "available";
+  if (action === "continue" && isRalplanContinuationCapabilityToolName(toolName)) return "available";
   return "unknown";
 }
 
@@ -22571,9 +22630,10 @@ async function evaluateRalplanNativeSkillDispatch(input: {
     safeString(payload.tool_name ?? payload.toolName).trim(),
   );
   if (!canonicalTool) return null;
+  const isSendInputContinuation = isRalplanSendInputToolName(canonicalTool);
   const action: "spawn" | "continue" | null = isNativeSubagentSpawnToolName(canonicalTool)
     ? "spawn"
-    : isRalplanContinuationToolName(canonicalTool)
+    : isRalplanContinuationToolName(canonicalTool) || isSendInputContinuation
       ? "continue"
       : null;
   if (!action) return null;
@@ -22597,10 +22657,17 @@ async function evaluateRalplanNativeSkillDispatch(input: {
   let continuationTarget = "";
   if (action === "continue") {
     continuationTarget = readRalplanContinuationTarget(payload);
-    if (!role && continuationTarget) {
+    if (isSendInputContinuation) {
+      if (!continuationTarget) return null;
       role = resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
+      if (!role) return null;
+      if (!hasVerifiedRalplanSendInputReviewAssignment(payload, role)) return null;
+    } else {
+      if (!role && continuationTarget) {
+        role = resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
+      }
+      if (!role) return null;
     }
-    if (!role) return null;
   }
   if (!role) return null;
 
