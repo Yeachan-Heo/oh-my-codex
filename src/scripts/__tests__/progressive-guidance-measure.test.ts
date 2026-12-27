@@ -1544,6 +1544,7 @@ describe('progressive guidance offline measurement', () => {
     assert.equal(result.status, 0, result.stderr || result.stdout);
     const report = JSON.parse(result.stdout) as {
       template: { bytes: number; lines: number; sha256: string };
+      measuredSources: { files: Array<{ path: string; sha256: string }>; sha256: string };
       renders: Array<{
         scope: string;
         installMode: string;
@@ -1656,6 +1657,14 @@ describe('progressive guidance offline measurement', () => {
     assert.equal(report.template.lines, Number(baseline[3]));
     assert.equal(report.template.sha256, baseline[4]);
 
+    const measuredSources = results.match(/^- Measured sources: sha256 `([0-9a-f]{64})`\.$/m);
+    assert.ok(measuredSources, 'RESULTS.md must record the measured-source fingerprint');
+    assert.equal(
+      measuredSources[1],
+      report.measuredSources.sha256,
+      'RESULTS.md measured-source fingerprint must match the current measurement inputs',
+    );
+
     const baselineRevision = results.match(
       /^## Baseline \(`dev` `([0-9a-f]{40})`, (\d{4}-\d{2}-\d{2})\)$/m,
     );
@@ -1667,7 +1676,14 @@ describe('progressive guidance offline measurement', () => {
     });
     const gitAvailable = !shallowCheck.error && shallowCheck.status === 0;
     const isShallow = gitAvailable && shallowCheck.stdout.trim() === 'true';
-    if (gitAvailable && !isShallow) {
+    // A squash or rebase can replace the original commit. The byte fingerprint
+    // above is required in every checkout, even when Git provenance is unavailable.
+    const baselineCommit = gitAvailable
+      ? spawnSync('git', ['rev-parse', '--verify', '--quiet', `${baselineRevision[1]}^{commit}`], {
+        cwd: repoRoot, timeout: 10_000,
+      })
+      : undefined;
+    if (baselineCommit?.status === 0) {
       const baselineTemplate = spawnSync(
         'git',
         ['show', `${baselineRevision[1]}:templates/AGENTS.md`],
@@ -1700,19 +1716,7 @@ describe('progressive guidance offline measurement', () => {
         baselineRevision[2],
         'RESULTS.md baseline date must match the baseline revision date',
       );
-      const measuredSourcePaths = [
-        'src/hooks/session-context.ts',
-        'src/scripts/codex-native-hook.ts',
-        'src/cli/setup.ts',
-        'src/utils/agents-md.ts',
-        'src/utils/agents-model-table.ts',
-        'src/team/worker-bootstrap.ts',
-        'src/agents/native-config.ts',
-        'src/team/role-router.ts',
-        'prompts/team-orchestrator.md',
-        'prompts/executor.md',
-      ];
-      for (const sourcePath of measuredSourcePaths) {
+      for (const { path: sourcePath, sha256 } of report.measuredSources.files) {
         const baselineSource: { status: number | null; stdout: Buffer } = spawnSync(
           'git',
           ['show', `${baselineRevision[1]}:${sourcePath}`],
@@ -1723,8 +1727,9 @@ describe('progressive guidance offline measurement', () => {
           0,
           `RESULTS.md baseline revision ${baselineRevision[1]} must contain ${sourcePath}`,
         );
-        assert.ok(
-          (baselineSource.stdout as Buffer).equals(readFileSync(join(repoRoot, sourcePath))),
+        assert.equal(
+          createHash('sha256').update(baselineSource.stdout).digest('hex'),
+          sha256,
           `RESULTS.md baseline revision ${baselineRevision[1]} must match measured source ${sourcePath}`,
         );
       }

@@ -55,10 +55,6 @@ describe("worker bootstrap", () => {
     assert.match(workerSkill, /omx team api claim-task/);
     assert.match(workerSkill, /omx team api transition-task-status/);
     assert.match(workerSkill, /release-task-claim/);
-    assert.match(
-      workerSkill,
-      /\$\{CODEX_HOME:-~\/\.codex\}\/skills\/worker\/SKILL\.md/,
-    );
     assert.doesNotMatch(workerSkill, /Write completion to the task file/i);
     assert.doesNotMatch(
       workerSkill,
@@ -90,6 +86,32 @@ describe("worker bootstrap", () => {
 
     assert.match(overlay, /<!-- OMX:TEAM:WORKER:START -->/);
     assert.match(overlay, /<!-- OMX:TEAM:WORKER:END -->/);
+  });
+
+  it("points every generated worker guide to the installed plugin skill before legacy paths", () => {
+    const teamName = "plugin-worker";
+    const leaderCwd = "/repo";
+    const guides = {
+      root: generateWorkerRootAgentsContent({
+        teamName,
+        leaderCwd,
+        workerName: "worker-1",
+        workerRole: "executor",
+        rolePromptContent: "execute",
+        teamStateRoot: "/repo/.omx/state",
+        worktreePath: "/repo/worker-1",
+      }),
+      overlay: generateWorkerOverlay(teamName),
+      inbox: generateInitialInbox("worker-1", teamName, "executor", [], { leaderCwd }),
+    };
+
+    for (const [surface, guide] of Object.entries(guides)) {
+      assert.match(
+        guide,
+        /`oh-my-codex:worker`[^\n]*\n[^\n]*legacy[^\n]*\n[^\n]*CODEX_HOME/,
+        surface,
+      );
+    }
   });
 
   it("generateWorkerOverlay includes the team name", () => {

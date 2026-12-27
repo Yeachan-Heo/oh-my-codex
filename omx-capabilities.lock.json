@@ -1465,7 +1465,7 @@
       ]
     },
     "skills": {
-      "digest": "88521ee6c1d587a75d85d5571878372415163ada17055d95b1613005726a748c",
+      "digest": "bfe05d626a33aed0445fced91682a4758c8e87460f7c2536af0a67173e5eb4b6",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
@@ -1580,7 +1580,7 @@
           "path": "skills/wiki/SKILL.md"
         },
         {
-          "digest": "d3c8f4e152cd2ff643c1356e0c1c429aa2e9a10663aebbe73f3faf96c096f1fc",
+          "digest": "5533a1aa780823f7e5ea2578b0f5f66a74a562d8ae6d19e57cd75eb54178be82",
           "path": "skills/worker/SKILL.md"
         }
       ]
