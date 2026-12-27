@@ -862,6 +862,23 @@ const scenarioEvidence = evaluationCorpus.scenarios.map((scenario) => {
   };
 });
 
+const measuredSourcePaths = [
+  'src/hooks/session-context.ts',
+  'src/scripts/codex-native-hook.ts',
+  'src/cli/setup.ts',
+  'src/utils/agents-md.ts',
+  'src/utils/agents-model-table.ts',
+  'src/team/worker-bootstrap.ts',
+  'src/agents/native-config.ts',
+  'src/team/role-router.ts',
+  'prompts/team-orchestrator.md',
+  'prompts/executor.md',
+];
+const measuredSources = measuredSourcePaths.map((path) => ({
+  path,
+  sha256: sha256(readFileSync(join(repoRoot, path))),
+}));
+
 const report = {
   schemaVersion: 6,
   mode: 'offline-static-measurement',
@@ -879,6 +896,7 @@ const report = {
     sha256: sha256(mirrorBuffer),
     matchesTemplate: templateBuffer.equals(mirrorBuffer),
   },
+  measuredSources: { files: measuredSources, sha256: sha256(JSON.stringify(measuredSources)) },
   modules,
   candidateLayers,
   renders,

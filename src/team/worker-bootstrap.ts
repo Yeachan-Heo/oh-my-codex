@@ -42,6 +42,14 @@ const LOCK_TIMEOUT_MS = 5000;
 const LOCK_POLL_INTERVAL_MS = 100;
 const LOCK_STALE_MS = 30_000;
 
+function renderWorkerSkillLookup(leaderCwd: string): string {
+  return `Load the enabled plugin skill \`oh-my-codex:worker\` from its discovered \`SKILL.md\` path.
+   If the plugin skill is unavailable, use the first existing legacy path:
+   - \`${"${CODEX_HOME:-~/.codex}"}/skills/worker/SKILL.md\`
+   - \`${leaderCwd}/.codex/skills/worker/SKILL.md\`
+   - \`${leaderCwd}/skills/worker/SKILL.md\` (repo fallback)`;
+}
+
 interface WorkerRootAgentsOptions {
   teamName: string;
   workerName: string;
@@ -86,10 +94,7 @@ ${renderCodeGraphInstructions(options.toolContext)}
 
 ## Protocol
 1. Read your inbox at \`${options.teamStateRoot}/team/${options.teamName}/workers/${options.workerName}/inbox.md\`.
-2. Load the worker skill from the first existing path:
-   - \`${"${CODEX_HOME:-~/.codex}"}/skills/worker/SKILL.md\`
-   - \`${options.leaderCwd}/.codex/skills/worker/SKILL.md\`
-   - \`${options.leaderCwd}/skills/worker/SKILL.md\`
+2. ${renderWorkerSkillLookup(options.leaderCwd)}
 3. Send startup ACK before task work:
 
    \`omx team api send-message --input "{\"team_name\":\"${options.teamName}\",\"from_worker\":\"${options.workerName}\",\"to_worker\":\"leader-fixed\",\"body\":\"ACK: ${options.workerName} initialized\"}" --json\`
@@ -356,10 +361,7 @@ You are a team worker in team "${teamName}". Your identity and assigned tasks ar
 
 ## Protocol
 1. Read your inbox file at the path provided in your first instruction
-2. Load the worker skill instructions from the first path that exists:
-   - \`${"${CODEX_HOME:-~/.codex}"}/skills/worker/SKILL.md\`
-   - \`<leader_cwd>/.codex/skills/worker/SKILL.md\`
-   - \`<leader_cwd>/skills/worker/SKILL.md\` (repo fallback)
+2. ${renderWorkerSkillLookup("<leader_cwd>")}
 3. Send an ACK to the lead using CLI interop \`omx team api send-message --json\` (to_worker="leader-fixed") once initialized
 4. Resolve canonical team state root in this order:
    - OMX_TEAM_STATE_ROOT env
@@ -970,10 +972,7 @@ ${taskList}
 ${options.standingDirectives ? `\n## Standing project directives (override the task description above)\n\n${options.standingDirectives}\n` : ""}${approvedContextSection}${workerGoalSection}
 ## Instructions
 
-1. Load and follow the worker skill from the first existing path:
-   - \`${"${CODEX_HOME:-~/.codex}"}/skills/worker/SKILL.md\`
-   - \`${leaderCwd}/.codex/skills/worker/SKILL.md\`
-   - \`${leaderCwd}/skills/worker/SKILL.md\` (repo fallback)
+1. ${renderWorkerSkillLookup(leaderCwd)}
 2. Send startup ACK to the lead mailbox BEFORE any task work (run this exact command):
 
    \`omx team api send-message --input "{\"team_name\":\"${teamName}\",\"from_worker\":\"${workerName}\",\"to_worker\":\"leader-fixed\",\"body\":\"ACK: ${workerName} initialized\"}" --json\`
