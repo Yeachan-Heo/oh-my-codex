@@ -65,6 +65,13 @@ import {
 } from './workflow-transition.js';
 import { reconcileWorkflowTransition } from './workflow-transition-reconcile.js';
 import { readCurrentRalplanAdvisory, validateAdvisoryInactiveState, validateAdvisoryPreparedInactiveWrite } from '../ralplan/advisory.js';
+import { normalizeAutopilotPhase } from '../autopilot/fsm.js';
+import {
+  ralplanReviewerReplacementHandoffError,
+  readRalplanLaneReasonRoles,
+  reconcileRalplanReviewerReplacementsForStateReason,
+  type RalplanDispatchRole,
+} from '../subagents/tracker.js';
 export const SUPPORTED_STATE_READ_MODES = [
   'autopilot',
   'autoresearch',
@@ -352,6 +359,89 @@ function appendAutopilotCompletionAdvisory(
   if (isAutopilotSuccessfulTerminalState(state)) state.completion_status = 'complete-with-skipped-gates';
 }
 
+function stateFieldForHandoff(state: Record<string, unknown>, key: string): unknown {
+  if (Object.prototype.hasOwnProperty.call(state, key)) return state[key];
+  return objectRecord(state.state)[key];
+}
+
+function ralplanStateRequestsHandoff(state: Record<string, unknown>): boolean {
+  const phase = stringValue(stateFieldForHandoff(state, 'current_phase') ?? stateFieldForHandoff(state, 'currentPhase'))
+    .trim()
+    .toLowerCase();
+  const gate = objectRecord(stateFieldForHandoff(state, 'ralplan_consensus_gate'));
+  const execution = objectRecord(stateFieldForHandoff(state, 'ralplan_execution_handoff'));
+  return (state.active === false && phase === 'complete')
+    || gate.complete === true
+    || execution.authorized === true;
+}
+
+export function stateWriteRequestsRalplanHandoff(
+  mode: string,
+  current: Record<string, unknown>,
+  next: Record<string, unknown>,
+): boolean {
+  if (mode === 'ralplan') return ralplanStateRequestsHandoff(next);
+  if (mode === 'autopilot') return autopilotStateRequestsRalplanHandoff(current, next);
+  return false;
+}
+
+function autopilotStateRequestsRalplanHandoff(
+  current: Record<string, unknown>,
+  next: Record<string, unknown>,
+): boolean {
+  const currentPhase = normalizeAutopilotPhase(stateFieldForHandoff(current, 'current_phase'));
+  const nextPhase = normalizeAutopilotPhase(stateFieldForHandoff(next, 'current_phase'));
+  if (currentPhase !== 'ralplan' && nextPhase !== 'ultragoal') return false;
+  if (currentPhase === 'ralplan' && nextPhase === 'ultragoal') return true;
+  const gate = objectRecord(stateFieldForHandoff(next, 'ralplan_consensus_gate'));
+  const execution = objectRecord(stateFieldForHandoff(next, 'ralplan_execution_handoff'));
+  return gate.complete === true || execution.authorized === true;
+}
+
+function readRecordedRalplanLaneReasonRoles(
+  ...states: Array<Record<string, unknown> | null | undefined>
+): RalplanDispatchRole[] {
+  const roles = new Set<RalplanDispatchRole>();
+  for (const state of states) {
+    if (!state) continue;
+    for (const role of readRalplanLaneReasonRoles(stateFieldForHandoff(state, 'new_lane_reason'))) {
+      roles.add(role);
+    }
+  }
+  return [...roles];
+}
+
+export async function reconcileRalplanReplacementReasonsFromState(
+  cwd: string,
+  sessionId: string | undefined,
+  state: Record<string, unknown>,
+): Promise<void> {
+  if (!sessionId?.trim()) return;
+  await reconcileRalplanReviewerReplacementsForStateReason(
+    cwd,
+    sessionId,
+    stateFieldForHandoff(state, 'new_lane_reason'),
+  ).catch(() => {});
+}
+
+export async function ralplanHandoffReviewerReplacementError(
+  cwd: string,
+  sessionId: string | undefined,
+  state: Record<string, unknown>,
+): Promise<string | null> {
+  const ralplanState = sessionId
+    ? await readJsonRecordIfExists(getStatePath('ralplan', cwd, sessionId))
+    : null;
+  // Inside Autopilot, state.started_at is the enclosing session start. Prefer
+  // the persisted Ralplan run start so cancelled/restarted planning attempts
+  // do not inherit abandoned replacements from the broader Autopilot window.
+  const startedAt = stringValue(ralplanState?.started_at).trim()
+    || stringValue(stateFieldForHandoff(state, 'started_at')).trim()
+    || undefined;
+  const explainedRoles = readRecordedRalplanLaneReasonRoles(ralplanState, state);
+  return ralplanReviewerReplacementHandoffError(cwd, sessionId, startedAt, { explainedRoles });
+}
+
 function isCompleteRalplanTerminalState(state: Record<string, unknown>): boolean {
   const currentPhase = stringValue(state.current_phase).trim().toLowerCase();
   const gate = objectRecord(state.ralplan_consensus_gate);
@@ -564,6 +654,15 @@ export async function completeRalplanSession(options: {
       ? validateAdvisoryPreparedInactiveWrite(options.state, advisoryProjection)
       : validateAdvisoryInactiveState(options.state, advisoryProjection);
     if (validationError) throw new Error(validationError);
+  }
+  if (stateWriteRequestsRalplanHandoff('ralplan', {}, options.state)) {
+    const replacementError = await ralplanReviewerReplacementHandoffError(
+      options.cwd,
+      sessionId ?? optionalSessionId(options.state.session_id),
+      stringValue(options.state.started_at).trim() || undefined,
+      { explainedRoles: readRecordedRalplanLaneReasonRoles(options.state) },
+    );
+    if (replacementError) throw new Error(replacementError);
   }
   const beforeCommit = options.beforeCommit ?? createWritableCommitRevalidator({
     operation: 'completeRalplanSession',
@@ -1024,6 +1123,14 @@ export async function executeStateOperation(
             if (validationError) return;
           }
 
+          if (stateWriteRequestsRalplanHandoff(mode, existing, mergedRaw)) {
+            const replacementError = await ralplanHandoffReviewerReplacementError(cwd, effectiveSessionId, mergedRaw);
+            if (replacementError) {
+              validationError = replacementError;
+              return;
+            }
+          }
+
 
           if (mode === 'autopilot') {
             completionAdvisory = validateAutopilotCompletionTransition(
@@ -1082,6 +1189,9 @@ export async function executeStateOperation(
           }
         if (validationError) {
           return;
+        }
+        if ((mode === 'ralplan' || mode === 'autopilot') && effectiveSessionId) {
+          await reconcileRalplanReplacementReasonsFromState(cwd, effectiveSessionId, merged);
         }
 
         if (mode === SKILL_ACTIVE_STATE_MODE) {
