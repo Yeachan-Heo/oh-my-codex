@@ -468,13 +468,14 @@ export function runGlobalUpdate(
 export function resolveSetupRefreshArgs(cwd: string): string[] {
   const preferences = readPersistedSetupPreferencesSync(cwd);
   const args = ['setup'];
-  if (preferences?.scope) {
-    args.push('--scope', preferences.scope);
-  }
+  const scope = preferences?.scope ?? 'user';
+  args.push('--scope', scope);
   if (preferences?.installMode === 'plugin') {
     args.push('--plugin');
   } else if (preferences?.installMode === 'legacy') {
     args.push('--legacy');
+  } else if (scope === 'user') {
+    args.push('--plugin');
   }
   if (preferences?.mcpMode) {
     args.push('--mcp', preferences.mcpMode);

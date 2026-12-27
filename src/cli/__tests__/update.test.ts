@@ -1871,6 +1871,44 @@ describe('post-update setup refresh handoff', () => {
     }
   });
 
+  it('defaults an unconfigured update setup refresh to user-scope plugin delivery', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-default-plugin-refresh-'));
+
+    try {
+      assert.deepEqual(resolveSetupRefreshArgs(cwd), [
+        'setup',
+        '--scope',
+        'user',
+        '--plugin',
+      ]);
+
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await writeFile(
+        join(cwd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'user' }, null, 2),
+      );
+      assert.deepEqual(resolveSetupRefreshArgs(cwd), [
+        'setup',
+        '--scope',
+        'user',
+        '--plugin',
+      ]);
+
+      await writeFile(
+        join(cwd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'project' }, null, 2),
+      );
+
+      assert.deepEqual(resolveSetupRefreshArgs(cwd), [
+        'setup',
+        '--scope',
+        'project',
+      ]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
 
   it('migrates legacy project-local scope when building update setup refresh args', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-update-plugin-legacy-scope-'));
