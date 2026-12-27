@@ -9300,6 +9300,48 @@ standardMaxRounds = 15
     }
   });
 
+  it("allows existing ultragoal plan Stop when unbound environment uses no-pointer compatibility", async () => {
+    const cwd = await mkdtemp(
+      join(tmpdir(), "omx-native-hook-ultragoal-unbound-compat-stop-"),
+    );
+    const envKeys = ["OMX_SESSION_ID", "OMX_ROOT", "OMX_STATE_ROOT", "OMX_TEAM_STATE_ROOT"] as const;
+    const previousEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+    try {
+      await writeJson(join(cwd, ".omx", "ultragoal", "goals.json"), {
+        version: 1,
+        activeGoalId: "G001-demo",
+        goals: [
+          { id: "G001-demo", status: "in_progress", objective: "Demo goal" },
+        ],
+      });
+      process.env.OMX_SESSION_ID = "sess-unbound-plan";
+      delete process.env.OMX_ROOT;
+      delete process.env.OMX_STATE_ROOT;
+      delete process.env.OMX_TEAM_STATE_ROOT;
+
+      const result = await dispatchCodexNativeHook(
+        {
+          hook_event_name: "Stop",
+          cwd,
+          session_id: "sess-unbound-plan",
+          thread_id: "thread-unbound-plan",
+          last_assistant_message: "Goal complete.",
+        },
+        { cwd },
+      );
+      assert.equal(result.outputJson?.decision, "block");
+      assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+      assert.doesNotMatch(String(result.outputJson?.systemMessage), /writable state scope cannot be resolved/);
+    } finally {
+      for (const key of envKeys) {
+        const value = previousEnv[key];
+        if (typeof value === "string") process.env[key] = value;
+        else delete process.env[key];
+      }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("does not block ultragoal Stop for ordinary prose about a goal to complete work", async () => {
 		const cwd = await mkdtemp(
 			join(tmpdir(), "omx-native-hook-ultragoal-ordinary-stop-"),

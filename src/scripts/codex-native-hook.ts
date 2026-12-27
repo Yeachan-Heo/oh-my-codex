@@ -3654,6 +3654,9 @@ async function resolveGoalWorkflowWritableScopeRecovery(cwd: string): Promise<st
     return null;
   } catch (error) {
     if (!isWritableStateScopeError(error)) return null;
+    // Existing Ultragoal plans keep the documented unbound-environment compatibility
+    // path used by assertUltragoalWritableLifecycleAuthority and checkpointUltragoal.
+    if (error.code === "unboundEnvironment") return null;
     return [
       error.message,
       "Restore the state root and OMX_SESSION_ID binding used by the OMX launcher (for example re-export OMX_ROOT in the tool shell or open a fresh `omx`/`omx resume` session); the selected session pointer was preserved.",
