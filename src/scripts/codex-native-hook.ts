@@ -22615,6 +22615,9 @@ const RALPLAN_FRAMING_CLAUSE_PATTERN = /\b(?:if|unless|whether|suppose|supposing
 const RALPLAN_FOLLOWING_INTRO_PATTERN = /\b(?:the\s+following|as\s+follows)\s*$/i;
 const RALPLAN_COLON_ADDRESSEE_PATTERN = /^(?:(?:to|as)\s+)?(?:the\s+)?(?:architect|critic)$/i;
 const RALPLAN_REVIEW_TARGET_PATTERN = /\b(?:plan|draft|revision|architecture|architectural|quality|criteria|prd|spec|verdict|approve|iterate|reject|iteration)\b|\b(?:architect|critic)\s+(?:review|evaluation|lane|iteration)\b/i;
+// The review verb must govern the plan target directly; a coordinated or
+// subordinate clause can mention a plan without assigning it for review.
+const RALPLAN_REVIEW_OBJECT_CLAUSE_BOUNDARY_PATTERN = /[,.!?;\n]|\b(?:and|but|then|while|whereas|because|so|since|yet|or|nor)\b/i;
 
 function isRalplanContinuationToolName(name: string): boolean {
   const canonical = canonicalizeNativeCollaborationToolName(name.trim());
@@ -22758,7 +22761,7 @@ function hasVerifiedRalplanSendInputReviewAssignment(
     if (addressee && addressee !== role) return false;
     const verbEnd = match.index + match[0].length;
     const remainder = searchable.slice(verbEnd);
-    const stop = /[,.!?;\n]/.exec(remainder);
+    const stop = RALPLAN_REVIEW_OBJECT_CLAUSE_BOUNDARY_PATTERN.exec(remainder);
     const objectSegment = stop ? remainder.slice(0, stop.index) : remainder;
     if (!RALPLAN_REVIEW_TARGET_PATTERN.test(objectSegment)) continue;
     verified = true;

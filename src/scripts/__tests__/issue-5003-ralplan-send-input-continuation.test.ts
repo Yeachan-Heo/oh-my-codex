@@ -623,6 +623,34 @@ describe('#5003 Ralplan V1 send_input continuation', () => {
     assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
   });
 
+  it('rejects V1 send_input review directives whose plan target belongs to a later clause', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const laterClauseMessages = [
+      'Please review the logs for errors and check whether the plan review is complete.',
+      'Please review the logs for errors but note that the plan review is already complete.',
+      'Please evaluate the logs then check whether the plan was revised.',
+      'Please assess the logs while the plan review remains pending.',
+      'Please review the logs because the plan review is late.',
+      'Please review the logs so the plan review can proceed.',
+      'Please review the logs or check whether the plan review is complete.',
+    ];
+    for (const [index, message] of laterClauseMessages.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `later-clause-send-input-${index}`,
+        toolInput: { target: ARCHITECT_A, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null, message);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+  });
+
   it('rejects hypothetical, exemplifying, reported, prior-note, and blockquoted V1 send_input review directives', async () => {
     await setupRalplanFixture();
     await spawnAndCompleteRole(ARCHITECT_A, 'architect');

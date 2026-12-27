@@ -93,9 +93,10 @@ tracker session. V1 `send_input` counts only when it targets that tracked
 reviewer child, binds an actual next-review directive to its role without a
 conflicting supplied role or addressee, and all populated target aliases across
 input containers identify the same tracked child; generic input/message
-traffic, descriptive or quoted/reported review mentions, conditional,
-hypothetical, exemplifying, prior-note, or blockquoted framings, directives
-introduced after a colon by anything other than a role addressee or
+traffic, descriptive or quoted/reported review mentions, review directives whose
+plan target belongs only to a later coordinated or subordinate clause,
+conditional, hypothetical, exemplifying, prior-note, or blockquoted framings,
+directives introduced after a colon by anything other than a role addressee or
 single-token label, negated or conflicting assignments, malformed role/alias
 values, and conflicting aliases are not counted as review continuation
 evidence. A spawn that fails before child
