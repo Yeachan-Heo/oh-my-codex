@@ -706,6 +706,36 @@ describe('#5003 Ralplan V1 send_input continuation', () => {
     }
   });
 
+  it('accepts coordinated noun objects and verdict-return instructions in V1 send_input review directives', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const acceptedMessages = [
+      'Please re-review and return APPROVE or ITERATE.',
+      'Please review the changes and the revised plan.',
+      'Please review the risks and acceptance criteria.',
+      'Please re-review the updated file and return your verdict.',
+      'Please review the revised plan and return APPROVE.',
+    ];
+    for (const [index, message] of acceptedMessages.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `coordinated-send-input-${index}`,
+        toolInput: { target: ARCHITECT_A, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null, message);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1 + acceptedMessages.length);
+    for (const [index] of acceptedMessages.entries()) {
+      const decision = decisions[1 + index];
+      assert.equal(decision?.decision_id, `coordinated-send-input-${index}`);
+      assert.equal(decision?.action, 'continue');
+      assert.equal(decision?.role, 'architect');
+      assert.equal(decision?.prior_child_id, ARCHITECT_A);
+    }
+  });
+
   it('accepts an incidental opposite-role mention when it is not the directive addressee', async () => {
     await setupRalplanFixture();
     await spawnAndCompleteRole(ARCHITECT_A, 'architect');

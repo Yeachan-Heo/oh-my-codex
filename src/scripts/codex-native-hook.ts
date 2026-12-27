@@ -22617,7 +22617,29 @@ const RALPLAN_COLON_ADDRESSEE_PATTERN = /^(?:(?:to|as)\s+)?(?:the\s+)?(?:archite
 const RALPLAN_REVIEW_TARGET_PATTERN = /\b(?:plan|draft|revision|architecture|architectural|quality|criteria|prd|spec|verdict|approve|iterate|reject|iteration)\b|\b(?:architect|critic)\s+(?:review|evaluation|lane|iteration)\b/i;
 // The review verb must govern the plan target directly; a coordinated or
 // subordinate clause can mention a plan without assigning it for review.
-const RALPLAN_REVIEW_OBJECT_CLAUSE_BOUNDARY_PATTERN = /[,.!?;\n]|\b(?:and|but|then|while|whereas|because|so|since|yet|or|nor)\b/i;
+const RALPLAN_REVIEW_VERDICT_RETURN_PATTERN = /^\s*(?:(?:please|kindly)\s+)?(?:(?:also|then)\s+)?(?:return|give|report|provide|state|send|emit|output)\b[^,.!?;\n]*\b(?:approve|iterate|reject|verdict)\b/i;
+const RALPLAN_REVIEW_CLAUSE_STARTER_PATTERN = /^\s*(?:(?:please|kindly)\s+)?(?:(?:also|then)\s+)?(?:check|note|verify|confirm|ensure|see|tell|explain|summari[sz]e|determine|decide|mention|inspect|review|re-?review|evaluate|re-?evaluate|assess|reassess|wait|stop|continue|proceed|complete|make|let|do|use|run|send|write|read|find|show|list|identify|keep|follow|handle|update|fix|address|compare|analy[sz]e|ask|request|collect|notify)\b|^\s*(?:the|it|this|that|they|we|you)\b[^,.!?;\n]*\b(?:is|are|was|were|has|have|had|will|would|can|could|should|must|remains?|seems?|appears?|needs?)\b/i;
+const RALPLAN_REVIEW_OBJECT_BOUNDARY_PATTERN = /[,.!?;\n]|\b(?:then|while|whereas|because|so|since|yet)\b|\b(?:and|but|or|nor)\b/gi;
+
+function readRalplanReviewObjectSegment(remainder: string): string {
+  RALPLAN_REVIEW_OBJECT_BOUNDARY_PATTERN.lastIndex = 0;
+  for (
+    let match = RALPLAN_REVIEW_OBJECT_BOUNDARY_PATTERN.exec(remainder);
+    match;
+    match = RALPLAN_REVIEW_OBJECT_BOUNDARY_PATTERN.exec(remainder)
+  ) {
+    const token = match[0].toLowerCase();
+    if (token === "and" || token === "but" || token === "or" || token === "nor") {
+      const after = remainder.slice(match.index + match[0].length);
+      // Coordinated noun objects and verdict-return instructions still belong
+      // to the same review assignment; other clause starters do not.
+      if (RALPLAN_REVIEW_VERDICT_RETURN_PATTERN.test(after)) continue;
+      if (!RALPLAN_REVIEW_CLAUSE_STARTER_PATTERN.test(after)) continue;
+    }
+    return remainder.slice(0, match.index);
+  }
+  return remainder;
+}
 
 function isRalplanContinuationToolName(name: string): boolean {
   const canonical = canonicalizeNativeCollaborationToolName(name.trim());
@@ -22761,8 +22783,7 @@ function hasVerifiedRalplanSendInputReviewAssignment(
     if (addressee && addressee !== role) return false;
     const verbEnd = match.index + match[0].length;
     const remainder = searchable.slice(verbEnd);
-    const stop = RALPLAN_REVIEW_OBJECT_CLAUSE_BOUNDARY_PATTERN.exec(remainder);
-    const objectSegment = stop ? remainder.slice(0, stop.index) : remainder;
+    const objectSegment = readRalplanReviewObjectSegment(remainder);
     if (!RALPLAN_REVIEW_TARGET_PATTERN.test(objectSegment)) continue;
     verified = true;
   }
