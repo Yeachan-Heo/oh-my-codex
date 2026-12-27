@@ -22611,6 +22611,9 @@ const RALPLAN_REVIEW_DIRECTIVE_PATTERN = new RegExp(
 );
 const RALPLAN_REPORTED_DIRECTIVE_PATTERN = /\b(?:said|says|wrote|writes|stated|states|noted|notes|mentioned|mentions|reported|reports|claimed|claims|recalled|recalls|relayed|relays|instructed|instructs|told|tells|requested|requests|directed|directs|according\s+to)\b[^.!?\n]{0,120}(?::|\bthat\b|\bto\s+(?:please|kindly)\b)/i;
 const RALPLAN_PRIOR_NOTE_PATTERN = /\b(?:prior|earlier|previous|old|original|former)\s+(?:note|message|instruction|request|prompt|directive)\b[^.!?\n]{0,120}$/i;
+const RALPLAN_FRAMING_CLAUSE_PATTERN = /\b(?:if|unless|whether|suppose|supposing|assuming|imagine|for\s+example|for\s+instance|such\s+as|what\s+if)\b|\be\.g\./i;
+const RALPLAN_FOLLOWING_INTRO_PATTERN = /\b(?:the\s+following|as\s+follows)\s*$/i;
+const RALPLAN_COLON_ADDRESSEE_PATTERN = /^(?:(?:to|as)\s+)?(?:the\s+)?(?:architect|critic)$/i;
 const RALPLAN_REVIEW_TARGET_PATTERN = /\b(?:plan|draft|revision|architecture|architectural|quality|criteria|prd|spec|verdict|approve|iterate|reject|iteration)\b|\b(?:architect|critic)\s+(?:review|evaluation|lane|iteration)\b/i;
 
 function isRalplanContinuationToolName(name: string): boolean {
@@ -22690,7 +22693,33 @@ function readRalplanSendInputEvidence(payload: CodexHookPayload): {
 }
 
 function blankRalplanQuotedSegments(text: string): string {
-  return text.replace(/"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’/g, (segment) => segment.replace(/[^\n]/g, " "));
+  return text
+    .replace(/^[ \t]*>[^\n]*/gm, (segment) => segment.replace(/[^\n]/g, " "))
+    .replace(/"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’/g, (segment) => segment.replace(/[^\n]/g, " "));
+}
+
+function readPreviousRalplanSentence(text: string, sentenceStart: number): string {
+  let end = sentenceStart;
+  while (end > 0 && /[\s.!?]/.test(text[end - 1] ?? "")) end -= 1;
+  let start = end;
+  while (start > 0 && !/[.!?\n]/.test(text[start - 1] ?? "")) start -= 1;
+  return text.slice(start, end).trim();
+}
+
+function isRalplanFramingSentence(sentence: string): boolean {
+  if (!sentence) return false;
+  return RALPLAN_REPORTED_DIRECTIVE_PATTERN.test(sentence)
+    || RALPLAN_PRIOR_NOTE_PATTERN.test(sentence)
+    || RALPLAN_FRAMING_CLAUSE_PATTERN.test(sentence)
+    || RALPLAN_FOLLOWING_INTRO_PATTERN.test(sentence)
+    || /:$/.test(sentence);
+}
+
+function isRalplanColonIntroAllowed(intro: string): boolean {
+  const trimmed = intro.trim();
+  if (!trimmed) return false;
+  if (RALPLAN_COLON_ADDRESSEE_PATTERN.test(trimmed)) return true;
+  return !/\s/.test(trimmed);
 }
 
 function hasVerifiedRalplanSendInputReviewAssignment(
@@ -22719,8 +22748,12 @@ function hasVerifiedRalplanSendInputReviewAssignment(
       searchable.lastIndexOf("\n", verbStart - 1),
     ) + 1;
     const beforeVerb = searchable.slice(sentenceStart, verbStart);
+    if (RALPLAN_FRAMING_CLAUSE_PATTERN.test(beforeVerb)) continue;
+    const colonIndex = beforeVerb.lastIndexOf(":");
+    if (colonIndex >= 0 && !isRalplanColonIntroAllowed(beforeVerb.slice(0, colonIndex))) continue;
     if (RALPLAN_REPORTED_DIRECTIVE_PATTERN.test(beforeVerb)
-      || RALPLAN_PRIOR_NOTE_PATTERN.test(beforeVerb)) continue;
+      || RALPLAN_PRIOR_NOTE_PATTERN.test(beforeVerb)
+      || isRalplanFramingSentence(readPreviousRalplanSentence(searchable, sentenceStart))) continue;
     const addressee = normalizeRalplanDispatchRole(/\b(architect|critic)\b/i.exec(prefix)?.[1]);
     if (addressee && addressee !== role) return false;
     const verbEnd = match.index + match[0].length;

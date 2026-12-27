@@ -623,6 +623,61 @@ describe('#5003 Ralplan V1 send_input continuation', () => {
     assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
   });
 
+  it('rejects hypothetical, exemplifying, reported, prior-note, and blockquoted V1 send_input review directives', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const framedMessages = [
+      'If the tests fail, please review the revised plan.',
+      'For example, please review the revised plan.',
+      'Suppose I later write: please review the revised plan.',
+      'The Critic asked me: please review the revised plan.',
+      'The prior note said the following.\nPlease review the revised plan.',
+      '> Please review the revised plan',
+    ];
+    for (const [index, message] of framedMessages.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `framed-send-input-${index}`,
+        toolInput: { target: ARCHITECT_A, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null, message);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+  });
+
+  it('accepts unambiguous V1 send_input review directives across contextual lead-ins', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const acceptedMessages = [
+      'Please review the revised plan and return APPROVE or ITERATE.',
+      'As the Critic noted earlier, please re-review the revised plan and return APPROVE.',
+      'The Critic said the draft was thin, so please review the revised plan.',
+    ];
+    for (const [index, message] of acceptedMessages.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `contextual-send-input-${index}`,
+        toolInput: { target: ARCHITECT_A, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null, message);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1 + acceptedMessages.length);
+    for (const [index] of acceptedMessages.entries()) {
+      const decision = decisions[1 + index];
+      assert.equal(decision?.decision_id, `contextual-send-input-${index}`);
+      assert.equal(decision?.action, 'continue');
+      assert.equal(decision?.role, 'architect');
+      assert.equal(decision?.prior_child_id, ARCHITECT_A);
+    }
+  });
+
   it('accepts an incidental opposite-role mention when it is not the directive addressee', async () => {
     await setupRalplanFixture();
     await spawnAndCompleteRole(ARCHITECT_A, 'architect');
