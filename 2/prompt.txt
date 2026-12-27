@@ -1,0 +1,13 @@
+call subagent, task: 1+1
+
+---
+
+call subagent, task: 1+1, timeout_ms: 600000
+
+---
+
+call subagent, task: 1+1, timeout_ms: 100
+
+---
+
+call subagent, task: 1+1, timeout_ms: 20
