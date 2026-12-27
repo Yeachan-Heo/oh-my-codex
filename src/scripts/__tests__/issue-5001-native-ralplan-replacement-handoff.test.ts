@@ -9,7 +9,11 @@ import { updateModeState } from '../../modes/base.js';
 import { executeStateOperation } from '../../state/operations.js';
 import { activateOrResumeRalplanAdvisory } from '../../ralplan/advisory-activation.js';
 import { cancelRalplanConsensus } from '../../ralplan/runtime.js';
-import { readSubagentTrackingState, recordRalplanDispatchDecision } from '../../subagents/tracker.js';
+import {
+  readSubagentTrackingState,
+  recordRalplanDispatchDecision,
+  recordSubagentTurnForSession,
+} from '../../subagents/tracker.js';
 import { dispatchCodexNativeHook } from '../codex-native-hook.js';
 
 const CANONICAL_SESSION = 'omx-issue-5001-ralplan-session';
@@ -19,6 +23,7 @@ const ARCHITECT_B = 'codex-issue-5001-architect-b';
 const ARCHITECT_C = 'codex-issue-5001-architect-c';
 const CRITIC_A = 'codex-issue-5001-critic-a';
 const CRITIC_B = 'codex-issue-5001-critic-b';
+const UNRELATED_ARCHITECT = 'codex-issue-5001-unrelated-architect';
 
 type ReviewerRole = 'architect' | 'critic';
 
@@ -548,6 +553,41 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     const state = await readRalplanState(cwd);
     assert.equal(state.active, false);
     assert.equal(state.current_phase, 'cancelled');
+  });
+
+  it('does not clear the rejection when continuing an unrelated reviewer lane', async () => {
+    await setupRalplanFixture();
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: 'other-ralplan-session',
+      threadId: UNRELATED_ARCHITECT,
+      kind: 'subagent',
+      role: 'architect',
+      mode: 'architect',
+      timestamp: new Date().toISOString(),
+    });
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'unrelated-continue-a.jsonl');
+    const transcriptB = await writeAgentTranscript(cwd, ARCHITECT_B, 'unrelated-continue-b.jsonl');
+
+    await spawnArchitect('PRIVATE_UNRELATED_CONTINUE_FIRST_PROMPT', 'unrelated-continue-first');
+    await startAgentChild(ARCHITECT_A, transcriptA, 'unrelated-continue-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'unrelated-continue-turn-1');
+    await spawnArchitect('PRIVATE_UNRELATED_CONTINUE_REPLACEMENT_PROMPT', 'unrelated-continue-replacement');
+    await startAgentChild(ARCHITECT_B, transcriptB, 'unrelated-continue-turn-2');
+    await stopAgentChild(ARCHITECT_B, 'unrelated-continue-turn-2');
+
+    await continueArchitect(UNRELATED_ARCHITECT, 'continue-unrelated-tool');
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions[2]?.action, 'continue');
+    assert.equal(decisions[2]?.resulting_child_id, UNRELATED_ARCHITECT);
+
+    const rejected = await writeTerminalHandoff(ARCHITECT_A);
+    assert.equal(rejected.isError, true, 'continuing an unrelated lane must not reconcile the replacement');
+    assert.match(JSON.stringify(rejected.payload), /new_lane_reason/);
+
+    await continueArchitect(ARCHITECT_A, 'continue-original-tool');
+    const response = await writeTerminalHandoff(ARCHITECT_A);
+    assert.notEqual(response.isError, true, JSON.stringify(response.payload));
+    assert.equal((await readRalplanState(cwd)).active, false);
   });
 
   it('does not clear the rejection when continuing the original lane fails', async () => {

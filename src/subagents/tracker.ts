@@ -1785,6 +1785,16 @@ export function findUnexplainedRalplanReviewerReplacements(
     }
     if (decision.reconciled_reason_code) continue;
     if (explainedRoles.has(decision.role)) continue;
+    const sameRunPriorChildIds = new Set<string>();
+    for (let earlierIndex = 0; earlierIndex < index; earlierIndex += 1) {
+      const earlier = decisions[earlierIndex]!;
+      if (earlier.role !== decision.role || earlier.resulting_child_id === 'unknown') continue;
+      if (Number.isFinite(startedAtMs)) {
+        const earlierMs = Date.parse(earlier.timestamp);
+        if (Number.isFinite(earlierMs) && earlierMs < startedAtMs) continue;
+      }
+      sameRunPriorChildIds.add(earlier.resulting_child_id);
+    }
     // Later corrective evidence reconciles an earlier unexplained replacement:
     // continuing the original lane or a later justified same-role replacement.
     const reconciled = decisions.slice(index + 1).some((later) => {
@@ -1794,8 +1804,8 @@ export function findUnexplainedRalplanReviewerReplacements(
         const target = later.resulting_child_id !== 'unknown'
           ? later.resulting_child_id
           : later.prior_child_id;
-        if (target === 'unknown') return false;
-        return target === decision.prior_child_id || target !== decision.resulting_child_id;
+        if (target === 'unknown' || target === decision.resulting_child_id) return false;
+        return target === decision.prior_child_id || sameRunPriorChildIds.has(target);
       }
       return later.action === 'spawn' && later.reason_code !== 'unknown';
     });

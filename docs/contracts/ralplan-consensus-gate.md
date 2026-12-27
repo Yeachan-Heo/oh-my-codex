@@ -122,9 +122,9 @@ recorded on the dispatch decision, and suppresses the advisory. A
 earlier dispatch lineage. A missing, mismatched, or invalid reason still emits
 the PreToolUse advisory and blocks the reviewer handoff until a valid
 continuation or structured reason is recorded. A later successful continuation
-of the prior lane, a later replacement carrying a recorded reason, or a recorded
-structured reason reconciles an earlier unexplained replacement so it no longer
-blocks handoff. Failed continuations are ignored for reconciliation, and
+of the prior same-run lane, a later replacement carrying a recorded reason, or a
+recorded structured reason reconciles an earlier unexplained replacement so it
+no longer blocks handoff. Failed continuations are ignored for reconciliation, and
 structured reason corrections are persisted per role on dispatch decisions so
 correcting one reviewer does not undo another role's correction. Advisory
 cancellation and failure closeout are not execution handoffs and remain allowed
