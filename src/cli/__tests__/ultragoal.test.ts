@@ -71,6 +71,46 @@ async function capture(run: () => Promise<void>): Promise<{ stdout: string[]; st
 }
 
 describe('cli/ultragoal', () => {
+  it('issue #4993: checkpoint diagnostics name selected state root and source on OMX_SESSION_ID mismatch', async () => {
+    await withCwd(async (cwd) => {
+      const previousSessionId = process.env.OMX_SESSION_ID;
+      const previousRoot = process.env.OMX_ROOT;
+      try {
+        const stateDir = join(cwd, '.omx', 'state');
+        await mkdir(stateDir, { recursive: true });
+        const pointer = JSON.stringify({ session_id: 'native-thread-uuid', cwd });
+        const pointerPath = join(stateDir, 'session.json');
+        await writeFile(pointerPath, pointer);
+        process.env.OMX_SESSION_ID = 'omx-live-session';
+        delete process.env.OMX_ROOT;
+
+        const result = await capture(() => ultragoalCommand([
+          'checkpoint',
+          '--goal-id',
+          'G001-demo',
+          '--status',
+          'complete',
+          '--evidence',
+          'tests passed',
+        ]));
+
+        assert.equal(result.exitCode, 1);
+        const stderr = result.stderr.join('\n');
+        assert.match(stderr, /OMX_SESSION_ID does not match the live session recorded in session\.json/);
+        assert.ok(stderr.includes(`Selected state root: ${stateDir}`));
+        assert.match(stderr, /source: cwd-default/);
+        assert.match(stderr, /Selected session\.json status: usable/);
+        assert.match(stderr, /selected session pointer was preserved/);
+        assert.equal(await readFile(pointerPath, 'utf-8'), pointer);
+      } finally {
+        if (typeof previousSessionId === 'string') process.env.OMX_SESSION_ID = previousSessionId;
+        else delete process.env.OMX_SESSION_ID;
+        if (typeof previousRoot === 'string') process.env.OMX_ROOT = previousRoot;
+        else delete process.env.OMX_ROOT;
+      }
+    });
+  });
+
   it('does not create durable artifacts when OMX_SESSION_ID is unbound', async () => {
     await withCwd(async (cwd) => {
       const previousSessionId = process.env.OMX_SESSION_ID;

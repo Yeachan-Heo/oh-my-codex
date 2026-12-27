@@ -1344,7 +1344,9 @@ describe('state operations directory initialization', () => {
       });
 
       assert.equal(response.isError, true);
-      assert.deepEqual(response.payload, { error: WRITABLE_STATE_SCOPE_ERRORS.unusableSession });
+      assert.match(String((response.payload as { error?: string }).error), /^Cannot resolve writable state scope: session\.json is present but unusable\./);
+      assert.ok(String((response.payload as { error?: string }).error).includes(`Selected state root: ${stateDir}`));
+      assert.ok(String((response.payload as { error?: string }).error).includes('source: cwd-default'));
       const rootRalplan = JSON.parse(await readFile(join(stateDir, 'ralplan-state.json'), 'utf-8')) as Record<string, unknown>;
       assert.equal(rootRalplan.active, true);
       assert.equal(rootRalplan.current_phase, 'planning');

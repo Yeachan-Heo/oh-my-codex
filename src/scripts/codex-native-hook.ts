@@ -117,8 +117,8 @@ import {
   getBaseStateDir,
   getStateFilePath,
   getStatePath,
+  isWritableStateScopeError,
   resolveWritableStateScope,
-  WRITABLE_STATE_SCOPE_ERRORS,
 } from "../mcp/state-paths.js";
 import {
   classifyKeywordInput,
@@ -337,10 +337,10 @@ async function resolveVerifiedOwnerOmxSessionId(): Promise<string | undefined> {
 }
 
 function isImplicitWritableScopeFailure(error: unknown): boolean {
-  return error instanceof Error
-    && (error.message === WRITABLE_STATE_SCOPE_ERRORS.unboundEnvironment
-      || error.message === WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch
-      || error.message === WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+  return isWritableStateScopeError(error)
+    && (error.code === "unboundEnvironment"
+      || error.code === "sessionBindingMismatch"
+      || error.code === "unusableSession");
 }
 
 function safeObject(value: unknown): Record<string, unknown> {
@@ -3648,6 +3648,23 @@ async function buildGoalWorkflowReconciliationPromptWarning(cwd: string, prompt:
   ].filter(Boolean).join(" ");
 }
 
+async function resolveGoalWorkflowWritableScopeRecovery(cwd: string): Promise<string | null> {
+  try {
+    await resolveWritableStateScope(cwd);
+    return null;
+  } catch (error) {
+    if (!isWritableStateScopeError(error)) return null;
+    // Existing Ultragoal plans keep the documented unbound-environment compatibility
+    // path used by assertUltragoalWritableLifecycleAuthority and checkpointUltragoal.
+    if (error.code === "unboundEnvironment") return null;
+    return [
+      error.message,
+      "Restore the state root and OMX_SESSION_ID binding used by the OMX launcher (for example re-export OMX_ROOT in the tool shell or open a fresh `omx`/`omx resume` session); the selected session pointer was preserved.",
+      "Run `omx doctor` to inspect the binding, or `omx session pointer recover --cwd <cwd>` only when the selected pointer is verified-dead or owned by a managed Codex daemon; see docs/troubleshooting.md.",
+    ].join(" ");
+  }
+}
+
 async function buildGoalWorkflowReconciliationStopOutput(
   payload: CodexHookPayload,
   cwd: string,
@@ -3665,6 +3682,24 @@ async function buildGoalWorkflowReconciliationStopOutput(
       decision: "block",
       reason: systemMessage,
       stopReason: `${requirement.workflow}_paused`,
+      systemMessage,
+    };
+  }
+  const writableScopeRecovery = requirement.workflow === "ultragoal"
+    ? await resolveGoalWorkflowWritableScopeRecovery(cwd)
+    : null;
+  if (writableScopeRecovery) {
+    const systemMessage = [
+      "OMX ultragoal checkpoint cannot run because the writable state scope cannot be resolved in this environment.",
+      writableScopeRecovery,
+      requirement.command ? `After restoring the state root, retry: ${requirement.command}.` : "",
+      "Do not repeat the same checkpoint command; surface this recovery path instead.",
+      "Hooks must not mutate Codex goal state.",
+    ].filter(Boolean).join(" ");
+    return {
+      decision: "block",
+      reason: systemMessage,
+      stopReason: "ultragoal_writable_scope_unresolved",
       systemMessage,
     };
   }
@@ -22095,14 +22130,18 @@ async function buildStopHookOutput(
     );
     const goalWorkflowStopOutput = await buildGoalWorkflowReconciliationStopOutput(payload, cwd);
     if (goalWorkflowStopOutput) {
+      const goalWorkflowStopReason = safeString(goalWorkflowStopOutput.stopReason);
       return await returnPersistentStopBlock(
         payload,
         stateDir,
         "goal-workflow-reconciliation-stop",
-        safeString(goalWorkflowStopOutput.stopReason),
+        goalWorkflowStopReason,
         goalWorkflowStopOutput,
         canonicalSessionId,
-        { allowRepeatDuringStopHook: safeString(goalWorkflowStopOutput.stopReason) !== "ultragoal_paused" },
+        {
+          allowRepeatDuringStopHook: goalWorkflowStopReason !== "ultragoal_paused"
+            && goalWorkflowStopReason !== "ultragoal_writable_scope_unresolved",
+        },
       );
     }
     const ordinaryNoProgressOutput = await maybeBuildOrdinaryStopNoProgressOutput(
