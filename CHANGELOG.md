@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.31.5] - 2026-12-27
+
+Patch release per owner directives 2026-12-16: revalidates HUD state immediately before the notify fallback watcher's fallback auto-nudge so a leader turn completed during the leader nudge tick is not mistaken for a stalled turn, on top of the v0.31.4 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- The notify fallback watcher's fallback auto-nudge tick now re-reads scoped `hud-state.json` once immediately before the side-effecting `maybeAutoNudge()` call when the tick was seeded with the shared cycle HUD snapshot; if the HUD state is missing or its `last_turn_at`/`turn_count` changed during the leader nudge tick, it records `hud_state_changed` and skips the nudge instead of nudging a leader that completed a turn mid-tick, while an unchanged stalled turn is still nudged once per eligible signature (#4997; #4326).
+
+### Contributors
+
+Thanks to Bellman.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.4...v0.31.5
+
 ## [0.31.4] - 2026-12-27
 
 Patch release per owner directives 2026-12-16: hardens `omx resume` OMX session selector resolution and session-pointer guidance, keeps inspection-only guidance for unusable session pointers, and prefers the installed plugin worker skill on top of the v0.31.3 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

@@ -1619,6 +1619,26 @@ async function runFallbackAutoNudgeTick(
   }
 
   const beforeCount = await readAutoNudgeCount();
+  if (preComputedHudState !== undefined) {
+    // The leader nudge tick can finish a leader turn while we hold the shared
+    // cycle snapshot. Re-read once right before the side-effecting nudge so a
+    // turn completed mid-tick is not mistaken for a stalled turn.
+    const latestHudState = await readScopedJsonIfExists(
+      stateDir,
+      'hud-state.json',
+      undefined,
+      null,
+      cycleScope ? { candidateDirs: cycleScope.scopedDirs } : {},
+    ) as Record<string, unknown> | null;
+    const latestLastTurnAt = safeString(latestHudState?.last_turn_at);
+    const latestTurnCount = Number.isFinite(latestHudState?.turn_count)
+      ? latestHudState?.turn_count as number
+      : null;
+    if (!latestHudState || latestLastTurnAt !== lastTurnAt || latestTurnCount !== turnCount) {
+      lastFallbackAutoNudge.last_reason = 'hud_state_changed';
+      return;
+    }
+  }
   evaluatedAutoNudgeTurn = { key: turnKey, reason: 'eligible_but_not_sent', at: Date.now() };
   await maybeAutoNudge({
     cwd,
