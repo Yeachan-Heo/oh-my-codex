@@ -1361,6 +1361,18 @@ describe("normalizeCodexLaunchArgs", () => {
       ["--remote=ws://127.0.0.1:4500", "resume"],
     );
     assert.deepEqual(normalizeCodexLaunchArgs(["app-server"]), ["app-server"]);
+    for (const nonInteractive of [
+      ["review", "--uncommitted"],
+      ["exec", "--json"],
+      ["e", "--json"],
+      ["exec-server"],
+      ["doctor"],
+      ["queue"],
+      ["remote-control"],
+    ]) {
+      assert.deepEqual(normalizeCodexLaunchArgs([...nonInteractive]), [...nonInteractive]);
+    }
+    assert.deepEqual(normalizeCodexLaunchArgs(["resume"]), ["resume", "--no-daemon"]);
   });
 });
 
