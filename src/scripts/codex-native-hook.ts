@@ -34,6 +34,7 @@ import {
   recordSubagentTurnForSessionPartitions,
   correlateRalplanDispatchSpawn,
   completeRalplanDispatchChild,
+  markRalplanDispatchContinuationFailed,
   rollbackRalplanDispatchSpawn,
   repairPersistedRootIdentity,
   quarantinePersistedRootAuthority,
@@ -23158,7 +23159,7 @@ async function restoreRalplanLaneReason(input: {
   }
 }
 
-async function rollbackFailedRalplanSpawnFromPostToolUse(input: {
+async function reconcileFailedRalplanDispatchFromPostToolUse(input: {
   payload: CodexHookPayload;
   cwd: string;
   policyCwd: string;
@@ -23169,11 +23170,36 @@ async function rollbackFailedRalplanSpawnFromPostToolUse(input: {
   const canonicalTool = canonicalizeNativeCollaborationToolName(
     safeString(input.payload.tool_name ?? input.payload.toolName).trim(),
   );
-  if (!isNativeSubagentSpawnToolName(canonicalTool)) return;
+  const isSpawn = isNativeSubagentSpawnToolName(canonicalTool);
+  const isContinue = !isSpawn && isRalplanContinuationToolName(canonicalTool);
+  if (!isSpawn && !isContinue) return;
   if (!isFailedNativeSubagentToolCall(input.payload)) return;
   const role = readRalplanDispatchRoleFromToolInput(input.payload) ?? undefined;
   const toolUseId = safeString(input.payload.tool_use_id ?? input.payload.toolUseId).trim();
   try {
+    if (isContinue) {
+      const failed = await markRalplanDispatchContinuationFailed(input.cwd, {
+        sessionId: input.sessionId,
+        ...(toolUseId ? { decisionId: toolUseId } : {}),
+        ...(role ? { role } : {}),
+        timestamp: new Date().toISOString(),
+      });
+      if (!failed) return;
+      await appendToLog(input.cwd, {
+        event: "ralplan_dispatch_continue_failed",
+        session_id: input.sessionId,
+        decision_id: failed.decision_id,
+        action: failed.action,
+        dispatch_path: failed.dispatch_path,
+        role: failed.role,
+        prior_child_id: failed.prior_child_id,
+        review_cycle: failed.review_cycle,
+        continuation_failed: true,
+        non_authoritative: true,
+        timestamp: new Date().toISOString(),
+      }).catch(() => {});
+      return;
+    }
     const removed = await rollbackRalplanDispatchSpawn(input.cwd, {
       sessionId: input.sessionId,
       ...(toolUseId ? { decisionId: toolUseId } : {}),
@@ -24294,7 +24320,7 @@ export async function dispatchCodexNativeHook(
       await recordNativeSubagentCapacityBlocker(cwd, stateDir, payload).catch(() => {});
       await recordNativeSubagentSupportBlocker(cwd, stateDir, payload).catch(() => {});
       if (canonicalSessionId) {
-        await rollbackFailedRalplanSpawnFromPostToolUse({
+        await reconcileFailedRalplanDispatchFromPostToolUse({
           payload,
           cwd,
           policyCwd,

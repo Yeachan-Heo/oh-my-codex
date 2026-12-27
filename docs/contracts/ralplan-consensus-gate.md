@@ -89,7 +89,8 @@ Only explicit continuation/reopen tools (`followup_task`, `resume_agent`) are
 recorded as review `continue` decisions; generic input/message tools are not
 counted as review continuation evidence. A spawn that fails before child
 correlation removes its pending decision and restores any consumed reason; a
-spawn denied before execution consumes neither. When the active run has no
+spawn denied before execution consumes neither. A failed continuation is marked
+`continuation_failed` and does not count as corrective review evidence. When the active run has no
 observable `started_at`, earlier same-role children are not assumed to belong to
 the current run.
 
@@ -98,9 +99,14 @@ exists in the same active Ralplan run and no valid replacement reason is
 observable emits a visible, non-blocking `PreToolUse` advisory through the
 existing hook advisory output. The advisory names the prior child id, the
 host-exposed continuation option (for example `followup_task`), and
-`new_lane_reason`, and the spawn remains allowed. Planner spawns are exempt, an
-opaque or missing role is treated as unknown without a false warning, and
-spawns outside an active Ralplan phase produce no additional output.
+`new_lane_reason`, and the spawn remains allowed. At the Ralplan handoff
+boundary (Ralplan terminal completion or the Autopilot `ralplan` -> `ultragoal`
+transition), an unexplained reviewer replacement is rejected with an explicit
+error naming the missing `new_lane_reason`; a continued same-session lane, a
+fresh first review, and a replacement with a recorded structured reason remain
+allowed. Planner spawns are exempt, an opaque or missing role is treated as
+unknown without a false warning, and spawns outside an active Ralplan phase
+produce no additional output.
 
 The Leader supplies a structured reason through the existing Ralplan state write
 surface before spawning:
@@ -114,8 +120,17 @@ omx state write --input '{"mode":"ralplan","new_lane_reason":{"role":"architect"
 recorded on the dispatch decision, and suppresses the advisory. A
 `requirements_changed` replacement starts a new review cycle without erasing
 earlier dispatch lineage. A missing, mismatched, or invalid reason still emits
-the advisory. This adds no hard gate, lock, separate ledger, state file, retry
-mechanism, or configuration.
+the PreToolUse advisory and blocks the reviewer handoff until a valid
+continuation or structured reason is recorded. A later successful continuation
+of the prior same-run lane, a later replacement carrying a recorded reason, or a
+recorded structured reason reconciles an earlier unexplained replacement so it
+no longer blocks handoff. Failed continuations are ignored for reconciliation, and
+structured reason corrections are persisted per role on dispatch decisions so
+correcting one reviewer does not undo another role's correction. Advisory
+cancellation and failure closeout are not execution handoffs and remain allowed
+without repairing reviewer lineage. This adds no
+PreToolUse hard gate, lock, separate ledger, state file, retry mechanism, or
+configuration.
 
 ## Visible advisory behavior
 
