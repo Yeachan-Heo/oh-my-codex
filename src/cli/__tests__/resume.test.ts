@@ -950,16 +950,16 @@ fi | sort
 
   it('rejects malformed OMX session selectors without launching Codex', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-resume-omx-id-malformed-'));
+    const stateRoot = join(wd, 'omx-root');
     try {
-      const codexHome = join(wd, 'codex-home');
       const fakeBin = join(wd, 'bin');
       await mkdir(fakeBin, { recursive: true });
       await writeFile(join(fakeBin, 'codex'), '#!/bin/sh\necho fake-codex:$*\n');
       await chmod(join(fakeBin, 'codex'), 0o755);
 
-      const result = runOmx(wd, ['resume', '--codex-home', codexHome, 'omx-45f'], {
+      const result = runOmx(wd, ['resume', '--project', 'omx-45f'], {
         HOME: join(wd, 'home'),
-        OMX_ROOT: join(wd, 'omx-root'),
+        OMX_ROOT: stateRoot,
         PATH: `${fakeBin}:/usr/bin:/bin`,
         OMX_AUTO_UPDATE: '0',
         OMX_NOTIFY_FALLBACK: '0',
@@ -970,6 +970,7 @@ fi | sort
       assert.notEqual(result.status, 0);
       assert.match(result.stderr, /malformed OMX session ID selector/);
       assert.doesNotMatch(result.stdout, /fake-codex:/);
+      await assert.rejects(readdir(join(stateRoot, '.omx', 'runtime', 'codex-home')), { code: 'ENOENT' });
     } finally {
       await rm(wd, { recursive: true, force: true });
     }

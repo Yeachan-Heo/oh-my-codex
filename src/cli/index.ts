@@ -5955,13 +5955,15 @@ export async function launchWithHud(args: string[]): Promise<void> {
     await warnIfNativeSessionContextHooksUnavailable(cwd, process.env);
   }
 
+  // Validate user-supplied OMX selectors before resume preparation can create
+  // a temporary project runtime home that would need cleanup on failure.
+  const explicitOmxResumeSessionId = extractExplicitOmxResumeSessionId(normalizedArgs);
   const resumePrepared = isResumeCodexLaunch(normalizedArgs)
     ? await prepareResumeCodexHomeForLaunch(launchCwd, sessionId, normalizedArgs, process.env)
     : null;
   if (resumePrepared) {
     normalizedArgs = resumePrepared.args;
   }
-  const explicitOmxResumeSessionId = extractExplicitOmxResumeSessionId(normalizedArgs);
   const preparedCodexHome = resumePrepared?.prepared ?? await prepareCodexHomeForLaunch(launchCwd, sessionId, process.env, {
     includeHistoryArtifacts: isResumeCodexLaunch(normalizedArgs),
   });
