@@ -870,6 +870,9 @@ describe('ordinary launch root collision guidance', () => {
     try {
       execFileSync('git', ['init'], { cwd: wd, stdio: 'ignore' });
       const fixture = await createHeldCodexFixture(wd);
+      // This collision is expected to classify a live owner. The shared fixture's
+      // fake `ps` intentionally returns no identity data, so use the real probe.
+      await rm(join(wd, 'bin', 'ps'));
       const established = await establishLaunchSessionBinding(wd, 'first-standard-launch', { pid: process.pid });
       assert.equal(established.kind, 'committed-released');
       if (established.kind !== 'committed-released') return;
@@ -881,11 +884,16 @@ describe('ordinary launch root collision guidance', () => {
       for (const result of [second, third]) {
         assert.notEqual(result.status, 0, result.stderr || result.stdout);
         assert.match(result.stderr, /session_pointer_owner_conflict/);
-        assert.match(result.stderr, /concurrent conversations in this checkout require distinct user-specified OMX_ROOT values/);
-        assert.match(result.stderr, /POSIX: OMX_ROOT="\$HOME\/\.omx\/instances\/second-conversation" omx/);
-        assert.match(result.stderr, /PowerShell: \$env:OMX_ROOT = "\$HOME\/\.omx\/instances\/second-conversation"; omx/);
-        assert.match(result.stderr, /cmd\.exe: set "OMX_ROOT=%USERPROFILE%\\\.omx\\instances\\second-conversation" && omx/);
-        assert.match(result.stderr, /OMX does not reroute or allocate one automatically/);
+        if (process.platform === 'linux') {
+          assert.match(result.stderr, /concurrent conversations in this checkout require distinct user-specified OMX_ROOT values/);
+          assert.match(result.stderr, /POSIX: OMX_ROOT="\$HOME\/\.omx\/instances\/second-conversation" omx/);
+          assert.match(result.stderr, /PowerShell: \$env:OMX_ROOT = "\$HOME\/\.omx\/instances\/second-conversation"; omx/);
+          assert.match(result.stderr, /cmd\.exe: set "OMX_ROOT=%USERPROFILE%\\\.omx\\instances\\second-conversation" && omx/);
+          assert.match(result.stderr, /OMX does not reroute or allocate one automatically/);
+        } else {
+          assert.match(result.stderr, /Next steps \(uncertain identity-indeterminate session pointer\)/);
+          assert.doesNotMatch(result.stderr, /distinct user-specified OMX_ROOT/);
+        }
       }
       const resume = runOmx(wd, ['--direct', 'resume'], fixture.env);
       if (!shouldSkipForSpawnPermissions(resume.error)) {
@@ -1352,6 +1360,65 @@ exit 0
 });
 
 describe('omx launcher when tmux is available', () => {
+  it('reports one coherent detached owner conflict without printing a generic resume hint', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-launch-detached-pointer-conflict-'));
+    const nativeSessionId = '01a2b3dc-31f9-7511-bbb9-ea1bbc713887';
+    const ownerSessionId = 'omx-existing-owner';
+    let ownerBinding: LaunchSessionBinding | undefined;
+    try {
+      const owner = await establishLaunchSessionBinding(wd, ownerSessionId, {
+        pid: process.pid,
+        nativeSessionId,
+      });
+      assert.equal(owner.kind, 'committed-released');
+      if (owner.kind !== 'committed-released') return;
+      ownerBinding = owner.binding;
+      const pointerPath = join(wd, '.omx', 'state', 'session.json');
+      const pointerBefore = await readFile(pointerPath, 'utf-8');
+
+      const { env } = await createLaunchFixture(
+        wd,
+        () => `#!/bin/sh
+case "$1" in
+  -V) printf 'tmux 3.4\\n'; exit 0 ;;
+  has-session) exit 1 ;;
+  new-session) printf '%%12\\n'; exit 0 ;;
+  split-window) printf '%%99\\n'; exit 0 ;;
+  display-message) if [ "$2" = '-p' ] && [ "$3" = '#{socket_path}' ]; then printf '/tmp/tmux-test.sock\\n'; else printf '0\\n'; fi; exit 0 ;;
+  list-panes) printf '%%12\\t0\\t%s\\n' "$$"; exit 0 ;;
+  show-options) printf 'off\\n'; exit 0 ;;
+  set-option|set-hook|attach-session|kill-session|run-shell|resize-pane) exit 0 ;;
+esac
+exit 0
+`,
+      );
+
+      const result = runOmx(wd, ['--tmux'], {
+        ...env,
+        OMX_ROOT: wd,
+        TMUX: '',
+        TMUX_PANE: '',
+      });
+
+      assert.equal(result.status, 1, result.error || result.stderr || result.stdout);
+      if (process.platform === 'linux') {
+        assert.match(result.stderr, /session_pointer_owner_conflict/);
+        assert.match(result.stderr, /Next steps \(live unattached session pointer owner\)/);
+        assert.match(result.stderr, new RegExp(`OMX session: ${ownerSessionId}`));
+        assert.match(result.stderr, new RegExp(`Native Codex session: ${nativeSessionId}`));
+      } else {
+        assert.match(result.stderr, /Next steps \(uncertain identity-indeterminate session pointer\)/);
+        assert.doesNotMatch(result.stderr, /OMX session:|Native Codex session:/);
+      }
+      assert.equal((result.stderr.match(/Next steps/g) ?? []).length, 1, result.stderr);
+      assert.doesNotMatch(result.stderr, /No Codex session id was captured|omx resume --last/);
+      assert.equal(await readFile(pointerPath, 'utf-8'), pointerBefore);
+    } finally {
+      if (ownerBinding) await closeLaunchSessionBindingOnce(ownerBinding).catch(() => {});
+      await rm(wd, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }
+  });
+
   it('restores an enlarged detached HUD on the first larger client attach', async (t) => {
     if (!skipUnlessPrivateRealTmux(t)) return;
     const wd = await mkdtemp(join(tmpdir(), 'omx-launch-private-real-tmux-'));
