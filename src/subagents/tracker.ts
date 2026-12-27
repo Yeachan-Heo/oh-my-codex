@@ -1612,6 +1612,83 @@ export async function rollbackRalplanDispatchSpawn(
   });
 }
 
+export interface UnexplainedRalplanReplacement {
+  decision_id: string;
+  timestamp: string;
+  role: RalplanDispatchRole;
+  prior_child_id: string;
+  resulting_child_id: string;
+  review_cycle: number | 'unknown';
+}
+
+/**
+ * Find same-role reviewer spawns that replaced a prior lane without either a
+ * verified continuation or a structured new_lane_reason. First reviews have no
+ * prior child id; continuation decisions are not spawns; justified replacements
+ * carry a recognized reason_code.
+ */
+export function findUnexplainedRalplanReviewerReplacements(
+  state: SubagentTrackingState,
+  sessionId: string,
+  options: { runStartedAt?: string } = {},
+): UnexplainedRalplanReplacement[] {
+  const normalizedSessionId = sessionId.trim();
+  if (!normalizedSessionId) return [];
+  const decisions = state.sessions[normalizedSessionId]?.ralplan_dispatch?.decisions ?? [];
+  const startedAtMs = options.runStartedAt ? Date.parse(options.runStartedAt) : Number.NaN;
+  const replacements: UnexplainedRalplanReplacement[] = [];
+  for (const decision of decisions) {
+    if (decision.action !== 'spawn') continue;
+    if (decision.prior_child_id === 'unknown') continue;
+    if (decision.reason_code !== 'unknown') continue;
+    if (Number.isFinite(startedAtMs)) {
+      const decisionMs = Date.parse(decision.timestamp);
+      if (Number.isFinite(decisionMs) && decisionMs < startedAtMs) continue;
+    }
+    replacements.push({
+      decision_id: decision.decision_id,
+      timestamp: decision.timestamp,
+      role: decision.role,
+      prior_child_id: decision.prior_child_id,
+      resulting_child_id: decision.resulting_child_id,
+      review_cycle: decision.review_cycle,
+    });
+  }
+  return replacements;
+}
+
+export async function readUnexplainedRalplanReviewerReplacements(
+  cwd: string,
+  sessionId: string,
+  options: { runStartedAt?: string } = {},
+): Promise<UnexplainedRalplanReplacement[]> {
+  if (!sessionId.trim()) return [];
+  const state = await readSubagentTrackingState(cwd).catch(() => null);
+  if (!state) return [];
+  return findUnexplainedRalplanReviewerReplacements(state, sessionId, options);
+}
+
+/**
+ * Return an explicit refusal message when a Ralplan re-review/handoff follows
+ * an unexplained reviewer replacement. Null when the handoff is allowed.
+ */
+export async function ralplanReviewerReplacementHandoffError(
+  cwd: string,
+  sessionId: string | undefined,
+  runStartedAt?: string,
+): Promise<string | null> {
+  if (!sessionId?.trim()) return null;
+  const replacements = await readUnexplainedRalplanReviewerReplacements(cwd, sessionId, { runStartedAt });
+  if (replacements.length === 0) return null;
+  const reasons = replacements.map((replacement) => (
+    `ralplan_${replacement.role}_lane_reuse_required: unexplained ${replacement.role} reviewer replacement `
+    + `(prior child ${replacement.prior_child_id}, replacement ${replacement.resulting_child_id}) `
+    + 'without new_lane_reason; continue the prior same-session lane or record new_lane_reason '
+    + '(requirements_changed or continuation_unavailable) before accepting the re-review/handoff.'
+  ));
+  return reasons.join(' ');
+}
+
 /** Records native child evidence under the authority lock. Returns false for a replay. */
 export function recordNativeSubagentAuthorityObservation(
   cwd: string,

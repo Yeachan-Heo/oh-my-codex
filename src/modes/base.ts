@@ -31,7 +31,14 @@ import {
   getStateFilename,
   resolveWritableStateScope,
 } from '../mcp/state-paths.js';
-import { completeRalplanSession, outsideStateFileWriteTransaction, withStateFileWriteTransaction, writeStateFile } from '../state/operations.js';
+import {
+  completeRalplanSession,
+  outsideStateFileWriteTransaction,
+  ralplanHandoffReviewerReplacementError,
+  stateWriteRequestsRalplanHandoff,
+  withStateFileWriteTransaction,
+  writeStateFile,
+} from '../state/operations.js';
 import { readNeutralizedRoutingOverlay } from '../ralplan/documented-leader-preflight.js';
 import {
   readAuthorizedPendingRalplanActivation,
@@ -509,6 +516,18 @@ async function updateModeStateUnderCanonicalLock(
       ? validateAdvisoryPreparedInactiveWrite(normalizedBase as Record<string, unknown>, advisoryProjection)
       : validateAdvisoryInactiveState(normalizedBase as Record<string, unknown>, advisoryProjection);
     if (validationError) throw new Error(validationError);
+  }
+  if (stateWriteRequestsRalplanHandoff(
+    mode,
+    current as Record<string, unknown>,
+    normalizedBase as Record<string, unknown>,
+  )) {
+    const replacementError = await ralplanHandoffReviewerReplacementError(
+      projectRoot ?? process.cwd(),
+      scope.sessionId,
+      normalizedBase as Record<string, unknown>,
+    );
+    if (replacementError) throw new Error(replacementError);
   }
   if (mode === 'autopilot') {
     const completionAdvisory = validateAutopilotCompletionTransition(
