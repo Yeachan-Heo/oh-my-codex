@@ -10,7 +10,7 @@
  * rather than the full keyword/state table.
  */
 
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, existsSync } from 'node:fs';
 import { assertValidHandoffCarriersIn } from '../state/handoff-carrier.js';
 import { access, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { withModeRuntimeContext } from '../state/mode-state-context.js';
@@ -35,7 +35,10 @@ import {
   type TrackedWorkflowMode,
 } from '../state/workflow-transition.js';
 import { reconcileWorkflowTransition } from '../state/workflow-transition-reconcile.js';
-import { executeStateOperation, writeStateFile } from '../state/operations.js';
+import {
+  assertStateFileWriteTransactionIdentity, executeStateOperation, withStateFileWriteTransaction, writeStateFile,
+} from '../state/operations.js';
+import { refreshAutopilotRunState } from '../runtime/run-state.js';
 import {
   clearDeepInterviewQuestionObligation,
   type DeepInterviewQuestionEnforcementState,
@@ -174,6 +177,7 @@ export interface RecordSkillActivationInput {
 }
 
 interface RecordSkillActivationDependencies {
+  beforeAutopilotLease?: () => Promise<void>;
   advisoryActivationFailpoint?: (name: 'rollover_intent' | 'rollover_activation' | 'rollover_pointer' | 'intent_committed') => void | Promise<void>;
   advisoryAfterModeBindingFailpoint?: () => void | Promise<void>;
 }
@@ -3885,6 +3889,14 @@ export async function recordSkillActivation(
   dependencies: RecordSkillActivationDependencies = {},
 ): Promise<SkillActiveState | null> {
 
+  return recordActivation(input, dependencies, false);
+}
+
+async function recordActivation(
+  input: RecordSkillActivationInput,
+  dependencies: RecordSkillActivationDependencies,
+  ownsAutopilot: boolean,
+): Promise<SkillActiveState | null> {
   const classification = input.classification ?? classifyKeywordInput(input.text);
   if (classification.originalText !== input.text) {
     throw new Error('Keyword input classification text does not match activation text');
@@ -3966,6 +3978,39 @@ export async function recordSkillActivation(
     classification,
   );
   if (!match) return null;
+
+  // Resolve the request again under the primary lease. A continuation
+  // observed before cancellation must not republish the cancelled skill.
+  const requestedAutopilot = classification.explicitMatches.some(entry => entry.skill === 'autopilot');
+  const carriesAutopilot = previous?.active === true && (previous.skill === 'autopilot'
+    || previous.active_skills?.some(entry => entry.skill === 'autopilot' && entry.active));
+  if (!ownsAutopilot && existsSync(input.stateDir) && (match.skill === 'autopilot'
+      || (input.allowSecondaryAutopilot !== false && (requestedAutopilot || carriesAutopilot)))) {
+    const { absolutePath } = resolveSeedStateFilePath(input.stateDir, 'autopilot', input.sessionId);
+    await dependencies.beforeAutopilotLease?.();
+    return withStateFileWriteTransaction(absolutePath, async () => {
+      const previousMode = await readJsonStateIfExists(absolutePath);
+      // An inactive detail alone can be repaired by a supervised child.
+      // A committed cancellation or clear must win over a delayed prompt.
+      if (carriesAutopilot && !requestedAutopilot && previousMode?.active === false
+        && (inferTerminalLifecycleOutcome(previousMode) === 'userinterlude'
+          || previousMode.current_phase === 'cleared' || safeString(previousMode.completed_at).trim())) return null;
+      const next = await recordActivation(input, dependencies, true);
+      if (!next?.active || (next.skill !== 'autopilot'
+          && !next.active_skills?.some(entry => entry.active && entry.skill === 'autopilot'))) return next;
+      const primary = await readJsonStateIfExists(absolutePath);
+      if (primary?.active !== true) return next;
+      try {
+        await refreshAutopilotRunState(dirname(absolutePath), primary, input.sessionId,
+          () => assertStateFileWriteTransactionIdentity(absolutePath, input.stateDir), previousMode);
+      } catch (error) {
+        const warning = 'Autopilot activation committed but its run summary could not be refreshed';
+        console.warn('[omx] ' + warning, error);
+        return { ...next, run_state_warning: warning };
+      }
+      return next;
+    }, input.stateDir);
+  }
 
   const advisoryInvocation = parseRalplanAdvisoryInvocation(input.text);
   if (advisoryInvocation === 'invalid'

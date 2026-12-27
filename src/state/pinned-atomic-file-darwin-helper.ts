@@ -47,7 +47,7 @@ function sameIdentity(value: Awaited<ReturnType<typeof lstat>>, expected: Identi
 async function readCurrent(): Promise<{ bytes: Buffer; identity: Identity }> {
   let handle: FileHandle | null = null;
   try {
-    handle = await open(name, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    handle = await open(name, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     const before = await handle.stat();
     const visible = await lstat(name);
     if (!before.isFile() || before.nlink !== 1 || !visible.isFile() || visible.isSymbolicLink()

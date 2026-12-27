@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { constants, existsSync } from 'node:fs';
+import { lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 
 import { getStateFilePath, resolveStateScope, type BeforeWritableCommit } from '../mcp/state-paths.js';
 import {
@@ -13,6 +13,10 @@ import {
   type RunOutcome,
   type TerminalLifecycleOutcome,
 } from './run-outcome.js';
+
+import { withModeBindingOwnerTransaction } from '../state/mode-binding-lease.js';
+import { pinAtomicFile } from '../state/pinned-atomic-file.js';
+import { sessionOwnerFileIdentityMatches } from '../hooks/session.js';
 
 const RUN_STATE_FILENAME = 'run-state.json';
 
@@ -184,6 +188,134 @@ export async function readRunState(
   return readRunStateAtPath(getRunStatePath(workingDirectory, scope.sessionId));
 }
 
+function isAutopilotSummary(value: RunStateLike | null, sessionId?: string): value is RunStateLike {
+  return value?.version === 1 && value.mode === 'autopilot'
+    && (value.owner_omx_session_id === undefined || value.owner_omx_session_id === sessionId)
+    && (value.session_id === undefined || value.session_id === sessionId)
+    && value.owner_codex_session_id === undefined;
+}
+
+function summaryVersion(info: Awaited<ReturnType<typeof lstat>>): string {
+  return [info.dev, info.ino, info.size, info.mtimeMs].join(':');
+}
+
+/** Identify the file a retry may refresh even when its contents are temporarily unreadable. */
+export async function captureAutopilotSummary(stateDir: string, primary: RunStateLike) {
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return undefined;
+  try {
+    const info = await lstat(join(stateDir, RUN_STATE_FILENAME));
+    if (!info.isFile() || info.nlink !== 1) return undefined;
+    return {
+      version: summaryVersion(info),
+      retired: primary.active === false && primary.mode === 'autopilot' ? primary.started_at : undefined,
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return undefined;
+  }
+}
+
+async function withAutopilotSummary<T>(
+  path: string, sessionId: string | undefined,
+  use: (previous: RunStateLike, pinned: Awaited<ReturnType<typeof pinAtomicFile>>, version: string) => Promise<T>,
+): Promise<T | undefined> {
+  if (!existsSync(path)) return;
+  // Refresh requires both cross-process ownership and descriptor-relative
+  // replacement. Never fall back to an unprotected path-based replacement.
+  if (process.platform !== 'darwin' && process.platform !== 'linux') return;
+  return withModeBindingOwnerTransaction(path, async () => {
+    const visible = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!visible?.isFile() || visible.nlink !== 1) return;
+    const pinned = await pinAtomicFile(path);
+    try {
+      const bytes = pinned.bytes;
+      if (!bytes) return;
+      const confirmed = await lstat(path);
+      if (!confirmed.isFile() || confirmed.nlink !== 1 || summaryVersion(confirmed) !== summaryVersion(visible)
+        || confirmed.size !== bytes.length) throw new Error('Autopilot summary changed during capture');
+      let previous: RunStateLike;
+      try {
+        previous = JSON.parse(bytes.toString('utf8'));
+      } catch (error) {
+        if (error instanceof SyntaxError) return;
+        throw error;
+      }
+      if (!isAutopilotSummary(previous, sessionId)) return;
+      return await use(previous, pinned, summaryVersion(confirmed));
+    } finally {
+      await pinned.close();
+    }
+  });
+}
+
+/** Replay validation is read-only, including on platforms without pinned replacement. */
+export async function previousAutopilotStart(stateDir: string, sessionId?: string): Promise<string | undefined> {
+  const path = join(stateDir, RUN_STATE_FILENAME);
+  if (!existsSync(path)) return undefined;
+  const visible = await lstat(path);
+  if (!visible.isFile() || visible.nlink !== 1) return undefined;
+  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const opened = await handle.stat();
+    if (!opened.isFile() || opened.nlink !== 1 || !sessionOwnerFileIdentityMatches(visible, opened)
+      || opened.size <= 0 || opened.size > 8 * 1024 * 1024) throw new Error('Unverifiable previous run summary');
+    const buffer = Buffer.alloc(opened.size);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const current = await lstat(path);
+    if (bytesRead !== opened.size || current.nlink !== 1 || !current.isFile()
+      || !sessionOwnerFileIdentityMatches(current, opened) || current.size !== opened.size
+      || current.mtimeMs !== opened.mtimeMs) throw new Error('Previous run summary changed');
+    const prior = JSON.parse(buffer.toString('utf8'));
+    if (!isAutopilotSummary(prior, sessionId) || typeof prior.active !== 'boolean') return undefined;
+    return optionalString(prior.started_at);
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * Bring an existing supervisor summary up to date while the caller owns the
+ * primary Autopilot lease. Every mode that publishes a summary takes the
+ * shared run-state lease last. Only a later, explicit start can supersede
+ * the same session's terminal record. Never displace another active run.
+ * Return true only after the matching summary is published.
+ */
+export async function refreshAutopilotRunState(
+  stateDir: string, state: RunStateLike, sessionId: string | undefined,
+  beforeCommit: BeforeWritableCommit, predecessor?: RunStateLike | null, retrySeed = false,
+): Promise<boolean | undefined> {
+  const path = join(stateDir, RUN_STATE_FILENAME);
+  const started = optionalString(state.started_at);
+  if (!started || state.mode !== 'autopilot') return;
+  if ((state.owner_omx_session_id !== undefined && state.owner_omx_session_id !== sessionId)
+    || (state.session_id !== undefined && state.session_id !== sessionId)) return;
+  return withAutopilotSummary(path, sessionId, async (previous, pinned, version) => {
+    if (previous.started_at === started && previous.active === false && state.active === true) return;
+    // The locked primary, not wall-clock ordering, identifies a new
+    // activation. Old releases could leave a cancelled summary active.
+    const retry = state.run_summary_retry as { version?: string; retired?: string } | undefined;
+    if (retry && previous.started_at !== started && retry.version !== version) {
+      // A later progress update is not a request to recover the old file.
+      if (predecessor?.active === true && !retrySeed) return;
+      throw new Error('Autopilot summary was replaced before recovery');
+    }
+    const retired = (predecessor?.mode === 'autopilot' && predecessor.active === false
+      && predecessor.started_at === previous.started_at) || (retrySeed && retry?.retired === previous.started_at);
+    const successor = state.active === true && (predecessor?.active !== true || retrySeed)
+      && (previous.active === false || retired);
+    if (!optionalString(previous.started_at) || (previous.started_at !== started && !successor)) return;
+    const owner = previous.owner_omx_session_id ?? state.owner_omx_session_id;
+    const next = buildRunState({ ...state, owner_omx_session_id: owner });
+    const payload = JSON.stringify(next, null, 2);
+    await beforeCommit({ site: 'run-state.mode-sync', kind: 'write', path });
+    await pinned.replace(Buffer.from(payload));
+    return true;
+  });
+}
+
 export async function syncRunStateFromModeState(
   state: RunStateLike,
   workingDirectory?: string,
@@ -194,12 +326,10 @@ export async function syncRunStateFromModeState(
   const path = options.targetPath ?? getRunStatePath(workingDirectory, scope!.sessionId);
   await mkdir(options.targetPath ? dirname(path) : scope!.stateDir, { recursive: true });
 
-  const existing = options.targetPath
-    ? await readRunStateAtPath(path)
-    : await readRunState(workingDirectory, scope!.sessionId);
-  const next = buildRunState(state, existing);
-  const payload = JSON.stringify(next, null, 2);
-  await options.beforeCommit?.({ site: 'run-state.mode-sync', kind: 'write', path });
-  await writeAtomicFile(path, payload);
-  return next;
+  return withModeBindingOwnerTransaction(path, async () => {
+    const next = buildRunState(state, await readRunStateAtPath(path));
+    await options.beforeCommit?.({ site: 'run-state.mode-sync', kind: 'write', path });
+    await writeAtomicFile(path, JSON.stringify(next, null, 2));
+    return next;
+  });
 }

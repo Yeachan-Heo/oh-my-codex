@@ -344,6 +344,8 @@ Most users should think of OMX as **better task routing + better workflow + bett
 
 `$autopilot` is the first-class canonical orchestrator for the staged workflow `$deep-interview -> $ralplan -> $ultragoal`. The chain is its defining default, while each stage remains independently invocable when earlier input contracts are already satisfied.
 
+If a cancelled run still appears active, [check the supervisor and session summary](docs/troubleshooting.md#autopilot-still-appears-active-after-cancellation) before restarting.
+
 1. `$deep-interview` — iterative Socratic ambiguity clearance, resumable state, and execution-ready requirements artifacts.
 2. `$ralplan` — architecture, feasibility, and consensus planning over the deep-interview artifact.
 3. `$ultragoal` — durable multi-goal execution with `.omx/ultragoal` ledger checkpoints.
