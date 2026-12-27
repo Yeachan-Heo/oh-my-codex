@@ -91,13 +91,17 @@ describe('leader conductor contract', () => {
     assert.doesNotMatch(LEADER_CONDUCTOR_SILVER_RULE, /reuse or resume the assigned specialized agent/);
   });
 
-  it('defines a clean context as fork_turns none plus a self-contained brief', () => {
+  it('defines a clean context per exposed spawn schema plus a self-contained brief', () => {
     assert.match(
       LEADER_CONDUCTOR_SILVER_RULE,
-      /where the spawn tool has fork_turns, a clean context means fork_turns "none" plus a self-contained brief/,
+      /start on a clean context \(architect counts only when it is reviewing\), with a self-contained brief\./,
+    );
+    assert.match(
+      LEADER_CONDUCTOR_SILVER_RULE,
+      /Inspect the exposed spawn schema: for Codex V1 pass fork_context=false; for V2 pass fork_turns "none"/,
     );
     assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Codex multi_agents_v2 defaults to "all"/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /start on a clean context \(architect counts only when it is reviewing\); where/);
+    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Do not pass one version's arguments to the other\./);
     assert.match(
       LEADER_CONDUCTOR_SILVER_RULE,
       /For other lanes, typed vs ad hoc and fresh vs forked context is the Leader's judgment\./,
