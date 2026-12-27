@@ -27,6 +27,7 @@ import {
   getStateFilePath,
   getStatePath,
   normalizeSessionId,
+  isWritableStateScopeError,
   validateStateFileName,
   validateStateModeSegment,
   validateSessionId,
@@ -1009,7 +1010,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
             return true;
           },
         );
@@ -1052,7 +1053,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
             return true;
           },
         );
@@ -1077,7 +1078,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch));
             return true;
           },
         );
@@ -1090,6 +1091,60 @@ describe('state paths', () => {
         });
       } finally {
         await rm(wd, { recursive: true, force: true });
+      }
+    });
+
+    it('reproduces issue #4993: names the selected state root and source when OMX_ROOT is omitted against a different usable worktree pointer', async () => {
+      const wd = await mkRealTemp('omx-writable-issue-4993-');
+      const isolatedRoot = await mkRealTemp('omx-writable-issue-4993-isolated-');
+      try {
+        const worktree = join(wd, 'worktree');
+        const isolatedStateDir = join(isolatedRoot, '.omx', 'state');
+        const worktreeStateDir = join(worktree, '.omx', 'state');
+        await mkdir(join(isolatedStateDir, 'sessions'), { recursive: true });
+        await mkdir(worktreeStateDir, { recursive: true });
+        const isolatedPointer = JSON.stringify({
+          session_id: 'omx-live-session',
+          cwd: worktree,
+          state_root: isolatedStateDir,
+        });
+        const worktreePointer = JSON.stringify({
+          session_id: 'native-thread-uuid',
+          cwd: worktree,
+          state_root: worktreeStateDir,
+        });
+        const isolatedPointerPath = join(isolatedStateDir, 'session.json');
+        const worktreePointerPath = join(worktreeStateDir, 'session.json');
+        await writeFile(isolatedPointerPath, isolatedPointer);
+        await writeFile(worktreePointerPath, worktreePointer);
+        process.env.OMX_SESSION_ID = 'omx-live-session';
+
+        process.env.OMX_ROOT = isolatedRoot;
+        assert.deepEqual(await resolveWritableStateScope(worktree), {
+          source: 'session',
+          sessionId: 'omx-live-session',
+          stateDir: join(isolatedStateDir, 'sessions', 'omx-live-session'),
+        });
+
+        delete process.env.OMX_ROOT;
+        await assert.rejects(
+          () => resolveWritableStateScope(worktree),
+          (error: unknown) => {
+            assert.equal(isWritableStateScopeError(error, 'sessionBindingMismatch'), true);
+            const message = (error as Error).message;
+            assert.ok(message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch));
+            assert.ok(message.includes(`Selected state root: ${worktreeStateDir}`));
+            assert.ok(message.includes('source: cwd-default'));
+            assert.ok(message.includes('Selected session.json status: usable'));
+            return true;
+          },
+        );
+        assert.equal(await readFile(isolatedPointerPath, 'utf-8'), isolatedPointer);
+        assert.equal(await readFile(worktreePointerPath, 'utf-8'), worktreePointer);
+        assert.equal(existsSync(join(worktreeStateDir, 'sessions', 'omx-live-session')), false);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+        await rm(isolatedRoot, { recursive: true, force: true });
       }
     });
 
@@ -1160,7 +1215,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
             return true;
           },
         );
@@ -1181,7 +1236,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
             return true;
           },
         );
@@ -1193,7 +1248,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
             return true;
           },
         );
@@ -1218,7 +1273,7 @@ describe('state paths', () => {
           await assert.rejects(
             () => resolveWritableStateScope(wd),
             (error: unknown) => {
-              assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+              assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
               return true;
             },
           );
@@ -1266,7 +1321,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
             return true;
           },
         );
@@ -1291,7 +1346,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
             return true;
           },
         );
@@ -1308,7 +1363,7 @@ describe('state paths', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
             return true;
           },
         );
@@ -1366,7 +1421,7 @@ describe('writable state scope recovery and revalidation', () => {
       await assert.rejects(
         () => resolveWritableStateScope(wd),
         (error: unknown) => {
-          assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+          assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
           return true;
         },
       );
@@ -1395,7 +1450,7 @@ describe('writable state scope recovery and revalidation', () => {
       await assert.rejects(
         () => resolveWritableStateScope(wd),
         (error: unknown) => {
-          assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession);
+          assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession));
           return true;
         },
       );
@@ -1445,7 +1500,7 @@ describe('writable state scope recovery and revalidation', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession, testCase.name);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession), testCase.name);
             return true;
           },
         );
@@ -1475,7 +1530,7 @@ describe('writable state scope recovery and revalidation', () => {
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
-            assert.equal((error as Error).message, WRITABLE_STATE_SCOPE_ERRORS.unusableSession, testCase.name);
+            assert.ok((error as Error).message.startsWith(WRITABLE_STATE_SCOPE_ERRORS.unusableSession), testCase.name);
             return true;
           },
         );

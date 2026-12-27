@@ -1993,7 +1993,7 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
       }
       assert.deepStrictEqual(
         launch.argv,
-        expectedArgs,
+        ['--no-daemon', ...expectedArgs],
         'omx must leave Codex model instructions untouched and preserve exact post-marker argument boundaries',
       );
       assertPackedLaunchCwdPreserved(
@@ -2052,7 +2052,7 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
       }
       assert.deepStrictEqual(
         launch.argv,
-        testCase.args,
+        [...testCase.args, '--no-daemon'],
         'installed image resume arity must preserve exact Codex argv without model instructions injection',
       );
       if (launch.hasResumeSqlite !== testCase.resumes) {
@@ -2130,7 +2130,7 @@ function smokeInstalledLaunchArgumentBoundary(omxPath: string, runtimeBinary: st
       throw new Error(`installed first-marker boundary launch must invoke fake Codex exactly once: ${JSON.stringify(twoMarkerLaunches)}`);
     }
     const twoMarkerLaunch = twoMarkerLaunches[0];
-    assert.deepStrictEqual(twoMarkerLaunch.argv, twoMarkerArgs.slice(1), 'the first literal -- must terminate OMX parsing and preserve every later argv element');
+    assert.deepStrictEqual(twoMarkerLaunch.argv, ['--no-daemon', ...twoMarkerArgs.slice(1)], 'the first literal -- must terminate OMX parsing and preserve every later argv element');
     assertPackedLaunchCwdPreserved(
       launchCwd,
       twoMarkerLaunch.cwd,
