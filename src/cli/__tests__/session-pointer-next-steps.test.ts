@@ -12,6 +12,7 @@ import {
   type LaunchSessionBinding,
 } from '../../hooks/session.js';
 import { detachedLeaderFailureErrorForTest, reportDetachedSessionPointerGuidance } from '../index.js';
+import { formatSessionPointerNextSteps } from '../session-pointer-guidance.js';
 
 const CLI_SPAWN_TIMEOUT_MS = 60_000;
 
@@ -87,15 +88,12 @@ async function createRepoCwd(prefix: string): Promise<string> {
   return wd;
 }
 
-function captureStderr(run: () => void): string {
+async function captureStderrAsync(run: () => Promise<void>): Promise<string> {
   const captured: string[] = [];
   const originalWrite = process.stderr.write.bind(process.stderr);
-  (process.stderr as { write: (chunk: string) => boolean }).write = (chunk: string) => {
-    captured.push(String(chunk));
-    return true;
-  };
+  (process.stderr as { write: (chunk: string) => boolean }).write = (chunk: string) => { captured.push(String(chunk)); return true; };
   try {
-    run();
+    await run();
   } finally {
     (process.stderr as { write: (chunk: string) => boolean }).write = originalWrite;
   }
@@ -132,7 +130,7 @@ describe('status-aware startup session-pointer next steps', () => {
     let binding: LaunchSessionBinding | undefined;
     try {
       const env = await createLaunchEnv(wd);
-      const established = await establishLaunchSessionBinding(wd, 'live-owner', { pid: process.pid });
+      const established = await establishLaunchSessionBinding(wd, 'omx-live-owner', { pid: process.pid });
       assert.equal(established.kind, 'committed-released');
       if (established.kind !== 'committed-released') return;
       binding = established.binding;
@@ -140,15 +138,23 @@ describe('status-aware startup session-pointer next steps', () => {
       const result = runOmx(wd, ['--direct', '--version'], env);
       assert.notEqual(result.status, 0, result.error || result.stderr || result.stdout);
       const output = result.stderr;
-      assert.match(output, /\[omx\] Next steps \(live session pointer owner\):/);
-      assert.match(output, /Attach to the existing owner session when available/);
-      assert.match(output, /distinct user-specified OMX_ROOT values/);
+      assert.match(output, /\[omx\] Next steps \((?:live unattached|uncertain identity-indeterminate) session pointer/);
+      assert.match(output, /omx doctor/);
+      if (process.platform === 'linux') {
+        assert.match(output, /distinct user-specified OMX_ROOT values/);
+      } else {
+        assert.doesNotMatch(output, /distinct user-specified OMX_ROOT values/);
+      }
       assert.doesNotMatch(output, /omx resume/);
 
       const resume = runOmx(wd, ['--direct', 'resume'], env);
       assert.notEqual(resume.status, 0, resume.error || resume.stderr || resume.stdout);
-      assert.match(resume.stderr, /resume conflicts with an existing OMX runtime owner/);
-      assert.match(resume.stderr, /Attach to the existing owner session when available/);
+      if (process.platform === 'linux') {
+        assert.match(resume.stderr, /Next steps \(live session pointer owner\)/);
+      } else {
+        assert.match(resume.stderr, /Next steps \(uncertain identity-indeterminate session pointer\)/);
+      }
+      assert.match(resume.stderr, /omx doctor/);
       assert.doesNotMatch(resume.stderr, /POSIX: OMX_ROOT/);
       assert.doesNotMatch(resume.stderr, /omx resume/);
     } finally {
@@ -157,8 +163,8 @@ describe('status-aware startup session-pointer next steps', () => {
     }
   });
 
-  it('prints inspection-only fail-closed guidance for malformed and identity-indeterminate pointers', async () => {
-    for (const fixture of ['malformed', 'identity-indeterminate'] as const) {
+  it('prints inspection-only guidance for malformed, unknown-schema, and foreign-cwd pointers', async () => {
+    for (const fixture of ['malformed', 'identity-indeterminate', 'foreign-cwd'] as const) {
       const wd = await createRepoCwd(`omx-next-steps-${fixture}-`);
       try {
         const env = await createLaunchEnv(wd);
@@ -169,11 +175,11 @@ describe('status-aware startup session-pointer next steps', () => {
           ? '{ malformed\n'
           : JSON.stringify({
             session_id: 'indeterminate-owner',
-            cwd: wd,
+            cwd: fixture === 'foreign-cwd' ? env.HOME : wd,
             pid: process.pid,
             started_at: new Date().toISOString(),
             platform: process.platform,
-            identity_schema_version: 3,
+            ...(fixture === 'identity-indeterminate' ? { identity_schema_version: 3 } : {}),
           });
         await writeFile(pointerPath, body, 'utf-8');
 
@@ -195,12 +201,12 @@ describe('status-aware startup session-pointer next steps', () => {
     }
   });
 
-  it('propagates detached pointer classification into status-aware next steps', () => {
+  it('propagates detached pointer classification into status-aware next steps', async () => {
     const stale = Object.assign(
       detachedLeaderFailureErrorForTest({ abortCode: 'session_pointer_unusable' }),
       { pointerStatus: 'stale-dead' },
     );
-    const staleOutput = captureStderr(() => reportDetachedSessionPointerGuidance(stale, '/tmp'));
+    const staleOutput = await captureStderrAsync(() => reportDetachedSessionPointerGuidance(stale, '/tmp'));
     assert.match(staleOutput, /\[omx\] Next steps \(stale-dead session pointer\):/);
     assert.ok(staleOutput.includes('omx session pointer recover --cwd "$PWD" --json'));
     assert.doesNotMatch(staleOutput, /distinct user-specified OMX_ROOT/);
@@ -209,9 +215,100 @@ describe('status-aware startup session-pointer next steps', () => {
       detachedLeaderFailureErrorForTest({ abortCode: 'session_pointer_unusable' }),
       { pointerStatus: 'malformed' },
     );
-    const malformedOutput = captureStderr(() => reportDetachedSessionPointerGuidance(malformed, '/tmp'));
+    const malformedOutput = await captureStderrAsync(() => reportDetachedSessionPointerGuidance(malformed, '/tmp'));
     assert.match(malformedOutput, /\[omx\] Next steps \(uncertain malformed session pointer\):/);
     assert.match(malformedOutput, /Inspect only/);
     assert.doesNotMatch(malformedOutput, /forensic bytes/);
+
+    const ownerConflict = detachedLeaderFailureErrorForTest({
+      abortCode: 'session_pointer_owner_conflict',
+      pointerStatus: 'identity-indeterminate',
+      ownerOmxSessionId: 'not-an-omx-id',
+      nativeSessionId: 'also-not-a-uuid',
+    });
+    assert.equal((ownerConflict as { pointerStatus?: string }).pointerStatus, 'identity-indeterminate');
+    assert.equal((ownerConflict as { ownerOmxSessionId?: string }).ownerOmxSessionId, undefined);
+  });
+
+  it('links detached stale-owner guidance only when the exact pointer mapping revalidates', async () => {
+    const wd = await createRepoCwd('omx-next-steps-detached-owner-');
+    const ownerId = 'omx-detached-verified-owner';
+    const nativeId = '01a2b3dc-31f9-7511-bbb9-ea1bbc713887';
+    try {
+      await writeSessionStart(wd, ownerId, {
+        pid: 2_147_483_647,
+        nativeSessionId: nativeId,
+      });
+      const ownerConflict = detachedLeaderFailureErrorForTest({
+        abortCode: 'session_pointer_owner_conflict',
+        pointerStatus: 'usable',
+        ownerOmxSessionId: ownerId,
+        nativeSessionId: nativeId,
+      });
+      const output = await captureStderrAsync(() => reportDetachedSessionPointerGuidance(ownerConflict, wd));
+      assert.match(output, /Next steps \(verified-dead session pointer\)/);
+      assert.match(output, new RegExp(`OMX session: ${ownerId}`));
+      assert.match(output, new RegExp(`Native Codex session: ${nativeId}`));
+      assert.match(output, new RegExp(`omx resume ${nativeId}`));
+      assert.doesNotMatch(output, new RegExp(`omx resume ${ownerId}`));
+      assert.equal((output.match(/omx resume/g) ?? []).length, 1);
+
+      const changedMapping = detachedLeaderFailureErrorForTest({
+        abortCode: 'session_pointer_owner_conflict',
+        pointerStatus: 'usable',
+        ownerOmxSessionId: ownerId,
+        nativeSessionId: '01a2b3dc-31f9-7511-bbb9-ea1bbc713888',
+      });
+      const changedOutput = await captureStderrAsync(() => reportDetachedSessionPointerGuidance(changedMapping, wd));
+      assert.match(changedOutput, /Next steps \(uncertain session pointer\)/);
+      assert.doesNotMatch(changedOutput, /OMX session:/);
+      assert.doesNotMatch(changedOutput, /Native Codex session:/);
+      assert.doesNotMatch(changedOutput, /omx resume/);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('renders validated IDs for live owner guidance and shell-safe tmux targets', () => {
+    const ownerId = 'omx-live-owner-1';
+    const nativeId = '01a2b3dc-31f9-7511-bbb9-ea1bbc713887';
+    const attached = formatSessionPointerNextSteps({
+      status: 'live-attached', ownerOmxSessionId: ownerId, nativeSessionId: nativeId, tmuxSessionName: 'omx:owner-1',
+    });
+    assert.match(attached, new RegExp(`OMX session: ${ownerId}`));
+    assert.match(attached, new RegExp(`Native Codex session: ${nativeId}`));
+    assert.match(attached, /tmux attach-session -t 'omx:owner-1'/);
+    assert.doesNotMatch(attached, /omx resume/);
+
+    const unsafe = formatSessionPointerNextSteps({
+      status: 'live-attached', ownerOmxSessionId: ownerId, nativeSessionId: nativeId, tmuxSessionName: 'bad; echo unsafe',
+    });
+    assert.match(unsafe, /Attach to the existing owner with `omx doctor` guidance/);
+    assert.doesNotMatch(unsafe, /bad; echo unsafe/);
+
+    const unattached = formatSessionPointerNextSteps({
+      status: 'live-unattached', ownerOmxSessionId: ownerId, nativeSessionId: nativeId,
+    });
+    assert.match(unattached, new RegExp(`OMX session: ${ownerId}`));
+    assert.match(unattached, new RegExp(`Native Codex session: ${nativeId}`));
+    assert.match(unattached, /omx doctor/);
+  });
+
+  it('omits malformed transported IDs and never builds a resume command from them', () => {
+    const stale = formatSessionPointerNextSteps({
+      status: 'stale-dead', ownerOmxSessionId: 'omx-good', nativeSessionId: 'not-a-uuid',
+    });
+    assert.match(stale, /stale-dead session pointer/);
+    assert.doesNotMatch(stale, /OMX session:/);
+    assert.doesNotMatch(stale, /Native Codex session:/);
+    assert.doesNotMatch(stale, /omx resume/);
+
+    const live = formatSessionPointerNextSteps({
+      status: 'live-attached', ownerOmxSessionId: 'unsafe; command', nativeSessionId: 'not-a-uuid', tmuxSessionName: 'omx-live',
+    });
+    assert.match(live, /live attached session pointer owner/);
+    assert.doesNotMatch(live, /unsafe; command/);
+    assert.doesNotMatch(live, /Native Codex session:/);
+    assert.doesNotMatch(live, /omx resume/);
   });
 });

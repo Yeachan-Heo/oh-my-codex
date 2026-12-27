@@ -443,6 +443,8 @@ export interface SessionStartOptions {
   /** @internal Scoped deterministic regular-file fsync seam. */
   regularFileSync?: (platform: NodeJS.Platform) => Promise<void>;
   nativeSessionId?: string;
+  /** Effective Codex cwd, distinct from the lifecycle root when launched with -C. */
+  effectiveCwd?: string;
   previousNativeSessionId?: string;
   nativeSessionSwitchedAt?: string;
   /**
@@ -3002,10 +3004,12 @@ function startPointerTransition(
 ): (pointer: SessionPointerReadResult, context: SessionPointerContext) => SessionState {
   return (pointer, context) => {
     if (requireAbsent && pointer.status !== 'absent' && pointer.status !== 'non-runtime-owner') {
-      // Same read-vs-authority split: an occupied pointer is an owner conflict even when its
-      // liveness is indeterminate, which is the only classification a live pointer can get on a
-      // platform without process-birth evidence.
-      if (pointer.state && (pointer.status === 'usable' || isUnobservableLivePointerState(pointer.state))) {
+      // A supported pointer can be occupied without observable birth evidence. Invalid or
+      // foreign metadata must keep its inspection-only classification, even when its PID is alive.
+      if (pointer.state && (pointer.status === 'usable'
+        || (pointer.status === 'identity-indeterminate'
+          && (pointer.state.identity_schema_version === undefined || pointer.state.identity_schema_version === 2)
+          && isUnobservableLivePointerState(pointer.state)))) {
         throw ownerConflictAbort(context, requestedSessionId, pointer.state);
       }
       throw unusablePointerAbort(context, requestedSessionId, pointer);
@@ -3909,6 +3913,9 @@ export async function reconcileNativeSessionStart(
     native_session_id: normalizedNativeSessionId ?? nativeSessionId,
     pid: result.value.pid,
     timestamp: new Date().toISOString(),
+    ...(typeof options.effectiveCwd === 'string' && options.effectiveCwd.trim()
+      ? { effective_cwd: options.effectiveCwd.trim() }
+      : {}),
   }).catch(() => {});
   return result.value;
 }
