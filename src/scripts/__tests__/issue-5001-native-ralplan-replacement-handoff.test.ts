@@ -577,8 +577,8 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
 
     await continueArchitect(UNRELATED_ARCHITECT, 'continue-unrelated-tool');
     const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions[2]?.action, 'continue');
-    assert.equal(decisions[2]?.resulting_child_id, UNRELATED_ARCHITECT);
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
 
     const rejected = await writeTerminalHandoff(ARCHITECT_A);
     assert.equal(rejected.isError, true, 'continuing an unrelated lane must not reconcile the replacement');

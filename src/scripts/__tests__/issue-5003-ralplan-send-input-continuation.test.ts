@@ -6,13 +6,16 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { ralplanCommand } from '../../cli/ralplan.js';
 import { writeSessionStart } from '../../hooks/session.js';
-import { readSubagentTrackingState } from '../../subagents/tracker.js';
+import { readSubagentTrackingState, recordSubagentTurnForSession } from '../../subagents/tracker.js';
 import { dispatchCodexNativeHook } from '../codex-native-hook.js';
 
 const CANONICAL_SESSION = 'omx-issue-5003-ralplan-session';
 const NATIVE_ROOT = 'codex-issue-5003-ralplan-root';
 const ARCHITECT_A = 'codex-issue-5003-architect-a';
 const CRITIC_A = 'codex-issue-5003-critic-a';
+const OTHER_SESSION = 'omx-issue-5003-other-session';
+const CROSS_SESSION_CHILD = 'codex-issue-5003-cross-session-architect';
+const UNSPAWNED_CHILD = 'codex-issue-5003-unspawned-architect';
 
 async function writeAgentTranscript(
   cwd: string,
@@ -188,7 +191,8 @@ describe('#5003 Ralplan V1 send_input continuation', () => {
     assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_A);
     assert.equal(decisions[1]?.continuation_capability, 'available');
     assert.equal(decisions[1]?.continuation_attempted, true);
-    assert.equal(decisions[1]?.child_completion, 'completed');
+    assert.equal(decisions[1]?.prior_child_completion, 'completed');
+    assert.equal(decisions[1]?.child_completion, 'unknown');
     // Message delivery proves an attempted continuation, not a reviewer verdict.
     assert.equal(decisions[1]?.child_verdict, 'unknown');
     assert.equal(decisions[1]?.prior_child_verdict, 'unknown');
@@ -589,5 +593,250 @@ describe('#5003 Ralplan V1 send_input continuation', () => {
     assert.equal(decisions[1]?.role, 'architect');
     assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
     assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_A);
+  });
+
+  it('rejects nominal, descriptive, and reported V1 send_input review prose', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const proseMessages = [
+      'Evaluation of the revised plan is complete.',
+      'Verdict for the revised plan: APPROVE.',
+      'Review of the revised plan is complete. Please wait for further instructions.',
+      'Please review the logs for errors; the plan review is already complete.',
+      'The prior note said: “Please review the revised plan and return APPROVE or ITERATE.”',
+      'The prior note said: Please review the revised plan and return APPROVE or ITERATE.',
+      'The previous instruction reported that you should review the revised plan.',
+    ];
+    for (const [index, message] of proseMessages.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `prose-send-input-${index}`,
+        toolInput: { target: ARCHITECT_A, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null, message);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+  });
+
+  it('accepts an incidental opposite-role mention when it is not the directive addressee', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const result = await dispatchCodexNativeHook(sendInputPayload({
+      toolUseId: 'incidental-role-mention',
+      toolInput: {
+        target: ARCHITECT_A,
+        message: 'As the Critic noted earlier, please re-review the revised plan and return APPROVE or ITERATE.',
+      },
+    }), { cwd });
+    assert.equal(result.outputJson, null);
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.action, 'continue');
+    assert.equal(decisions[1]?.role, 'architect');
+    assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_A);
+  });
+
+  it('validates every populated target alias across tool_input and toolInput containers', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+    await spawnAndCompleteRole(CRITIC_A, 'critic');
+
+    const reviewMessage = 'Please review the revised plan and return APPROVE or ITERATE.';
+    const rejectedToolInputs: Array<Record<string, unknown>> = [
+      { target: ARCHITECT_A, id: 42, message: reviewMessage },
+      { target: ARCHITECT_A, thread_id: '', message: reviewMessage },
+      { target: null, message: reviewMessage },
+    ];
+    for (const [index, toolInput] of rejectedToolInputs.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `malformed-alias-${index}`,
+        toolInput,
+      }), { cwd });
+      assert.equal(result.outputJson, null, JSON.stringify(toolInput));
+    }
+    const rejectedPayloads: Array<Record<string, unknown>> = [
+      {
+        ...sendInputPayload({
+          toolUseId: 'cross-container-conflict',
+          toolInput: { target: ARCHITECT_A, message: reviewMessage },
+        }),
+        toolInput: { id: CRITIC_A },
+      },
+      {
+        ...sendInputPayload({
+          toolUseId: 'cross-container-malformed',
+          toolInput: { target: ARCHITECT_A, message: reviewMessage },
+        }),
+        toolInput: { id: 42 },
+      },
+      {
+        ...sendInputPayload({
+          toolUseId: 'cross-container-empty',
+          toolInput: { target: ARCHITECT_A, message: reviewMessage },
+        }),
+        toolInput: { id: '  ' },
+      },
+    ];
+    for (const payload of rejectedPayloads) {
+      const result = await dispatchCodexNativeHook(payload as Parameters<typeof dispatchCodexNativeHook>[0], { cwd });
+      assert.equal(result.outputJson, null, JSON.stringify(payload));
+    }
+
+    let decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+
+    const accepted = await dispatchCodexNativeHook({
+      ...sendInputPayload({
+        toolUseId: 'cross-container-same-child',
+        toolInput: { target: ARCHITECT_A, message: reviewMessage },
+      }),
+      toolInput: { id: ARCHITECT_A },
+    }, { cwd });
+    assert.equal(accepted.outputJson, null);
+    decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 3);
+    assert.equal(decisions[2]?.action, 'continue');
+    assert.equal(decisions[2]?.role, 'architect');
+  });
+
+  it('rejects supplied V1 send_input roles that are malformed or conflict with the tracked child', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const message = 'Please review the revised plan and return APPROVE or ITERATE.';
+    const rejectedToolInputs: Array<Record<string, unknown>> = [
+      { target: ARCHITECT_A, agent_role: 'critic', message },
+      { target: ARCHITECT_A, agent_role: 42, message },
+      { target: ARCHITECT_A, agent_role: '', message },
+      { target: ARCHITECT_A, agent_role: 'planner', message },
+      { target: ARCHITECT_A, agent_role: 'architect', agentType: 'critic', message },
+    ];
+    for (const [index, toolInput] of rejectedToolInputs.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `conflicting-supplied-role-${index}`,
+        toolInput,
+      }), { cwd });
+      assert.equal(result.outputJson, null, JSON.stringify(toolInput));
+    }
+    const crossContainerConflict = await dispatchCodexNativeHook({
+      ...sendInputPayload({
+        toolUseId: 'cross-container-role-conflict',
+        toolInput: { target: ARCHITECT_A, agent_role: 'architect', message },
+      }),
+      toolInput: { agentType: 'critic' },
+    }, { cwd });
+    assert.equal(crossContainerConflict.outputJson, null);
+
+    let decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+
+    const accepted = await dispatchCodexNativeHook(sendInputPayload({
+      toolUseId: 'matching-supplied-role',
+      toolInput: { target: ARCHITECT_A, agent_role: 'architect', message },
+    }), { cwd });
+    assert.equal(accepted.outputJson, null);
+    decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.action, 'continue');
+    assert.equal(decisions[1]?.role, 'architect');
+  });
+
+  it('rejects V1 send_input continuation for a child outside the active session or Ralplan run', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: OTHER_SESSION,
+      threadId: CROSS_SESSION_CHILD,
+      kind: 'subagent',
+      role: 'architect',
+      mode: 'architect',
+      timestamp: new Date().toISOString(),
+    });
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: CANONICAL_SESSION,
+      threadId: UNSPAWNED_CHILD,
+      kind: 'subagent',
+      role: 'architect',
+      mode: 'architect',
+      timestamp: new Date().toISOString(),
+    });
+
+    const message = 'Please review the revised plan and return APPROVE or ITERATE.';
+    for (const [index, target] of [CROSS_SESSION_CHILD, UNSPAWNED_CHILD].entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `unbound-target-${index}`,
+        toolInput: { target, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null, target);
+    }
+
+    const ralplanStatePath = join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION, 'ralplan-state.json');
+    const ralplanState = JSON.parse(await readFile(ralplanStatePath, 'utf8')) as Record<string, unknown>;
+    await writeFile(
+      ralplanStatePath,
+      JSON.stringify({
+        ...ralplanState,
+        started_at: new Date(Date.now() + 60_000).toISOString(),
+      }, null, 2),
+    );
+    const staleRun = await dispatchCodexNativeHook(sendInputPayload({
+      toolUseId: 'stale-run-target',
+      toolInput: { target: ARCHITECT_A, message },
+    }), { cwd });
+    assert.equal(staleRun.outputJson, null);
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+  });
+
+  it('keeps prior-cycle completion and verdict out of a new V1 send_input continuation', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const ralplanStatePath = join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION, 'ralplan-state.json');
+    const ralplanState = JSON.parse(await readFile(ralplanStatePath, 'utf8')) as Record<string, unknown>;
+    await writeFile(
+      ralplanStatePath,
+      JSON.stringify({
+        ...ralplanState,
+        review_history: [{
+          iteration: 1,
+          architect_review: {
+            agent_role: 'architect',
+            thread_id: ARCHITECT_A,
+            verdict: 'approve',
+            review_iteration: 1,
+          },
+        }],
+      }, null, 2),
+    );
+
+    const result = await dispatchCodexNativeHook(sendInputPayload({
+      toolUseId: 'continuation-after-approve',
+      toolInput: {
+        target: ARCHITECT_A,
+        message: 'Please re-review the revised plan and return APPROVE or ITERATE.',
+      },
+    }), { cwd });
+    assert.equal(result.outputJson, null);
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.action, 'continue');
+    assert.equal(decisions[1]?.prior_child_completion, 'completed');
+    assert.equal(decisions[1]?.prior_child_verdict, 'approve');
+    assert.equal(decisions[1]?.child_completion, 'unknown');
+    assert.equal(decisions[1]?.child_verdict, 'unknown');
   });
 });

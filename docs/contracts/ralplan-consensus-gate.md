@@ -78,7 +78,7 @@ the existing `.omx/logs/omx-YYYY-MM-DD.jsonl` hook log. Each decision records
 `decision_id`, `timestamp`, `action` (`spawn`/`continue`), `dispatch_path`
 (`native-skill`), `role`, `prior_child_id`, `resulting_child_id`,
 `review_cycle`, `continuation_capability` (`available`/`unavailable`/`unknown`),
-`continuation_attempted`, `reason_code`, and prior/current child completion
+`continuation_attempted`, `reason_code`, `run_id`, and prior/current child completion
 and verdict. Unobservable values are recorded as `unknown`; `resulting_child_id`
 is correlated when `SubagentStart` identifies the child, and completion is
 updated from child lifecycle events only when already observed. These records
@@ -87,12 +87,15 @@ handles rather than proof of assignment identity.
 
 Only explicit continuation/reopen tools (`followup_task`, `resume_agent`) and
 narrow verified V1 `send_input` review continuations are recorded as review
-`continue` decisions. V1 `send_input` counts only when it targets a tracked
-reviewer child, binds an actual next-review assignment to that role, and all
-populated target aliases identify the same tracked child; generic
-input/message traffic, descriptive review mentions, negated or conflicting
-assignments, and conflicting aliases are not counted as review continuation
-evidence. A spawn that fails before child
+`continue` decisions. Continuation targets must belong to the active session
+and Ralplan run through a correlated spawn record, not a timestamp or another
+tracker session. V1 `send_input` counts only when it targets that tracked
+reviewer child, binds an actual next-review directive to its role without a
+conflicting supplied role or addressee, and all populated target aliases across
+input containers identify the same tracked child; generic input/message
+traffic, descriptive or quoted/reported review mentions, negated or conflicting
+assignments, malformed role/alias values, and conflicting aliases are not
+counted as review continuation evidence. A spawn that fails before child
 correlation removes its pending decision and restores any consumed reason; a
 spawn denied before execution consumes neither. A failed continuation is marked
 `continuation_failed` and does not count as corrective review evidence. When the active run has no

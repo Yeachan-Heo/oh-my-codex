@@ -92,6 +92,7 @@ export interface RalplanDispatchDecision {
   child_completion: RalplanDispatchChildCompletion;
   child_verdict: RalplanDispatchChildVerdict;
   correlated_at?: string;
+  run_id?: string;
   continuation_failed?: boolean;
   reconciled_reason_code?: RalplanLaneReasonCode;
   reconciled_at?: string;
@@ -461,6 +462,7 @@ function normalizeRalplanDispatchDecision(input: unknown): RalplanDispatchDecisi
   const childCompletion = normalizeRalplanChildCompletion(candidate.child_completion);
   const childVerdict = normalizeRalplanChildVerdict(candidate.child_verdict);
   const correlatedAt = readOptionalTrimmedString(candidate.correlated_at);
+  const runId = readOptionalTrimmedString(candidate.run_id);
   const reconciledReasonCode = isRalplanLaneReasonCode(candidate.reconciled_reason_code)
     ? candidate.reconciled_reason_code.trim() as RalplanLaneReasonCode
     : undefined;
@@ -482,6 +484,7 @@ function normalizeRalplanDispatchDecision(input: unknown): RalplanDispatchDecisi
     child_completion: childCompletion,
     child_verdict: childVerdict,
     ...(correlatedAt ? { correlated_at: correlatedAt } : {}),
+    ...(runId ? { run_id: runId } : {}),
     ...(candidate.continuation_failed === true ? { continuation_failed: true } : {}),
     ...(reconciledReasonCode ? { reconciled_reason_code: reconciledReasonCode } : {}),
     ...(reconciledAt ? { reconciled_at: reconciledAt } : {}),
