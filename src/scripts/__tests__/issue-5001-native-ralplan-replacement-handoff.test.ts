@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { ralplanCommand } from '../../cli/ralplan.js';
 import { writeSessionStart } from '../../hooks/session.js';
-import { updateModeState } from '../../modes/base.js';
+import { cancelMode, updateModeState } from '../../modes/base.js';
 import { executeStateOperation } from '../../state/operations.js';
 import { activateOrResumeRalplanAdvisory } from '../../ralplan/advisory-activation.js';
 import { cancelRalplanConsensus } from '../../ralplan/runtime.js';
@@ -553,6 +553,108 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     const state = await readRalplanState(cwd);
     assert.equal(state.active, false);
     assert.equal(state.current_phase, 'cancelled');
+  });
+
+  async function recordUnexplainedReplacement(): Promise<void> {
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'closeout-a.jsonl');
+    const transcriptB = await writeAgentTranscript(cwd, ARCHITECT_B, 'closeout-b.jsonl');
+
+    await spawnArchitect('PRIVATE_CLOSEOUT_FIRST_PROMPT', 'closeout-first');
+    await startAgentChild(ARCHITECT_A, transcriptA, 'closeout-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'closeout-turn-1');
+    await spawnArchitect('PRIVATE_CLOSEOUT_REPLACEMENT_PROMPT', 'closeout-replacement');
+    await startAgentChild(ARCHITECT_B, transcriptB, 'closeout-turn-2');
+    await stopAgentChild(ARCHITECT_B, 'closeout-turn-2');
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_B);
+    assert.equal(decisions[1]?.reason_code, 'unknown');
+  }
+
+  async function retainRalplanApprovalFields(): Promise<void> {
+    const state = await readRalplanState(cwd);
+    const gate = state.ralplan_consensus_gate && typeof state.ralplan_consensus_gate === 'object' && !Array.isArray(state.ralplan_consensus_gate)
+      ? state.ralplan_consensus_gate as Record<string, unknown>
+      : {};
+    const execution = state.ralplan_execution_handoff && typeof state.ralplan_execution_handoff === 'object' && !Array.isArray(state.ralplan_execution_handoff)
+      ? state.ralplan_execution_handoff as Record<string, unknown>
+      : {};
+    await writeFile(
+      join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION, 'ralplan-state.json'),
+      JSON.stringify({
+        ...state,
+        ralplan_consensus_gate: { ...gate, complete: true },
+        ralplan_execution_handoff: { ...execution, authorized: true },
+      }, null, 2),
+    );
+  }
+
+  it('allows non-advisory Ralplan cancellation with retained approval after an unexplained replacement', async () => {
+    await setupRalplanFixture();
+    await recordUnexplainedReplacement();
+    await retainRalplanApprovalFields();
+
+    assert.equal(await cancelRalplanConsensus(cwd, CANONICAL_SESSION), true);
+    const state = await readRalplanState(cwd);
+    assert.equal(state.active, false);
+    assert.equal(state.current_phase, 'cancelled');
+  });
+
+  it('allows cancelMode to close out Ralplan with retained approval after an unexplained replacement', async () => {
+    await setupRalplanFixture();
+    await recordUnexplainedReplacement();
+    await retainRalplanApprovalFields();
+
+    await cancelMode('ralplan', cwd);
+    const state = await readRalplanState(cwd);
+    assert.equal(state.active, false);
+    assert.equal(state.current_phase, 'cancelled');
+  });
+
+  it('allows Ralplan failed closeout with retained approval after an unexplained replacement', async () => {
+    await setupRalplanFixture();
+    await recordUnexplainedReplacement();
+    await retainRalplanApprovalFields();
+
+    await updateModeState('ralplan', {
+      active: false,
+      current_phase: 'failed',
+      completed_at: new Date().toISOString(),
+    }, cwd, CANONICAL_SESSION);
+    const state = await readRalplanState(cwd);
+    assert.equal(state.active, false);
+    assert.equal(state.current_phase, 'failed');
+  });
+
+  it('allows Autopilot cancellation with retained approval after an unexplained replacement', async () => {
+    await setupRalplanFixture();
+    await recordUnexplainedReplacement();
+    await mkdir(join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION), { recursive: true });
+    const autopilotPath = join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION, 'autopilot-state.json');
+    await writeFile(
+      autopilotPath,
+      JSON.stringify({
+        active: true,
+        mode: 'autopilot',
+        current_phase: 'ralplan',
+        started_at: '2026-12-27T00:00:00.000Z',
+        session_id: CANONICAL_SESSION,
+        workingDirectory: cwd,
+        ralplan_consensus_gate: { complete: true },
+        ralplan_execution_handoff: { authorized: true },
+      }, null, 2),
+    );
+
+    await updateModeState('autopilot', {
+      active: false,
+      current_phase: 'cancelled',
+      completed_at: new Date().toISOString(),
+    }, cwd, CANONICAL_SESSION);
+    const autopilotState = JSON.parse(await readFile(autopilotPath, 'utf8')) as Record<string, unknown>;
+    assert.equal(autopilotState.active, false);
+    assert.equal(autopilotState.current_phase, 'cancelled');
   });
 
   it('does not clear the rejection when continuing an unrelated reviewer lane', async () => {
