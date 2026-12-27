@@ -180,6 +180,9 @@ describe('Autopilot run summary', () => {
     assert.equal((await executeStateOperation('state_write', { ...progress, started_at: 'not-a-date' })).isError, true);
     assert.deepEqual(await readState(path), stale);
     await rm(join(dir, 'run-state.json'));
+    await writeFile(path, JSON.stringify({ ...stale, started_at: 'not-a-date' }));
+    assert.equal((await executeStateOperation('state_write', { ...progress, started_at: 'not-a-date' })).isError, true);
+    assert.equal((await readState(path)).active, false);
     await writeFile(path, JSON.stringify({ ...stale, started_at: '   ' }));
     assert.ok(!(await executeStateOperation('state_write', progress)).isError);
     assert.ok(Number.isFinite(Date.parse(String((await readState(path)).started_at))));
@@ -260,6 +263,36 @@ describe('Autopilot run summary', () => {
       }
     }));
   }
+
+  it('keeps an active legacy handoff when a stale completion time remains', () => fixture(async (cwd, dir) => {
+    const path = join(dir, 'autopilot-state.json');
+    const first = await readState(path);
+    const handoff = { path: '.omx/plans/approved.md' };
+    await writeFile(path, JSON.stringify({ ...first, current_phase: 'ultragoal',
+      completed_at: '2000-01-01T00:00:00Z', state: { handoff_artifacts: { ralplan: handoff } } }));
+    const next = await recordSkillActivation({
+      stateDir: join(cwd, '.omx', 'state'), sourceCwd: cwd,
+      text: 'continue', sessionId, threadId: sessionId, turnId: 'legacy',
+    });
+    assert.equal(next?.active, true);
+    const current = await readState(path);
+    assert.equal(current.started_at, first.started_at);
+    assert.equal(current.current_phase, 'ultragoal');
+    assert.deepEqual((current.state as { handoff_artifacts: { ralplan: unknown } }).handoff_artifacts.ralplan, handoff);
+  }));
+
+  it('respects legacy cancellation when the summary still says active', () => fixture(async (cwd, dir) => {
+    const path = join(dir, 'autopilot-state.json');
+    const summary = join(dir, 'run-state.json');
+    const stale = JSON.stringify({ ...(await readState(path)), active: false });
+    const terminal = JSON.stringify({ ...(await readState(summary)), active: true, outcome: 'cancelled' });
+    await writeFile(path, stale);
+    await writeFile(summary, terminal);
+    const progress = await executeStateOperation('state_write', { ...scope(cwd), active: true, iteration: 2 });
+    assert.equal(progress.isError, true);
+    assert.equal(await readFile(path, 'utf8'), stale);
+    assert.equal(await readFile(summary, 'utf8'), terminal);
+  }));
 
   it('keeps an already active supervisor on the same run during continuation', () => fixture(async (cwd, dir) => {
     const path = join(dir, 'autopilot-state.json');
@@ -716,6 +749,12 @@ describe('Descriptor-backed Autopilot summary refresh', { skip: !supportsPinnedS
     });
     assert.ok(!progress.isError, JSON.stringify(progress.payload));
     assert.equal((await readState(join(dir, 'autopilot-state.json'))).iteration, 2);
+    assert.equal(await readFile(file, 'utf8'), replacement);
+    const path = join(dir, 'autopilot-state.json');
+    await writeFile(path, JSON.stringify({ ...(await readState(path)), active: false }));
+    const repair = await executeStateOperation('state_write', { ...scope(cwd), active: true, iteration: 3 });
+    assert.ok(!repair.isError, JSON.stringify(repair.payload));
+    assert.equal((await readState(path)).iteration, 3);
     assert.equal(await readFile(file, 'utf8'), replacement);
   }));
 

@@ -701,7 +701,8 @@ function isResettableTerminalModeState(
 
   // A verified continuation must not infer completion solely from a stale
   // inactive flag, either in the skill mirror or in the supervisor.
-  const evidence = expectedMode === 'autopilot' && resumeAutopilot ? { ...state, active: undefined } : state;
+  const evidence = expectedMode === 'autopilot' && resumeAutopilot && state.active === false
+    ? { ...state, active: undefined } : state;
   const lifecycleOutcome = inferTerminalLifecycleOutcome(evidence, { includeQuestionEnforcement: false });
   return lifecycleOutcome === 'finished'
     || lifecycleOutcome === 'failed'

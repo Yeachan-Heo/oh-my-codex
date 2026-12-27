@@ -251,6 +251,12 @@ async function withAutopilotSummary<T>(
   });
 }
 
+// A legacy summary can retain an active flag alongside a committed cancellation.
+function hasStoppedAutopilotRun(state: RunStateLike): boolean {
+  return state.active === false || inferTerminalLifecycleOutcome(state) === 'userinterlude'
+    || normalizeRunOutcome(state.outcome).outcome === 'cancelled';
+}
+
 /** Replay validation is read-only, including on platforms without pinned replacement. */
 export async function readAutopilotRunIdentity(stateDir: string, sessionId?: string) {
   const path = join(stateDir, RUN_STATE_FILENAME);
@@ -270,7 +276,7 @@ export async function readAutopilotRunIdentity(stateDir: string, sessionId?: str
       || current.mtimeMs !== opened.mtimeMs) throw new Error('Previous run summary changed');
     const prior = JSON.parse(buffer.toString('utf8'));
     if (!isAutopilotSummary(prior, sessionId) || typeof prior.active !== 'boolean') return undefined;
-    return { startedAt: optionalString(prior.started_at), active: prior.active };
+    return { startedAt: optionalString(prior.started_at), stopped: hasStoppedAutopilotRun(prior) };
   } finally {
     await handle.close();
   }
@@ -284,10 +290,12 @@ export async function canResumeAutopilot(
   if (primary && (primary.current_phase === 'cleared' || optionalString(primary.completed_at)
     || inferTerminalLifecycleOutcome(primary) === 'userinterlude'
     || terminalOutcomeFromPhase(optionalString(primary.current_phase)))) return false;
-  const previous = await readAutopilotRunIdentity(stateDir, sessionId);
-  if (!previous?.startedAt) return true;
   const start = optionalString(primary?.started_at);
-  return !!start && (previous.startedAt !== start || previous.active);
+  if (start && !Number.isFinite(Date.parse(start))) return false;
+  const previous = await readAutopilotRunIdentity(stateDir, sessionId);
+  if (!previous) return true;
+  if (!previous.startedAt) return !previous.stopped;
+  return !!start && (previous.startedAt !== start || !previous.stopped);
 }
 
 /**
@@ -309,19 +317,17 @@ export async function refreshAutopilotRunState(
   return withAutopilotSummary(path, sessionId, async (previous, pinned, version) => {
     const priorStart = optionalString(previous.started_at);
     if (!priorStart) return;
-    if (priorStart === started && previous.active === false && state.active === true) return;
+    if (priorStart === started && state.active === true && hasStoppedAutopilotRun(previous)) return;
     // A continuation may repair stale detail, but only an explicit start
     // or a retry of that start may replace a different run.
     if (priorStart !== started) {
-      const retry = state.run_summary_retry as { version?: string; retired?: string } | undefined;
-      if (retry && retry.version !== version) {
-        // A later progress update is not a request to recover the old file.
-        if (predecessor?.active === true && activation !== 'retry') return;
-        throw new Error('Autopilot summary was replaced before recovery');
-      }
       if (!activation || state.active !== true) return;
       const original = optionalString(predecessor?.started_at);
       if (activation === 'start' && (predecessor?.active === true || original === started)) return;
+      const retry = state.run_summary_retry as { version?: string; retired?: string } | undefined;
+      if (retry && retry.version !== version) {
+        throw new Error('Autopilot summary was replaced before recovery');
+      }
       // Older releases could leave the retired supervisor's summary active.
       const retired = activation === 'retry' ? optionalString(retry?.retired)
         : predecessor?.mode === 'autopilot' && predecessor.active === false ? original : undefined;
