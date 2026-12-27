@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.31.6] - 2026-12-27
+
+Patch release per owner directives 2026-12-16: keeps Autopilot cancellation and restart state consistent, rejects unexplained Ralplan reviewer replacement handoffs, and surfaces Ultragoal writable-state-scope diagnostics and Stop-hook recovery on top of the v0.31.5 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Autopilot cancellation now serializes with progress updates while preserving committed supervisor and skill state if the summary refresh fails and reporting that failure; on macOS and Linux it replaces only a verified matching summary and keeps detached cancellation within its existing file set, recovery preserves run IDs and handoffs, rejects delayed progress after cancellation, and distinguishes a fresh start from a retry, and native Stop plus the plugin oversized-input fallback check the active supervisor when run IDs differ while preserving the terminal decision when identity evidence is incomplete (#5011).
+- Ralplan now persists readable native dispatch replacement checks for reviewer roles and treats a replacement spawn with a prior same-role child and `reason_code: "unknown"` as an unexplained reviewer replacement; terminal Ralplan handoff writes and Autopilot `ralplan -> ultragoal` handoffs are rejected through both `state_write` and `updateModeState` with the missing `new_lane_reason` and recognized reason codes reported, while legitimate continuation, justified replacements (`requirements_changed` / `continuation_unavailable`), and fresh first reviews are preserved; Ralplan skill guidance, contract docs, and the capabilities lock digest were updated (#5007; #5001).
+- OMX-managed local interactive Codex launches and resume now pass `--no-daemon` so the shared app-server daemon cannot leak one session's environment (`OMX_ROOT`/`OMX_SESSION_ID`) into another session's tool shell while remote/server and `omx exec` paths keep their semantics; writable-state-scope diagnostics now name the selected state root, its source, and the selected `session.json` status with ownership checks still fail-closed, and the active-goal Stop hook emits a bounded `ultragoal_writable_scope_unresolved` block with recovery guidance instead of repeating an unachievable checkpoint request (#4996; #4993).
+- The Ultragoal Stop-hook writable-scope recovery check now also inspects current-turn transcript evidence when the hook process itself can resolve the writable state scope: it requires exactly one current-turn `task_started` record matching the strict Stop payload `turn_id`, a direct `exec_command` invocation of `omx`/`gjc ultragoal checkpoint` with a uniquely paired later output, and an exact `WRITABLE_STATE_SCOPE_ERRORS` diagnostic, failing closed on ambiguous evidence and surfacing `ultragoal_writable_scope_unresolved` with recovery instructions when the tool shell lost the launcher's `OMX_ROOT`/`OMX_SESSION_ID` binding (#5010; #4993).
+
+### Changed
+
+- The Silver Rule now explicitly covers both Codex collaboration schemas (`fork_context=false` for V1 and `fork_turns="none"` for V2), documents the V1/V2 tool names, argument fields, conditional exposure, and continuation differences, and instructs inspecting the exposed schema and reporting independent review unavailable if a clean start cannot be established while keeping reviewer continuation and fresh review as separate decisions (#4999).
+- `.gitignore` now explicitly marks `/.omx/project-memory.json` as local project state not to be committed, documenting the intent of the existing `.omx/` ignore rule (#5009).
+- Dev base version synced to `0.31.6` across `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, and `plugins/oh-my-codex/.codex-plugin/plugin.json` after merging `main` v0.31.5 into `dev` (#5012).
+
+### Contributors
+
+Thanks to Bellman, @iqdoctor, and @ev78394.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.5...v0.31.6
+
 ## [0.31.5] - 2026-12-27
 
 Patch release per owner directives 2026-12-16: revalidates HUD state immediately before the notify fallback watcher's fallback auto-nudge so a leader turn completed during the leader nudge tick is not mistaken for a stalled turn, on top of the v0.31.4 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
