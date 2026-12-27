@@ -120,8 +120,11 @@ recorded on the dispatch decision, and suppresses the advisory. A
 `requirements_changed` replacement starts a new review cycle without erasing
 earlier dispatch lineage. A missing, mismatched, or invalid reason still emits
 the PreToolUse advisory and blocks the reviewer handoff until a valid
-continuation or structured reason is recorded. This adds no PreToolUse hard
-gate, lock, separate ledger, state file, retry mechanism, or configuration.
+continuation or structured reason is recorded. A later continuation of the
+prior lane, a later replacement carrying a recorded reason, or a recorded
+structured reason reconciles an earlier unexplained replacement so it no longer
+blocks handoff. This adds no PreToolUse hard gate, lock, separate ledger, state
+file, retry mechanism, or configuration.
 
 ## Visible advisory behavior
 

@@ -14,6 +14,7 @@ const CANONICAL_SESSION = 'omx-issue-5001-ralplan-session';
 const NATIVE_ROOT = 'codex-issue-5001-root';
 const ARCHITECT_A = 'codex-issue-5001-architect-a';
 const ARCHITECT_B = 'codex-issue-5001-architect-b';
+const ARCHITECT_C = 'codex-issue-5001-architect-c';
 
 async function writeAgentTranscript(
   cwd: string,
@@ -138,6 +139,19 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
       last_assistant_message: 'ITERATE: plan needs another review iteration',
     }, { cwd });
     assert.equal(result.outputJson, null);
+  }
+
+  async function continueArchitect(target: string, toolUseId: string): Promise<void> {
+    const result = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_use_id: toolUseId,
+      tool_name: 'collaboration.followup_task',
+      tool_input: { target, message: 'PRIVATE_CONTINUE_PROMPT' },
+    }, { cwd });
+    assert.equal(result.outputJson?.decision, undefined);
   }
 
   async function writeReplacementReason(reasonCode: 'requirements_changed' | 'continuation_unavailable'): Promise<void> {
@@ -342,5 +356,158 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
       await readFile(join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION, 'autopilot-state.json'), 'utf8'),
     ) as Record<string, unknown>;
     assert.equal(autopilotState.current_phase, 'ralplan');
+  });
+
+  it('clears the handoff rejection after continuing the original reviewer lane', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'continue-a.jsonl');
+    const transcriptB = await writeAgentTranscript(cwd, ARCHITECT_B, 'continue-b.jsonl');
+
+    await spawnArchitect('PRIVATE_CONTINUE_FIRST_PROMPT', 'continue-first');
+    await startAgentChild(ARCHITECT_A, transcriptA, 'continue-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'continue-turn-1');
+    await spawnArchitect('PRIVATE_CONTINUE_REPLACEMENT_PROMPT', 'continue-replacement');
+    await startAgentChild(ARCHITECT_B, transcriptB, 'continue-turn-2');
+    await stopAgentChild(ARCHITECT_B, 'continue-turn-2');
+
+    await continueArchitect(ARCHITECT_A, 'continue-original');
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions[2]?.action, 'continue');
+    assert.equal(decisions[2]?.prior_child_id, ARCHITECT_A);
+    assert.equal(decisions[2]?.resulting_child_id, ARCHITECT_A);
+
+    const response = await writeTerminalHandoff(ARCHITECT_A);
+    assert.notEqual(response.isError, true, JSON.stringify(response.payload));
+    assert.equal((await readRalplanState(cwd)).active, false);
+  });
+
+  it('clears the handoff rejection after a later justified reviewer replacement', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'later-justified-a.jsonl');
+    const transcriptB = await writeAgentTranscript(cwd, ARCHITECT_B, 'later-justified-b.jsonl');
+    const transcriptC = await writeAgentTranscript(cwd, ARCHITECT_C, 'later-justified-c.jsonl');
+
+    await spawnArchitect('PRIVATE_LATER_JUSTIFIED_FIRST_PROMPT', 'later-justified-first');
+    await startAgentChild(ARCHITECT_A, transcriptA, 'later-justified-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'later-justified-turn-1');
+    await spawnArchitect('PRIVATE_LATER_JUSTIFIED_REPLACEMENT_PROMPT', 'later-justified-replacement');
+    await startAgentChild(ARCHITECT_B, transcriptB, 'later-justified-turn-2');
+    await stopAgentChild(ARCHITECT_B, 'later-justified-turn-2');
+
+    await writeReplacementReason('continuation_unavailable');
+    await spawnArchitect('PRIVATE_LATER_JUSTIFIED_THIRD_PROMPT', 'later-justified-third');
+    await startAgentChild(ARCHITECT_C, transcriptC, 'later-justified-turn-3');
+    await stopAgentChild(ARCHITECT_C, 'later-justified-turn-3');
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 3);
+    assert.equal(decisions[2]?.role, 'architect');
+    assert.equal(decisions[2]?.reason_code, 'continuation_unavailable');
+
+    const response = await writeTerminalHandoff(ARCHITECT_C);
+    assert.notEqual(response.isError, true, JSON.stringify(response.payload));
+    assert.equal((await readRalplanState(cwd)).active, false);
+  });
+
+  it('clears the handoff rejection when the structured reason is recorded', async () => {
+    await setupRalplanFixture();
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'recorded-reason-a.jsonl');
+    const transcriptB = await writeAgentTranscript(cwd, ARCHITECT_B, 'recorded-reason-b.jsonl');
+
+    await spawnArchitect('PRIVATE_RECORDED_REASON_FIRST_PROMPT', 'recorded-reason-first');
+    await startAgentChild(ARCHITECT_A, transcriptA, 'recorded-reason-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'recorded-reason-turn-1');
+    await spawnArchitect('PRIVATE_RECORDED_REASON_REPLACEMENT_PROMPT', 'recorded-reason-replacement');
+    await startAgentChild(ARCHITECT_B, transcriptB, 'recorded-reason-turn-2');
+    await stopAgentChild(ARCHITECT_B, 'recorded-reason-turn-2');
+
+    await writeReplacementReason('requirements_changed');
+
+    const response = await writeTerminalHandoff(ARCHITECT_B);
+    assert.notEqual(response.isError, true, JSON.stringify(response.payload));
+    assert.equal((await readRalplanState(cwd)).active, false);
+  });
+
+  it('uses the restarted Ralplan start for Autopilot handoff validation', async () => {
+    await setupRalplanFixture();
+    await mkdir(join(cwd, '.omx', 'plans'), { recursive: true });
+    await writeFile(join(cwd, '.omx', 'plans', 'handoff-plan.md'), '# Plan\n');
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION);
+    await writeFile(
+      join(sessionDir, 'autopilot-state.json'),
+      JSON.stringify({
+        active: true,
+        mode: 'autopilot',
+        current_phase: 'ralplan',
+        started_at: '2026-01-01T00:00:00.000Z',
+        session_id: CANONICAL_SESSION,
+        workingDirectory: cwd,
+        review_cycle: 1,
+      }, null, 2),
+    );
+    const transcriptA = await writeAgentTranscript(cwd, ARCHITECT_A, 'restarted-a.jsonl');
+    const transcriptB = await writeAgentTranscript(cwd, ARCHITECT_B, 'restarted-b.jsonl');
+
+    await spawnArchitect('PRIVATE_RESTARTED_FIRST_PROMPT', 'restarted-first');
+    await startAgentChild(ARCHITECT_A, transcriptA, 'restarted-turn-1');
+    await stopAgentChild(ARCHITECT_A, 'restarted-turn-1');
+    await spawnArchitect('PRIVATE_RESTARTED_REPLACEMENT_PROMPT', 'restarted-replacement');
+    await startAgentChild(ARCHITECT_B, transcriptB, 'restarted-turn-2');
+    await stopAgentChild(ARCHITECT_B, 'restarted-turn-2');
+
+    const ralplanState = await readRalplanState(cwd);
+    await writeFile(
+      join(sessionDir, 'ralplan-state.json'),
+      JSON.stringify({
+        ...ralplanState,
+        started_at: new Date(Date.now() + 60_000).toISOString(),
+      }, null, 2),
+    );
+
+    const ralplanHandoff = await writeTerminalHandoff(ARCHITECT_B);
+    assert.notEqual(ralplanHandoff.isError, true, JSON.stringify(ralplanHandoff.payload));
+
+    const response = await executeStateOperation('state_write', {
+      workingDirectory: cwd,
+      session_id: CANONICAL_SESSION,
+      mode: 'autopilot',
+      active: true,
+      current_phase: 'ultragoal',
+      state: {
+        handoff_artifacts: { ralplan: { plan_path: '.omx/plans/handoff-plan.md' } },
+        ralplan_consensus_gate: {
+          complete: true,
+          ralplan_architect_review: {
+            agent_role: 'architect',
+            verdict: 'approve',
+            session_id: CANONICAL_SESSION,
+            thread_id: ARCHITECT_B,
+            review_cycle: 1,
+            sequence_index: 1,
+          },
+          ralplan_critic_review: {
+            agent_role: 'critic',
+            verdict: 'approve',
+            session_id: CANONICAL_SESSION,
+            thread_id: 'critic-thread',
+            review_cycle: 1,
+            sequence_index: 2,
+          },
+        },
+        ralplan_execution_handoff: {
+          authorized: true,
+          reason: 'reviews approved',
+          authorized_at: '2026-12-27T00:00:00.000Z',
+          session_id: CANONICAL_SESSION,
+          review_cycle: 1,
+          source: 'autopilot',
+        },
+      },
+    });
+    assert.notEqual(response.isError, true, JSON.stringify(response.payload));
+    const autopilotState = JSON.parse(
+      await readFile(join(sessionDir, 'autopilot-state.json'), 'utf8'),
+    ) as Record<string, unknown>;
+    assert.equal(autopilotState.current_phase, 'ultragoal');
   });
 });

@@ -65,7 +65,11 @@ import {
 import { reconcileWorkflowTransition } from './workflow-transition-reconcile.js';
 import { readCurrentRalplanAdvisory, validateAdvisoryInactiveState, validateAdvisoryPreparedInactiveWrite } from '../ralplan/advisory.js';
 import { normalizeAutopilotPhase } from '../autopilot/fsm.js';
-import { ralplanReviewerReplacementHandoffError } from '../subagents/tracker.js';
+import {
+  ralplanReviewerReplacementHandoffError,
+  readRalplanLaneReasonRoles,
+  type RalplanDispatchRole,
+} from '../subagents/tracker.js';
 export const SUPPORTED_STATE_READ_MODES = [
   'autopilot',
   'autoresearch',
@@ -378,17 +382,17 @@ function autopilotStateRequestsRalplanHandoff(
   return gate.complete === true || execution.authorized === true;
 }
 
-async function resolveRalplanRunStartedAt(
-  cwd: string,
-  sessionId: string | undefined,
-  state: Record<string, unknown>,
-): Promise<string | undefined> {
-  const direct = stringValue(stateFieldForHandoff(state, 'started_at')).trim();
-  if (direct) return direct;
-  if (!sessionId) return undefined;
-  const ralplanState = await readJsonRecordIfExists(getStatePath('ralplan', cwd, sessionId));
-  const startedAt = stringValue(ralplanState?.started_at).trim();
-  return startedAt || undefined;
+function readRecordedRalplanLaneReasonRoles(
+  ...states: Array<Record<string, unknown> | null | undefined>
+): RalplanDispatchRole[] {
+  const roles = new Set<RalplanDispatchRole>();
+  for (const state of states) {
+    if (!state) continue;
+    for (const role of readRalplanLaneReasonRoles(stateFieldForHandoff(state, 'new_lane_reason'))) {
+      roles.add(role);
+    }
+  }
+  return [...roles];
 }
 
 export async function ralplanHandoffReviewerReplacementError(
@@ -396,8 +400,17 @@ export async function ralplanHandoffReviewerReplacementError(
   sessionId: string | undefined,
   state: Record<string, unknown>,
 ): Promise<string | null> {
-  const startedAt = await resolveRalplanRunStartedAt(cwd, sessionId, state);
-  return ralplanReviewerReplacementHandoffError(cwd, sessionId, startedAt);
+  const ralplanState = sessionId
+    ? await readJsonRecordIfExists(getStatePath('ralplan', cwd, sessionId))
+    : null;
+  // Inside Autopilot, state.started_at is the enclosing session start. Prefer
+  // the persisted Ralplan run start so cancelled/restarted planning attempts
+  // do not inherit abandoned replacements from the broader Autopilot window.
+  const startedAt = stringValue(ralplanState?.started_at).trim()
+    || stringValue(stateFieldForHandoff(state, 'started_at')).trim()
+    || undefined;
+  const explainedRoles = readRecordedRalplanLaneReasonRoles(ralplanState, state);
+  return ralplanReviewerReplacementHandoffError(cwd, sessionId, startedAt, { explainedRoles });
 }
 
 function isCompleteRalplanTerminalState(state: Record<string, unknown>): boolean {
@@ -617,6 +630,7 @@ export async function completeRalplanSession(options: {
     options.cwd,
     sessionId ?? optionalSessionId(options.state.session_id),
     stringValue(options.state.started_at).trim() || undefined,
+    { explainedRoles: readRecordedRalplanLaneReasonRoles(options.state) },
   );
   if (replacementError) throw new Error(replacementError);
   const beforeCommit = options.beforeCommit ?? createWritableCommitRevalidator({

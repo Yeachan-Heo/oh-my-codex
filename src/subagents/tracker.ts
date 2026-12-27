@@ -404,6 +404,18 @@ export function isRalplanLaneReasonCode(value: unknown): value is RalplanLaneRea
     && (RALPLAN_LANE_REASON_CODES as readonly string[]).includes(value.trim());
 }
 
+/** Return the reviewer roles explained by a recorded Ralplan new_lane_reason value. */
+export function readRalplanLaneReasonRoles(value: unknown): RalplanDispatchRole[] {
+  if (isRalplanLaneReasonCode(value)) return ['architect', 'critic'];
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+  const candidate = value as Record<string, unknown>;
+  const reasonCodeRaw = candidate.reason_code ?? candidate.reasonCode ?? candidate.new_lane_reason;
+  if (!isRalplanLaneReasonCode(reasonCodeRaw)) return [];
+  const targetRoleRaw = typeof candidate.role === 'string' ? candidate.role.trim().toLowerCase() : '';
+  if (!targetRoleRaw) return ['architect', 'critic'];
+  return targetRoleRaw === 'architect' || targetRoleRaw === 'critic' ? [targetRoleRaw] : [];
+}
+
 function normalizeRalplanDispatchReviewCycle(value: unknown): number | 'unknown' {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 'unknown';
 }
@@ -1627,17 +1639,24 @@ export interface UnexplainedRalplanReplacement {
  * prior child id; continuation decisions are not spawns; justified replacements
  * carry a recognized reason_code.
  */
+export interface UnexplainedRalplanReplacementOptions {
+  runStartedAt?: string;
+  explainedRoles?: readonly RalplanDispatchRole[];
+}
+
 export function findUnexplainedRalplanReviewerReplacements(
   state: SubagentTrackingState,
   sessionId: string,
-  options: { runStartedAt?: string } = {},
+  options: UnexplainedRalplanReplacementOptions = {},
 ): UnexplainedRalplanReplacement[] {
   const normalizedSessionId = sessionId.trim();
   if (!normalizedSessionId) return [];
   const decisions = state.sessions[normalizedSessionId]?.ralplan_dispatch?.decisions ?? [];
   const startedAtMs = options.runStartedAt ? Date.parse(options.runStartedAt) : Number.NaN;
+  const explainedRoles = new Set(options.explainedRoles ?? []);
   const replacements: UnexplainedRalplanReplacement[] = [];
-  for (const decision of decisions) {
+  for (let index = 0; index < decisions.length; index += 1) {
+    const decision = decisions[index]!;
     if (decision.action !== 'spawn') continue;
     if (decision.prior_child_id === 'unknown') continue;
     if (decision.reason_code !== 'unknown') continue;
@@ -1645,6 +1664,21 @@ export function findUnexplainedRalplanReviewerReplacements(
       const decisionMs = Date.parse(decision.timestamp);
       if (Number.isFinite(decisionMs) && decisionMs < startedAtMs) continue;
     }
+    if (explainedRoles.has(decision.role)) continue;
+    // Later corrective evidence reconciles an earlier unexplained replacement:
+    // continuing the original lane or a later justified same-role replacement.
+    const reconciled = decisions.slice(index + 1).some((later) => {
+      if (later.role !== decision.role) return false;
+      if (later.action === 'continue') {
+        const target = later.resulting_child_id !== 'unknown'
+          ? later.resulting_child_id
+          : later.prior_child_id;
+        if (target === 'unknown') return false;
+        return target === decision.prior_child_id || target !== decision.resulting_child_id;
+      }
+      return later.action === 'spawn' && later.reason_code !== 'unknown';
+    });
+    if (reconciled) continue;
     replacements.push({
       decision_id: decision.decision_id,
       timestamp: decision.timestamp,
@@ -1660,7 +1694,7 @@ export function findUnexplainedRalplanReviewerReplacements(
 export async function readUnexplainedRalplanReviewerReplacements(
   cwd: string,
   sessionId: string,
-  options: { runStartedAt?: string } = {},
+  options: UnexplainedRalplanReplacementOptions = {},
 ): Promise<UnexplainedRalplanReplacement[]> {
   if (!sessionId.trim()) return [];
   const state = await readSubagentTrackingState(cwd).catch(() => null);
@@ -1676,9 +1710,13 @@ export async function ralplanReviewerReplacementHandoffError(
   cwd: string,
   sessionId: string | undefined,
   runStartedAt?: string,
+  options: { explainedRoles?: readonly RalplanDispatchRole[] } = {},
 ): Promise<string | null> {
   if (!sessionId?.trim()) return null;
-  const replacements = await readUnexplainedRalplanReviewerReplacements(cwd, sessionId, { runStartedAt });
+  const replacements = await readUnexplainedRalplanReviewerReplacements(cwd, sessionId, {
+    runStartedAt,
+    ...(options.explainedRoles ? { explainedRoles: options.explainedRoles } : {}),
+  });
   if (replacements.length === 0) return null;
   const reasons = replacements.map((replacement) => (
     `ralplan_${replacement.role}_lane_reuse_required: unexplained ${replacement.role} reviewer replacement `
