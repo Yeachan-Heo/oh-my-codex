@@ -3689,7 +3689,7 @@ function parseExecCommandTranscriptArguments(rawArguments: unknown): string | nu
 }
 
 function commandInvokesUltragoalCheckpoint(command: string): boolean {
-  for (const segment of splitShellCommandSegments(command)) {
+  for (const segment of splitShellCommandSegments(stripHeredocBodiesForCommandScan(command))) {
     const words = tokenizeShellWords(segment);
     for (const { commandIndex, argumentProducingWrapper } of collectShellCliInvocations(words)) {
       if (argumentProducingWrapper) continue;

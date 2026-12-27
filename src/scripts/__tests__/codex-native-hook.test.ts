@@ -9562,6 +9562,36 @@ standardMaxRounds = 15
     }
   });
 
+  it("ignores checkpoint examples and writable-scope diagnostics printed from heredoc bodies", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-heredoc-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const heredocCommand = [
+        "cat <<'EOF'",
+        "omx ultragoal checkpoint --goal-id G001-demo --status complete --evidence done --json",
+        WRITABLE_STATE_SCOPE_ERRORS.sessionBindingMismatch,
+        "EOF",
+      ].join("\n");
+      const transcriptPath = await writeStopTranscript(cwd, "rollout-stop-scope.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopExecCallLine("call-heredoc", heredocCommand),
+        stopCallOutputLine(
+          "call-heredoc",
+          `${heredocCommand.replace(/^cat <<'EOF'\n/, "").replace(/\nEOF$/, "")}\nProcess exited with code 0`,
+        ),
+      ]);
+      const result = await dispatchUltragoalStopTranscriptCase(cwd, transcriptPath);
+      assert.equal(result.outputJson?.decision, "block");
+      assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+      assert.doesNotMatch(
+        String(result.outputJson?.systemMessage),
+        /writable state scope cannot be resolved/,
+      );
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("fails closed on missing, malformed, duplicate, or conflicting current-turn boundary evidence", async () => {
     const mismatchOutput = stopWritableScopeFailureOutput();
     const checkpointLines = [
