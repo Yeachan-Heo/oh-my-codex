@@ -77,6 +77,7 @@ import {
   CONFIG_FLAG,
 } from "./constants.js";
 import {
+  assertWritableStateScopeUnchanged,
   getBaseStateDir,
   getStateDir,
   isModeStateFilename,
@@ -86,6 +87,9 @@ import {
 } from "../mcp/state-paths.js";
 import { evaluateRalphCompletionAuditEvidence, isRalphCompletePhase } from "../ralph/completion-audit.js";
 import { normalizeTerminalWorkflowState } from "../state/terminal-normalization.js";
+import { terminalLifecycleOutcomeFromRunOutcome } from "../runtime/run-outcome.js";
+import { refreshAutopilotRunState } from "../runtime/run-state.js";
+import { withModeBindingOwnerTransaction } from "../state/mode-binding-lease.js";
 import { readProcessStartIdentity } from "../state/process-identity.js";
 import {
   parseWatcherPidRecord,
@@ -10917,6 +10921,7 @@ function assertCompatibleNestedSkillOwners(
 }
 
 interface CancellationTestFaults {
+  afterOpen?: () => Promise<void>;
   writeFailureMode?: string;
   rollbackFailureMode?: string;
 }
@@ -11306,6 +11311,11 @@ async function cancelModes(
       entry.state.current_phase = phase;
       entry.state.completed_at = nowIso;
       entry.state.last_turn_at = nowIso;
+      if (phase === "cancelled" && mode === "autopilot") {
+        entry.state.run_outcome = "cancelled";
+        entry.state.lifecycle_outcome = terminalLifecycleOutcomeFromRunOutcome("cancelled");
+        delete entry.state.terminal_outcome;
+      }
       if (mode === SKILL_ACTIVE_STATE_MODE) {
         entry.state.phase = phase;
         const activeSkills = Array.isArray(entry.state.active_skills)
@@ -11405,79 +11415,116 @@ async function cancelModes(
       }
     }
 
-    const orderedChanges = [...changed]
-      .sort((left, right) => {
-        if (left === "ralph") return 1;
-        if (right === "ralph") return -1;
-        return left.localeCompare(right);
-      })
-      .map((mode) => {
-        const entry = states.get(mode);
-        if (!entry) throw new Error(`Missing frozen cancellation entry for ${mode}.`);
-        return { mode, entry, nextContent: JSON.stringify(entry.state, null, 2) };
-      });
-    const opened: Array<{ mode: string; entry: (typeof states extends Map<string, infer T> ? T : never); nextContent: string; handle: Awaited<ReturnType<typeof open>> }> = [];
-    try {
-      for (const change of orderedChanges) {
-        assertRunAuthority();
-        const handle = await open(change.entry.path, fsConstants.O_RDWR | fsConstants.O_NOFOLLOW);
-        const currentStat = await handle.stat();
-        const currentContent = await handle.readFile({ encoding: "utf-8" });
-        if (
-          !currentStat.isFile()
-          || !cancellationFileIdentityMatches(change.entry, currentStat)
-        ) {
-          await handle.close();
-          throw new Error(`Refusing cancellation because state identity changed: ${change.entry.path}.`);
-        }
-        if (currentContent !== change.entry.originalContent) {
-          await handle.close();
-          throw new Error(`Refusing cancellation because state content changed: ${change.entry.path}.`);
-        }
-        opened.push({ ...change, handle });
-      }
-
-      const committed: typeof opened = [];
-      const cancellationTestWriteFailureMode = options.testFaults?.writeFailureMode;
-      const cancellationTestRollbackFailureMode = options.testFaults?.rollbackFailureMode;
+    const commitCancellation = async () => {
+      const orderedChanges = [...changed]
+        .sort((left, right) => {
+          if (left === "ralph") return 1;
+          if (right === "ralph") return -1;
+          return left.localeCompare(right);
+        })
+        .map((mode) => {
+          const entry = states.get(mode);
+          if (!entry) throw new Error(`Missing frozen cancellation entry for ${mode}.`);
+          return { mode, entry, nextContent: JSON.stringify(entry.state, null, 2) };
+        });
+      const opened: Array<{ mode: string; entry: (typeof states extends Map<string, infer T> ? T : never); nextContent: string; handle: Awaited<ReturnType<typeof open>> }> = [];
       try {
-        for (const openedEntry of opened) {
+        for (const change of orderedChanges) {
           assertRunAuthority();
-          committed.push(openedEntry);
-          if (cancellationTestWriteFailureMode === openedEntry.mode) {
-            throw new Error(`Injected cancellation write failure for ${openedEntry.mode}.`);
+          const handle = await open(change.entry.path, fsConstants.O_RDWR | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+          const currentStat = await handle.stat();
+          if (
+            !currentStat.isFile() || currentStat.nlink !== 1
+            || !cancellationFileIdentityMatches(change.entry, currentStat)
+          ) {
+            await handle.close();
+            throw new Error(`Refusing cancellation because state identity changed: ${change.entry.path}.`);
           }
-          await openedEntry.handle.truncate(0);
-          await openedEntry.handle.write(openedEntry.nextContent, 0, "utf-8");
-          await openedEntry.handle.sync();
+          const currentContent = await handle.readFile({ encoding: "utf-8" });
+          if (currentContent !== change.entry.originalContent) {
+            await handle.close();
+            throw new Error(`Refusing cancellation because state content changed: ${change.entry.path}.`);
+          }
+          opened.push({ ...change, handle });
         }
-      } catch (writeError) {
-        let rollbackFailureCount = 0;
-        const rollbackFailureSample: string[] = [];
-        for (const committedEntry of committed.reverse()) {
-          try {
-            if (cancellationTestRollbackFailureMode === committedEntry.mode) {
-              throw new Error(`Injected cancellation rollback failure for ${committedEntry.mode}.`);
+
+        await options.testFaults?.afterOpen?.();
+        const assertVisible = (change: (typeof opened)[number]) => {
+          const visible = lstatSync(change.entry.path);
+          if (!visible.isFile() || visible.nlink !== 1
+            || !cancellationFileIdentityMatches(change.entry, visible)) {
+            throw new Error("Cancellation target replaced while open: " + change.entry.path);
+          }
+        };
+        const committed: typeof opened = [];
+        const cancellationTestWriteFailureMode = options.testFaults?.writeFailureMode;
+        const cancellationTestRollbackFailureMode = options.testFaults?.rollbackFailureMode;
+        try {
+          for (const openedEntry of opened) {
+            assertRunAuthority();
+            assertVisible(openedEntry);
+            committed.push(openedEntry);
+            if (cancellationTestWriteFailureMode === openedEntry.mode) {
+              throw new Error(`Injected cancellation write failure for ${openedEntry.mode}.`);
             }
-            await committedEntry.handle.truncate(0);
-            await committedEntry.handle.write(committedEntry.entry.originalContent, 0, "utf-8");
-            await committedEntry.handle.sync();
-          } catch {
-            rollbackFailureCount += 1;
-            if (rollbackFailureSample.length < 3) {
-              rollbackFailureSample.push(committedEntry.mode.replace(/[^A-Za-z0-9_-]/g, "_"));
+            await openedEntry.handle.truncate(0);
+            await openedEntry.handle.write(openedEntry.nextContent, 0, "utf-8");
+            await openedEntry.handle.sync();
+          }
+          for (const change of opened) assertVisible(change);
+        } catch (writeError) {
+          let rollbackFailureCount = 0;
+          const rollbackFailureSample: string[] = [];
+          for (const committedEntry of committed.reverse()) {
+            try {
+              // Never restore through a descriptor that no longer belongs
+              // to the frozen name or that has gained another link.
+              assertVisible(committedEntry);
+              if ((await committedEntry.handle.stat()).nlink !== 1) {
+                throw new Error("Refusing rollback through a linked cancellation target.");
+              }
+              if (cancellationTestRollbackFailureMode === committedEntry.mode) {
+                throw new Error(`Injected cancellation rollback failure for ${committedEntry.mode}.`);
+              }
+              await committedEntry.handle.truncate(0);
+              await committedEntry.handle.write(committedEntry.entry.originalContent, 0, "utf-8");
+              await committedEntry.handle.sync();
+            } catch {
+              rollbackFailureCount += 1;
+              if (rollbackFailureSample.length < 3) {
+                rollbackFailureSample.push(committedEntry.mode.replace(/[^A-Za-z0-9_-]/g, "_"));
+              }
             }
           }
+          if (rollbackFailureCount > 0) {
+            const primaryMessage = writeError instanceof Error ? writeError.message : String(writeError);
+            const sample = rollbackFailureSample.length > 0 ? `:${rollbackFailureSample.join(",")}` : "";
+            throw new Error(`${primaryMessage} (cancellation_rollback_failed:${rollbackFailureCount}${sample}).`, { cause: writeError });
+          }
+          throw writeError;
         }
-        if (rollbackFailureCount > 0) {
-          const primaryMessage = writeError instanceof Error ? writeError.message : String(writeError);
-          const sample = rollbackFailureSample.length > 0 ? `:${rollbackFailureSample.join(",")}` : "";
-          throw new Error(`${primaryMessage} (cancellation_rollback_failed:${rollbackFailureCount}${sample}).`, { cause: writeError });
-        }
-        throw writeError;
+      } finally {
+        await Promise.all(opened.map(({ handle }) => handle.close().catch(() => undefined)));
       }
-    } finally {
-      await Promise.all(opened.map(({ handle }) => handle.close().catch(() => undefined)));
+    };
+
+    // A summary is a derived record, never an active cancellation target.
+    // Preserve the existing primary/skill rollback even if the summary is
+    // unreadable. Detached sessions have a separate frozen authority set.
+    const supervisor = changed.has("autopilot") && !runSelection ? states.get("autopilot") : undefined;
+    if (supervisor) {
+      await withModeBindingOwnerTransaction(supervisor.path, async () => {
+        const revalidate = () => assertWritableStateScopeUnchanged(cwd, undefined, writableScope, baseStateDir);
+        await revalidate();
+        await commitCancellation();
+        try {
+          await refreshAutopilotRunState(dirname(supervisor.path), supervisor.state, writableScope.sessionId, revalidate);
+        } catch (error) {
+          throw new Error("Autopilot cancellation committed but the run summary could not be refreshed", { cause: error });
+        }
+      }, baseStateDir);
+    } else {
+      await commitCancellation();
     }
 
     for (const mode of reported) {

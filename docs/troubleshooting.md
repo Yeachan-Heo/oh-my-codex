@@ -180,6 +180,14 @@ sudo chown -R $(id -u):$(id -g) <repo>
 
 Use the repository root for `<repo>`. `omx doctor --force` attempts automatic ownership repair only when the repo root is owned by the invoking user; otherwise it leaves files unchanged and prints manual remediation guidance.
 
+## Autopilot still appears active after cancellation
+
+Check `omx autopilot status --session <id> --json` in the original workspace with its verified session ID. Compare the result with `omx state list-active --json` only when that command resolves to the same session.
+
+The session's `run-state.json` summarizes one run. It can refer to another workflow. On macOS and Linux, an Autopilot state write or ordinary CLI cancellation refreshes an existing summary for the same run. A later start can replace a terminal Autopilot summary in that session. Missing, unrelated or linked summaries stay untouched. Detached cancellation stays within its pinned files. On other platforms, use the primary status because the descriptor-based summary refresh is unavailable.
+
+If a command reports that cancellation committed but the summary refresh failed, check the supervisor before retrying. Preserve both records for diagnosis. Do not restart a task or clear another session based on the summary.
+
 ## Stale `doctor --team` or dead tmux session state
 
 `omx doctor --team`, `omx team resume`, or startup diagnostics can fail when a previous team state references a tmux session that no longer exists. The state may mention `resume_blocker`, or the dead session may be recorded under `.omx/state/team/<team-name>/config.json` or `manifest.v2.json`.

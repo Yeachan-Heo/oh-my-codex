@@ -35,7 +35,7 @@ async function assertVisibleParent(path: string, expected: { dev: number; ino: n
 async function readPinnedFile(operationPath: string): Promise<{ bytes: Buffer | null; identity: Identity | null }> {
   let file: FileHandle | null = null;
   try {
-    file = await open(operationPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    file = await open(operationPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     const before = await file.stat();
     const visible = await lstat(operationPath);
     if (!before.isFile() || before.nlink !== 1 || !visible.isFile() || visible.isSymbolicLink()
