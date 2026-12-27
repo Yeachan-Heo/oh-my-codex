@@ -1,0 +1,17 @@
+call subagent, question: model?
+
+---
+
+call: Terra Subagent, questtion: model?
+
+---
+
+call: Terra Subagent, questtion: уour model?
+
+---
+
+your model?
+
+---
+
+your model? luna/Terra
