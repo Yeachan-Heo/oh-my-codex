@@ -255,6 +255,13 @@ import { resolveVerifiedDetachedTeamContext, type VerifiedDetachedTeamContext } 
 import { ensureReusableNodeModules } from "../utils/repo-deps.js";
 import { appendGitInfoExclude } from "../utils/git-layout.js";
 import { findLatestSession } from "../session-history/search.js";
+import {
+  isWellFormedOmxSessionId,
+  revalidateOmxResumeSession,
+  resolveLatestOmxResumeSession,
+  resolveOmxResumeSession,
+  type OmxResumeMapping,
+} from "../session-history/omx-resume.js";
 import { extractCodexDirectoryOverride, formatResumeBlock, resolveEffectiveSessionCwd, resolveResumeSessionTarget } from "./resume-hint.js";
 import { resolveWorktreeToolContext, worktreeToolContextEnv } from "../utils/worktree-tool-context.js";
 import {
@@ -2456,6 +2463,72 @@ export function extractExplicitResumeSessionId(args: string[]): string | undefin
   return omxArgs.slice(resumeIndex + 1).find((arg) => RESUME_SESSION_UUID_PATTERN.test(arg));
 }
 
+function resumePositionalSessionIndex(args: string[]): number | undefined {
+  const { omxArgs } = splitOmxArgsAtEndOfOptions(args);
+  const resumeIndex = findResumeCodexSubcommandIndex(args);
+  if (resumeIndex < 0) return undefined;
+  for (let index = resumeIndex + 1; index < omxArgs.length; index += 1) {
+    const arg = omxArgs[index]!;
+    if (arg === "--codex-home") {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--codex-home=")) continue;
+    const optionValue = resolveCodexGlobalOptionValue(arg);
+    if (optionValue?.valueArity === "single") {
+      if (!optionValue.attached) index += 1;
+      continue;
+    }
+    if (optionValue?.valueArity === "variadic") {
+      if (optionValue.attached) continue;
+      let nextIndex = index + 1;
+      while (nextIndex < omxArgs.length && !omxArgs[nextIndex]!.startsWith("-")) nextIndex += 1;
+      index = nextIndex - 1;
+      continue;
+    }
+    if (arg.startsWith("-")) continue;
+    return index;
+  }
+  return undefined;
+}
+
+/** Explicit OMX session ID selector after `resume`, if present. */
+export function extractExplicitOmxResumeSessionId(args: string[]): string | undefined {
+  const { omxArgs } = splitOmxArgsAtEndOfOptions(args);
+  const index = resumePositionalSessionIndex(args);
+  if (index === undefined) return undefined;
+  const candidate = omxArgs[index]!;
+  if (!/^omx-/i.test(candidate)) return undefined;
+  if (!isWellFormedOmxSessionId(candidate)) {
+    throw new Error("omx resume: malformed OMX session ID selector.");
+  }
+  return candidate;
+}
+
+function replaceExplicitOmxResumeSessionId(args: string[], selector: string, nativeSessionId: string): string[] {
+  const { omxArgs, suffix } = splitOmxArgsAtEndOfOptions(args);
+  const index = resumePositionalSessionIndex(args);
+  if (index === undefined || omxArgs[index] !== selector) {
+    throw new Error(`omx resume: unable to preserve OMX session selector ${selector}.`);
+  }
+  const replaced = [...omxArgs];
+  replaced[index] = nativeSessionId;
+  return [...replaced, ...suffix];
+}
+
+function replaceResumeLastSelector(args: string[], nativeSessionId: string): string[] {
+  const { omxArgs, suffix } = splitOmxArgsAtEndOfOptions(args);
+  const resumeIndex = findResumeCodexSubcommandIndex(args);
+  if (resumeIndex < 0) throw new Error('omx resume --last: resume subcommand was not found.');
+  const selectorIndexes = omxArgs.flatMap((arg, index) => index > resumeIndex && arg === '--last' ? [index] : []);
+  if (selectorIndexes.length !== 1) {
+    throw new Error('omx resume --last: expected exactly one --last selector.');
+  }
+  const replaced = [...omxArgs];
+  replaced[selectorIndexes[0]!] = nativeSessionId;
+  return [...replaced, ...suffix];
+}
+
 function resumeRequestsLast(args: string[]): boolean {
   const { omxArgs } = splitOmxArgsAtEndOfOptions(args);
   const resumeIndex = omxArgs.indexOf("resume");
@@ -3448,22 +3521,66 @@ function hasErrnoCode(error: unknown, code: string): boolean {
   );
 }
 
+function normalizeDetachedOmxSessionId(value: unknown): string | undefined {
+  const id = normalizeSessionId(value);
+  return id && /^omx-[A-Za-z0-9_-]{1,60}$/.test(id) ? id : undefined;
+}
+
+function normalizeDetachedNativeSessionId(value: unknown): string | undefined {
+  const id = normalizeSessionId(value);
+  return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id) ? id : undefined;
+}
+
 
 function isMissingTmuxLaunchNoise(error: unknown): boolean {
   return error instanceof Error && /spawnSync tmux ENOENT/i.test(error.message);
 }
 
-function reportSessionPointerLaunchAbortGuidance(
+async function reportSessionPointerLaunchAbortGuidance(
   error: unknown,
   cwd: string,
   options: { resumeLaunch: boolean; allowDistinctRootGuidance: boolean },
-): void {
+): Promise<void> {
   if (!isSessionPointerLaunchAbort(error)) return;
+  let status = sessionPointerGuidanceStatusFromAbort(error);
+  let ownerOmxSessionId: string | undefined;
+  let nativeSessionId: string | undefined;
+  let tmuxSessionName: string | undefined;
+  if (error.code === "session_pointer_owner_conflict") {
+    try {
+      const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
+      status = sessionPointerGuidanceStatusFromPointerStatus(pointer.status);
+      if (pointer.status === "usable") {
+        ownerOmxSessionId = normalizeDetachedOmxSessionId(pointer.state?.session_id);
+        nativeSessionId = normalizeDetachedNativeSessionId(pointer.state?.native_session_id);
+        tmuxSessionName = pointer.state?.tmux_session_name;
+        if (tmuxSessionName) {
+          try {
+            const attached = execTmuxFileSync(
+              ["display-message", "-p", "-t", tmuxSessionName, "#{session_attached}"],
+              { stdio: ["ignore", "pipe", "ignore"], encoding: "utf-8" },
+            ).trim();
+            if (/^[1-9][0-9]*$/.test(attached)) status = "live-attached";
+            else status = "live-unattached";
+          } catch {
+            status = "live-unattached";
+          }
+        } else {
+          status = "live-unattached";
+        }
+      }
+    } catch {
+      status = "uncertain";
+    }
+  }
   reportSessionPointerNextSteps({
-    status: sessionPointerGuidanceStatusFromAbort(error),
+    status,
     cwd,
     resumeLaunch: options.resumeLaunch,
     allowDistinctRootGuidance: options.allowDistinctRootGuidance,
+    ownerOmxSessionId,
+    nativeSessionId,
+    tmuxSessionName,
   });
 }
 /**
@@ -3473,20 +3590,65 @@ function reportSessionPointerLaunchAbortGuidance(
  * `cwd` selects the root that produced the conflict, mirroring the ordinary
  * path's cwd-default gating without weakening any ownership check.
  */
-export function reportDetachedSessionPointerGuidance(
+export async function reportDetachedSessionPointerGuidance(
   error: unknown,
   cwd: string = process.cwd(),
   resumeLaunch = false,
-): void {
+): Promise<void> {
   const candidate = findDetachedSessionPointerAbort(error);
   if (!candidate) return;
+  let status = sessionPointerGuidanceStatusFromAbort({ code: candidate.code, pointerStatus: candidate.pointerStatus });
+  let ownerOmxSessionId: string | undefined;
+  let nativeSessionId: string | undefined;
+  let tmuxSessionName: string | undefined;
+  if (candidate.code === "session_pointer_owner_conflict") {
+    try {
+      const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
+      const currentOwner = normalizeDetachedOmxSessionId(pointer.state?.session_id);
+      const reportedOwner = normalizeDetachedOmxSessionId(candidate.ownerOmxSessionId);
+      const currentNative = normalizeDetachedNativeSessionId(pointer.state?.native_session_id);
+      const reportedNative = normalizeDetachedNativeSessionId(candidate.nativeSessionId);
+      if (pointer.status === "absent") {
+        // No pointer remains at this cwd; keep the bounded abort-derived status so
+        // the carried owner-conflict guidance stays actionable.
+      } else if (!currentOwner || !reportedOwner || currentOwner !== reportedOwner
+        || (candidate.nativeSessionId !== undefined && (!reportedNative || currentNative !== reportedNative))) {
+        status = pointer.status === "identity-indeterminate" ? "identity-indeterminate" : "uncertain";
+      } else if (pointer.status === "stale-dead") {
+        status = "stale-dead";
+        ownerOmxSessionId = currentOwner;
+        nativeSessionId = currentNative;
+      } else if (pointer.status !== "usable") {
+        status = pointer.status === "identity-indeterminate" ? "identity-indeterminate" : "uncertain";
+      } else {
+        status = "live-unattached";
+        ownerOmxSessionId = currentOwner;
+        nativeSessionId = currentNative;
+        tmuxSessionName = pointer.state?.tmux_session_name;
+        if (tmuxSessionName) {
+          try {
+            const attached = execTmuxFileSync(
+              ["display-message", "-p", "-t", tmuxSessionName, "#{session_attached}"],
+              { stdio: ["ignore", "pipe", "ignore"], encoding: "utf-8" },
+            ).trim();
+            if (/^[1-9][0-9]*$/.test(attached)) status = "live-attached";
+          } catch {
+            // Tmux state is unavailable; retain the safe doctor path.
+          }
+        }
+      }
+    } catch {
+      status = "uncertain";
+    }
+  }
   reportSessionPointerNextSteps({
-    status: candidate.code === "session_pointer_owner_conflict"
-      ? "usable"
-      : sessionPointerGuidanceStatusFromAbort({ code: candidate.code, pointerStatus: candidate.pointerStatus }),
+    status,
     cwd,
     resumeLaunch,
     allowDistinctRootGuidance: !resumeLaunch,
+    ownerOmxSessionId,
+    nativeSessionId,
+    tmuxSessionName,
   });
 }
 
@@ -5407,7 +5569,9 @@ if (command !== "launch" && command !== "resume") {
     if (err instanceof DetachedLaunchSafetyError) {
       console.error(`Error: ${err.message}`);
       console.error(`[omx] detached launch safety report: ${renderDetachedLaunchSafetyReport(err)}`);
-      reportDetachedSessionPointerGuidance(err.cause, process.cwd(), findResumeCodexSubcommandIndex(args) >= 0);
+      const carriedAbort = findDetachedSessionPointerAbort(err.cause);
+      if (carriedAbort) console.error(`[omx] session pointer launch aborted: ${carriedAbort.code}`);
+      await reportDetachedSessionPointerGuidance(err.cause, process.cwd(), findResumeCodexSubcommandIndex(args) >= 0);
     } else {
       console.error(`Error: ${err instanceof Error ? err.message : err}`);
     }
@@ -5796,6 +5960,9 @@ export async function launchWithHud(args: string[]): Promise<void> {
     await warnIfNativeSessionContextHooksUnavailable(cwd, process.env);
   }
 
+  // Validate user-supplied OMX selectors before resume preparation can create
+  // a temporary project runtime home that would need cleanup on failure.
+  const explicitOmxResumeSessionId = extractExplicitOmxResumeSessionId(normalizedArgs);
   const resumePrepared = isResumeCodexLaunch(normalizedArgs)
     ? await prepareResumeCodexHomeForLaunch(launchCwd, sessionId, normalizedArgs, process.env)
     : null;
@@ -5808,13 +5975,54 @@ export async function launchWithHud(args: string[]): Promise<void> {
   const codexHomeOverride = preparedCodexHome.codexHomeOverride;
   const sqliteHomeOverride = preparedCodexHome.sqliteHomeOverride;
   const projectLocalCodexHomeForCleanup = preparedCodexHome.projectLocalCodexHomeForCleanup;
-  if (resumePrepared && resumeRequestsLast(normalizedArgs)) {
-    const newest = await findLatestSession({ 
-      codexHomeDirs: [codexHomeOverride ?? codexHome()],
-    });
-    if (!newest) {
+  const resumeCodexHomeDirs = [codexHomeOverride ?? codexHome()];
+  let explicitOmxResumeMapping: OmxResumeMapping | undefined;
+  let latestOmxResumeMapping: OmxResumeMapping | undefined;
+  if (explicitOmxResumeSessionId) {
+    try {
+      const pointerContext = resolveSessionPointerContext(cwd);
+      explicitOmxResumeMapping = await resolveOmxResumeSession(explicitOmxResumeSessionId, {
+        lifecycleLogDirectory: join(dirname(pointerContext.baseStateDir), "logs"),
+        codexHomeDirs: resumeCodexHomeDirs,
+      });
+      normalizedArgs = replaceExplicitOmxResumeSessionId(
+        normalizedArgs,
+        explicitOmxResumeSessionId,
+        explicitOmxResumeMapping.nativeSessionId,
+      );
+    } catch (error) {
       await cleanupRuntimeCodexHome(preparedCodexHome.runtimeCodexHomeForCleanup, projectLocalCodexHomeForCleanup).catch(logCliOperationFailure);
-      throw new Error("omx resume --last: no previous sessions found for this context. Start one with `omx`, or pass --codex-home <path> / drop --project to search elsewhere.");
+      throw error;
+    }
+  }
+  if (resumePrepared && resumeRequestsLast(normalizedArgs)) {
+    if (explicitOmxResumeSessionId) {
+      await cleanupRuntimeCodexHome(preparedCodexHome.runtimeCodexHomeForCleanup, projectLocalCodexHomeForCleanup).catch(logCliOperationFailure);
+      throw new Error('omx resume: --last cannot be combined with an explicit OMX session ID.');
+    }
+    try {
+      const pointerContext = resolveSessionPointerContext(cwd);
+      latestOmxResumeMapping = await resolveLatestOmxResumeSession({
+        lifecycleLogDirectory: join(dirname(pointerContext.baseStateDir), 'logs'),
+        codexHomeDirs: resumeCodexHomeDirs,
+      });
+      normalizedArgs = replaceResumeLastSelector(normalizedArgs, latestOmxResumeMapping.nativeSessionId);
+    } catch (error) {
+      await cleanupRuntimeCodexHome(preparedCodexHome.runtimeCodexHomeForCleanup, projectLocalCodexHomeForCleanup).catch(logCliOperationFailure);
+      throw error;
+    }
+  }
+  const resolvedResumeMapping = explicitOmxResumeMapping ?? latestOmxResumeMapping;
+  if (resolvedResumeMapping) {
+    try {
+      const pointerContext = resolveSessionPointerContext(cwd);
+      await revalidateOmxResumeSession(resolvedResumeMapping, {
+        lifecycleLogDirectory: join(dirname(pointerContext.baseStateDir), "logs"),
+        codexHomeDirs: resumeCodexHomeDirs,
+      });
+    } catch (error) {
+      await cleanupRuntimeCodexHome(preparedCodexHome.runtimeCodexHomeForCleanup, projectLocalCodexHomeForCleanup).catch(logCliOperationFailure);
+      throw error;
     }
   }
   // Resume guard, step 2: recover a verified-dead pointer only once resume is
@@ -5876,7 +6084,7 @@ export async function launchWithHud(args: string[]): Promise<void> {
       logEstablishmentCleanupEvidence(err);
       if (isSessionPointerLaunchAbort(err)) {
         console.error(`[omx] session pointer launch aborted: ${err.code}`);
-        reportSessionPointerLaunchAbortGuidance(err, cwd, {
+        await reportSessionPointerLaunchAbortGuidance(err, cwd, {
           resumeLaunch: isResumeCodexLaunch(normalizedArgs),
           allowDistinctRootGuidance: cwd === launchCwd && !parsedWorktree.mode.enabled && !isResumeCodexLaunch(normalizedArgs),
         });
@@ -5895,6 +6103,7 @@ export async function launchWithHud(args: string[]): Promise<void> {
   }
 
   let postLaunchHandledExternally = false;
+  let detachedPointerAbortSeen = false;
   const resumeBlockStartedAtMs = Date.now() - 1000;
   const isResumeLaunch = isResumeCodexLaunch(normalizedArgs);
   // Use the effective cwd that was actually passed to runCodex
@@ -5907,6 +6116,7 @@ export async function launchWithHud(args: string[]): Promise<void> {
     codexDirOverride,
   );
   const printExitResumeBlock = async (): Promise<void> => {
+    if (detachedPointerAbortSeen) return;
     if (launchPolicy === "detached-tmux" && !detachedPreflight?.shouldAttach) return;
     try {
       // Search both runtime home and project's durable home (for detached cleanup case)
@@ -6008,6 +6218,8 @@ export async function launchWithHud(args: string[]): Promise<void> {
     );
     postLaunchHandledExternally = launchResult.postLaunchHandledExternally;
   } catch (error) {
+    detachedPointerAbortSeen = findDetachedSessionPointerAbort(error) !== undefined
+      || (error instanceof DetachedLaunchSafetyError && findDetachedSessionPointerAbort(error.cause) !== undefined);
     if (error instanceof DetachedLaunchSafetyError) postLaunchHandledExternally = true;
     throw error;
   } finally {
@@ -6108,7 +6320,7 @@ export async function execWithOverlay(args: string[]): Promise<void> {
     logEstablishmentCleanupEvidence(err);
     if (isSessionPointerLaunchAbort(err)) {
       console.error(`[omx] session pointer launch aborted: ${err.code}`);
-      reportSessionPointerLaunchAbortGuidance(err, cwd, {
+      await reportSessionPointerLaunchAbortGuidance(err, cwd, {
         resumeLaunch: isResumeCodexLaunch(normalizedArgs),
         allowDistinctRootGuidance: cwd === launchCwd && !parsedWorktree.mode.enabled && !isResumeCodexLaunch(normalizedArgs),
       });
@@ -6770,6 +6982,8 @@ interface DetachedLeaderReport {
   abortCode?: string;
   /** Bounded pointer classification carried beside the abort code. */
   pointerStatus?: string;
+  ownerOmxSessionId?: string;
+  nativeSessionId?: string;
   finalized?: boolean;
   exitStatus?: number;
   hud?: DetachedHudAuthority;
@@ -6783,7 +6997,7 @@ interface DetachedLeaderReport {
  */
 function detachedSessionPointerAbortFields(
   failure: unknown,
-): { abortCode?: string; pointerStatus?: string } {
+): { abortCode?: string; pointerStatus?: string; ownerOmxSessionId?: string; nativeSessionId?: string } {
   const abort = isSessionPointerLaunchAbort(failure)
     ? failure
     : failure instanceof AggregateError
@@ -6791,9 +7005,13 @@ function detachedSessionPointerAbortFields(
       : undefined;
   if (!abort) return {};
   const pointerStatus = (abort as { pointerStatus?: unknown }).pointerStatus;
+  const ownerOmxSessionId = normalizeDetachedOmxSessionId((abort as { canonicalSessionId?: unknown }).canonicalSessionId);
+  const nativeSessionId = normalizeDetachedNativeSessionId((abort as { nativeSessionId?: unknown }).nativeSessionId);
   return {
     abortCode: abort.code,
     ...(isSessionPointerAbortPointerStatus(pointerStatus) ? { pointerStatus } : {}),
+    ...(ownerOmxSessionId ? { ownerOmxSessionId } : {}),
+    ...(nativeSessionId ? { nativeSessionId } : {}),
   };
 }
 /**
@@ -6809,12 +7027,18 @@ function detachedLeaderFailureError(report: DetachedLeaderReport): Error {
     code?: string;
     abortedSessionPointer?: true;
     pointerStatus?: string;
+    ownerOmxSessionId?: string;
+    nativeSessionId?: string;
   };
   error.code = report.abortCode;
   error.abortedSessionPointer = true;
   if (isSessionPointerAbortPointerStatus(report.pointerStatus)) {
     error.pointerStatus = report.pointerStatus;
   }
+  const ownerOmxSessionId = normalizeDetachedOmxSessionId(report.ownerOmxSessionId);
+  const nativeSessionId = normalizeDetachedNativeSessionId(report.nativeSessionId);
+  if (ownerOmxSessionId) error.ownerOmxSessionId = ownerOmxSessionId;
+  if (nativeSessionId) error.nativeSessionId = nativeSessionId;
   return error;
 }
 
@@ -6823,6 +7047,8 @@ export function detachedLeaderFailureErrorForTest(report: {
   error?: string;
   abortCode?: string;
   pointerStatus?: string;
+  ownerOmxSessionId?: string;
+  nativeSessionId?: string;
 }): Error {
   return detachedLeaderFailureError({
     version: 1, kind: "failed", nonce: "test", sessionId: "test-session", sessionName: "test-name",
@@ -6838,7 +7064,7 @@ export function detachedLeaderFailureErrorForTest(report: {
  */
 function findDetachedSessionPointerAbort(
   error: unknown,
-): { code: string; pointerStatus?: string } | undefined {
+): { code: string; pointerStatus?: string; ownerOmxSessionId?: string; nativeSessionId?: string } | undefined {
   const candidates: unknown[] = [error];
   if (error instanceof AggregateError) candidates.push(...error.errors);
   for (const candidate of candidates) {
@@ -6846,6 +7072,8 @@ function findDetachedSessionPointerAbort(
       code?: unknown;
       abortedSessionPointer?: unknown;
       pointerStatus?: unknown;
+      ownerOmxSessionId?: unknown;
+      nativeSessionId?: unknown;
     } | undefined;
     if (marker && marker.abortedSessionPointer === true && typeof marker.code === "string") {
       return {
@@ -6853,6 +7081,8 @@ function findDetachedSessionPointerAbort(
         ...(isSessionPointerAbortPointerStatus(marker.pointerStatus)
           ? { pointerStatus: marker.pointerStatus }
           : {}),
+        ...(normalizeDetachedOmxSessionId(marker.ownerOmxSessionId) ? { ownerOmxSessionId: normalizeDetachedOmxSessionId(marker.ownerOmxSessionId) } : {}),
+        ...(normalizeDetachedNativeSessionId(marker.nativeSessionId) ? { nativeSessionId: normalizeDetachedNativeSessionId(marker.nativeSessionId) } : {}),
       };
     }
   }
@@ -6975,6 +7205,8 @@ function readDetachedLeaderReport(path: string): DetachedLeaderReport | undefine
     if (report.exitStatus !== undefined && (!Number.isSafeInteger(report.exitStatus) || Number(report.exitStatus) < 0 || Number(report.exitStatus) > 255)) return undefined;
     if (report.abortCode !== undefined && (typeof report.abortCode !== "string" || report.abortCode.length > 128 || !/^[a-z_]+$/.test(report.abortCode))) return undefined;
     if (report.pointerStatus !== undefined && !isSessionPointerAbortPointerStatus(report.pointerStatus)) return undefined;
+    if (report.ownerOmxSessionId !== undefined && normalizeDetachedOmxSessionId(report.ownerOmxSessionId) !== report.ownerOmxSessionId) return undefined;
+    if (report.nativeSessionId !== undefined && normalizeDetachedNativeSessionId(report.nativeSessionId) !== report.nativeSessionId) return undefined;
     return report as unknown as DetachedLeaderReport;
   } catch { return undefined; }
 }
@@ -8366,6 +8598,10 @@ async function runCodex(
       ...(!launchOwnedControlPlane && omxRootOverride ? { OMX_ROOT: omxRootOverride } : {}),
       ...runtimeEnvOverlay,
       ...launchOwnedControlPlaneEnv,
+      OMX_EFFECTIVE_CWD: resolve(
+        cwd,
+        extractCodexDirectoryOverride(launchArgs) ?? '.',
+      ),
     },
     omxBin,
   );

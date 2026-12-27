@@ -443,6 +443,8 @@ export interface SessionStartOptions {
   /** @internal Scoped deterministic regular-file fsync seam. */
   regularFileSync?: (platform: NodeJS.Platform) => Promise<void>;
   nativeSessionId?: string;
+  /** Effective Codex cwd, distinct from the lifecycle root when launched with -C. */
+  effectiveCwd?: string;
   previousNativeSessionId?: string;
   nativeSessionSwitchedAt?: string;
   /**
@@ -3909,6 +3911,9 @@ export async function reconcileNativeSessionStart(
     native_session_id: normalizedNativeSessionId ?? nativeSessionId,
     pid: result.value.pid,
     timestamp: new Date().toISOString(),
+    ...(typeof options.effectiveCwd === 'string' && options.effectiveCwd.trim()
+      ? { effective_cwd: options.effectiveCwd.trim() }
+      : {}),
   }).catch(() => {});
   return result.value;
 }

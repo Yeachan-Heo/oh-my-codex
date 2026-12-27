@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { buildResumeCommand, extractCodexDirectoryOverride, formatResumeBlock, resolveEffectiveSessionCwd, shellQuote } from '../resume-hint.js';
 import { findLatestSession } from '../../session-history/search.js';
 import { extractExplicitResumeSessionId, findResumeCodexSubcommandIndex, parseResumeCodexHomeSelection } from '../index.js';
-import { type SessionState } from '../../hooks/session.js';
+import { type SessionState, writeSessionStart } from '../../hooks/session.js';
 
 const SID = '01a1bee6-529f-7f43-bb86-e85cdc099614';
 const SIDE_CHAT_SID = '01a1bee6-529f-7f43-bb86-e85cdc099615';
@@ -514,10 +514,17 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
 
   it('resume --last with no sessions errors clearly and does not launch codex', async () => {
     const { wd, fakeBin } = await setup(false);
+    const invocationMarker = join(wd, 'codex-invoked');
     try {
-      const r = run(['resume', '--last'], wd, fakeBin);
+      await writeFile(join(fakeBin, 'codex'), `#!/bin/sh\ntouch "${invocationMarker}"\nexit 0\n`, { mode: 0o755 });
+      const r = run(['resume', '--last'], wd, fakeBin, {
+        OMX_ROOT: '',
+        OMX_STATE_ROOT: '',
+        OMX_SESSION_ID: '',
+      });
       assert.notEqual(r.status, 0);
-      assert.match(r.stderr, /no previous sessions found/, r.stderr);
+      assert.match(r.stderr, /no eligible OMX sessions found/, r.stderr);
+      await assert.rejects(readFile(invocationMarker), { code: 'ENOENT' });
     } finally { await rm(wd, { recursive: true, force: true }); }
   });
 
@@ -541,13 +548,20 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
   it('omx resume --last prints the resolved session id', async () => {
     const { wd, fakeBin } = await setup(false);
     try {
+      const omxSessionId = `omx-${Date.now()}-hint01`;
+      await writeSessionStart(wd, omxSessionId, { nativeSessionId: SID });
+      await rm(join(wd, '.omx', 'state', 'session.json'));
       const codexHome = join(wd, 'home', '.codex');
       const rollout = join(codexHome, 'sessions', '2026', '11', '09', 'rollout-a.jsonl');
       await mkdir(dirname(rollout), { recursive: true });
       await writeFile(rollout, `${JSON.stringify({ type: 'session_meta', payload: { id: SID, cwd: wd } })}\n`);
       // fake codex touches the rollout so it is newer than the launch start
       await writeFile(join(fakeBin, 'codex'), `#!/bin/sh\ntouch "${rollout}"\nexit 0\n`, { mode: 0o755 });
-      const r = run(['resume', '--last'], wd, fakeBin);
+      const r = run(['resume', '--last'], wd, fakeBin, {
+        OMX_ROOT: '',
+        OMX_STATE_ROOT: '',
+        OMX_SESSION_ID: '',
+      });
       assert.match(r.stderr, new RegExp(`Session id: ${SID}`), r.stderr);
       assert.match(r.stderr, new RegExp(`omx resume ${SID}`), r.stderr);
     } finally { await rm(wd, { recursive: true, force: true }); }

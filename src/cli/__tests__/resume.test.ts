@@ -423,19 +423,31 @@ printf 'fake-codex:%s\n' "$*"
     try {
       const home = join(wd, 'home');
       const explicitCodexHome = join(wd, 'explicit-codex-home');
+      const stateRoot = join(wd, 'omx-root');
+      const logDirectory = join(stateRoot, '.omx', 'logs');
       const fakeBin = join(wd, 'bin');
       const fakeCodexPath = join(fakeBin, 'codex');
       const fakePsPath = join(fakeBin, 'ps');
-      const rolloutPath = join(explicitCodexHome, 'sessions', '2026', '06', '17', 'rollout-explicit-session.jsonl');
+      const nativeSessionId = '01a2b3dc-31f9-7511-bbb9-ea1bbc713883';
+      const omxSessionId = 'omx-1798313877733-cccccc';
+      const rolloutPath = join(explicitCodexHome, 'sessions', '2026', '06', '17', `rollout-${nativeSessionId}.jsonl`);
 
       await mkdir(home, { recursive: true });
       await mkdir(fakeBin, { recursive: true });
+      await mkdir(logDirectory, { recursive: true });
       await mkdir(dirname(rolloutPath), { recursive: true });
-      await writeFile(rolloutPath, '{"type":"session_meta","payload":{"id":"explicit-session"}}\n');
+      await writeFile(join(logDirectory, 'omx-2026-12-26.jsonl'), JSON.stringify({
+        event: 'session_start',
+        session_id: omxSessionId,
+        native_session_id: nativeSessionId,
+        timestamp: '2026-12-26T12:00:00.000Z',
+        cwd: wd,
+      }) + '\n');
+      await writeFile(rolloutPath, JSON.stringify({ type: 'session_meta', payload: { id: nativeSessionId, cwd: wd } }) + '\n');
       await writeFile(fakeCodexPath, `#!/bin/sh
 printf 'fake-codex:%s\n' "$*"
 printf 'codex-home:%s\n' "$CODEX_HOME"
-if [ -f "$CODEX_HOME/sessions/2026/06/17/rollout-explicit-session.jsonl" ]; then echo explicit-rollout-present=yes; else echo explicit-rollout-present=no; fi
+      if [ -f "$CODEX_HOME/sessions/2026/06/17/rollout-${nativeSessionId}.jsonl" ]; then echo explicit-rollout-present=yes; else echo explicit-rollout-present=no; fi
 `);
       await chmod(fakeCodexPath, 0o755);
       await writeFile(fakePsPath, '#!/bin/sh\nexit 0\n');
@@ -443,6 +455,7 @@ if [ -f "$CODEX_HOME/sessions/2026/06/17/rollout-explicit-session.jsonl" ]; then
 
       const result = runOmx(wd, ['resume', '--codex-home', explicitCodexHome, '--last'], {
         HOME: home,
+        OMX_ROOT: stateRoot,
         PATH: `${fakeBin}:/usr/bin:/bin`,
         OMX_AUTO_UPDATE: '0',
         OMX_NOTIFY_FALLBACK: '0',
@@ -450,7 +463,8 @@ if [ -f "$CODEX_HOME/sessions/2026/06/17/rollout-explicit-session.jsonl" ]; then
       });
 
       assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
-      assert.match(result.stdout, /fake-codex:resume --last\b/);
+      assert.match(result.stdout, new RegExp(`fake-codex:resume ${nativeSessionId}\\b`));
+      assert.doesNotMatch(result.stdout, /fake-codex:resume --last\b/);
       assert.match(result.stdout, new RegExp(`codex-home:${explicitCodexHome.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
       assert.match(result.stdout, /explicit-rollout-present=yes/);
     } finally {
@@ -800,37 +814,234 @@ fi | sort
     }
   });
 
-  it('forwards --last to codex resume through the normal launch wrapper', async () => {
+  it('resolves --last to the newest eligible OMX session instead of forwarding it to Codex', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-resume-cli-'));
     try {
       const home = join(wd, 'home');
       const fakeBin = join(wd, 'bin');
       const fakeCodexPath = join(fakeBin, 'codex');
       const fakePsPath = join(fakeBin, 'ps');
+      const stateRoot = join(wd, 'omx-root');
+      const logDirectory = join(stateRoot, '.omx', 'logs');
+      const codexHome = join(home, '.codex');
+      const olderNativeId = '01a2b3dc-31f9-7511-bbb9-ea1bbc713881';
+      const newestNativeId = '01a2b3dc-31f9-7511-bbb9-ea1bbc713882';
 
       await mkdir(home, { recursive: true });
       await mkdir(fakeBin, { recursive: true });
+      await mkdir(logDirectory, { recursive: true });
       await writeFile(fakeCodexPath, '#!/bin/sh\nprintf \'fake-codex:%s\\n\' \"$*\"\n');
       await chmod(fakeCodexPath, 0o755);
       await writeFile(fakePsPath, '#!/bin/sh\nexit 0\n');
       await chmod(fakePsPath, 0o755);
-      const seededRollout = join(home, '.codex', 'sessions', '2026', '11', '09', 'rollout-seed.jsonl');
-      await mkdir(dirname(seededRollout), { recursive: true });
-      await writeFile(seededRollout, '{"type":"session_meta","payload":{"id":"seed-session"}}\n');
+      await writeFile(join(logDirectory, 'omx-2026-12-26.jsonl'), [
+        JSON.stringify({ event: 'session_start', session_id: 'omx-1798313877731-aaaaaa', native_session_id: olderNativeId, timestamp: '2026-12-26T10:00:00.000Z', cwd: wd }),
+        JSON.stringify({ event: 'session_start', session_id: 'omx-1798313877732-bbbbbb', native_session_id: newestNativeId, timestamp: '2026-12-26T11:00:00.000Z', cwd: wd }),
+      ].join('\n'));
+      const olderRollout = join(codexHome, 'sessions', '2026', '12', '26', 'rollout-' + olderNativeId + '.jsonl');
+      const newestRollout = join(codexHome, 'sessions', '2026', '12', '26', 'rollout-' + newestNativeId + '.jsonl');
+      await mkdir(dirname(olderRollout), { recursive: true });
+      await writeFile(olderRollout, JSON.stringify({ type: 'session_meta', payload: { id: olderNativeId, timestamp: '2026-12-26T10:00:00.000Z', cwd: wd } }) + '\n');
+      await writeFile(newestRollout, JSON.stringify({ type: 'session_meta', payload: { id: newestNativeId, timestamp: '2026-12-26T11:00:00.000Z', cwd: wd } }) + '\n');
+      await utimes(olderRollout, 2000, 2000);
+      await utimes(newestRollout, 1000, 1000);
 
       const result = runOmx(wd, ['resume', '--last'], {
         HOME: home,
-        CODEX_HOME: join(home, '.codex'),
+        CODEX_HOME: codexHome,
+        OMX_ROOT: stateRoot,
         PATH: `${fakeBin}:/usr/bin:/bin`,
         OMX_AUTO_UPDATE: '0',
         OMX_NOTIFY_FALLBACK: '0',
         OMX_HOOK_DERIVED_SIGNALS: '0',
+        OMX_LAUNCH_POLICY: 'direct',
       });
 
       assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
-      assert.match(result.stdout, /fake-codex:resume --last\b/);
+      assert.match(result.stdout, new RegExp('fake-codex:resume ' + newestNativeId + '\\b'));
+      assert.doesNotMatch(result.stdout, /fake-codex:resume --last\b/);
+      assert.doesNotMatch(result.stdout, new RegExp(olderNativeId));
     } finally {
       await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not fall back to Codex --last when no eligible OMX launch exists', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-resume-last-no-candidate-'));
+    try {
+      const home = join(wd, 'home');
+      const stateRoot = join(wd, 'omx-root');
+      const logDirectory = join(stateRoot, '.omx', 'logs');
+      const fakeBin = join(wd, 'bin');
+      const fakeCodexPath = join(fakeBin, 'codex');
+      await mkdir(home, { recursive: true });
+      await mkdir(logDirectory, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeFile(fakeCodexPath, '#!/bin/sh\nprintf \'fake-codex:%s\\n\' "$*"\n');
+      await chmod(fakeCodexPath, 0o755);
+      const codexOnly = join(home, '.codex', 'sessions', '2026', '12', '26', 'rollout-codex-only.jsonl');
+      await mkdir(dirname(codexOnly), { recursive: true });
+      await writeFile(codexOnly, '{"type":"session_meta","payload":{"id":"codex-only"}}\n');
+
+      const result = runOmx(wd, ['resume', '--last'], {
+        HOME: home,
+        CODEX_HOME: join(home, '.codex'),
+        OMX_ROOT: stateRoot,
+        PATH: [fakeBin, '/usr/bin', '/bin'].join(':'),
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_HOOK_DERIVED_SIGNALS: '0',
+        OMX_LAUNCH_POLICY: 'direct',
+      });
+
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /no eligible OMX sessions found/);
+      assert.doesNotMatch(result.stdout, /fake-codex:/);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves an explicit OMX session ID to its exact native Codex UUID before launch', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-resume-omx-id-'));
+    try {
+      const stateRoot = join(wd, 'omx-root');
+      const logDirectory = join(stateRoot, '.omx', 'logs');
+      const codexHome = join(wd, 'codex-home');
+      const fakeBin = join(wd, 'bin');
+      const omxSessionId = 'omx-1798313877731-rb45fr';
+      const nativeSessionId = '01a2b3dc-31f9-7511-bbb9-ea1bbc713887';
+      const transcriptPath = join(codexHome, 'sessions', '2026', '12', '26', `rollout-${nativeSessionId}.jsonl`);
+
+      await mkdir(logDirectory, { recursive: true });
+      await mkdir(dirname(transcriptPath), { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeFile(join(logDirectory, 'omx-2026-12-26.jsonl'), [
+        JSON.stringify({ event: 'session_start', session_id: omxSessionId }),
+        JSON.stringify({ event: 'session_start_reconciled', session_id: omxSessionId, native_session_id: nativeSessionId }),
+      ].join('\n'));
+      await writeFile(transcriptPath, `${JSON.stringify({
+        type: 'session_meta',
+        payload: { id: nativeSessionId, timestamp: '2026-12-26T19:37:57.869Z', cwd: wd },
+      })}\n`);
+      await writeFile(join(fakeBin, 'codex'), '#!/bin/sh\nprintf \'fake-codex:%s\\n\' "$*"\n');
+      await chmod(join(fakeBin, 'codex'), 0o755);
+      await writeFile(join(fakeBin, 'ps'), '#!/bin/sh\nexit 0\n');
+      await chmod(join(fakeBin, 'ps'), 0o755);
+
+      const result = runOmx(wd, ['resume', '--codex-home', codexHome, omxSessionId], {
+        HOME: join(wd, 'home'),
+        CODEX_HOME: codexHome,
+        OMX_ROOT: stateRoot,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_HOOK_DERIVED_SIGNALS: '0',
+        OMX_LAUNCH_POLICY: 'direct',
+      });
+
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      assert.match(result.stdout, new RegExp(`fake-codex:resume ${nativeSessionId}\\b`));
+      assert.doesNotMatch(result.stdout, new RegExp(omxSessionId));
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects malformed OMX session selectors without launching Codex', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-resume-omx-id-malformed-'));
+    const stateRoot = join(wd, 'omx-root');
+    try {
+      const fakeBin = join(wd, 'bin');
+      await mkdir(fakeBin, { recursive: true });
+      await writeFile(join(fakeBin, 'codex'), '#!/bin/sh\necho fake-codex:$*\n');
+      await chmod(join(fakeBin, 'codex'), 0o755);
+
+      const result = runOmx(wd, ['resume', '--project', 'omx-45f'], {
+        HOME: join(wd, 'home'),
+        OMX_ROOT: stateRoot,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_HOOK_DERIVED_SIGNALS: '0',
+        OMX_LAUNCH_POLICY: 'direct',
+      });
+
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /malformed OMX session ID selector/);
+      assert.doesNotMatch(result.stdout, /fake-codex:/);
+      await assert.rejects(readdir(join(stateRoot, '.omx', 'runtime', 'codex-home')), { code: 'ENOENT' });
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('passes the effective Codex cwd into the launched hook environment', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-resume-effective-cwd-env-'));
+    const effectiveCwd = join(wd, 'agent-cwd');
+    const fakeBin = join(wd, 'bin');
+    try {
+      await mkdir(effectiveCwd, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeFile(join(fakeBin, 'codex'), '#!/bin/sh\nprintf "effective-cwd:%s\\n" "$OMX_EFFECTIVE_CWD"\n');
+      await chmod(join(fakeBin, 'codex'), 0o755);
+
+      const result = runOmx(wd, ['resume', '--project', '-C', effectiveCwd], {
+        HOME: join(wd, 'home'),
+        OMX_ROOT: wd,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_LAUNCH_POLICY: 'direct',
+      });
+
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      assert.ok(result.stdout.includes(`effective-cwd:${effectiveCwd}`), result.stdout);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects missing and ambiguous OMX mappings without launching Codex', async () => {
+    const cases = [
+      { name: 'missing', rows: [] as Array<Record<string, unknown>>, expected: /no native Codex session mapping found/ },
+      {
+        name: 'ambiguous',
+        rows: [
+          { event: 'session_start', session_id: 'omx-1798313877731-rb45fr', native_session_id: '01a2b3dc-31f9-7511-bbb9-ea1bbc713887' },
+          { event: 'session_start_reconciled', session_id: 'omx-1798313877731-rb45fr', native_session_id: '01a2b3dc-31f9-7511-bbb9-ea1bbc713888' },
+        ],
+        expected: /ambiguous native Codex session mapping/,
+      },
+    ];
+    for (const testCase of cases) {
+      const wd = await mkdtemp(join(tmpdir(), `omx-resume-omx-id-${testCase.name}-`));
+      try {
+        const stateRoot = join(wd, 'omx-root');
+        const logDirectory = join(stateRoot, '.omx', 'logs');
+        const fakeBin = join(wd, 'bin');
+        await mkdir(logDirectory, { recursive: true });
+        await mkdir(fakeBin, { recursive: true });
+        await writeFile(join(logDirectory, 'omx-2026-12-26.jsonl'), testCase.rows.map((row) => JSON.stringify(row)).join('\n'));
+        await writeFile(join(fakeBin, 'codex'), '#!/bin/sh\necho fake-codex:$*\n');
+        await chmod(join(fakeBin, 'codex'), 0o755);
+
+        const result = runOmx(wd, ['resume', '--codex-home', join(wd, 'codex-home'), 'omx-1798313877731-rb45fr'], {
+          HOME: join(wd, 'home'),
+          OMX_ROOT: stateRoot,
+          PATH: `${fakeBin}:/usr/bin:/bin`,
+          OMX_AUTO_UPDATE: '0',
+          OMX_NOTIFY_FALLBACK: '0',
+          OMX_HOOK_DERIVED_SIGNALS: '0',
+          OMX_LAUNCH_POLICY: 'direct',
+        });
+
+        assert.notEqual(result.status, 0, testCase.name);
+        assert.match(result.stderr, testCase.expected, testCase.name);
+        assert.doesNotMatch(result.stdout, /fake-codex:/, testCase.name);
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
     }
   });
 
@@ -892,7 +1103,7 @@ fi | sort
       await mkdir(join(t.wd, 'home', '.codex'), { recursive: true });
       const result = runOmx(t.wd, ['resume', '--last'], t.env);
       assert.notEqual(result.status, 0);
-      assert.match(result.stderr, /no previous sessions found/);
+      assert.match(result.stderr, /no eligible OMX sessions found/);
       assert.doesNotMatch(result.stderr, /recovered verified-dead/);
       assert.equal(await readFile(t.pointer, 'utf8'), t.bytes);
       assert.deepEqual(await t.quarantines(), []);
