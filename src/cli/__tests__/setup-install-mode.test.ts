@@ -36,6 +36,7 @@ import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../../config/omx-first-party-m
 import {
 	OMX_DEVELOPER_INSTRUCTIONS,
 	OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
+	PREVIOUS_OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
 } from "../../config/generator.js";
 import {
 	materializePackagedOmxPluginCache,
@@ -2533,30 +2534,24 @@ describe("omx setup install mode behavior", () => {
 						"utf-8",
 					);
 					assert.match(config, /developer_instructions\s*=/);
-					assert.match(config, /<omx version=\\"1\\">You have oh-my-codex installed through Codex plugin mode/);
-					assert.ok(config.includes("detail.</omx>"));
-					assert.match(
-						config,
-						/Registered Codex plugin marketplace surfaces supply OMX workflows and plugin-scoped companion resources/,
-					);
-					assert.match(config, /User-installed skills may still live under ~\/.codex\/skills/);
-					assert.match(
-						config,
-						/native agent roles are installed as setup-owned Codex agent TOML files in plugin mode so agent_type routing works/i,
+					assert.equal(
+						(parseToml(config) as { developer_instructions?: string })
+							.developer_instructions,
+						OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
 					);
 					assert.match(
 						config,
-						/When the native surface exposes `agent_type` role routing, set `agent_type` to an installed role and never omit it for OMX work/i,
+						/Follow the applicable `AGENTS\.md` and active OMX skill for workflow routing and execution gates\./,
 					);
-					assert.match(config, /When it reports `role_routing_unavailable` and adapted Ralplan authority is requested/i);
-					assert.match(config, /do not fabricate `agent_type`/i);
-					assert.match(config, /omx ralplan preflight --json/i);
-					assert.match(config, /unsupported_documented_leader_proof/i);
-					assert.match(config, /Ordinary work remains under its own workflow gates/i);
-					assert.match(config, /never fake the role via a prompt label/i);
-					assert.doesNotMatch(config, /before Ralplan planning, state, HUD, runtime, or delegation work, run `omx ralplan preflight --json`/i);
-					assert.doesNotMatch(config, /Native subagents live in \.codex\/agents/);
-					assert.doesNotMatch(config, /Treat installed prompts as narrower execution surfaces/);
+					assert.match(config, /set `timeout_ms` to 600000/);
+					assert.match(
+						config,
+						/Do not infer tool capability or authority from prompt labels or session state\./,
+					);
+					assert.doesNotMatch(
+						config,
+						/You have oh-my-codex installed through Codex plugin mode/,
+					);
 					assert.match(config, /^plugin_hooks = true$/m);
 					assert.doesNotMatch(config, /notify-hook/);
 					assert.doesNotMatch(config, /^\s*\[mcp_servers[.\]]/m);
@@ -2685,7 +2680,97 @@ describe("omx setup install mode behavior", () => {
 
 					assert.equal(promptCount, 0);
 					const config = await readFile(configPath, "utf-8");
-					assert.match(config, /<omx version=\\"1\\">You have oh-my-codex installed through Codex plugin mode/);
+					assert.equal(
+						(parseToml(config) as { developer_instructions?: string })
+							.developer_instructions,
+						OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
+					);
+					assert.equal(
+						(config.match(/^developer_instructions\s*=/gm) ?? []).length,
+						1,
+					);
+				});
+			});
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("refreshes exact previous wrapped plugin developer_instructions to the simplified text", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-install-mode-"));
+		try {
+			await withIsolatedUserHome(wd, async (codexHomeDir) => {
+				await withTempCwd(wd, async () => {
+					const configPath = join(codexHomeDir, "config.toml");
+					await writeFile(
+						configPath,
+						`developer_instructions = ${JSON.stringify(PREVIOUS_OMX_PLUGIN_DEVELOPER_INSTRUCTIONS)}\n`,
+					);
+
+					let promptCount = 0;
+					await setup({
+						scope: "user",
+						installMode: "plugin",
+						pluginDeveloperInstructionsPrompt: async () => {
+							promptCount += 1;
+							return "refresh";
+						},
+					});
+
+					assert.equal(promptCount, 1);
+					const config = await readFile(configPath, "utf-8");
+					assert.equal(
+						(parseToml(config) as { developer_instructions?: string })
+							.developer_instructions,
+						OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
+					);
+					assert.doesNotMatch(config, /You have oh-my-codex installed through Codex plugin mode/);
+					assert.equal(
+						(config.match(/^developer_instructions\s*=/gm) ?? []).length,
+						1,
+					);
+				});
+			});
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("preserves diverged previous plugin developer_instructions and reports the mismatch", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-install-mode-"));
+		try {
+			await withIsolatedUserHome(wd, async (codexHomeDir) => {
+				await withTempCwd(wd, async () => {
+					const configPath = join(codexHomeDir, "config.toml");
+					const diverged = `${PREVIOUS_OMX_PLUGIN_DEVELOPER_INSTRUCTIONS}\nCustom local rule: keep this line.`;
+					await writeFile(
+						configPath,
+						`developer_instructions = ${JSON.stringify(diverged)}\n`,
+					);
+
+					let promptCount = 0;
+					const output = await captureConsoleOutput(async () => {
+						await setup({
+							scope: "user",
+							installMode: "plugin",
+							pluginDeveloperInstructionsPrompt: async () => {
+								promptCount += 1;
+								return "refresh";
+							},
+						});
+					});
+
+					assert.equal(promptCount, 0);
+					const config = await readFile(configPath, "utf-8");
+					assert.equal(
+						(parseToml(config) as { developer_instructions?: string })
+							.developer_instructions,
+						diverged,
+					);
+					assert.match(
+						output,
+						/Plugin-mode developer_instructions default preserved \(custom or unknown developer_instructions preserved \(mismatch with previous OMX plugin-mode default\)\)/,
+					);
 					assert.equal(
 						(config.match(/^developer_instructions\s*=/gm) ?? []).length,
 						1,
@@ -2722,19 +2807,19 @@ describe("omx setup install mode behavior", () => {
 
 					assert.equal(promptCount, 1);
 					const config = await readFile(configPath, "utf-8");
-					assert.match(
-						config,
-						/<omx version=\\"1\\">You have oh-my-codex installed through Codex plugin mode/,
+					assert.equal(
+						(parseToml(config) as { developer_instructions?: string })
+							.developer_instructions,
+						OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
 					);
 					assert.match(
 						config,
-						/When the native surface exposes `agent_type` role routing, set `agent_type` to an installed role and never omit it for OMX work/i,
+						/Follow the applicable `AGENTS\.md` and active OMX skill for workflow routing and execution gates\./,
 					);
-					assert.match(config, /When it reports `role_routing_unavailable` and adapted Ralplan authority is requested/i);
-					assert.match(config, /Ordinary work remains under its own workflow gates/i);
-					assert.match(config, /omx ralplan preflight --json/i);
-					assert.match(config, /unsupported_documented_leader_proof/i);
-					assert.doesNotMatch(config, /before Ralplan planning, state, HUD, runtime, or delegation work, run `omx ralplan preflight --json`/i);
+					assert.doesNotMatch(
+						config,
+						/When the native surface exposes `agent_type` role routing/i,
+					);
 					assert.equal(
 						(config.match(/^developer_instructions\s*=/gm) ?? []).length,
 						1,
@@ -2769,9 +2854,10 @@ describe("omx setup install mode behavior", () => {
 
 					assert.equal(promptCount, 1);
 					const config = await readFile(configPath, "utf-8");
-					assert.match(
-						config,
-						/<omx version=\\"1\\">You have oh-my-codex installed through Codex plugin mode/,
+					assert.equal(
+						(parseToml(config) as { developer_instructions?: string })
+							.developer_instructions,
+						OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
 					);
 					assert.doesNotMatch(
 						config,
@@ -2882,7 +2968,7 @@ describe("omx setup install mode behavior", () => {
 					assert.equal(promptCount, 0);
 					const config = await readFile(configPath, "utf-8");
 					assert.match(config, /Custom instructions/);
-					assert.doesNotMatch(config, /Registered Codex plugin marketplace surfaces supply OMX workflows/);
+					assert.doesNotMatch(config, /Follow the applicable `AGENTS\.md` and active OMX skill/);
 					assert.equal(
 						(config.match(/^developer_instructions\s*=/gm) ?? []).length,
 						1,
@@ -2919,7 +3005,7 @@ describe("omx setup install mode behavior", () => {
 					assert.equal(promptCount, 0);
 					const config = await readFile(configPath, "utf-8");
 					assert.match(config, /version=\\"2\\">Custom instructions/);
-					assert.doesNotMatch(config, /Registered Codex plugin marketplace surfaces supply OMX workflows/);
+					assert.doesNotMatch(config, /Follow the applicable `AGENTS\.md` and active OMX skill/);
 					assert.equal(
 						(config.match(/^developer_instructions\s*=/gm) ?? []).length,
 						1,

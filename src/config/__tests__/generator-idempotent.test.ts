@@ -14,6 +14,7 @@ import {
   cleanCodexModelAvailabilityNuxIfNeeded,
   hasExactOmxSeededBehavioralDefaultsPair,
   mergeConfig,
+  PREVIOUS_OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
   repairConfigIfNeeded,
   repairProjectScopeTrustStateForLaunch,
   stripExistingOmxBlocks,
@@ -3088,6 +3089,39 @@ describe("config generator idempotency (#384)", () => {
         merged,
         /developer_instructions = "You have oh-my-codex installed\. AGENTS\.md is the orchestration brain/,
         "current OMX default should be present",
+      );
+      assert.match(merged, /^model = "o3"$/m, "model should be preserved");
+      assert.doesNotThrow(() => TOML.parse(merged));
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it("refreshes previous wrapped plugin-mode OMX default developer_instructions on upgrade", async () => {
+    const wd = await mkdtemp(join(tmpdir(), "omx-idem-"));
+    try {
+      const configPath = join(wd, "config.toml");
+      await writeFile(
+        configPath,
+        [
+          'model = "o3"',
+          `developer_instructions = ${JSON.stringify(PREVIOUS_OMX_PLUGIN_DEVELOPER_INSTRUCTIONS)}`,
+          'model_reasoning_effort = "medium"',
+          "",
+          "[features]",
+          "multi_agent = true",
+          "",
+        ].join("\n"),
+      );
+
+      await mergeConfig(configPath, wd);
+      const merged = await readFile(configPath, "utf-8");
+
+      assert.doesNotMatch(merged, /installed through Codex plugin mode/);
+      assert.match(
+        merged,
+        /developer_instructions = "You have oh-my-codex installed\. AGENTS\.md is the orchestration brain/,
+        "current classic OMX default should be present",
       );
       assert.match(merged, /^model = "o3"$/m, "model should be preserved");
       assert.doesNotThrow(() => TOML.parse(merged));
