@@ -85,9 +85,14 @@ updated from child lifecycle events only when already observed. These records
 never contain prompts, task text, messages, or transcripts, and are descriptive
 handles rather than proof of assignment identity.
 
-Only explicit continuation/reopen tools (`followup_task`, `resume_agent`) are
-recorded as review `continue` decisions; generic input/message tools are not
-counted as review continuation evidence. A spawn that fails before child
+Only explicit continuation/reopen tools (`followup_task`, `resume_agent`) and
+narrow verified V1 `send_input` review continuations are recorded as review
+`continue` decisions. V1 `send_input` counts only when it targets a tracked
+reviewer child, binds an actual next-review assignment to that role, and all
+populated target aliases identify the same tracked child; generic
+input/message traffic, descriptive review mentions, negated or conflicting
+assignments, and conflicting aliases are not counted as review continuation
+evidence. A spawn that fails before child
 correlation removes its pending decision and restores any consumed reason; a
 spawn denied before execution consumes neither. When the active run has no
 observable `started_at`, earlier same-role children are not assumed to belong to
