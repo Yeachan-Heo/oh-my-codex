@@ -123,8 +123,10 @@ the PreToolUse advisory and blocks the reviewer handoff until a valid
 continuation or structured reason is recorded. A later continuation of the
 prior lane, a later replacement carrying a recorded reason, or a recorded
 structured reason reconciles an earlier unexplained replacement so it no longer
-blocks handoff. This adds no PreToolUse hard gate, lock, separate ledger, state
-file, retry mechanism, or configuration.
+blocks handoff. Advisory cancellation and failure closeout are not execution
+handoffs and remain allowed without repairing reviewer lineage. This adds no
+PreToolUse hard gate, lock, separate ledger, state file, retry mechanism, or
+configuration.
 
 ## Visible advisory behavior
 

@@ -626,13 +626,15 @@ export async function completeRalplanSession(options: {
       : validateAdvisoryInactiveState(options.state, advisoryProjection);
     if (validationError) throw new Error(validationError);
   }
-  const replacementError = await ralplanReviewerReplacementHandoffError(
-    options.cwd,
-    sessionId ?? optionalSessionId(options.state.session_id),
-    stringValue(options.state.started_at).trim() || undefined,
-    { explainedRoles: readRecordedRalplanLaneReasonRoles(options.state) },
-  );
-  if (replacementError) throw new Error(replacementError);
+  if (stateWriteRequestsRalplanHandoff('ralplan', {}, options.state)) {
+    const replacementError = await ralplanReviewerReplacementHandoffError(
+      options.cwd,
+      sessionId ?? optionalSessionId(options.state.session_id),
+      stringValue(options.state.started_at).trim() || undefined,
+      { explainedRoles: readRecordedRalplanLaneReasonRoles(options.state) },
+    );
+    if (replacementError) throw new Error(replacementError);
+  }
   const beforeCommit = options.beforeCommit ?? createWritableCommitRevalidator({
     operation: 'completeRalplanSession',
     cwd: options.cwd,

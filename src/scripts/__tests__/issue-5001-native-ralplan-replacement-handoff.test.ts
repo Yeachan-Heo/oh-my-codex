@@ -7,7 +7,9 @@ import { ralplanCommand } from '../../cli/ralplan.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import { updateModeState } from '../../modes/base.js';
 import { executeStateOperation } from '../../state/operations.js';
-import { readSubagentTrackingState } from '../../subagents/tracker.js';
+import { activateOrResumeRalplanAdvisory } from '../../ralplan/advisory-activation.js';
+import { cancelRalplanConsensus } from '../../ralplan/runtime.js';
+import { readSubagentTrackingState, recordRalplanDispatchDecision } from '../../subagents/tracker.js';
 import { dispatchCodexNativeHook } from '../codex-native-hook.js';
 
 const CANONICAL_SESSION = 'omx-issue-5001-ralplan-session';
@@ -426,6 +428,89 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     const response = await writeTerminalHandoff(ARCHITECT_B);
     assert.notEqual(response.isError, true, JSON.stringify(response.payload));
     assert.equal((await readRalplanState(cwd)).active, false);
+  });
+
+  it('allows advisory Ralplan cancellation after an unexplained reviewer replacement', async () => {
+    await writeSessionStart(cwd, CANONICAL_SESSION, {
+      nativeSessionId: NATIVE_ROOT,
+      pid: process.pid,
+    });
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', CANONICAL_SESSION);
+    await mkdir(sessionDir, { recursive: true });
+    const { activation } = await activateOrResumeRalplanAdvisory({
+      cwd,
+      sessionId: CANONICAL_SESSION,
+      rootThreadId: NATIVE_ROOT,
+      activationTurnId: 'advisory-turn-a',
+      generationId: 'advisory-generation-a',
+      prompt: '$ralplan --advisory reviewer replacement cancellation',
+      producer: 'native',
+      threadKind: 'root-or-drift',
+    });
+    await writeFile(
+      join(sessionDir, 'ralplan-state.json'),
+      JSON.stringify({
+        active: true,
+        mode: 'ralplan',
+        current_phase: 'planning',
+        iteration: 1,
+        started_at: '2026-12-01T00:00:00.000Z',
+        session_id: CANONICAL_SESSION,
+        thread_id: NATIVE_ROOT,
+        turn_id: 'advisory-turn-a',
+        workflow_variant: 'advisory',
+        advisory_generation_id: activation.generation_id,
+        execution_handoff_authorized: false,
+        host_verified: false,
+        planning_complete: false,
+      }, null, 2),
+    );
+    const baseDecision = {
+      dispatch_path: 'native-skill' as const,
+      role: 'architect' as const,
+      review_cycle: 1,
+      continuation_capability: 'unknown' as const,
+      continuation_attempted: false,
+      reason_code: 'unknown' as const,
+      prior_child_completion: 'completed' as const,
+      prior_child_verdict: 'unknown' as const,
+      child_completion: 'unknown' as const,
+      child_verdict: 'unknown' as const,
+    };
+    await recordRalplanDispatchDecision(cwd, {
+      sessionId: CANONICAL_SESSION,
+      reviewCycle: 1,
+      decision: {
+        ...baseDecision,
+        decision_id: 'advisory-spawn-first',
+        timestamp: '2026-12-27T00:00:01.000Z',
+        action: 'spawn',
+        prior_child_id: 'unknown',
+        resulting_child_id: ARCHITECT_A,
+      },
+    });
+    await recordRalplanDispatchDecision(cwd, {
+      sessionId: CANONICAL_SESSION,
+      reviewCycle: 1,
+      decision: {
+        ...baseDecision,
+        decision_id: 'advisory-spawn-replacement',
+        timestamp: '2026-12-27T00:00:02.000Z',
+        action: 'spawn',
+        prior_child_id: ARCHITECT_A,
+        resulting_child_id: ARCHITECT_B,
+      },
+    });
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 2);
+    assert.equal(decisions[1]?.prior_child_id, ARCHITECT_A);
+    assert.equal(decisions[1]?.reason_code, 'unknown');
+
+    assert.equal(await cancelRalplanConsensus(cwd, CANONICAL_SESSION), true);
+    const state = await readRalplanState(cwd);
+    assert.equal(state.active, false);
+    assert.equal(state.current_phase, 'cancelled');
   });
 
   it('uses the restarted Ralplan start for Autopilot handoff validation', async () => {
