@@ -1957,15 +1957,15 @@ describe('persisted merge policy update replay', () => {
       await mkdir(join(cwd, '.omx'), { recursive: true });
       const statePath = join(cwd, '.omx', 'setup-scope.json');
 		for (const [record, expected] of [
-			[{ mergeAgents: true }, ["setup"]],
-			[{ scope: "workspace", mergeAgents: true }, ["setup"]],
-			[{ scope: "user", mergeAgents: "true" }, ["setup", "--scope", "user"]],
+			[{ mergeAgents: true }, ["setup", "--scope", "user", "--plugin"]],
+			[{ scope: "workspace", mergeAgents: true }, ["setup", "--scope", "user", "--plugin"]],
+			[{ scope: "user", mergeAgents: "true" }, ["setup", "--scope", "user", "--plugin"]],
 		] as const) {
 			await writeFile(statePath, JSON.stringify(record));
 			assert.deepEqual(resolveSetupRefreshArgs(cwd), expected);
 		}
       await writeFile(statePath, '{ broken');
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), ['setup']);
+      assert.deepEqual(resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'user', '--plugin']);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -1985,7 +1985,7 @@ describe('persisted merge policy update replay', () => {
         }) as typeof import('node:child_process').spawn, platform, 12345, frozenNpmOwnership);
         assert.equal(result.ok, true);
         const payload = JSON.parse(await readFile(calls[0]?.args[1] ?? '', 'utf-8')) as { setupArgs: string[] };
-        assert.deepEqual(payload.setupArgs, ['setup', '--scope', 'user', '--no-merge-agents']);
+        assert.deepEqual(payload.setupArgs, ['setup', '--scope', 'user', '--plugin', '--no-merge-agents']);
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });
