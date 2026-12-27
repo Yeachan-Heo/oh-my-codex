@@ -1297,7 +1297,21 @@ async function readCanonicalTerminalRunStateForStop(
   if (!safeString(sessionId).trim()) return null;
   const runState = await readRunState(cwd, sessionId).catch(() => null);
   const runRecord = runState as unknown as Record<string, unknown> | null;
-  return shouldHonorCanonicalTerminalRunState(runRecord, mode) ? runRecord : null;
+  if (!shouldHonorCanonicalTerminalRunState(runRecord, mode)) return null;
+  if (mode === "autopilot" && sessionId && safeString(runRecord?.started_at).trim()) {
+    const path = getStateFilePath("autopilot-state.json", cwd, sessionId);
+    const current = (await hookCancelPinnedRead(path, MAX_STOP_SUPERVISOR_BYTES))?.value;
+    // Preserve the legacy terminal fence when either generation is unknown.
+    // Two distinct starts do not need to be ordered by the wall clock.
+    if (current?.active === true && current.mode === mode
+      && [current.session_id, current.owner_omx_session_id].every(id => id === undefined || id === sessionId)
+      && [current.cwd, current.workingDirectory, current.working_directory, current.project_path]
+        .every(dir => dir === undefined || (typeof dir === "string" && isAbsolute(dir) && sameFilePath(dir, cwd)))
+      && modeStateMatchesSkillStopContext(current, cwd, sessionId)
+      && safeString(current.started_at).trim()
+      && safeString(current.started_at).trim() !== safeString(runRecord?.started_at).trim()) return null;
+  }
+  return runRecord;
 }
 
 async function isVisibleRalphActiveForSession(stateDir: string, sessionId: string): Promise<boolean> {
@@ -2905,6 +2919,7 @@ function buildAdditionalContextMessage(
       && skillState?.active === true
       && Boolean(continuedSkill);
     if (!eligibleMarkedContinuation && !eligibleOrdinaryContinuation) return null;
+    if (skillState?.transition_error) return skillState.transition_error;
     const deepInterviewPromptActivationNote = skillState?.initialized_mode === "deep-interview"
       ? buildDeepInterviewQuestionBridgeInstruction(cwd, payload)
       : null;
@@ -4000,6 +4015,7 @@ export interface HookCancelTransactionResult {
 }
 
 const HOOK_CANCEL_MAX_STATE_BYTES = 1024 * 1024;
+const MAX_STOP_SUPERVISOR_BYTES = 8 * 1024 * 1024;
 const HOOK_CANCEL_LOCK_FILE = ".hook-cancel.lock";
 const HOOK_CANCEL_JOURNAL_FILE = ".hook-cancel-transaction.json";
 
@@ -4021,8 +4037,8 @@ function hookCancelTargetMatches(left: HookCancelTargetIdentity, right: HookCanc
 }
 
 function hookCancelDigest(bytes: Buffer): string { return createHash("sha256").update(bytes).digest("hex"); }
-function hookCancelObject(bytes: Buffer): Record<string, unknown> | null {
-  if (bytes.length === 0 || bytes.length > HOOK_CANCEL_MAX_STATE_BYTES) return null;
+function hookCancelObject(bytes: Buffer, limit = HOOK_CANCEL_MAX_STATE_BYTES): Record<string, unknown> | null {
+  if (bytes.length === 0 || bytes.length > limit) return null;
   try { const value = JSON.parse(bytes.toString("utf8")); return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null; } catch { return null; }
 }
 function hookCancelString(value: unknown): string { return typeof value === "string" ? value.trim() : ""; }
@@ -4189,19 +4205,25 @@ async function hookCancelFsyncDirectory(path: string): Promise<void> {
   if (hookCancelPlatform() === "win32") return;
   const handle = await open(path, "r"); try { await handle.sync(); } finally { await handle.close(); }
 }
-async function hookCancelPinnedRead(path: string): Promise<HookCancelPinnedFile | null> {
+async function hookCancelPinnedRead(path: string, limit = HOOK_CANCEL_MAX_STATE_BYTES): Promise<HookCancelPinnedFile | null> {
   let before: Awaited<ReturnType<typeof lstat>>;
   try { before = await lstat(path); } catch { return null; }
   if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || !hookCancelOwnerMatches(before)) return null;
   let handle: Awaited<ReturnType<typeof open>>;
-  try { handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW); } catch { return null; }
+  if (before.size <= 0 || before.size > limit) return null;
+  try { handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); } catch { return null; }
   try {
     const opened = await handle.stat();
     if (!opened.isFile() || !hookCancelIdentityMatches(hookCancelIdentity(before), hookCancelIdentity(opened))) return null;
-    const bytes = await handle.readFile(); const after = await handle.stat();
-    if (!hookCancelIdentityMatches(hookCancelIdentity(opened), hookCancelIdentity(after))) return null;
+    const bytes = Buffer.alloc(opened.size);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    const after = await handle.stat();
+    const visible = await lstat(path);
+    if (bytesRead !== bytes.length || after.nlink !== 1 || visible.nlink !== 1 || !visible.isFile()
+      || !hookCancelIdentityMatches(hookCancelIdentity(opened), hookCancelIdentity(after))
+      || !hookCancelIdentityMatches(hookCancelIdentity(visible), hookCancelIdentity(after))) return null;
     if (process.env.NODE_ENV === "test" && process.env.OMX_NATIVE_HOOK_TEST_CANCEL_TRANSACTION_FAIL_AFTER === "preflight-instability") return null;
-    const value = hookCancelObject(bytes); return value ? { path, bytes, identity: hookCancelIdentity(after), value } : null;
+    const value = hookCancelObject(bytes, limit); return value ? { path, bytes, identity: hookCancelIdentity(after), value } : null;
   } catch { return null; } finally { await handle.close(); }
 }
 function hookCancelPreparedWorkflow(value: Record<string, unknown>, nowIso: string): Record<string, unknown> {

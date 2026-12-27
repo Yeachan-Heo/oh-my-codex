@@ -1839,6 +1839,69 @@ head -c 1100000 /dev/zero | tr '\0' x
     });
   });
 
+  it('checks the Autopilot run identity before honoring terminal oversized Stop evidence', async () => {
+    await withPluginCacheCopy(async (cachePluginRoot) => {
+      const sessionId = 'sess-oversized-successor';
+      const root = join(cachePluginRoot, '.omx', 'state');
+      const dir = join(root, 'sessions', sessionId);
+      const started = '2026-04-01T00:00:00Z';
+      await writeJson(join(root, 'session.json'), { session_id: sessionId });
+      const payload = JSON.stringify({ hook_event_name: 'Stop', cwd: cachePluginRoot, session_id: sessionId,
+        padding: 'x'.repeat(1024 * 1024 + 1) });
+      await writeJson(join(dir, 'autopilot-state.json'), {
+        mode: 'autopilot', active: true, session_id: sessionId, started_at: started,
+        task_description: 'x'.repeat(1024 * 1024 + 1),
+      });
+      const large = runPluginNativeHook(cachePluginRoot, payload);
+      assert.equal(large.status, 0);
+      assert.equal(parseSingleJsonStdout(large.stdout).decision, 'block');
+      await writeJson(join(dir, 'autopilot-state.json'), {
+        mode: 'autopilot', active: true, current_phase: 'deep-interview', started_at: started, session_id: sessionId,
+      });
+      for (const time of [started, '2099-01-01T00:00:00Z']) {
+        await writeJson(join(dir, 'run-state.json'), {
+          mode: 'autopilot', active: false, outcome: 'cancelled', started_at: time,
+        });
+        const result = runPluginNativeHook(cachePluginRoot, payload);
+        assert.equal(result.status, 0, result.stderr);
+        const output = parseSingleJsonStdout(result.stdout);
+        if (time === started) assert.deepEqual(output, {});
+        else assert.equal(output.decision, 'block');
+      }
+      await writeJson(join(dir, 'autopilot-state.json'), {
+        mode: 'autopilot', active: true, session_id: sessionId, started_at: started,
+        task_description: 'x'.repeat(1024 * 1024 + 1),
+      });
+      const largeSuccessor = runPluginNativeHook(cachePluginRoot, payload);
+      assert.equal(largeSuccessor.status, 0);
+      assert.equal(parseSingleJsonStdout(largeSuccessor.stdout).decision, 'block');
+      await writeJson(join(dir, 'autopilot-state.json'), {
+        mode: 'autopilot', active: true, session_id: sessionId, started_at: started,
+        task_description: 'x'.repeat(8 * 1024 * 1024),
+      });
+      const overLimit = runPluginNativeHook(cachePluginRoot, payload);
+      assert.equal(overLimit.status, 0);
+      assert.deepEqual(parseSingleJsonStdout(overLimit.stdout), {});
+      for (const [owner, session] of [[sessionId, 'other'], ['', 'other'], ['other', sessionId]]) {
+        await writeJson(join(dir, 'autopilot-state.json'), {
+          mode: 'autopilot', active: true, session_id: session, owner_omx_session_id: owner, started_at: started,
+        });
+        const output = runPluginNativeHook(cachePluginRoot, payload);
+        assert.equal(output.status, 0);
+        assert.deepEqual(parseSingleJsonStdout(output.stdout), {});
+      }
+      if (process.platform !== 'win32') {
+        await rm(join(dir, 'autopilot-state.json'));
+        const target = join(cachePluginRoot, 'untrusted');
+        await writeJson(target, { mode: 'autopilot', active: true, started_at: started });
+        await symlink(target, join(dir, 'autopilot-state.json'));
+        const output = runPluginNativeHook(cachePluginRoot, payload);
+        assert.equal(output.status, 0);
+        assert.deepEqual(parseSingleJsonStdout(output.stdout), {});
+      }
+    });
+  });
+
   it('detects active plugin Autopilot state for oversized Stop under OMX_ROOT', async () => {
     await withPluginCacheCopy(async (cachePluginRoot, cacheRoot) => {
       const sessionId = 'sess-plugin-oversized-omx-root';
