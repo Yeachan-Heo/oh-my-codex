@@ -12,8 +12,6 @@ Use only when the session was started as an OMX Team worker. Read `AGENTS.md#dur
 ## Inputs and preconditions
 
 - Require `OMX_TEAM_WORKER=<team-name>/worker-<n>`.
-- Resolve this skill from the first existing path:
-  `${CODEX_HOME:-~/.codex}/skills/worker/SKILL.md`, `~/.codex/skills/worker/SKILL.md`, `<leader_cwd>/.codex/skills/worker/SKILL.md`, then `<leader_cwd>/skills/worker/SKILL.md`.
 - Resolve the Team state root in this order: `OMX_TEAM_STATE_ROOT`, worker identity `team_state_root`, config/manifest `team_state_root`, local `.omx/state`.
 
 ## Operational steps
