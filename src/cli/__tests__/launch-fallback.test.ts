@@ -1402,7 +1402,7 @@ exit 0
 
       assert.equal(result.status, 1, result.error || result.stderr || result.stdout);
       if (process.platform === 'linux') {
-        assert.match(result.stderr, /session_pointer_owner_conflict/);
+        assert.match(result.stderr, /Session pointer omx-existing-owner conflicts with requested session/);
         assert.match(result.stderr, /Next steps \(live unattached session pointer owner\)/);
         assert.match(result.stderr, new RegExp(`OMX session: ${ownerSessionId}`));
         assert.match(result.stderr, new RegExp(`Native Codex session: ${nativeSessionId}`));
