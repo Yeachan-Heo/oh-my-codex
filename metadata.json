@@ -3,7 +3,7 @@
   "checkpoint_id": "01MAV3CJ3M1DB06D0P5TWJN8Y1",
   "strategy": "manual-commit",
   "branch": "dev",
-  "checkpoints_count": 13,
+  "checkpoints_count": 30,
   "files_touched": [
     ".gitignore"
   ],
@@ -42,32 +42,39 @@
       "compact_transcript": "/4/transcript.jsonl",
       "content_hash": "/4/content_hash.txt",
       "prompt": "/4/prompt.txt"
+    },
+    {
+      "metadata": "/5/metadata.json",
+      "transcript": "/5/full.jsonl",
+      "compact_transcript": "/5/transcript.jsonl",
+      "content_hash": "/5/content_hash.txt",
+      "prompt": "/5/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 413837,
+    "input_tokens": 702289,
     "cache_creation_tokens": 0,
-    "cache_read_tokens": 2342004,
-    "output_tokens": 2095,
-    "api_call_count": 42,
+    "cache_read_tokens": 12966462,
+    "output_tokens": 70917,
+    "api_call_count": 156,
     "subagent_tokens": {
-      "input_tokens": 219455,
+      "input_tokens": 534857,
       "cache_creation_tokens": 0,
-      "cache_read_tokens": 179366,
-      "output_tokens": 1031,
-      "api_call_count": 12
+      "cache_read_tokens": 1774581,
+      "output_tokens": 34340,
+      "api_call_count": 63
     },
     "subagent_tokens_complete": true
   },
   "redaction": {
-    "replacements": 1,
+    "replacements": 19,
     "layers": {
       "betterleaks": 0,
       "connection_string": 0,
       "credential_key": 0,
       "credential_value": 0,
       "credentialed_uri": 0,
-      "entropy": 1,
+      "entropy": 27,
       "key_context": 0,
       "provider_token": 0,
       "shell_stdin": 0

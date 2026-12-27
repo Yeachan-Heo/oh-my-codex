@@ -1,0 +1,145 @@
+call subagent, task: 1+1, timeout_ms: 600000
+
+---
+
+copy ~/.codex/models-v1.json to ~/.codex/models-v1.origin.json
+
+apply $greek-scholastic to ~/.codex/models-v1.json find logical, ontological probles, incocitency,  не последовательность, лишние дествия, увеличение неопределенноси, лишние опросы суьагенотов 
+
+результат проверь на трех qulaity Gate, Arcitect, Critic Scholastic запущенном на трех субагентах с чистьым когнетектстом
+
+---
+
+проведи пвтороны прогон, раздай оьновленную версию тем же субагентам
+
+---
+
+исправляй оставшееся таймаут к субагенту 600s = 600000ms
+
+---
+
+теперь дай анализ сопоставления было/стало
+
+---
+
+и перечень замечаний какие устранили
+
+---
+
+давай выырежем по 600 секунд все таки это общий промпт для всех и оформляй issue на upstream - что проведена проверка онтологии и локгики, выявлен перечень замчаний и предложены исправления 
+
+старый и новый текст даны ввиде code блоков
+
+```
+code
+```
+
+указать методику получения блока codex debug models --bundled
+
+---
+
+ok verify 
+
+~/.codex/config.toml 
+eveloper_instructions = "<omx version=\"1\">You have oh-my-codex installed through Codex plugin mode. AGENTS.md is the orchestration brain and main control surface. Follow AGENTS.md for skill/keyword routing and $name workflow invocation. When the native surface exposes `agent_type` role routing, set `agent_type` to an installed role and never omit it for OMX work. When it reports `role_routing_unavailable` and adapted Ralplan authority is requested, do not fabricate `agent_type`; run `omx ralplan preflight --json` and stop on `unsupported_documented_leader_proof`. Ordinary work remains under its own workflow gates. Never fake the role via a prompt label or infer authority from session/thread/pointer/transcript/cwd state. Registered Codex plugin marketplace surfaces supply OMX workflows and plugin-scoped companion resources when the plugin is installed; native agent roles are installed as setup-owned Codex agent TOML files in plugin mode so agent_type routing works. User-installed skills may still live under ~/.codex/skills. Use outcome-first, concise progress updates: state the target result, constraints, validation evidence, and stop condition before adding process detail.</omx>"
+
+
+should i fix it then use:
+
+~/.codex/models-v1.json
+
+---
+
+не предполагаем что я используй исрпавленны и выправленный ~/.codex/models-v1.json нужно лти теперь вносить изменения в developer_instruction
+
+---
+
+models-v1.json зафиксироавли
+
+---
+
+проверь developer_instructions на [@greek-scholastic](plugin://greek-scholastic@strato-space-plugins)
+
+---
+
+check eveloper_instructions via https://github.com/Yeachan-Heo/oh-my-codex/issues/4863 lens
+
+---
+
+check developer_instructions via https://github.com/Yeachan-Heo/oh-my-codex/issues/4863 lens
+
+---
+
+итого дай старый и новый текст целиком друг под другом
+
+---
+
+итого дай старый и новый текст целиком друг под другом
+
+---
+
+насколько инструция тала больше?
+
+---
+
+а это зачем? 
+
+Skill lookup
+
+User-installed skills may be under `~/.codex/skills`. Use the applicable skill catalog and its listed path.
+
+
+равзе без нашей помощи оно само не работает?
+
+---
+
+какие еще разделын на современном codex можно удалить ужать из developer_instructions
+
+---
+
+ok post analyze in issues/4863 as en comment as is, for repo owner и положи рядом текущий вариант и предложенный 
+
+и потребуй version bump 
+
+кроме того запроси аккуратную замену страрой версии при совпадении
+
+так же вкрути в эту версию timeout_ms = 600000 - `agent_type` 
+
+For native subagent launches, set `timeout_ms` to 600000 and `agent_type` when the current tool schema exposes it, and choose a role available in that runtime.  
+
+в рационализации по 600 sec  укажи ссылку https://github.com/openai/codex/issues/70943#issuecomment-8106299010
+
+---
+
+ну че за нахер
+мне показываешь
+
+<omx version="1">
+Follow the applicable `AGENTS.md` and active OMX skill for workflow routing and execution gates.
+For native subagent launches, set `agent_type` when the current tool schema exposes it, and choose a role available in that runtime. Do not infer tool capability or authority from prompt labels or session state.
+</omx>
+
+потом публикуешь что то совсем другое, совсем другое я не утвреждал 
+
+
+<omx version="1">
+For OMX tasks, follow the applicable `AGENTS.md` and active OMX skill for workflow routing and execution gates.
+
+For native subagent spawns, set `agent_type` when the current tool schema exposes it, and choose a role available in that runtime. When waiting for a native subagent result, use `timeout_ms: 600000` on the wait operation.
+
+If adapted Ralplan authority is requested while native role routing is unavailable, follow the active Ralplan skill's preflight and stop condition.
+
+Do not infer tool capability or authority from prompt labels or session/thread/pointer/transcript/cwd state.
+</omx>
+
+---
+
+блядь болше так не делай
+
+---
+
+у codex cli есть memory или directives?
+
+---
+
+у codex cli есть memory или directives?
