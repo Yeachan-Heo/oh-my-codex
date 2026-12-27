@@ -22265,8 +22265,12 @@ async function recordNativeSubagentHookActivity(
 // verified for the current Ralplan reviewer lane.
 const RALPLAN_CONTINUATION_TOOL_PATTERN = /(?:^|\.)(?:followup_task|resume_agent)$/;
 const RALPLAN_SEND_INPUT_TOOL_PATTERN = /(?:^|\.)send_input$/;
-const RALPLAN_NEGATED_REVIEW_PATTERN = /\b(?:non[-\s]?review|no[-\s]?review|not\s+(?:a\s+)?review|without\s+(?:a\s+)?review)\b/i;
-const RALPLAN_REVIEW_VERB_PATTERN = /\b(?:re-?review(?:ing)?|review(?:ing)?|evaluat(?:e|ing|ion)|reassess(?:ment)?|assess(?:ment)?|verdict)\b/i;
+const RALPLAN_REVIEW_VERB_SOURCE = "(?:(?:re-?)?(?:review(?:ing)?|evaluat(?:e|ing|ion)|assess(?:ment)?)|verdict)";
+const RALPLAN_NEGATED_REVIEW_PATTERN = new RegExp(
+  `\\b(?:non[-\\s]?|no[-\\s]?|not[-\\s]+|without\\s+|never\\s+|(?:do|does|did|would|should|could|must|need|will|can)\\s+not\\s+|cannot\\s+|\\w+n['’]t\\s+|avoid\\s+)\\s*(?:(?:a|an|the|any|be|have|need|going|supposed|required|meant)\\s+)*(?:to\\s+)?(?:${RALPLAN_REVIEW_VERB_SOURCE})\\b`,
+  "i",
+);
+const RALPLAN_REVIEW_VERB_PATTERN = new RegExp(`\\b${RALPLAN_REVIEW_VERB_SOURCE}\\b`, "i");
 const RALPLAN_REVIEW_ASSIGNMENT_CUE_PATTERN = /\b(?:please|return|provide|give|report|emit|respond|reply|continue|re-?review|review\s+(?:the|this|our|current|revised|updated|new|saved))\b/i;
 const RALPLAN_REVIEW_TARGET_PATTERN = /\b(?:plan|draft|revision|architecture|architectural|quality|criteria|prd|spec|verdict|approve|iterate|reject|iteration)\b|\b(?:architect|critic)\s+(?:review|evaluation|lane|iteration)\b/i;
 const RALPLAN_EXPLICIT_REVIEW_ROLE_PATTERN = /\b(?:as|act\s+as|role\s*[:=])\s*(?:the\s+)?(architect|critic)\b/i;

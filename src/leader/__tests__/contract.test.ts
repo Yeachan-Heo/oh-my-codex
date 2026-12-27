@@ -281,24 +281,28 @@ describe('leader conductor contract', () => {
       ['collaborationwait_agent', 'collaboration.wait_agent'],
       ['collaborationsend_message', 'collaboration.send_message'],
       ['collaborationinterrupt_agent', 'collaboration.interrupt_agent'],
+      ['multi_agent_v1send_input', 'multi_agent_v1.send_input'],
+      ['multi_agent_v1resume_agent', 'multi_agent_v1.resume_agent'],
+      ['multi_agent_v1wait_agent', 'multi_agent_v1.wait_agent'],
+      ['multi_agent_v1close_agent', 'multi_agent_v1.close_agent'],
     ]);
     for (const [flattened, dotted] of known) {
       assert.equal(canonicalizeNativeCollaborationToolName(flattened), dotted);
       assert.equal(canonicalizeNativeCollaborationToolName(dotted), dotted);
     }
     // Unknown or near-miss flattened names pass through unchanged (fail-closed).
-    for (const name of ['collaborationbogus_thing', 'collaborationspawn_agentx', 'xcollaborationspawn_agent', 'collaborationlist_agent', 'collaborationspawnagent', 'collaboration']) {
+    for (const name of ['collaborationbogus_thing', 'collaborationspawn_agentx', 'xcollaborationspawn_agent', 'collaborationlist_agent', 'collaborationspawnagent', 'collaboration', 'multi_agent_v1spawn_agent', 'multi_agent_v1resume_agentx', 'multi_agent_v1']) {
       assert.equal(canonicalizeNativeCollaborationToolName(name), name);
     }
   });
 
   it('recognizes flattened known collaboration spawn and result tool names', () => {
     assert.equal(isNativeSubagentSpawnToolName('collaborationspawn_agent'), true);
-    for (const toolName of ['collaborationspawn_agent', 'collaborationlist_agents', 'collaborationfollowup_task', 'collaborationwait_agent']) {
+    for (const toolName of ['collaborationspawn_agent', 'collaborationlist_agents', 'collaborationfollowup_task', 'collaborationwait_agent', 'multi_agent_v1wait_agent']) {
       assert.equal(isNativeSubagentResultToolName(toolName), true, toolName);
     }
     // close/send/interrupt keep dotted parity: they are not spawn or result tools.
-    for (const toolName of ['collaborationclose_agent', 'collaborationsend_message', 'collaborationinterrupt_agent']) {
+    for (const toolName of ['collaborationclose_agent', 'collaborationsend_message', 'collaborationinterrupt_agent', 'multi_agent_v1close_agent', 'multi_agent_v1send_input', 'multi_agent_v1resume_agent']) {
       assert.equal(isNativeSubagentSpawnToolName(toolName), false, toolName);
       assert.equal(isNativeSubagentResultToolName(toolName), false, toolName);
     }

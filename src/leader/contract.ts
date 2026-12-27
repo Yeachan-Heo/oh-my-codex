@@ -342,6 +342,12 @@ const FLATTENED_NATIVE_COLLABORATION_TOOL_NAMES: ReadonlyMap<string, string> = n
   ['collaborationwait_agent', 'collaboration.wait_agent'],
   ['collaborationsend_message', 'collaboration.send_message'],
   ['collaborationinterrupt_agent', 'collaboration.interrupt_agent'],
+  // Codex V1 namespace tools flatten as namespace + name (spawn_agent is
+  // special-cased by the host to bare `spawn_agent` and is intentionally absent).
+  ['multi_agent_v1send_input', 'multi_agent_v1.send_input'],
+  ['multi_agent_v1resume_agent', 'multi_agent_v1.resume_agent'],
+  ['multi_agent_v1wait_agent', 'multi_agent_v1.wait_agent'],
+  ['multi_agent_v1close_agent', 'multi_agent_v1.close_agent'],
 ]);
 
 export function canonicalizeNativeCollaborationToolName(name: string): string {

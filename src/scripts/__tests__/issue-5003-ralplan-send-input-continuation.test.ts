@@ -293,6 +293,88 @@ describe('#5003 Ralplan V1 send_input continuation', () => {
     assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
   });
 
+  it('rejects negated V1 send_input review assignments across recognized review verbs', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+
+    const negatedMessages = [
+      'Please do not re-review the revised plan.',
+      'Please do not evaluate the revised plan.',
+      "Please don't review the revised plan.",
+      'Please do not review the revised plan.',
+      'Please do not assess the revised plan.',
+      'Please do not reassess the revised plan.',
+      "Please don't re-evaluate the revised plan.",
+      'Please never re-review the revised plan.',
+    ];
+
+    for (const [index, message] of negatedMessages.entries()) {
+      const result = await dispatchCodexNativeHook(sendInputPayload({
+        toolUseId: `negated-assignment-${index}`,
+        toolInput: { target: ARCHITECT_A, message },
+      }), { cwd });
+      assert.equal(result.outputJson, null, message);
+    }
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions.some((entry) => entry.action === 'continue'), false);
+    const logs = await readHookLogs(cwd);
+    assert.equal(logs.some((entry) => entry.event === 'ralplan_dispatch_decision' && entry.action === 'continue'), false);
+
+    const replacement = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_use_id: 'negated-replacement',
+      tool_input: { agent_role: 'architect', prompt: 'PRIVATE_NEGATED_REPLACEMENT' },
+    }, { cwd });
+    assert.match(String(replacement.outputJson?.systemMessage ?? ''), new RegExp(ARCHITECT_A));
+    const afterReplacement = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(afterReplacement[1]?.action, 'spawn');
+    assert.equal(afterReplacement[1]?.continuation_attempted, false);
+  });
+
+  it('recognizes flattened V1 send_input and resume_agent hook names', async () => {
+    await setupRalplanFixture();
+    await spawnAndCompleteRole(ARCHITECT_A, 'architect');
+    await spawnAndCompleteRole(CRITIC_A, 'critic');
+
+    const sendInput = await dispatchCodexNativeHook(sendInputPayload({
+      toolName: 'multi_agent_v1send_input',
+      toolUseId: 'flattened-send-input',
+      toolInput: {
+        target: ARCHITECT_A,
+        message: 'Please re-review the revised plan and return APPROVE or ITERATE.',
+      },
+    }), { cwd });
+    assert.equal(sendInput.outputJson, null);
+
+    const resume = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'multi_agent_v1resume_agent',
+      tool_use_id: 'flattened-resume',
+      tool_input: { id: CRITIC_A },
+    }, { cwd });
+    assert.equal(resume.outputJson, null);
+
+    const decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    const sendInputDecision = decisions.find((entry) => entry.decision_id === 'flattened-send-input');
+    assert.equal(sendInputDecision?.action, 'continue');
+    assert.equal(sendInputDecision?.role, 'architect');
+    assert.equal(sendInputDecision?.prior_child_id, ARCHITECT_A);
+    assert.equal(sendInputDecision?.resulting_child_id, ARCHITECT_A);
+    const resumeDecision = decisions.find((entry) => entry.decision_id === 'flattened-resume');
+    assert.equal(resumeDecision?.action, 'continue');
+    assert.equal(resumeDecision?.role, 'critic');
+    assert.equal(resumeDecision?.prior_child_id, CRITIC_A);
+  });
+
   it('aligns continuation capability detection with exposed V1 send_input', async () => {
     await setupRalplanFixture();
     await spawnAndCompleteRole(ARCHITECT_A, 'architect');
