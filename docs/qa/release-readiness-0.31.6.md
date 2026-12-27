@@ -18,10 +18,14 @@
 
 - `npm ci`: completed (172 packages; `node_modules` untracked and not committed).
 - `npm run build`: passed.
+- `npm run build:runtime`: passed (built `target/debug/omx` for native-runtime-dependent tests).
 - `node dist/scripts/check-version-sync.js --tag v0.31.6`: passed (`[version-sync] OK package=0.31.6 workspace=0.31.6 tag=v0.31.6`).
 - `node --test dist/cli/__tests__/version-sync-contract.test.js`: passed (2/2).
 - `node --test dist/scripts/__tests__/notify-fallback-watcher-auto-nudge-hud-race.test.js`: passed (2/2).
 - `node --test dist/scripts/__tests__/progressive-guidance-measure.test.js`: passed (16/16).
+- `node --test dist/scripts/__tests__/issue-5001-native-ralplan-replacement-handoff.test.js`: passed (16/16, including 4 new cancellation/failure closeout regression tests); reverting the `src/state/operations.ts` fix locally made the 4 new tests fail (12/16 passed), and the final build was restored and re-run.
+- `node --test dist/cli/__tests__/autopilot-run-state.test.js dist/cli/__tests__/launch-fallback.test.js dist/state/__tests__/operations.test.js dist/subagents/__tests__/tracker.test.js`: passed (260/260).
+- `node --test dist/scripts/__tests__/codex-native-hook.test.js`: passed (729/729).
 - `npm run lint`: passed (`biome lint src`, 1003 files checked; only the pre-existing Biome config deprecation notice).
 - `npm run check:no-unused`: passed.
 - `npm run verify:generated`: passed (plugin bundle, capabilities lock, prompt guidance, catalog).
@@ -33,7 +37,7 @@
 
 - CI run IDs for the release PR are not available until the release PR is opened and CI starts; record the release PR `CI Status` run ID after opening the PR.
 - Dev CI run `52102725762` for `ec7d414bebaa246c0910ce268a108b695fb1df15` is completed/success.
-- Focused native-runtime-dependent regression suites for the included PRs were not run locally in this worktree (no `omx-runtime` debug binary built); the release PR CI and release workflow cover the full compiled suites.
+- Release PR #5013 carried one Codex review finding (P2 in `src/state/operations.ts` closeout handling); the release branch adds a follow-up commit exempting cancellation and failure closeout from the Ralplan handoff predicate with regression coverage.
 
 ## Remaining gates
 

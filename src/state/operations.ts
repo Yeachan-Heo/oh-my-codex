@@ -364,10 +364,21 @@ function stateFieldForHandoff(state: Record<string, unknown>, key: string): unkn
   return objectRecord(state.state)[key];
 }
 
-function ralplanStateRequestsHandoff(state: Record<string, unknown>): boolean {
-  const phase = stringValue(stateFieldForHandoff(state, 'current_phase') ?? stateFieldForHandoff(state, 'currentPhase'))
+const RALPLAN_NON_HANDOFF_CLOSEOUT_PHASES = new Set(['cancelled', 'canceled', 'failed', 'cleared']);
+
+function normalizedRalplanHandoffPhase(state: Record<string, unknown>): string {
+  return stringValue(stateFieldForHandoff(state, 'current_phase') ?? stateFieldForHandoff(state, 'currentPhase'))
     .trim()
     .toLowerCase();
+}
+
+function isRalplanNonHandoffCloseoutPhase(state: Record<string, unknown>): boolean {
+  return RALPLAN_NON_HANDOFF_CLOSEOUT_PHASES.has(normalizedRalplanHandoffPhase(state));
+}
+
+function ralplanStateRequestsHandoff(state: Record<string, unknown>): boolean {
+  if (isRalplanNonHandoffCloseoutPhase(state)) return false;
+  const phase = normalizedRalplanHandoffPhase(state);
   const gate = objectRecord(stateFieldForHandoff(state, 'ralplan_consensus_gate'));
   const execution = objectRecord(stateFieldForHandoff(state, 'ralplan_execution_handoff'));
   return (state.active === false && phase === 'complete')
@@ -389,6 +400,7 @@ function autopilotStateRequestsRalplanHandoff(
   current: Record<string, unknown>,
   next: Record<string, unknown>,
 ): boolean {
+  if (isRalplanNonHandoffCloseoutPhase(next)) return false;
   const currentPhase = normalizeAutopilotPhase(stateFieldForHandoff(current, 'current_phase'));
   const nextPhase = normalizeAutopilotPhase(stateFieldForHandoff(next, 'current_phase'));
   if (currentPhase !== 'ralplan' && nextPhase !== 'ultragoal') return false;
