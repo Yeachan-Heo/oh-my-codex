@@ -536,6 +536,7 @@ describe('session lifecycle manager', () => {
       const reconciled = await reconcileNativeSessionStart(cwd, 'codex-native-1', {
         pid: 54321,
         platform: 'win32',
+        effectiveCwd: join(cwd, 'agent-cwd'),
       });
 
       assert.equal(reconciled.session_id, 'omx-launch-1');
@@ -554,6 +555,8 @@ describe('session lifecycle manager', () => {
       const dailyLog = await readFile(dailyLogPath, 'utf-8');
       assert.match(dailyLog, /"event":"session_start_reconciled"/);
       assert.match(dailyLog, /"native_session_id":"codex-native-1"/);
+      const reconciliation = dailyLog.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line)).find((record) => record.event === 'session_start_reconciled');
+      assert.equal(reconciliation?.effective_cwd, join(cwd, 'agent-cwd'));
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

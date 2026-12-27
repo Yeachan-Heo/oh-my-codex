@@ -58,21 +58,25 @@ success, verification, retrieval, latency or token values have been recorded.
 
 | Scenario | Setup profile | Hooks | Required invariants (static) | Expected layers | Measured layer bytes | Rendered bytes | Installed bytes | Fixed session bytes | Worker base / role bytes | Live status |
 | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| simple-lookup | project/legacy/disabled | available | anchorResolution=present | L0 | L0 6,485 | 15,077 | 17,739 | 1,102 | 25,960 / 30,040 | unobserved |
-| debugging | project/legacy/enabled | available | evidenceRequirements=present | L0, L2 | L0 7,965, L2 5,457 | 17,150 | 19,942 | 1,815 | 28,163 / 32,243 | unobserved |
-| ambiguous-requests | project/legacy/enabled | available | approvalBoundaries=present | L0 | L0 7,965 | 17,150 | 19,942 | 1,815 | 28,163 / 32,243 | unobserved |
-| explicit-workflows | project/plugin/enabled | available | anchorResolution=present | L0, L1 | L0 8,138, L1 3,626 | 17,323 | 20,115 | 1,815 | 28,336 / 32,416 | unobserved |
-| native-delegation | user/plugin/enabled | available | nativeDelegation=present | L0, L2 | L0 8,072, L2 5,457 | 17,257 | 20,049 | 1,815 | 28,270 / 32,350 | unobserved |
-| team-claim-and-completion | project/legacy/enabled | available | claimBeforeWork=present, teamProtocol=present, evidenceRequirements=present | L0, L1, L2, L3 | L0 7,965, L1 3,626, L2 5,457 | 17,150 | 19,942 | 1,815 | 28,163 / 32,243 | unobserved |
-| cancellation | project/plugin/enabled | available | cancellationScope=present | L0, L1, L3 | L0 8,138, L1 3,626 | 17,323 | 20,115 | 1,815 | 28,336 / 32,416 | unobserved |
-| recovery | user/legacy/enabled | available | anchorResolution=present | L0, L3 | L0 7,965 | 17,150 | 19,942 | 1,815 | 28,163 / 32,243 | unobserved |
-| unavailable-hooks | project/legacy/disabled | unavailable | approvalBoundaries=present, evidenceRequirements=present | L0 | L0 6,485 | 15,077 | 17,739 | 0 | 25,960 / 30,040 | unobserved |
+| simple-lookup | project/legacy/disabled | available | anchorResolution=present | L0 | L0 6,485 | 15,077 | 17,739 | 1,102 | 26,055 / 30,135 | unobserved |
+| debugging | project/legacy/enabled | available | evidenceRequirements=present | L0, L2 | L0 7,965, L2 5,457 | 17,150 | 19,942 | 1,815 | 28,258 / 32,338 | unobserved |
+| ambiguous-requests | project/legacy/enabled | available | approvalBoundaries=present | L0 | L0 7,965 | 17,150 | 19,942 | 1,815 | 28,258 / 32,338 | unobserved |
+| explicit-workflows | project/plugin/enabled | available | anchorResolution=present | L0, L1 | L0 8,138, L1 3,626 | 17,323 | 20,115 | 1,815 | 28,431 / 32,511 | unobserved |
+| native-delegation | user/plugin/enabled | available | nativeDelegation=present | L0, L2 | L0 8,072, L2 5,457 | 17,257 | 20,049 | 1,815 | 28,365 / 32,445 | unobserved |
+| team-claim-and-completion | project/legacy/enabled | available | claimBeforeWork=present, teamProtocol=present, evidenceRequirements=present | L0, L1, L2, L3 | L0 7,965, L1 3,626, L2 5,457 | 17,150 | 19,942 | 1,815 | 28,258 / 32,338 | unobserved |
+| cancellation | project/plugin/enabled | available | cancellationScope=present | L0, L1, L3 | L0 8,138, L1 3,626 | 17,323 | 20,115 | 1,815 | 28,431 / 32,511 | unobserved |
+| recovery | user/legacy/enabled | available | anchorResolution=present | L0, L3 | L0 7,965 | 17,150 | 19,942 | 1,815 | 28,258 / 32,338 | unobserved |
+| unavailable-hooks | project/legacy/disabled | unavailable | approvalBoundaries=present, evidenceRequirements=present | L0 | L0 6,485 | 15,077 | 17,739 | 0 | 26,055 / 30,135 | unobserved |
 
-## Baseline (`dev` `d070aeca5e735a416a540001ad9ddd5e444928d2`, 2026-12-25)
+## Baseline (`dev` `e715665c1135516be4bdb46c8ace52efe7736bb1`, 2026-12-27)
 
 - `templates/AGENTS.md`: **18,971 bytes** (18.971 KB), 205 lines, sha256
   `27b0bc27f21e42011f9ca8f0c20522f89c5aa4edf296fc8038068b3aba83505c`.
 - Plugin mirror: byte-identical.
+- Measured sources: sha256 `31610115934e0cdf58ea7f123bdd9e7ed53e4e3742666bdc021fd6b34a988fae`.
+  Refresh this fingerprint from `measuredSources.sha256` in the measurement
+  JSON when measured sources change. The baseline commit records provenance.
+  The test also checks its source bytes and date when that commit is available.
 - #4795 reduced the canonical template from 27,023 bytes at
   `7383fcdceb58b12b751df3e892ddff6c6556cce4` by 7,547 bytes (-27.9%) and moved
   Team model-resolution, composition and pipeline detail into
@@ -134,7 +138,7 @@ location, has no installed skills, uses team `progressive-guidance`, worker
 `worker-1` and role `executor` (`prompts/executor.md` composed with
 `composeRoleInstructionsForRole`, no resolved-model override), and uses the
 single-workspace worker path. `worker base` is `worker-agents.md` (installed
-AGENTS plus the 8,219-byte worker overlay); `worker role` is the per-worker
+AGENTS plus the 8,314-byte worker overlay); `worker role` is the per-worker
 `AGENTS.md` after the 3,838-byte composed role prompt and wrapper. Generated
 marker occurrences show how many installed `AGENTS.md` copies were composed.
 Worker worktree runtime files embed absolute worktree and state paths and are
@@ -142,17 +146,17 @@ not included in this fixed table.
 
 | Setup | Installed output bytes | Worker base bytes | Worker role bytes | Generated markers |
 | --- | ---: | ---: | ---: | ---: |
-| user/legacy/enabled | 19,942 | 28,163 | 32,243 | 1 |
-| user/legacy/disabled | 17,739 | 25,960 | 30,040 | 1 |
-| user/plugin/enabled | 20,049 | 28,270 | 32,350 | 1 |
-| user/plugin/disabled | 17,846 | 26,067 | 30,147 | 1 |
-| project/legacy/enabled | 19,942 | 28,163 | 32,243 | 1 |
-| project/legacy/disabled | 17,739 | 25,960 | 30,040 | 1 |
-| project/plugin/enabled | 20,115 | 28,336 | 32,416 | 1 |
-| project/plugin/disabled | 17,912 | 26,133 | 30,213 | 1 |
+| user/legacy/enabled | 19,942 | 28,258 | 32,338 | 1 |
+| user/legacy/disabled | 17,739 | 26,055 | 30,135 | 1 |
+| user/plugin/enabled | 20,049 | 28,365 | 32,445 | 1 |
+| user/plugin/disabled | 17,846 | 26,162 | 30,242 | 1 |
+| project/legacy/enabled | 19,942 | 28,258 | 32,338 | 1 |
+| project/legacy/disabled | 17,739 | 26,055 | 30,135 | 1 |
+| project/plugin/enabled | 20,115 | 28,431 | 32,511 | 1 |
+| project/plugin/disabled | 17,912 | 26,228 | 30,308 | 1 |
 
 A duplicate-scope fixture with both legacy team-enabled user and project
-`AGENTS.md` copies produces a **48,106-byte** worker base and **52,186-byte**
+`AGENTS.md` copies produces a **48,201-byte** worker base and **52,281-byte**
 worker role file with two generated markers, showing the repeated installed
 template when both scopes carry OMX guidance.
 
@@ -171,14 +175,14 @@ single-workspace worker base and role fixture. Observed model input tokens are
 
 | Setup profile | Template bytes | Installed bytes | Fixed session bytes | Conditional dirty-worktree bytes | Worker base bytes | Worker role bytes | Observed model input |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| user/legacy/enabled | 18,971 | 19,942 | 1,815 | 321 | 28,163 | 32,243 | unobserved |
-| user/legacy/disabled | 18,971 | 17,739 | 1,102 | 321 | 25,960 | 30,040 | unobserved |
-| user/plugin/enabled | 18,971 | 20,049 | 1,815 | 321 | 28,270 | 32,350 | unobserved |
-| user/plugin/disabled | 18,971 | 17,846 | 1,102 | 321 | 26,067 | 30,147 | unobserved |
-| project/legacy/enabled | 18,971 | 19,942 | 1,815 | 321 | 28,163 | 32,243 | unobserved |
-| project/legacy/disabled | 18,971 | 17,739 | 1,102 | 321 | 25,960 | 30,040 | unobserved |
-| project/plugin/enabled | 18,971 | 20,115 | 1,815 | 321 | 28,336 | 32,416 | unobserved |
-| project/plugin/disabled | 18,971 | 17,912 | 1,102 | 321 | 26,133 | 30,213 | unobserved |
+| user/legacy/enabled | 18,971 | 19,942 | 1,815 | 321 | 28,258 | 32,338 | unobserved |
+| user/legacy/disabled | 18,971 | 17,739 | 1,102 | 321 | 26,055 | 30,135 | unobserved |
+| user/plugin/enabled | 18,971 | 20,049 | 1,815 | 321 | 28,365 | 32,445 | unobserved |
+| user/plugin/disabled | 18,971 | 17,846 | 1,102 | 321 | 26,162 | 30,242 | unobserved |
+| project/legacy/enabled | 18,971 | 19,942 | 1,815 | 321 | 28,258 | 32,338 | unobserved |
+| project/legacy/disabled | 18,971 | 17,739 | 1,102 | 321 | 26,055 | 30,135 | unobserved |
+| project/plugin/enabled | 18,971 | 20,115 | 1,815 | 321 | 28,431 | 32,511 | unobserved |
+| project/plugin/disabled | 18,971 | 17,912 | 1,102 | 321 | 26,228 | 30,308 | unobserved |
 
 ### Current template module bytes
 
