@@ -11,6 +11,7 @@ const hookDir = dirname(fileURLToPath(import.meta.url));
 const OMX_PLUGIN_HOOK_LAUNCHER_CONTRACT_MARKER = 'omx-plugin-hook-launcher:v1';
 const OMX_PLUGIN_HOOK_ROUTING_ONLY_MARKER = 'omx-plugin-hook-routing-only:v1';
 const MAX_WRAPPER_STDIN_BYTES = 1024 * 1024;
+const MAX_STOP_SUPERVISOR_BYTES = 8 * 1024 * 1024;
 const RAW_EVENT_SCAN_BYTES = 64 * 1024;
 const MAX_DESKTOP_TRANSCRIPT_METADATA_BYTES = 1024 * 1024;
 const MAX_BUFFERED_HOOK_STDOUT_BYTES = 1024 * 1024;
@@ -720,19 +721,28 @@ function sameFileIdentity(left, right) {
     && left.dev === right.dev && left.ino === right.ino;
 }
 
-function readNoFollowText(path, maxBytes, { allowHardLinks = false } = {}) {
+function readNoFollowText(path, maxBytes, { allowHardLinks = false, supervisor = false } = {}) {
   let fd = null;
   try {
     const pathStats = lstatSync(path);
     const validLinkCount = pathStats.nlink === 1 || (allowHardLinks && pathStats.nlink === 2);
     if (!pathStats.isFile() || pathStats.isSymbolicLink() || !validLinkCount || pathStats.size <= 0 || pathStats.size > maxBytes) return null;
-    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
     const openedStats = fstatSync(fd);
-    if (!openedStats.isFile() || openedStats.isSymbolicLink() || !sameFileIdentity(openedStats, pathStats) || openedStats.nlink !== pathStats.nlink) return null;
-    const content = readFileSync(fd, 'utf8');
-    if (Buffer.byteLength(content) > maxBytes) return null;
+    // Windows may report device zero for a path but the actual volume on
+    // the handle. The exception does not apply to cache or pin metadata.
+    const windowsSupervisor = supervisor && process.platform === 'win32'
+      && pathStats.dev === 0 && openedStats.dev > 0 && pathStats.ino > 0 && pathStats.ino === openedStats.ino;
+    if (!openedStats.isFile() || openedStats.isSymbolicLink() || openedStats.nlink !== pathStats.nlink
+      || (!sameFileIdentity(openedStats, pathStats) && !windowsSupervisor)) return null;
+    if (supervisor && typeof process.getuid === 'function' && openedStats.uid !== process.getuid()) return null;
+    if (openedStats.size !== pathStats.size) return null;
+    const buffer = Buffer.alloc(openedStats.size);
+    if (readSync(fd, buffer, 0, buffer.length, 0) !== buffer.length) return null;
+    const content = buffer.toString('utf8');
     const afterStats = lstatSync(path);
-    if (!sameFileIdentity(afterStats, pathStats) || afterStats.nlink !== pathStats.nlink) return null;
+    if (!sameFileIdentity(afterStats, pathStats) || afterStats.nlink !== pathStats.nlink
+      || afterStats.size !== pathStats.size || afterStats.mtimeMs !== pathStats.mtimeMs) return null;
     return { stats: openedStats, content };
   } catch {
     return null;
@@ -1759,10 +1769,25 @@ function hasActiveAutopilotStateForOversizedStop(input) {
 
   const sessionDir = join(stateBaseDirs[0], 'sessions', sessionId.trim());
   const terminalRunState = readJsonFile(join(sessionDir, 'run-state.json'));
-  if (isTerminalRunStateForMode(terminalRunState, 'autopilot')) return false;
-
-  const sessionState = readJsonFile(join(sessionDir, 'autopilot-state.json'));
-  return shouldContinueAutopilotState(sessionState);
+  const terminal = isTerminalRunStateForMode(terminalRunState, 'autopilot');
+  const supervisor = join(sessionDir, 'autopilot-state.json');
+  // Bound the additional read needed to override a terminal fence. The
+  // regular active-mode check keeps its original file-size semantics.
+  if (!terminal) return shouldContinueAutopilotState(readJsonFile(supervisor));
+  if (!(typeof terminalRunState.started_at === 'string' && terminalRunState.started_at.trim())) return false;
+  let sessionState;
+  try {
+    const file = readNoFollowText(supervisor, MAX_STOP_SUPERVISOR_BYTES, { supervisor: true });
+    if (!file) return false;
+    sessionState = JSON.parse(file.content);
+  } catch { return false; }
+  return sessionState?.mode === 'autopilot'
+    && [sessionState.owner_omx_session_id, sessionState.session_id].every(id => id === undefined || id === sessionId)
+    && [sessionState.cwd, sessionState.workingDirectory, sessionState.working_directory, sessionState.project_path]
+      .every(dir => dir === undefined || (typeof dir === 'string' && isAbsolute(dir) && sameFilePath(dir, cwd)))
+    && typeof sessionState.started_at === 'string' && sessionState.started_at.trim() !== ''
+    && sessionState.started_at.trim() !== terminalRunState.started_at.trim()
+    && shouldContinueAutopilotState(sessionState);
 }
 
 

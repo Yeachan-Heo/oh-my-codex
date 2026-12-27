@@ -10,7 +10,7 @@
  * rather than the full keyword/state table.
  */
 
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, existsSync } from 'node:fs';
 import { assertValidHandoffCarriersIn } from '../state/handoff-carrier.js';
 import { access, lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { withModeRuntimeContext } from '../state/mode-state-context.js';
@@ -35,7 +35,10 @@ import {
   type TrackedWorkflowMode,
 } from '../state/workflow-transition.js';
 import { reconcileWorkflowTransition } from '../state/workflow-transition-reconcile.js';
-import { executeStateOperation, writeStateFile } from '../state/operations.js';
+import {
+  assertStateFileWriteTransactionIdentity, executeStateOperation, withStateFileWriteTransaction, writeStateFile,
+} from '../state/operations.js';
+import { canResumeAutopilot, refreshAutopilotRunState } from '../runtime/run-state.js';
 import {
   clearDeepInterviewQuestionObligation,
   type DeepInterviewQuestionEnforcementState,
@@ -174,6 +177,7 @@ export interface RecordSkillActivationInput {
 }
 
 interface RecordSkillActivationDependencies {
+  beforeAutopilotLease?: () => Promise<void>;
   advisoryActivationFailpoint?: (name: 'rollover_intent' | 'rollover_activation' | 'rollover_pointer' | 'intent_committed') => void | Promise<void>;
   advisoryAfterModeBindingFailpoint?: () => void | Promise<void>;
 }
@@ -684,7 +688,9 @@ function resolveSeedStateFilePath(
   };
 }
 
-function isResettableTerminalModeState(state: Record<string, unknown> | null, expectedMode: string): boolean {
+function isResettableTerminalModeState(
+  state: Record<string, unknown> | null, expectedMode: string, resumeAutopilot = false,
+): boolean {
   if (!state || safeString(state.mode).trim() !== expectedMode) return false;
 
   const phase = safeString(state.current_phase).trim().toLowerCase().replace(/_/g, '-');
@@ -693,7 +699,11 @@ function isResettableTerminalModeState(state: Record<string, unknown> | null, ex
     : ['complete', 'completed', 'failed', 'cancelled', 'canceled', 'stopped', 'user-stopped'];
   if (terminalPhases.includes(phase)) return true;
 
-  const lifecycleOutcome = inferTerminalLifecycleOutcome(state, { includeQuestionEnforcement: false });
+  // A verified continuation must not infer completion solely from a stale
+  // inactive flag, either in the skill mirror or in the supervisor.
+  const evidence = expectedMode === 'autopilot' && resumeAutopilot && state.active === false
+    ? { ...state, active: undefined } : state;
+  const lifecycleOutcome = inferTerminalLifecycleOutcome(evidence, { includeQuestionEnforcement: false });
   return lifecycleOutcome === 'finished'
     || lifecycleOutcome === 'failed'
     || lifecycleOutcome === 'userinterlude'
@@ -728,13 +738,13 @@ async function persistStatefulSkillSeedState(
   const sameActiveSkill = previousSkill?.skill === nextSkill.skill && previousSkill.active;
   const existingModeMatches = safeString(existingModeState?.mode).trim() === config.mode;
   const existingPhase = safeString(existingModeState?.current_phase).trim();
-  const existingModeTerminal = existingModeMatches
-    && isResettableTerminalModeState(existingModeState as Record<string, unknown>, config.mode);
+  const resumeAutopilot = config.mode === 'autopilot' && options.activeContinuation === true;
+  const existingModeTerminal = isResettableTerminalModeState(existingModeState, config.mode, resumeAutopilot);
   const preserveExistingModeState = existingModeMatches
     && existingPhase !== ''
     && !existingModeTerminal
     && (
-      sameActiveSkill
+      sameActiveSkill || resumeAutopilot
       || (config.mode === 'team' && existingModeState?.active === true)
     );
   const startedAt = previousSkill?.skill === nextSkill.skill && previousSkill.active && !existingModeTerminal
@@ -3884,7 +3894,14 @@ export async function recordSkillActivation(
   input: RecordSkillActivationInput,
   dependencies: RecordSkillActivationDependencies = {},
 ): Promise<SkillActiveState | null> {
+  return recordActivation(input, dependencies, false);
+}
 
+async function recordActivation(
+  input: RecordSkillActivationInput,
+  dependencies: RecordSkillActivationDependencies,
+  ownsAutopilot: boolean,
+): Promise<SkillActiveState | null> {
   const classification = input.classification ?? classifyKeywordInput(input.text);
   if (classification.originalText !== input.text) {
     throw new Error('Keyword input classification text does not match activation text');
@@ -3967,6 +3984,44 @@ export async function recordSkillActivation(
   );
   if (!match) return null;
 
+  // Resolve the request again under the primary lease. A continuation
+  // observed before cancellation must not republish the cancelled skill.
+  const requestedAutopilot = classification.explicitMatches.some(entry => entry.skill === 'autopilot');
+  const carriesAutopilot = previous?.active === true && (previous.skill === 'autopilot'
+    || previous.active_skills?.some(entry => entry.skill === 'autopilot' && entry.active));
+  if (!ownsAutopilot && existsSync(input.stateDir) && (match.skill === 'autopilot'
+      || (input.allowSecondaryAutopilot !== false && (requestedAutopilot || carriesAutopilot)))) {
+    const { absolutePath } = resolveSeedStateFilePath(input.stateDir, 'autopilot', input.sessionId);
+    await dependencies.beforeAutopilotLease?.();
+    return withStateFileWriteTransaction(absolutePath, async () => {
+      const previousMode = await readJsonStateIfExists(absolutePath);
+      if (carriesAutopilot && !requestedAutopilot) {
+        try {
+          if (!await canResumeAutopilot(dirname(absolutePath), previousMode, input.sessionId)) return null;
+        } catch (error) {
+          const warning = 'Cannot verify the Autopilot run summary. Recovery left the run unchanged.';
+          console.warn('[omx] ' + warning, error);
+          return { ...previous, transition_error: warning };
+        }
+      }
+      const next = await recordActivation(input, dependencies, true);
+      if (!next?.active || (next.skill !== 'autopilot'
+          && !next.active_skills?.some(entry => entry.active && entry.skill === 'autopilot'))) return next;
+      const primary = await readJsonStateIfExists(absolutePath);
+      if (primary?.active !== true) return next;
+      try {
+        await refreshAutopilotRunState(dirname(absolutePath), primary, input.sessionId,
+          () => assertStateFileWriteTransactionIdentity(absolutePath, input.stateDir),
+          previousMode, requestedAutopilot ? 'start' : undefined);
+      } catch (error) {
+        const warning = 'Autopilot activation committed but its run summary could not be refreshed';
+        console.warn('[omx] ' + warning, error);
+        return { ...next, run_state_warning: warning };
+      }
+      return next;
+    }, input.stateDir);
+  }
+
   const advisoryInvocation = parseRalplanAdvisoryInvocation(input.text);
   if (advisoryInvocation === 'invalid'
     || (advisoryInvocation === 'valid'
@@ -4026,8 +4081,9 @@ export async function recordSkillActivation(
       matchedSeedConfig.scope,
     ).absolutePath)
     : null;
+  const resumeAutopilot = ownsAutopilot && !!carriesAutopilot && !requestedAutopilot;
   const matchedModeTerminal = matchedSeedConfig
-    ? isResettableTerminalModeState(matchedModeState as Record<string, unknown> | null, matchedSeedConfig.mode)
+    ? isResettableTerminalModeState(matchedModeState, matchedSeedConfig.mode, resumeAutopilot)
     : false;
   if (classification.reservedInput === 'omx-question-answered' && matchedModeTerminal) return null;
   const preserveActivatedAt = sameSkill && !matchedModeTerminal && (sameKeyword || sameSkillContinuation);
@@ -4269,7 +4325,7 @@ export async function recordSkillActivation(
           input.text,
           sourceCwd,
           {
-            activeContinuation: requestedEntry.skill === 'autopilot' && sameSkillContinuation,
+            activeContinuation: requestedEntry.skill === 'autopilot' && resumeAutopilot,
             forceSessionScope: suppressRootMutation,
             advisoryActivationFailpoint: dependencies.advisoryActivationFailpoint,
             advisoryAfterModeBindingFailpoint: dependencies.advisoryAfterModeBindingFailpoint,
