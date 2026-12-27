@@ -11,6 +11,7 @@ export interface OmxResumeLifecycleRecord {
   session_id?: unknown;
   native_session_id?: unknown;
   cwd?: unknown;
+  effective_cwd?: unknown;
   timestamp?: unknown;
   started_at?: unknown;
   ended_at?: unknown;
@@ -23,6 +24,7 @@ export interface OmxResumeMapping {
   transcriptPath: string;
   transcriptCwd: string | null;
   lifecycleCwds: string[];
+  effectiveCwds: string[];
 }
 
 export interface LatestOmxResumeMapping extends OmxResumeMapping {
@@ -57,13 +59,14 @@ function isRecord(value: unknown): value is OmxResumeLifecycleRecord {
 export function resolveNativeSessionIdFromLifecycle(
   sessionId: string,
   records: readonly OmxResumeLifecycleRecord[],
-): { nativeSessionId: string; lifecycleCwds: string[] } {
+): { nativeSessionId: string; lifecycleCwds: string[]; effectiveCwds: string[] } {
   if (!isWellFormedOmxSessionId(sessionId)) {
     throw new OmxResumeResolutionError('omx resume: malformed OMX session ID selector.');
   }
 
   const nativeIds = new Set<string>();
   const lifecycleCwds = new Set<string>();
+  const effectiveCwdRecords: Array<{ nativeSessionId: string; cwd: string }> = [];
   for (const record of records) {
     if (!isRecord(record) || !isLifecycleRecord(record) || record.session_id !== sessionId) continue;
     if (record.native_session_id !== undefined && record.native_session_id !== null) {
@@ -78,6 +81,17 @@ export function resolveNativeSessionIdFromLifecycle(
       }
       lifecycleCwds.add(record.cwd.trim());
     }
+    if (record.event === 'session_start_reconciled' && record.effective_cwd !== undefined && record.effective_cwd !== null) {
+      if (
+        typeof record.native_session_id !== 'string'
+        || !NATIVE_SESSION_ID_PATTERN.test(record.native_session_id)
+        || typeof record.effective_cwd !== 'string'
+        || !record.effective_cwd.trim()
+      ) {
+        throw new OmxResumeResolutionError(`omx resume: invalid effective cwd recorded for ${sessionId}.`);
+      }
+      effectiveCwdRecords.push({ nativeSessionId: record.native_session_id.toLowerCase(), cwd: record.effective_cwd.trim() });
+    }
   }
 
   if (nativeIds.size === 0) {
@@ -86,7 +100,17 @@ export function resolveNativeSessionIdFromLifecycle(
   if (nativeIds.size > 1) {
     throw new OmxResumeResolutionError(`omx resume: ambiguous native Codex session mapping for ${sessionId}.`);
   }
-  return { nativeSessionId: [...nativeIds][0]!, lifecycleCwds: [...lifecycleCwds] };
+  const nativeSessionId = [...nativeIds][0]!;
+  const effectiveCwds = [...new Set(
+    effectiveCwdRecords
+      .filter((record) => record.nativeSessionId === nativeSessionId)
+      .map((record) => record.cwd),
+  )];
+  return {
+    nativeSessionId,
+    lifecycleCwds: [...lifecycleCwds],
+    effectiveCwds,
+  };
 }
 
 async function readLifecycleRecords(logDirectory: string): Promise<OmxResumeLifecycleRecord[]> {
@@ -143,8 +167,19 @@ async function resolveMapping(
     );
   }
 
-  for (const lifecycleCwd of lifecycle.lifecycleCwds) {
-    if (!transcript.cwd || !(await sameCwd(lifecycleCwd, transcript.cwd))) {
+  const lifecycleRoot = lifecycle.lifecycleCwds[0];
+  if (lifecycleRoot) {
+    for (const lifecycleCwd of lifecycle.lifecycleCwds.slice(1)) {
+      if (!(await sameCwd(lifecycleRoot, lifecycleCwd))) {
+        throw new OmxResumeResolutionError(`omx resume: lifecycle root cwd changed for ${sessionId}.`);
+      }
+    }
+  }
+  const transcriptCwdEvidence = lifecycle.effectiveCwds.length > 0
+    ? lifecycle.effectiveCwds
+    : lifecycle.lifecycleCwds;
+  for (const expectedCwd of transcriptCwdEvidence) {
+    if (!transcript.cwd || !(await sameCwd(expectedCwd, transcript.cwd))) {
       throw new OmxResumeResolutionError(`omx resume: lifecycle cwd does not match the Codex transcript for ${sessionId}.`);
     }
   }
@@ -155,6 +190,7 @@ async function resolveMapping(
     transcriptPath: transcript.path,
     transcriptCwd: transcript.cwd,
     lifecycleCwds: lifecycle.lifecycleCwds,
+    effectiveCwds: lifecycle.effectiveCwds,
   };
 }
 
@@ -257,6 +293,7 @@ export async function revalidateOmxResumeSession(
     || current.transcriptPath !== expected.transcriptPath
     || current.transcriptCwd !== expected.transcriptCwd
     || current.lifecycleCwds.join('\0') !== expected.lifecycleCwds.join('\0')
+    || current.effectiveCwds.join('\0') !== expected.effectiveCwds.join('\0')
   ) {
     throw new OmxResumeResolutionError(`omx resume: the session mapping for ${expected.omxSessionId} changed during launch preparation.`);
   }

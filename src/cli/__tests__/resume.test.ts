@@ -976,6 +976,32 @@ fi | sort
     }
   });
 
+  it('passes the effective Codex cwd into the launched hook environment', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-resume-effective-cwd-env-'));
+    const effectiveCwd = join(wd, 'agent-cwd');
+    const fakeBin = join(wd, 'bin');
+    try {
+      await mkdir(effectiveCwd, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeFile(join(fakeBin, 'codex'), '#!/bin/sh\nprintf "effective-cwd:%s\\n" "$OMX_EFFECTIVE_CWD"\n');
+      await chmod(join(fakeBin, 'codex'), 0o755);
+
+      const result = runOmx(wd, ['resume', '--project', '-C', effectiveCwd], {
+        HOME: join(wd, 'home'),
+        OMX_ROOT: wd,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        OMX_AUTO_UPDATE: '0',
+        OMX_NOTIFY_FALLBACK: '0',
+        OMX_LAUNCH_POLICY: 'direct',
+      });
+
+      assert.equal(result.status, 0, result.error || result.stderr || result.stdout);
+      assert.ok(result.stdout.includes(`effective-cwd:${effectiveCwd}`), result.stdout);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('rejects missing and ambiguous OMX mappings without launching Codex', async () => {
     const cases = [
       { name: 'missing', rows: [] as Array<Record<string, unknown>>, expected: /no native Codex session mapping found/ },

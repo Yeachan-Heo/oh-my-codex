@@ -23354,6 +23354,9 @@ export async function dispatchCodexNativeHook(
           context: pointerContext,
           pid: sessionOwnerPid,
           requireMatchingNativeOwner: options.desktopSessionId !== undefined,
+          ...(typeof process.env.OMX_EFFECTIVE_CWD === 'string' && process.env.OMX_EFFECTIVE_CWD.trim()
+            ? { effectiveCwd: process.env.OMX_EFFECTIVE_CWD.trim() }
+            : {}),
           ...options.sessionStartOptions,
           ...(ownerOmxSessionId
             ? { ownerOmxSessionId, ownerAliasVerified: true }

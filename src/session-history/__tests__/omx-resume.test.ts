@@ -109,6 +109,42 @@ describe('OMX resume selector resolution', () => {
     }
   });
 
+  it('matches transcript cwd against recorded effective cwd while retaining the lifecycle root', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-resume-selector-effective-cwd-'));
+    const lifecycleRoot = join(root, 'project-root');
+    const effectiveCwd = join(root, 'agent-cwd');
+    const logDirectory = join(lifecycleRoot, '.omx', 'logs');
+    const codexHome = join(root, 'codex-home');
+    try {
+      await mkdir(logDirectory, { recursive: true });
+      await mkdir(effectiveCwd, { recursive: true });
+      await writeFile(join(logDirectory, 'omx-2026-12-26.jsonl'), [
+        JSON.stringify({ event: 'session_start', session_id: OMX_ID, native_session_id: NATIVE_ID, cwd: lifecycleRoot }),
+        JSON.stringify({
+          event: 'session_start_reconciled', session_id: OMX_ID, native_session_id: NATIVE_ID,
+          effective_cwd: effectiveCwd,
+        }),
+      ].join('\n'));
+      await writeTranscript(codexHome, NATIVE_ID, effectiveCwd);
+
+      const mapping = await resolveOmxResumeSession(OMX_ID, {
+        lifecycleLogDirectory: logDirectory,
+        codexHomeDirs: [codexHome],
+      });
+      assert.equal(mapping.transcriptCwd, effectiveCwd);
+      assert.deepEqual(mapping.lifecycleCwds, [lifecycleRoot]);
+      assert.deepEqual(mapping.effectiveCwds, [effectiveCwd]);
+
+      await writeTranscript(codexHome, NATIVE_ID, lifecycleRoot);
+      await assert.rejects(
+        resolveOmxResumeSession(OMX_ID, { lifecycleLogDirectory: logDirectory, codexHomeDirs: [codexHome] }),
+        /lifecycle cwd does not match the Codex transcript/,
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('detects lifecycle mapping changes during launch preparation', async () => {
     const root = await mkdtemp(join(tmpdir(), 'omx-resume-selector-race-'));
     const logDirectory = join(root, '.omx', 'logs');

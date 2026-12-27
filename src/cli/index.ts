@@ -8593,6 +8593,10 @@ async function runCodex(
       ...(!launchOwnedControlPlane && omxRootOverride ? { OMX_ROOT: omxRootOverride } : {}),
       ...runtimeEnvOverlay,
       ...launchOwnedControlPlaneEnv,
+      OMX_EFFECTIVE_CWD: resolve(
+        cwd,
+        extractCodexDirectoryOverride(launchArgs) ?? '.',
+      ),
     },
     omxBin,
   );
