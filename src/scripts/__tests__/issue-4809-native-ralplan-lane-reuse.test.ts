@@ -309,6 +309,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       session_id: NATIVE_ROOT,
       thread_id: NATIVE_ROOT,
       tool_name: 'collaboration.spawn_agent',
+      available_tools: ['multi_agent_v1.send_input'],
       tool_input: { agent_type: 'architect', prompt: 'PRIVATE_FIRST_SPAWN_PROMPT' },
     }, { cwd });
     assert.equal(spawn.outputJson, null);
@@ -322,7 +323,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     assert.equal(pendingDecision.prior_child_id, 'unknown');
     assert.equal(pendingDecision.resulting_child_id, 'unknown');
     assert.equal(pendingDecision.review_cycle, 'unknown');
-    assert.equal(pendingDecision.continuation_capability, 'unknown');
+    assert.equal(pendingDecision.continuation_capability, 'available');
     assert.equal(pendingDecision.continuation_attempted, false);
     assert.equal(pendingDecision.reason_code, 'unknown');
     assert.equal(pendingDecision.child_completion, 'unknown');
@@ -636,16 +637,20 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     await sendInput('Would you please review the updated plan?', {}, 'send-input-would-question');
     await sendInput('Please verify the updated plan.', {}, 'send-input-verify');
     await sendInput("Please review the plan. If anything else is needed, ask me; don't summarize logs.", {}, 'send-input-benign-addendum');
+    await sendInput('Please review the plan. What should I adjust?', {}, 'send-input-benign-question');
+    await sendInput('Please review the plan. The appendix has a hypothetical example.', {}, 'send-input-benign-hypothetical');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 8);
-    assert.deepEqual(decisions.slice(-5).map((decision) => decision?.decision_id), [
+    assert.equal(decisions.length, 10);
+    assert.deepEqual(decisions.slice(-7).map((decision) => decision?.decision_id), [
       'send-input-could-question',
       'send-input-can-question',
       'send-input-would-question',
       'send-input-verify',
       'send-input-benign-addendum',
+      'send-input-benign-question',
+      'send-input-benign-hypothetical',
     ]);
-    for (const decision of decisions.slice(-5)) {
+    for (const decision of decisions.slice(-7)) {
       assert.equal(decision?.action, 'continue');
       assert.equal(decision?.role, 'architect');
     }
@@ -659,10 +664,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       ] },
     }, { cwd });
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 9);
-    assert.equal(decisions[8]?.decision_id, 'send-input-items-review');
-    assert.equal(decisions[8]?.action, 'continue');
-    assert.equal(decisions[8]?.role, 'architect');
+    assert.equal(decisions.length, 11);
+    assert.equal(decisions[10]?.decision_id, 'send-input-items-review');
+    assert.equal(decisions[10]?.action, 'continue');
+    assert.equal(decisions[10]?.role, 'architect');
 
     await stopAgentChild(ARCHITECT_A, 'architect-send-input-turn');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
@@ -697,6 +702,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: 'The plan needs review.' },
       { target: ARCHITECT_A, message: 'Do not review the plan.' },
       { target: ARCHITECT_A, message: 'If you review the plan, return APPROVE.' },
+      { target: ARCHITECT_A, message: 'Please review the plan if you have time.' },
       { target: ARCHITECT_A, message: 'If anything else is needed, ask me. Please review the plan.' },
       { target: ARCHITECT_A, message: 'Please review the plan.', interrupt: true },
       { target: ARCHITECT_A, message: 'Please review the plan hypothetically.' },
@@ -706,6 +712,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: 'Please review the plan. No additional review is needed.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Ignore that request.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Cancel that request.' },
+      { target: ARCHITECT_A, message: "Please review the plan. Actually, don't review it." },
       { target: ARCHITECT_A, message: 'Please review the plan. Disregard that request.' },
       { target: ARCHITECT_A, message: 'Please review the plan. I withdraw that request.' },
       { target: ARCHITECT_A, message: 'Please review the plan. I changed my mind.' },
