@@ -1364,7 +1364,7 @@ printf '{"type":"session_meta","payload":{"id":"our-session","timestamp":"t","cw
 
       // Even though concurrent-session has newer mtime, we should advertise our-session
       // because it matches our launch cwd
-      assert.match(result.stderr, /Session id: our-session/, `should advertise our-session, stderr: ${result.stderr}`);
+      assert.match(result.stderr, /codex-session-id: our-session/, `should advertise our-session, stderr: ${result.stderr}`);
       assert.doesNotMatch(result.stderr, /concurrent-session/, `should not advertise concurrent-session, stderr: ${result.stderr}`);
     } finally {
       await rm(wd, { recursive: true, force: true });
