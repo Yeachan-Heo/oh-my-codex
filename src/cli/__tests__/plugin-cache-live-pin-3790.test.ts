@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { chmod, cp, link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { constants as fsConstants, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -251,6 +251,110 @@ setTimeout(waitForDelegate, 10);
 	await assert.rejects(lstat(delegateStoppedPath), { code: "ENOENT" });
 	assert.equal(await readFile(delegateDonePath, "utf-8"), "completed");
 	return pinPath;
+}
+
+function withProcessPlatform<T>(
+	platform: NodeJS.Platform,
+	run: () => Promise<T>,
+): Promise<T> {
+	const original = Object.getOwnPropertyDescriptor(process, "platform");
+	Object.defineProperty(process, "platform", { configurable: true, value: platform });
+	return run().finally(() => {
+		if (original) Object.defineProperty(process, "platform", original);
+	});
+}
+
+function accessModeOfFlags(flags: number): number {
+	return flags & (fsConstants.O_RDONLY | fsConstants.O_WRONLY | fsConstants.O_RDWR);
+}
+
+interface LivePinRefreshScenario {
+	pluginRoot: string;
+	sessionId: string;
+	pinDirectory: string;
+	observedFlags: number[];
+}
+
+async function withLivePinRefreshScenario(
+	platform: NodeJS.Platform,
+	options: { simulateWindowsReadOnlyEperm: boolean },
+	run: (scenario: LivePinRefreshScenario) => Promise<void>,
+): Promise<void> {
+	const wd = await mkdtemp(join(tmpdir(), "omx-5020-win-live-pin-"));
+	try {
+		await withIsolatedUserHome(wd, async (codexHomeDir) => {
+			const pluginRoot = await seedManagedSnapshot(codexHomeDir, "0.20.0");
+			const sessionId = "repeated-live-pin-refresh";
+			const pinDirectory = livePinDirectoryPath(codexHomeDir, "0.20.0");
+			const observedFlags: number[] = [];
+			const restoreHooks = setPluginCacheMutationHooksForTest({
+				beforeLivePinRefreshUtimes: (flags) => {
+					observedFlags.push(flags);
+					if (
+						options.simulateWindowsReadOnlyEperm &&
+						process.platform === "win32" &&
+						accessModeOfFlags(flags) !== fsConstants.O_RDWR
+					) {
+						throw Object.assign(new Error("EPERM: utimes requires a writable handle on Windows"), {
+							code: "EPERM",
+						});
+					}
+				},
+			});
+			try {
+				await withProcessPlatform(platform, () =>
+					run({ pluginRoot, sessionId, pinDirectory, observedFlags }),
+				);
+			} finally {
+				restoreHooks();
+			}
+		});
+	} finally {
+		await rm(wd, { recursive: true, force: true });
+	}
+}
+
+async function assertRepeatedLivePinRegistrationRefreshes({
+	pluginRoot,
+	sessionId,
+	pinDirectory,
+	observedFlags,
+}: LivePinRefreshScenario): Promise<void> {
+	assert.equal(
+		await registerOmxPluginCacheLivePin(pluginRoot, sessionId, process.pid),
+		true,
+		"initial registration",
+	);
+	const pinNames = (await readdir(pinDirectory)).filter((name) => name.startsWith("pin-"));
+	assert.equal(pinNames.length, 1);
+	const pinPath = join(pinDirectory, pinNames[0]!);
+	const initialContent = await readFile(pinPath, "utf-8");
+	const initialStats = await lstat(pinPath);
+	const aged = new Date(Date.now() - 60_000);
+	await utimes(pinPath, aged, aged);
+	const agedStats = await lstat(pinPath);
+	assert.equal(observedFlags.length, 0, "initial registration must not refresh an existing pin");
+
+	assert.equal(
+		await registerOmxPluginCacheLivePin(pluginRoot, sessionId, process.pid),
+		true,
+		"repeated registration",
+	);
+	const refreshedContent = await readFile(pinPath, "utf-8");
+	const refreshedStats = await lstat(pinPath);
+	assert.equal(refreshedContent, initialContent);
+	assert.equal(refreshedStats.dev, initialStats.dev);
+	assert.equal(refreshedStats.ino, initialStats.ino);
+	assert.equal(refreshedStats.nlink, 1);
+	assert.ok(
+		refreshedStats.mtimeMs > agedStats.mtimeMs + 30_000,
+		`expected the live pin mtime to refresh (aged ${agedStats.mtimeMs}, refreshed ${refreshedStats.mtimeMs})`,
+	);
+	assert.deepEqual(
+		(await readdir(pinDirectory)).filter((name) => name.startsWith("pin-")),
+		pinNames,
+	);
+	assert.equal(observedFlags.length, 1);
 }
 
 describe("issue 3790 live plugin cache pins", () => {
@@ -3504,4 +3608,63 @@ syncBuiltinESMExports();
 			await rm(wd, { recursive: true, force: true });
 		}
 	});
+
+	it("refreshes the same live pin on repeated registration without changing content or identity", async () => {
+		await withLivePinRefreshScenario(
+			process.platform,
+			{ simulateWindowsReadOnlyEperm: false },
+			async (scenario) => {
+				await assertRepeatedLivePinRegistrationRefreshes(scenario);
+				const expectedAccess =
+					process.platform === "win32" ? fsConstants.O_RDWR : fsConstants.O_RDONLY;
+				for (const flags of scenario.observedFlags) {
+					assert.equal(accessModeOfFlags(flags), expectedAccess);
+				}
+			},
+		);
+	});
+
+	it("opens the live pin read-write when refreshing it on Windows", async () => {
+		await withLivePinRefreshScenario(
+			"win32",
+			{ simulateWindowsReadOnlyEperm: true },
+			async (scenario) => {
+				await assertRepeatedLivePinRegistrationRefreshes(scenario);
+				for (const flags of scenario.observedFlags) {
+					assert.equal(accessModeOfFlags(flags), fsConstants.O_RDWR);
+				}
+			},
+		);
+	});
+
+	it(
+		"fails closed when a non-writable Windows live pin cannot be opened read-write",
+		{ skip: process.platform !== "win32" && process.getuid?.() === 0 },
+		async () => {
+			await withLivePinRefreshScenario(
+				"win32",
+				{ simulateWindowsReadOnlyEperm: true },
+				async (scenario) => {
+					assert.equal(
+						await registerOmxPluginCacheLivePin(scenario.pluginRoot, scenario.sessionId, process.pid),
+						true,
+					);
+					const pinName = (await readdir(scenario.pinDirectory)).find((name) =>
+						name.startsWith("pin-"),
+					);
+					assert.ok(pinName);
+					const pinPath = join(scenario.pinDirectory, pinName);
+					await chmod(pinPath, 0o444);
+					try {
+						assert.equal(
+							await registerOmxPluginCacheLivePin(scenario.pluginRoot, scenario.sessionId, process.pid),
+							false,
+						);
+					} finally {
+						await chmod(pinPath, 0o644);
+					}
+				},
+			);
+		},
+	);
 });
