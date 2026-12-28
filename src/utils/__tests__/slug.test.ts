@@ -31,6 +31,16 @@ describe('toUnicodeSlug', () => {
     assert.equal(toUnicodeSlug('가'.repeat(100), 80), '가'.repeat(80));
   });
 
+  it('does not end in a separator when truncation lands on one', () => {
+    for (const letter of ['a', '가']) {
+      const slug = toUnicodeSlug(`${letter.repeat(47)} next`, 48);
+      assert.equal(slug, letter.repeat(47));
+      assert.equal(toUnicodeSlug(slug, 48), slug);
+    }
+    // Same at the byte cap: 252 + 2 + 1 bytes puts the separator on the 255th byte.
+    assert.equal(toUnicodeSlug(`${'𠮷'.repeat(63)}ab 가`, 80), `${'𠮷'.repeat(63)}ab`);
+  });
+
   it('returns an empty string when nothing usable remains', () => {
     assert.equal(toUnicodeSlug('🎉 !!!', 80), '');
   });
