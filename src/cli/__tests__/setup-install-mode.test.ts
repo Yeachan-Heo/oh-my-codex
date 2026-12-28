@@ -6794,7 +6794,7 @@ describe("persisted merge policy lifecycle", () => {
 						const persisted = JSON.parse(await readFile(statePath, "utf-8")) as { force?: boolean; mergeAgents?: boolean };
 						assert.equal(persisted.mergeAgents, row.persisted, row.name);
 						assert.equal(Object.hasOwn(persisted, "force"), false, row.name);
-						const refreshArgs = resolveSetupRefreshArgs(wd);
+						const refreshArgs = await resolveSetupRefreshArgs(wd);
 						assert.equal(refreshArgs.includes("--force"), false, row.name);
 						if (row.refresh) assert.equal(refreshArgs.includes(row.refresh), true, row.name);
 						else assert.equal(refreshArgs.some((arg) => arg === "--merge-agents" || arg === "--no-merge-agents"), false, row.name);

@@ -7,9 +7,9 @@
  */
 
 import { readFile, writeFile, mkdir, realpath } from 'fs/promises';
-import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { basename, dirname, join, relative, isAbsolute } from 'path';
-import { tmpdir } from 'os';
+import { homedir, tmpdir } from 'os';
 import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
@@ -36,6 +36,8 @@ import {
 import { hydrateOmxRuntime, hydrateOmxRuntimeNonFatal } from '../scripts/postinstall.js';
 import { publishLocalNativeBinary, resolveCachedNativeBinaryCandidatePaths } from './native-assets.js';
 import { isVerifiedCachedRuntimeBinarySync } from '../runtime/bridge.js';
+import { codexHome } from '../utils/paths.js';
+import { discoverOmxPluginCacheDirs } from './plugin-marketplace.js';
 export {
   isInstallVersionBump,
   readUserInstallStamp,
@@ -465,16 +467,115 @@ export function runGlobalUpdate(
 }
 
 
-export function resolveSetupRefreshArgs(cwd: string): string[] {
+function hasOmxLegacySkillBadge(skillMdPath: string): boolean {
+  try {
+    const stats = lstatSync(skillMdPath);
+    if (!stats.isFile() || stats.isSymbolicLink()) return false;
+    const content = readFileSync(skillMdPath, 'utf-8');
+    const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
+    if (!frontmatter) return false;
+    const rawDescription = frontmatter.match(/^description:\s*(.+)$/m)?.[1]?.trim();
+    if (!rawDescription) return false;
+    const description = rawDescription.startsWith('"') && rawDescription.endsWith('"')
+      ? rawDescription.slice(1, -1)
+      : rawDescription.startsWith("'") && rawDescription.endsWith("'")
+        ? rawDescription.slice(1, -1)
+        : rawDescription.replace(/\s+#.*$/, '').trim();
+    return description.startsWith('[OMX] ');
+  } catch {
+    return false;
+  }
+}
+
+// Folder preferences are local, but user prompts and skills are shared through CODEX_HOME.
+// Existing OMX-managed assets must keep their legacy refresh mode across folder changes.
+function hasExistingUserLegacyInstall(userCodexHome: string): boolean {
+  const promptSourceDir = join(getPackageRoot(), 'prompts');
+  const userPromptsDir = join(userCodexHome, 'prompts');
+  try {
+    for (const entry of readdirSync(promptSourceDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+      try {
+        const stats = lstatSync(join(userPromptsDir, entry.name));
+        if (stats.isFile() && !stats.isSymbolicLink()) return true;
+      } catch {
+        // A missing prompt is not evidence of an existing legacy install.
+      }
+    }
+  } catch {
+    // A package without prompt assets cannot establish legacy prompt ownership.
+  }
+
+  const skillsDir = join(userCodexHome, 'skills');
+  try {
+    for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const skillDir = join(skillsDir, entry.name);
+      try {
+        const stats = lstatSync(skillDir);
+        if (stats.isDirectory() && !stats.isSymbolicLink() && hasOmxLegacySkillBadge(join(skillDir, 'SKILL.md'))) {
+          return true;
+        }
+      } catch {
+        // A disappearing or unreadable skill is not evidence of an installed legacy skill.
+      }
+    }
+  } catch {
+    // A missing user skills directory is the normal fresh-install case.
+  }
+
+  const receiptPaths = [
+    join(userCodexHome, '.omx', 'state', 'setup', 'installed-skills.json'),
+    join(homedir(), '.omx', 'state', 'setup', 'installed-skills.json'),
+  ];
+  for (const receiptPath of receiptPaths) {
+    let skills: Record<string, unknown>;
+    try {
+      const receipt = JSON.parse(readFileSync(receiptPath, 'utf-8')) as {
+        version?: unknown;
+        skills?: unknown;
+      };
+      if (receipt.version !== 1 || !receipt.skills || typeof receipt.skills !== 'object' || Array.isArray(receipt.skills)) {
+        continue;
+      }
+      skills = receipt.skills as Record<string, unknown>;
+    } catch {
+      // Ignore missing or malformed receipts and keep looking for a valid legacy install.
+      continue;
+    }
+    for (const [skillName, installed] of Object.entries(skills)) {
+      if (basename(skillName) !== skillName || skillName === '.' || skillName === '..') continue;
+      if (!installed || typeof installed !== 'object' || !('files' in installed)) continue;
+      const files = (installed as { files?: unknown }).files;
+      if (!files || typeof files !== 'object' || Array.isArray(files) || Object.keys(files).length === 0) continue;
+      try {
+        const skillDir = join(skillsDir, skillName);
+        const skillDirStats = lstatSync(skillDir);
+        const skillMdStats = lstatSync(join(skillDir, 'SKILL.md'));
+        if (skillDirStats.isDirectory() && !skillDirStats.isSymbolicLink() && skillMdStats.isFile() && !skillMdStats.isSymbolicLink()) {
+          return true;
+        }
+      } catch {
+        // A missing or unreadable recorded skill is not evidence of an installed legacy skill.
+      }
+    }
+  }
+  return false;
+}
+
+export async function resolveSetupRefreshArgs(cwd: string, userCodexHome = codexHome()): Promise<string[]> {
   const preferences = readPersistedSetupPreferencesSync(cwd);
   const args = ['setup'];
-  if (preferences?.scope) {
-    args.push('--scope', preferences.scope);
-  }
+  const scope = preferences?.scope ?? 'user';
+  const shouldDetectUserMode = scope === 'user' && !preferences?.installMode;
+  const installedPlugin = shouldDetectUserMode && (await discoverOmxPluginCacheDirs(userCodexHome)).length > 0;
+  args.push('--scope', scope);
   if (preferences?.installMode === 'plugin') {
     args.push('--plugin');
   } else if (preferences?.installMode === 'legacy') {
     args.push('--legacy');
+  } else if (scope === 'user') {
+    args.push(installedPlugin || !hasExistingUserLegacyInstall(userCodexHome) ? '--plugin' : '--legacy');
   }
   if (preferences?.mcpMode) {
     args.push('--mcp', preferences.mcpMode);
@@ -525,13 +626,13 @@ interface DeferredUpdatePayload {
   setupArgs: string[] | null;
 }
 
-export function runDeferredGlobalUpdate(
+export async function runDeferredGlobalUpdate(
   cwd: string,
   spawnProcess: SpawnLike = spawn,
   platform: NodeJS.Platform = process.platform,
   parentPid = process.pid,
   ownership?: PackageManagerOwnership,
-): RunDeferredUpdateResult {
+): Promise<RunDeferredUpdateResult> {
   const logPath = join(cwd, '.omx', 'logs', formatUpdateLogPath());
   if (!isCompletePackageManagerOwnership(ownership)) {
     return { ok: false, stderr: 'The package-manager ownership transaction is incomplete.', logPath };
@@ -546,7 +647,7 @@ export function runDeferredGlobalUpdate(
     // in the same payload as ownership, not in the npm worker's environment.
     const setupArgs = process.env.OMX_DEFERRED_UPDATE_SETUP === 'external'
       ? null
-      : resolveSetupRefreshArgs(cwd);
+      : await resolveSetupRefreshArgs(cwd, ownership.environment?.CODEX_HOME || join(homedir(), '.codex'));
     const payload: DeferredUpdatePayload = { cwd, logPath, parentPid, ownership, setupArgs };
     const serialized = JSON.stringify(payload);
     writeFileSync(payloadPath, serialized, { encoding: 'utf-8', mode: 0o600, flag: 'wx' });
@@ -658,7 +759,7 @@ interface UpdateDependencies {
   readUserInstallStamp: typeof readUserInstallStamp;
   resolvePackageManagerOwnership: () => Promise<PackageManagerOwnership | null>;
   runGlobalUpdate: (installSource: string, ownership?: PackageManagerOwnership) => RunGlobalUpdateResult;
-  runDeferredGlobalUpdate: (cwd: string, ownership?: PackageManagerOwnership) => RunDeferredUpdateResult;
+  runDeferredGlobalUpdate: (cwd: string, ownership?: PackageManagerOwnership) => RunDeferredUpdateResult | Promise<RunDeferredUpdateResult>;
   runSetupRefresh: (cwd: string, ownership?: PackageManagerOwnership) => Promise<RunSetupRefreshResult>;
   hydrateRuntime: (ownership?: PackageManagerOwnership) => Promise<string | undefined>;
   installDevRuntime: (runtime: DevRuntimeBuild, ownership?: PackageManagerOwnership) => Promise<string | undefined>;
@@ -809,14 +910,16 @@ export async function resolveInstalledCliEntry(globalInstallRoot: string): Promi
   }
 }
 
-export function spawnInstalledSetupRefresh(
+export async function spawnInstalledSetupRefresh(
   cliEntry: string,
   cwd: string,
   spawnProcess: SpawnSyncLike = spawnSync,
   command = process.execPath,
   environment: NodeJS.ProcessEnv = process.env,
-): RunSetupRefreshResult {
-  const result = spawnProcess(command, [cliEntry, ...resolveSetupRefreshArgs(cwd)], {
+): Promise<RunSetupRefreshResult> {
+  const setupCodexHome = environment.CODEX_HOME || join(homedir(), '.codex');
+  const setupArgs = await resolveSetupRefreshArgs(cwd, setupCodexHome);
+  const result = spawnProcess(command, [cliEntry, ...setupArgs], {
     cwd,
     env: environment,
     stdio: 'inherit',
@@ -975,7 +1078,7 @@ async function executeUpdate(
   }
 
   if (!immediate) {
-    const deferredResult = dependencies.runDeferredGlobalUpdate(cwd, ownership ?? undefined);
+    const deferredResult = await dependencies.runDeferredGlobalUpdate(cwd, ownership ?? undefined);
     if (!deferredResult.ok) {
       console.log(formatDeferredUpdateFailure(deferredResult.stderr, deferredResult.logPath, ownership?.manager));
       return { status: 'failed', currentVersion: current, latestVersion: latest };
