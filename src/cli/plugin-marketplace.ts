@@ -164,6 +164,7 @@ interface PluginCacheMutationTestHooks {
 	beforeRemove?: (path: string, stats: Stats) => void | Promise<void>;
 	beforeRemoveSyscall?: (path: string, stats: Stats) => void | Promise<void>;
 	afterDestructiveCheck?: (path: string, stats: Stats) => void | Promise<void>;
+	beforeLivePinRefreshUtimes?: (flags: number) => void | Promise<void>;
 }
 
 let pluginCacheMutationTestHooks: PluginCacheMutationTestHooks | undefined;
@@ -1282,7 +1283,12 @@ async function refreshOmxPluginCacheLivePinRecordMtime(
 		const before = await lstat(path);
 		if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size <= 0 || before.size > OMX_PLUGIN_LIVE_PIN_RECORD_MAX_BYTES)
 			return false;
-		handle = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+		// Windows rejects FileHandle.utimes with EPERM on a read-only handle, so
+		// refresh opens with write access there; other platforms keep O_RDONLY.
+		const refreshOpenFlags =
+			(process.platform === "win32" ? fsConstants.O_RDWR : fsConstants.O_RDONLY) |
+			(fsConstants.O_NOFOLLOW ?? 0);
+		handle = await open(path, refreshOpenFlags);
 		const opened = await handle.stat();
 		if (!opened.isFile() || opened.isSymbolicLink() || !sameFileIdentity(opened, before) || opened.nlink !== 1)
 			return false;
@@ -1293,6 +1299,7 @@ async function refreshOmxPluginCacheLivePinRecordMtime(
 		)
 			return false;
 		const now = new Date();
+		await pluginCacheMutationTestHooks?.beforeLivePinRefreshUtimes?.(refreshOpenFlags);
 		await handle.utimes(now, now);
 		const after = await handle.stat();
 		const namedAfter = await lstat(path);
