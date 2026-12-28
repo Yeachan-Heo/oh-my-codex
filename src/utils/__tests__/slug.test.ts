@@ -25,6 +25,12 @@ describe('toUnicodeSlug', () => {
     assert.equal(toUnicodeSlug('𠮷'.repeat(5), 3), '𠮷'.repeat(3));
   });
 
+  it('caps the slug at 255 UTF-8 bytes without splitting a code point', () => {
+    assert.equal(toUnicodeSlug('𠮷'.repeat(64), 80), '𠮷'.repeat(63));
+    assert.equal(toUnicodeSlug(`ab${'𠮷'.repeat(64)}`, 80), `ab${'𠮷'.repeat(63)}`);
+    assert.equal(toUnicodeSlug('가'.repeat(100), 80), '가'.repeat(80));
+  });
+
   it('returns an empty string when nothing usable remains', () => {
     assert.equal(toUnicodeSlug('🎉 !!!', 80), '');
   });
