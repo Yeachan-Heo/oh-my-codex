@@ -23,7 +23,7 @@
 - `npm run lint`: passed (`biome lint src`, 1003 files checked; only the pre-existing Biome config deprecation notice).
 - `npm run check:no-unused`: passed.
 - `git diff --check`: passed.
-- `RELEASE_BODY.md` heading is `# oh-my-codex v0.31.7`; `generate-release-body.js --template RELEASE_BODY.md --out /tmp/RELEASE_BODY.generated.md --current-tag v0.31.7 --previous-tag v0.31.6 --repo Yeachan-Heo/oh-my-codex` validation passed using a temporary local tag removed immediately after the check (local run replaces contributors/compare only because the release tag is not published yet and no GitHub token is present).
+- `RELEASE_BODY.md` heading is `# oh-my-codex v0.31.7`; `generate-release-body.js --template RELEASE_BODY.md --out <output> --current-tag v0.31.7 --previous-tag v0.31.6 --repo Yeachan-Heo/oh-my-codex` validation passed using a temporary local tag removed immediately after the check.
 - Ancestry: `git merge-base --is-ancestor origin/main HEAD` and `git merge-base --is-ancestor v0.31.6 HEAD` passed.
 
 ## Known gaps
@@ -31,7 +31,6 @@
 - Only one user-facing change is included in this release (#5016, update setup-refresh defaults/install-mode detection); PR #5014 is release-prep-only (dev sync from `main` v0.31.6 and base-version bump to `0.31.7`).
 - CI run IDs for the release PR are not available until the release PR is opened and CI starts; record the release PR `CI Status` run ID after opening the PR.
 - Dev CI run `52189907149` for `b0800168e9bf1a0a2318627269fe5335d6f0552c` is completed/success.
-- The lane's local `gh` is unauthenticated; push, release PR creation, merge, tag, workflow dispatch, and release checks are blocked locally and must be executed by the parent conversation (see the lane report for worktree path and commit SHA).
 
 ## Remaining gates
 
