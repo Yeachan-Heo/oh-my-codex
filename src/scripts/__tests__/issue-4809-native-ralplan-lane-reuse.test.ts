@@ -11,6 +11,7 @@ import { readSubagentTrackingState } from '../../subagents/tracker.js';
 import { dispatchCodexNativeHook } from '../codex-native-hook.js';
 
 const CANONICAL_SESSION = 'omx-autopilot-ralplan-session';
+const OTHER_SESSION = 'omx-autopilot-other-session';
 const NATIVE_ROOT = 'codex-autopilot-ralplan-root';
 const ARCHITECT_A = 'codex-architect-a';
 const ARCHITECT_B = 'codex-architect-b';
@@ -633,14 +634,18 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     await sendInput('Could you please review the updated plan?', {}, 'send-input-could-question');
     await sendInput('Can you please review the updated plan?', {}, 'send-input-can-question');
     await sendInput('Would you please review the updated plan?', {}, 'send-input-would-question');
+    await sendInput('Please verify the updated plan.', {}, 'send-input-verify');
+    await sendInput("Please review the plan. If anything else is needed, ask me; don't summarize logs.", {}, 'send-input-benign-addendum');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 6);
-    assert.deepEqual(decisions.slice(-3).map((decision) => decision?.decision_id), [
+    assert.equal(decisions.length, 8);
+    assert.deepEqual(decisions.slice(-5).map((decision) => decision?.decision_id), [
       'send-input-could-question',
       'send-input-can-question',
       'send-input-would-question',
+      'send-input-verify',
+      'send-input-benign-addendum',
     ]);
-    for (const decision of decisions.slice(-3)) {
+    for (const decision of decisions.slice(-5)) {
       assert.equal(decision?.action, 'continue');
       assert.equal(decision?.role, 'architect');
     }
@@ -654,10 +659,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       ] },
     }, { cwd });
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 7);
-    assert.equal(decisions[6]?.decision_id, 'send-input-items-review');
-    assert.equal(decisions[6]?.action, 'continue');
-    assert.equal(decisions[6]?.role, 'architect');
+    assert.equal(decisions.length, 9);
+    assert.equal(decisions[8]?.decision_id, 'send-input-items-review');
+    assert.equal(decisions[8]?.action, 'continue');
+    assert.equal(decisions[8]?.role, 'architect');
 
     await stopAgentChild(ARCHITECT_A, 'architect-send-input-turn');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
@@ -692,6 +697,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: 'The plan needs review.' },
       { target: ARCHITECT_A, message: 'Do not review the plan.' },
       { target: ARCHITECT_A, message: 'If you review the plan, return APPROVE.' },
+      { target: ARCHITECT_A, message: 'If anything else is needed, ask me. Please review the plan.' },
       { target: ARCHITECT_A, message: 'Please review the plan.', interrupt: true },
       { target: ARCHITECT_A, message: 'Please review the plan hypothetically.' },
       { target: ARCHITECT_A, message: 'Please review the plan. No, just summarize it.' },
@@ -700,6 +706,11 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: 'Please review the plan. No additional review is needed.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Ignore that request.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Cancel that request.' },
+      { target: ARCHITECT_A, message: 'Please review the plan. Disregard that request.' },
+      { target: ARCHITECT_A, message: 'Please review the plan. I withdraw that request.' },
+      { target: ARCHITECT_A, message: 'Please review the plan. I changed my mind.' },
+      { target: ARCHITECT_A, message: 'Please review the plan. Never mind.' },
+      { target: ARCHITECT_A, message: 'Please review the plan. I’m only quoting the prior request.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Hold off for now.' },
       { target: ARCHITECT_A, message: 'Please review the plan. No, that’s okay.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Don’t do that.' },
@@ -728,6 +739,33 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     assert.equal(accepted[1]?.role, 'architect');
     assert.equal(accepted[1]?.child_completion, 'unknown');
     assert.equal(accepted[1]?.child_verdict, 'unknown');
+  });
+
+  it('does not continue send_input to a child tracked only in another session', async () => {
+    await setupRalplanFixture({ autopilot: false });
+    const transcript = await writeAgentTranscript(cwd, ARCHITECT_A, 'architect-send-input-other-session.jsonl', 'architect');
+    await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse', cwd, session_id: NATIVE_ROOT, thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent', tool_input: { agent_role: 'architect', prompt: 'PRIVATE_SEND_INPUT_OTHER_SESSION_SPAWN' },
+    }, { cwd });
+    await startAgentChild(ARCHITECT_A, transcript, 'architect-send-input-other-session-turn');
+
+    const trackerPath = join(cwd, '.omx', 'state', 'subagent-tracking.json');
+    const tracker = await readSubagentTrackingState(cwd);
+    const canonical = tracker.sessions[CANONICAL_SESSION];
+    assert.ok(canonical);
+    assert.ok(canonical.threads[ARCHITECT_A]);
+    delete tracker.sessions[CANONICAL_SESSION];
+    canonical.session_id = OTHER_SESSION;
+    tracker.sessions[OTHER_SESSION] = canonical;
+    await writeJson(trackerPath, tracker);
+
+    await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse', cwd, session_id: NATIVE_ROOT, thread_id: NATIVE_ROOT,
+      tool_name: 'multi_agent_v1.send_input', tool_input: { target: ARCHITECT_A, message: 'Please review the plan.' },
+    }, { cwd });
+    const updated = await readSubagentTrackingState(cwd);
+    assert.equal(dispatchDecisions(updated).length, 0);
   });
 
   it('resolves a flattened V1 resume_agent target from its documented id field', async () => {
