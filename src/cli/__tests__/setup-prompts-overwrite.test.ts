@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -505,7 +505,7 @@ describe('omx setup prompt/native-agent overwrite behavior', () => {
     }
   });
 
-  it('removes generated non-installable native agents during normal setup', async () => {
+  it('clears only absent retired records and removes generated non-installable agents', async () => {
     const wd = await mkdtemp(join(tmpdir(), 'omx-setup-prompts-'));
     const previousCwd = process.cwd();
     try {
@@ -514,7 +514,8 @@ describe('omx setup prompt/native-agent overwrite behavior', () => {
 
       await setup({ scope: 'project' });
 
-      const stalePath = join(wd, '.codex', 'agents', 'style-reviewer.toml');
+      const agents = join(wd, '.codex', 'agents');
+      const stalePath = join(agents, 'style-reviewer.toml');
       await writeFile(
         stalePath,
         [
@@ -525,12 +526,40 @@ describe('omx setup prompt/native-agent overwrite behavior', () => {
           '',
         ].join('\n'),
       );
+      const manifestPath = join(wd, '.codex', '.omx', 'native-agents.json');
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+      const expected = { ...manifest.files };
+      const record = { sha256: 'a'.repeat(64) };
+      const retired = ['scholastic', 'prometheus-strict-metis', 'prometheus-strict-momus', 'prometheus-strict-oracle'];
+      const preserved = ['quality-reviewer', 'unknown-role', 'review'];
+      await writeFile(join(agents, 'quality-reviewer.toml'), '# custom role');
+      if (process.platform !== 'win32') {
+        await symlink('missing-target', join(agents, 'api-reviewer.toml'));
+        preserved.push('api-reviewer');
+      }
+      for (const name of [...retired, ...preserved, 'style-reviewer', 'security-reviewer']) {
+        manifest.files[name + '.toml'] = record;
+      }
+      const seeded = JSON.stringify(manifest);
+      await writeFile(manifestPath, seeded);
+
+      await setup({ scope: 'project', dryRun: true });
+      assert.equal(await readFile(manifestPath, 'utf8'), seeded);
       assert.equal(existsSync(stalePath), true);
 
       await setup({ scope: 'project' });
 
       assert.equal(existsSync(stalePath), false);
-      assert.equal(existsSync(join(wd, '.codex', 'agents', 'executor.toml')), true);
+      assert.equal(existsSync(join(agents, 'executor.toml')), true);
+      assert.equal(await readFile(join(agents, 'quality-reviewer.toml'), 'utf8'), '# custom role');
+      if (process.platform !== 'win32') {
+        assert.equal(await readlink(join(agents, 'api-reviewer.toml')), 'missing-target');
+      }
+      for (const name of preserved) expected[name + '.toml'] = record;
+      const refreshed = await readFile(manifestPath, 'utf8');
+      assert.deepEqual(JSON.parse(refreshed).files, expected);
+      await setup({ scope: 'project' });
+      assert.equal(await readFile(manifestPath, 'utf8'), refreshed);
     } finally {
       process.chdir(previousCwd);
       await rm(wd, { recursive: true, force: true });
@@ -577,6 +606,10 @@ describe('omx setup prompt/native-agent overwrite behavior', () => {
 
       await setup({ scope: 'project' });
 
+      const manifestPath = join(wd, '.codex', '.omx', 'native-agents.json');
+      const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+      manifest.files['legacy-skill-agent.toml'] = { sha256: 'b'.repeat(64) };
+      await writeFile(manifestPath, JSON.stringify(manifest));
       const stalePath = join(wd, '.codex', 'agents', 'legacy-skill-agent.toml');
       await writeFile(
         stalePath,
@@ -592,6 +625,8 @@ describe('omx setup prompt/native-agent overwrite behavior', () => {
       await setup({ scope: 'project' });
 
       assert.equal(existsSync(stalePath), false);
+      const refreshed = JSON.parse(await readFile(manifestPath, 'utf8'));
+      assert.equal(refreshed.files['legacy-skill-agent.toml'], undefined);
       assert.equal(existsSync(join(wd, '.codex', 'agents', 'executor.toml')), true);
     } finally {
       process.chdir(previousCwd);

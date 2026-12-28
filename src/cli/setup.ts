@@ -666,6 +666,13 @@ const DEFAULT_SETUP_INSTALL_MODE: SetupInstallMode = "legacy";
 const LEGACY_SETUP_MODELS = new Set(["gpt-5.3-codex", "gpt-5.5"]);
 const DEFAULT_SETUP_MODEL = DEFAULT_LEADER_MODEL;
 const OBSOLETE_NATIVE_AGENT_FIELD = ["skill", "ref"].join("_");
+// These native roles left the catalog in b6b9141e. Other unlisted names may be user-defined.
+const RETIRED_NATIVE_AGENTS = new Set([
+	"prometheus-strict-metis",
+	"prometheus-strict-momus",
+	"prometheus-strict-oracle",
+	"scholastic",
+]);
 const GITHUB_AUTH_STATUS_TIMEOUT_MS = 2_000;
 
 let cachedGitHubCliConfigured: boolean | undefined;
@@ -7373,6 +7380,7 @@ async function refreshNativeAgentConfigs(
 
 	summary.removed += await cleanupObsoleteNativeAgents(
 		agentsDir,
+		nativeAgentManifest,
 		backupContext,
 		options,
 	);
@@ -7425,6 +7433,22 @@ async function refreshNativeAgentConfigs(
 		}
 	}
 
+	// Earlier setup runs could remove a generated file without retiring its record.
+	if (!options.dryRun && agentStatusByName) {
+		for (const file of Object.keys(nativeAgentManifest.files)) {
+			const name = file.slice(0, -5);
+			const status = agentStatusByName.get(name);
+			if (isNativeAgentInstallableStatus(status)) continue;
+			if (status === undefined && !RETIRED_NATIVE_AGENTS.has(name)) continue;
+			try {
+				await lstat(join(agentsDir, file));
+			} catch (error) {
+				// Preserve dangling symlinks and paths whose absence cannot be confirmed.
+				if (isMissingPathError(error)) delete nativeAgentManifest.files[file];
+			}
+		}
+	}
+
 	if (!options.dryRun) {
 		const manifestScopeRoot = await getValidationScopeRoot(join(agentsDir, "..", ".omx", "native-agents.json"));
 		await writeNativeAgentInstallManifest(agentsDir, nativeAgentManifest, manifestScopeRoot);
@@ -7435,6 +7459,7 @@ async function refreshNativeAgentConfigs(
 
 async function cleanupObsoleteNativeAgents(
 	agentsDir: string,
+	manifest: NativeAgentInstallManifest,
 	backupContext: SetupBackupContext,
 	options: Pick<SetupOptions, "dryRun" | "verbose"> & {
 		preserveUnmanagedObsoleteNativeAgents?: boolean;
@@ -7476,6 +7501,7 @@ async function cleanupObsoleteNativeAgents(
 		}
 		if (!options.dryRun) {
 			await rm(fullPath, { force: true });
+			delete manifest.files[file];
 		}
 		if (options.verbose) {
 			const prefix = options.dryRun
