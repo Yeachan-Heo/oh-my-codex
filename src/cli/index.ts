@@ -6176,6 +6176,7 @@ export async function launchWithHud(args: string[]): Promise<void> {
       
       process.stderr.write(formatResumeBlock({
         sessionId: capturedSessionId,
+        omxSessionId: sessionId,
         launchArgs: omxArgs,
         launchCwd,
         madmaxStateDir: madmaxStateDirForResumeBlock,

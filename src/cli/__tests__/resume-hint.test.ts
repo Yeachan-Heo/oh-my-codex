@@ -13,6 +13,7 @@ import { type SessionState, writeSessionStart } from '../../hooks/session.js';
 const SID = '01a1bee6-529f-7f43-bb86-e85cdc099614';
 const SIDE_CHAT_SID = '01a1bee6-529f-7f43-bb86-e85cdc099615';
 const LEADER_SID = '01a1bee6-529f-7f43-bb86-e85cdc099616';
+const OMX_SID = 'omx-1750000000000-abc123';
 
 async function writeRollout(home: string, name: string, id: string, mtime: number, cwd = '/x'): Promise<void> {
   const path = join(home, 'sessions', '2026', '11', '09', `rollout-${name}.jsonl`);
@@ -35,7 +36,8 @@ function makeSessionState(overrides: Partial<SessionState> = {}): SessionState {
 describe('resume block formatting', () => {
   it('plain launch uses only codex-native `resume <id>`', () => {
     const out = formatResumeBlock({ sessionId: SID, launchArgs: [], launchCwd: '/p' });
-    assert.match(out, new RegExp(`Session id: ${SID}`));
+    assert.match(out, new RegExp(`codex-session-id: ${SID}`));
+    assert.doesNotMatch(out, /\[omx\] omx-session-id:/);
     assert.match(out, new RegExp(`^  omx resume ${SID}$`, 'm'));
     assert.doesNotMatch(out, /--latest/);
   });
@@ -59,15 +61,21 @@ describe('resume block formatting', () => {
     assert.match(hint(['--high', '--low']), new RegExp(`^  omx --low resume ${SID}$`, 'm'));
   });
 
-  it('worktree variant names the worktree and cds into it', () => {
+  it('worktree variant prints IDs separately, prints the path on its own line, and cds into it', () => {
     const out = formatResumeBlock({
       sessionId: SID,
+      omxSessionId: OMX_SID,
       launchArgs: ['--worktree', 'feat-x'],
       launchCwd: '/repo',
       worktree: { path: '/repo.omx-worktrees/feat x', name: 'feat-x' },
     });
-    assert.match(out, /\[omx\] worktree: feat-x \(\/repo\.omx-worktrees\/feat x\)/);
-    assert.match(out, new RegExp(`cd '/repo\\.omx-worktrees/feat x' && omx resume ${SID}`));
+    const lines = out.trimEnd().split('\n');
+    assert.ok(lines.includes('[omx] worktree: feat-x'), out);
+    assert.ok(lines.includes('[omx] path: /repo.omx-worktrees/feat x'), out);
+    assert.ok(!lines.some((line) => line.startsWith('[omx] worktree:') && line.includes('(')), out);
+    assert.ok(lines.includes(`[omx] codex-session-id: ${SID}`), out);
+    assert.ok(lines.includes(`[omx] omx-session-id: ${OMX_SID}`), out);
+    assert.match(out, new RegExp(`^  cd '/repo\\.omx-worktrees/feat x' && omx resume ${SID}$`, 'm'));
   });
 
   it('re-emits model flag but omits project flag for durable homes', () => {
@@ -105,11 +113,28 @@ describe('resume block formatting', () => {
     assert.equal(extractExplicitResumeSessionId(args), SID);
   });
 
-  it('without a session id says so and prints no broken resume command', () => {
+  it('without a session id says so and prints the resume --last fallback', () => {
     const out = formatResumeBlock({ sessionId: null, launchArgs: ['--madmax'], launchCwd: '/p' });
     assert.match(out, /No Codex session id was captured/);
+    assert.match(out, /^\[omx\] To pick up the newest session in this context, run:$/m);
+    assert.match(out, /^  omx resume --last$/m);
     assert.doesNotMatch(out, /resume (null|undefined|'')/);  
     assert.equal(buildResumeCommand({ sessionId: null, launchArgs: [], launchCwd: '/p' }), null);
+  });
+
+  it('without a session id in a worktree cds into the worktree for resume --last', () => {
+    const out = formatResumeBlock({
+      sessionId: null,
+      launchArgs: ['--worktree', 'feat-x'],
+      launchCwd: '/repo',
+      worktree: { path: '/repo.omx-worktrees/feat x', name: 'feat-x' },
+    });
+    const lines = out.trimEnd().split('\n');
+    assert.match(out, /No Codex session id was captured/);
+    assert.ok(lines.includes('[omx] worktree: feat-x'), out);
+    assert.ok(lines.includes('[omx] path: /repo.omx-worktrees/feat x'), out);
+    assert.ok(lines.includes('[omx] To pick up the newest session in this context, run:'), out);
+    assert.ok(lines.includes("  cd '/repo.omx-worktrees/feat x' && omx resume --last"), out);
   });
 
   it('when session owner pid equals current process, still suggests omx resume (normal foreground exit)', () => {
@@ -124,7 +149,7 @@ describe('resume block formatting', () => {
         state: makeSessionState(),  // Session state for liveness classification
       },
     });
-    assert.match(out, new RegExp(`Session id: ${SID}`));
+    assert.match(out, new RegExp(`codex-session-id: ${SID}`));
     assert.match(out, new RegExp(`omx resume ${SID}`));
     assert.doesNotMatch(out, /tmux attach/);
   });
@@ -142,7 +167,7 @@ describe('resume block formatting', () => {
         state: makeSessionState({ pid: otherPid }),  // Session state for liveness classification
       },
     });
-    assert.match(out, new RegExp(`Session id: ${SID}`));
+    assert.match(out, new RegExp(`codex-session-id: ${SID}`));
     assert.match(out, /tmux attach -t omx-detached-session/);
     assert.doesNotMatch(out, /omx resume/);
   });
@@ -159,7 +184,7 @@ describe('resume block formatting', () => {
         state: makeSessionState(),  // Session state for liveness classification
       },
     });
-    assert.match(out, new RegExp(`Session id: ${SID}`));
+    assert.match(out, new RegExp(`codex-session-id: ${SID}`));
     assert.match(out, new RegExp(`omx resume ${SID}`));
     assert.doesNotMatch(out, /omx doctor/);
     assert.doesNotMatch(out, /tmux attach/);
@@ -178,7 +203,7 @@ describe('resume block formatting', () => {
         state: makeSessionState({ pid: otherPid }),  // Session state for liveness classification
       },
     });
-    assert.match(out, new RegExp(`Session id: ${SID}`));
+    assert.match(out, new RegExp(`codex-session-id: ${SID}`));
     assert.match(out, /omx doctor/);
     assert.doesNotMatch(out, /omx resume/);
     assert.doesNotMatch(out, /tmux attach/);
@@ -196,7 +221,7 @@ describe('resume block formatting', () => {
         state: makeSessionState({ pid: 2147483647 }),  // Session state with dead pid
       },
     });
-    assert.match(out, new RegExp(`Session id: ${SID}`));
+    assert.match(out, new RegExp(`codex-session-id: ${SID}`));
     assert.match(out, new RegExp(`omx resume ${SID}`));
     assert.doesNotMatch(out, /tmux attach/);
   });
@@ -473,11 +498,32 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
     return { wd, fakeBin };
   }
 
+  async function initGitFixture(wd: string): Promise<void> {
+    await writeFile(join(wd, 'README.md'), '# fixture\n');
+    for (const args of [
+      ['init', '-q'],
+      ['config', 'user.email', 'test@example.com'],
+      ['config', 'user.name', 'test'],
+      ['config', 'commit.gpgsign', 'false'],
+      ['add', 'README.md'],
+      ['commit', '-qm', 'init'],
+    ]) {
+      const r = spawnSync('git', args, { cwd: wd, encoding: 'utf-8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.error?.message ?? r.stderr}`);
+    }
+  }
+
+  async function cleanupWorktreeFixture(wd: string): Promise<void> {
+    await rm(`${wd}.omx-worktrees`, { recursive: true, force: true });
+    await rm(wd, { recursive: true, force: true });
+  }
+
   it('normal /exit prints the resume block with omx resume', async () => {
     const { wd, fakeBin } = await setup(true);
     try {
       const r = run([], wd, fakeBin);
-      assert.match(r.stderr, new RegExp(`Session id: ${SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`codex-session-id: ${SID}`), r.stderr);
+      assert.match(r.stderr, /^\[omx\] omx-session-id: omx-\d+-[a-z0-9]{6}$/m, r.stderr);
       // Normal foreground launch should print 'omx resume' even when owner is current process
       assert.match(r.stderr, new RegExp(`omx resume ${SID}`));
     } finally { await rm(wd, { recursive: true, force: true }); }
@@ -488,7 +534,7 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
     try {
       const r = run(['--madmax', '--high'], wd, fakeBin);
       const stateAt = r.stderr.indexOf('[omx] madmax isolated state:');
-      const blockAt = r.stderr.indexOf('Session id:');
+      const blockAt = r.stderr.indexOf('codex-session-id:');
       assert.ok(stateAt >= 0 && blockAt > stateAt, r.stderr);
       // Normal foreground launch should print 'omx resume'
       assert.match(r.stderr, new RegExp(`cd /[^ ]+ && omx --madmax --high resume ${SID}`));
@@ -504,12 +550,51 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
     } finally { await rm(wd, { recursive: true, force: true }); }
   });
 
-  it('no captured session id says so', async () => {
+  it('no captured session id says so and prints the resume --last fallback', async () => {
     const { wd, fakeBin } = await setup(false);
     try {
       const r = run([], wd, fakeBin);
       assert.match(r.stderr, /No Codex session id was captured/, r.stderr);
+      assert.match(r.stderr, /^\[omx\] To pick up the newest session in this context, run:$/m, r.stderr);
+      assert.match(r.stderr, /^  omx resume --last$/m, r.stderr);
     } finally { await rm(wd, { recursive: true, force: true }); }
+  });
+
+  it('no captured session id in a worktree prints the cd-prefixed resume --last fallback', async () => {
+    const { wd, fakeBin } = await setup(false);
+    try {
+      await initGitFixture(wd);
+      const r = run(['-w', 'feat-x'], wd, fakeBin);
+      assert.match(r.stderr, /No Codex session id was captured/, r.stderr);
+      assert.match(r.stderr, /^\[omx\] worktree: feat-x$/m, r.stderr);
+      const pathMatch = r.stderr.match(/^\[omx\] path: (.+)$/m);
+      assert.ok(pathMatch, r.stderr);
+      const worktreePath = pathMatch[1]!.trim();
+      assert.match(worktreePath, /\.omx-worktrees[\\/]launch-feat-x$/, r.stderr);
+      assert.ok(
+        r.stderr.split('\n').includes(`  cd ${shellQuote(worktreePath)} && omx resume --last`),
+        r.stderr,
+      );
+    } finally { await cleanupWorktreeFixture(wd); }
+  });
+
+  it('worktree exit block prints Codex and OMX ids separately and worktree path on its own line', async () => {
+    const { wd, fakeBin } = await setup(true);
+    try {
+      await initGitFixture(wd);
+      const r = run(['-w', 'feat-x'], wd, fakeBin);
+      assert.match(r.stderr, new RegExp(`codex-session-id: ${SID}`), r.stderr);
+      assert.match(r.stderr, /^\[omx\] omx-session-id: omx-\d+-[a-z0-9]{6}$/m, r.stderr);
+      assert.match(r.stderr, /^\[omx\] worktree: feat-x$/m, r.stderr);
+      const pathMatch = r.stderr.match(/^\[omx\] path: (.+)$/m);
+      assert.ok(pathMatch, r.stderr);
+      const worktreePath = pathMatch[1]!.trim();
+      assert.match(worktreePath, /\.omx-worktrees[\\/]launch-feat-x$/, r.stderr);
+      assert.ok(
+        r.stderr.split('\n').includes(`  cd ${shellQuote(worktreePath)} && omx resume ${SID}`),
+        r.stderr,
+      );
+    } finally { await cleanupWorktreeFixture(wd); }
   });
 
   it('resume --last with no sessions errors clearly and does not launch codex', async () => {
@@ -532,7 +617,8 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
     const { wd, fakeBin } = await setup(false);
     try {
       const r = run(['resume', SID], wd, fakeBin);
-      assert.match(r.stderr, new RegExp(`Session id: ${SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`codex-session-id: ${SID}`), r.stderr);
+      assert.match(r.stderr, /^\[omx\] omx-session-id: omx-\d+-[a-z0-9]{6}$/m, r.stderr);
       assert.match(r.stderr, new RegExp(`^  omx resume ${SID}$`, 'm'), r.stderr);
     } finally { await rm(wd, { recursive: true, force: true }); }
   });
@@ -562,7 +648,8 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
         OMX_STATE_ROOT: '',
         OMX_SESSION_ID: '',
       });
-      assert.match(r.stderr, new RegExp(`Session id: ${SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`codex-session-id: ${SID}`), r.stderr);
+      assert.match(r.stderr, /^\[omx\] omx-session-id: omx-\d+-[a-z0-9]{6}$/m, r.stderr);
       assert.match(r.stderr, new RegExp(`omx resume ${SID}`), r.stderr);
     } finally { await rm(wd, { recursive: true, force: true }); }
   });
@@ -591,7 +678,7 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
         })}\n`,
       );
       const r = run(['resume', SIDE_CHAT_SID], wd, fakeBin);
-      assert.match(r.stderr, new RegExp(`Session id: ${LEADER_SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`codex-session-id: ${LEADER_SID}`), r.stderr);
       assert.match(r.stderr, new RegExp(`^  omx resume ${LEADER_SID}$`, 'm'), r.stderr);
       assert.doesNotMatch(r.stderr, new RegExp(`omx resume ${SIDE_CHAT_SID}`), r.stderr);
     } finally { await rm(wd, { recursive: true, force: true }); }
@@ -621,7 +708,7 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
         }),
       );
       const r = run(['resume', SIDE_CHAT_SID], wd, fakeBin);
-      assert.match(r.stderr, new RegExp(`Session id: ${LEADER_SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`codex-session-id: ${LEADER_SID}`), r.stderr);
       assert.match(r.stderr, new RegExp(`^  omx resume ${LEADER_SID}$`, 'm'), r.stderr);
       assert.doesNotMatch(r.stderr, new RegExp(`omx resume ${SIDE_CHAT_SID}`), r.stderr);
     } finally { await rm(wd, { recursive: true, force: true }); }
@@ -647,7 +734,7 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
       const r = run(['resume', SIDE_CHAT_SID], wd, fakeBin);
       assert.match(r.stderr, new RegExp(`Side-chat/thread id: ${SIDE_CHAT_SID}`), r.stderr);
       assert.match(r.stderr, /side-chat\/thread/i, r.stderr);
-      assert.doesNotMatch(r.stderr, new RegExp(`Session id: ${SIDE_CHAT_SID}`), r.stderr);
+      assert.doesNotMatch(r.stderr, new RegExp(`codex-session-id: ${SIDE_CHAT_SID}`), r.stderr);
       assert.match(r.stderr, new RegExp(`^  omx resume ${SIDE_CHAT_SID}$`, 'm'), r.stderr);
     } finally { await rm(wd, { recursive: true, force: true }); }
   });
@@ -657,7 +744,7 @@ describe('omx launch exit output (fake codex, isolated HOME)', () => {
     try {
       const r = run(['--project'], wd, fakeBin);
       // Should print resume block
-      assert.match(r.stderr, new RegExp(`Session id: ${SID}`), r.stderr);
+      assert.match(r.stderr, new RegExp(`codex-session-id: ${SID}`), r.stderr);
       // Normal foreground launch should print 'omx resume'
       assert.match(r.stderr, new RegExp(`omx resume ${SID}`), r.stderr);
       // Should NOT include --project in the resume command
