@@ -22616,15 +22616,34 @@ function readRalplanSendInput(payload: CodexHookPayload): { target: string; mess
   return { target: targets[0]!, message };
 }
 
-function isRalplanReviewAssignment(message: string, role: RalplanDispatchRole): boolean {
-  // Deliberately small grammar: a direct imperative assigning review of the plan.
-  const assignment = /^\s*(?:please\s+)?(?:(architect|critic),\s*)?(?:re-?review|review|evaluate|assess|verify)\s+(?:the|this|our)\s+(?:(?:revised|updated|current|new|next|final)\s+)*(?:ralplan\s+)?(?:plan|draft|spec(?:ification)?)\b/i.exec(message);
-  const politeQuestion = /^(?:could|can|would)\s+you\s+please\s+(?:re-?review|review|evaluate|assess|verify)\s+(?:(?:the|this|our)\s+)?(?:(?:revised|updated|current|new|next|final)\s+)*(?:ralplan\s+)?(?:plan|draft|spec(?:ification)?)\?$/i.test(message);
-  if (/\bno\s*,\s*just\s+summarize\b|\bno\s+need\s+to\s+re-?review\b|\bno\s+need\s+to\s+review\b|\bno\s+(?:further|additional)\s+review\s+is\s+(?:needed|necessary)\b|\b(?:ignore|cancel|disregard)\s+that\s+request\b|\bhold\s+off\s+for\s+now\b|\bno\s*,?\s*that(?:'|’)s\s+okay\b|\bi\s+withdraw\s+that\s+request\b|\bactually,?\s+do\s+not\s+review\s+it\b|\bactually,?\s+don['’]t\s+review\s+it\b|\bdon['’]t\s+do\s+that\b|\bthat\s+wasn['’]t\s+an\s+instruction\b|\bi\s+changed\s+my\s+mind\b|\bnever\s+mind\b|\bi['’]m\s+only\s+quoting\b/i.test(message)) return false;
-  if (/\b(?:plan|draft|spec(?:ification)?)\s+(?:if\b|hypothetically\b)/i.test(message)) return false;
-  if (politeQuestion) return true;
-  return Boolean(assignment)
-    && (!assignment?.[1] || assignment[1].toLowerCase() === role);
+const RALPLAN_REVIEW_CONTINUATION_MARKER = "OMX-RALPLAN-REVIEW-CONTINUATION";
+
+function isRalplanReviewAssignment(message: string): boolean {
+  return message.split(/\r?\n/, 1)[0] === RALPLAN_REVIEW_CONTINUATION_MARKER;
+}
+
+function hasCurrentRunRalplanSpawnDecision(
+  trackingState: SubagentTrackingState,
+  sessionId: string,
+  childId: string,
+  role: RalplanDispatchRole,
+  ralplanState: Record<string, unknown> | null,
+): boolean {
+  if (!isActiveRalplanPhase(ralplanState)) return false;
+  const runStartedAtMs = parseTimestampMs(ralplanState?.started_at);
+  if (runStartedAtMs === null) return false;
+  return (trackingState.sessions[sessionId]?.ralplan_dispatch?.decisions ?? []).some((decision) => {
+    const spawnedAtMs = parseTimestampMs(decision.timestamp);
+    const correlatedAtMs = parseTimestampMs(decision.correlated_at);
+    return decision.action === "spawn"
+      && decision.resulting_child_id === childId
+      && decision.role === role
+      && spawnedAtMs !== null
+      && spawnedAtMs >= runStartedAtMs
+      && correlatedAtMs !== null
+      && correlatedAtMs >= runStartedAtMs
+      && correlatedAtMs >= spawnedAtMs;
+  });
 }
 
 function isRalplanSendInputToolName(name: string): boolean {
@@ -22966,7 +22985,9 @@ async function evaluateRalplanNativeSkillDispatch(input: {
       const trackedChild = trackingState.sessions[sessionId]?.threads[continuationTarget];
       if (trackedChild?.kind !== "subagent") return null;
       role = normalizeRalplanDispatchRole(trackedChild.role) ?? normalizeRalplanDispatchRole(trackedChild.mode);
-      if (!role || !isRalplanReviewAssignment(assignment.message, role)) return null;
+      if (!role
+        || !isRalplanReviewAssignment(assignment.message)
+        || !hasCurrentRunRalplanSpawnDecision(trackingState, sessionId, continuationTarget, role, ralplanState)) return null;
     } else {
       continuationTarget = readRalplanContinuationTarget(payload);
       if (!role && continuationTarget) {
