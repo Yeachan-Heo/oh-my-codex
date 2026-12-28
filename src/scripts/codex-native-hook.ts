@@ -22959,6 +22959,8 @@ async function evaluateRalplanNativeSkillDispatch(input: {
     ? "spawn"
     : isRalplanContinuationToolName(canonicalTool) || isSendInput ? "continue" : null;
   if (!action) return null;
+  const toolUseId = safeString(payload.tool_use_id ?? payload.toolUseId).trim();
+  if (isSendInput && !toolUseId) return null;
 
   let role = readRalplanDispatchRoleFromToolInput(payload);
   if (action === "spawn" && !role) return null;
@@ -23041,7 +23043,6 @@ async function evaluateRalplanNativeSkillDispatch(input: {
   const continuationAttempted = action === "continue"
     || (action === "spawn" && Boolean(priorThread) && hasPriorRalplanContinuationAttempt(dispatchState, role, runStartedAt));
   const verdictState = isActiveRalplanPhase(ralplanState) ? ralplanState : activeState;
-  const toolUseId = safeString(payload.tool_use_id ?? payload.toolUseId).trim();
   const decision: RalplanDispatchDecision = {
     decision_id: toolUseId || randomUUID(),
     timestamp: new Date().toISOString(),

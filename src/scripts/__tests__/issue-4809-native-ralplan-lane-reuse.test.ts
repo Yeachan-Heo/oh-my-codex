@@ -741,6 +741,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     }
     await dispatchCodexNativeHook({
       hook_event_name: 'PreToolUse', cwd, session_id: NATIVE_ROOT, thread_id: NATIVE_ROOT,
+      tool_use_id: 'send-input-marked-with-id',
       tool_name: 'multi_agent_v1send_input', available_tools: ['multi_agent_v1send_input'],
       tool_input: { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan.` },
     }, { cwd });

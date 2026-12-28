@@ -183,13 +183,13 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     assert.equal(result.outputJson?.decision, undefined);
   }
 
-  async function sendInputReview(target: string, message: string, toolUseId: string): Promise<void> {
+  async function sendInputReview(target: string, message: string, toolUseId?: string): Promise<void> {
     const result = await dispatchCodexNativeHook({
       hook_event_name: 'PreToolUse',
       cwd,
       session_id: NATIVE_ROOT,
       thread_id: NATIVE_ROOT,
-      tool_use_id: toolUseId,
+      ...(toolUseId ? { tool_use_id: toolUseId } : {}),
       tool_name: 'multi_agent_v1.send_input',
       tool_input: { target, message },
     }, { cwd });
@@ -294,7 +294,17 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_B);
     assert.equal(decisions[1]?.reason_code, 'unknown');
 
-    await sendInputReview(ARCHITECT_A, 'Please review the plan only after I confirm.', 'unmarked-review-after-confirm');
+    const idlessMarkedRequest = 'OMX-RALPLAN-REVIEW-CONTINUATION\nPlease review the plan.';
+    await sendInputReview(ARCHITECT_A, idlessMarkedRequest);
+    await dispatchCodexNativeHook({
+      hook_event_name: 'PostToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'multi_agent_v1.send_input',
+      tool_input: { target: ARCHITECT_A, message: idlessMarkedRequest },
+      tool_response: { success: false, error: 'delivery failed' },
+    }, { cwd });
     assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
 
     const response = await writeTerminalHandoff(ARCHITECT_B);
