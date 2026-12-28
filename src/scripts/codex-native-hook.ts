@@ -22580,6 +22580,59 @@ function isRalplanContinuationToolName(name: string): boolean {
     || canonical === "collaborationresume_agent";
 }
 
+function readRalplanSendInput(payload: CodexHookPayload): { target: string; message: string } | null {
+  const inputs = [payload.tool_input, payload.toolInput].filter((value) => value !== undefined);
+  if (inputs.length === 0 || inputs.some((value) => !safeObject(value))) return null;
+  if ([payload.interrupt, payload.interrupted, payload.interruption].some((value) => value === true)) return null;
+  const targets: string[] = [];
+  let message: string | null = null;
+  for (const value of inputs) {
+    const input = safeObject(value)!;
+    if ([input.interrupt, input.interrupted, input.interruption].some((flag) => flag === true)) return null;
+    if (input.interrupt === true || (input.interrupt !== undefined && typeof input.interrupt !== "boolean")) return null;
+    if (typeof input.target !== "string" || !input.target.trim()) return null;
+    targets.push(input.target.trim());
+    const hasMessage = Object.hasOwn(input, "message");
+    const hasItems = Object.hasOwn(input, "items");
+    if (hasMessage === hasItems) return null;
+    let inputMessage: string;
+    if (hasMessage) {
+      if (typeof input.message !== "string") return null;
+      inputMessage = input.message.trim();
+    } else {
+      if (!Array.isArray(input.items) || input.items.length === 0) return null;
+      const textItems: string[] = [];
+      for (const itemValue of input.items) {
+        const item = safeObject(itemValue);
+        if (!item || item.type !== "text" || typeof item.text !== "string") return null;
+        textItems.push(item.text);
+      }
+      inputMessage = textItems.join(" ").trim();
+    }
+    if (!inputMessage || (message !== null && message !== inputMessage)) return null;
+    message = inputMessage;
+  }
+  if (!targets.length || targets.some((target) => target !== targets[0]) || !message) return null;
+  return { target: targets[0]!, message };
+}
+
+function isRalplanReviewAssignment(message: string, role: RalplanDispatchRole): boolean {
+  // Deliberately small grammar: a direct imperative assigning review of the plan.
+  const assignment = /^\s*(?:please\s+)?(?:(architect|critic),\s*)?(?:re-?review|review|evaluate|assess)\s+(?:the|this|our)\s+(?:(?:revised|updated|current|new|next|final)\s+)*(?:ralplan\s+)?(?:plan|draft|spec(?:ification)?)\b/i.exec(message);
+  const politeQuestion = /^(?:could|can|would)\s+you\s+please\s+(?:re-?review|review|evaluate|assess)\s+(?:(?:the|this|our)\s+)?(?:(?:revised|updated|current|new|next|final)\s+)*(?:ralplan\s+)?(?:plan|draft|spec(?:ification)?)\?$/i.test(message);
+  if (message.includes("?") && !politeQuestion) return false;
+  if (/\bno\s*,\s*just\s+summarize\b|\bno\s+need\s+to\s+re-?review\b|\bno\s+need\s+to\s+review\b|\b(?:ignore|cancel)\s+that\s+request\b|\bhold\s+off\s+for\s+now\b|\bno\s*,?\s*that(?:'|’)s\s+okay\b/i.test(message)) return false;
+  if (politeQuestion) return true;
+  return Boolean(assignment)
+    && (!assignment?.[1] || assignment[1].toLowerCase() === role)
+    && !/\b(?:do not|don['’]t|wasn['’]t|never|not|if|when|unless|assuming|suppose|provided|once|otherwise|might|maybe|hypothetical(?:ly)?|instead|changed my mind|only quoting)\b/i.test(message);
+}
+
+function isRalplanSendInputToolName(name: string): boolean {
+  const canonical = canonicalizeNativeCollaborationToolName(name.trim());
+  return canonical === "multi_agent_v1.send_input";
+}
+
 function normalizeRalplanDispatchRole(value: unknown): RalplanDispatchRole | null {
   const raw = safeString(value).trim().toLowerCase();
   return raw === "architect" || raw === "critic" ? raw : null;
@@ -22601,6 +22654,7 @@ function readRalplanContinuationTarget(payload: CodexHookPayload): string {
   const input = safeObject(payload.tool_input ?? payload.toolInput);
   return safeString(
     input?.target
+      ?? input?.id
       ?? input?.agent_id
       ?? input?.agentId
       ?? input?.thread_id
@@ -22832,8 +22886,9 @@ function resolveRalplanContinuationCapability(
       return safeString(record?.name ?? record?.tool_name ?? record?.toolName);
     })
     .filter(Boolean);
-  if (toolNames.some(isRalplanContinuationToolName)) return "available";
-  if (action === "continue" && isRalplanContinuationToolName(toolName)) return "available";
+  if (toolNames.some((name) => isRalplanContinuationToolName(name) || isRalplanSendInputToolName(name))) return "available";
+  if (action === "continue" && (isRalplanContinuationToolName(toolName)
+    || isRalplanSendInputToolName(toolName))) return "available";
   return "unknown";
 }
 
@@ -22881,11 +22936,10 @@ async function evaluateRalplanNativeSkillDispatch(input: {
     safeString(payload.tool_name ?? payload.toolName).trim(),
   );
   if (!canonicalTool) return null;
+  const isSendInput = isRalplanSendInputToolName(canonicalTool);
   const action: "spawn" | "continue" | null = isNativeSubagentSpawnToolName(canonicalTool)
     ? "spawn"
-    : isRalplanContinuationToolName(canonicalTool)
-      ? "continue"
-      : null;
+    : isRalplanContinuationToolName(canonicalTool) || isSendInput ? "continue" : null;
   if (!action) return null;
 
   let role = readRalplanDispatchRoleFromToolInput(payload);
@@ -22906,9 +22960,19 @@ async function evaluateRalplanNativeSkillDispatch(input: {
 
   let continuationTarget = "";
   if (action === "continue") {
-    continuationTarget = readRalplanContinuationTarget(payload);
-    if (!role && continuationTarget) {
-      role = resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
+    if (isSendInput) {
+      const assignment = readRalplanSendInput(payload);
+      if (!assignment) return null;
+      continuationTarget = assignment.target;
+      const trackedChild = findTrackedThreadForChild(trackingState, sessionId, continuationTarget);
+      if (trackedChild?.kind !== "subagent") return null;
+      role = normalizeRalplanDispatchRole(trackedChild.role) ?? normalizeRalplanDispatchRole(trackedChild.mode);
+      if (!role || !isRalplanReviewAssignment(assignment.message, role)) return null;
+    } else {
+      continuationTarget = readRalplanContinuationTarget(payload);
+      if (!role && continuationTarget) {
+        role = resolveTrackedRalplanRole(trackingState, sessionId, continuationTarget);
+      }
     }
     if (!role) return null;
   }
@@ -22921,7 +22985,9 @@ async function evaluateRalplanNativeSkillDispatch(input: {
   const priorChildId = action === "continue"
     ? (continuationTarget || "unknown")
     : (priorThread?.thread_id || "unknown");
-  const resultingChildId = action === "continue" ? priorChildId : "unknown";
+  // send_input records only the attempt; leaving the result unbound prevents a
+  // later SubagentStop from being mistaken for completion caused by delivery.
+  const resultingChildId = action === "continue" && !isSendInput ? priorChildId : "unknown";
 
   let reasonCode: RalplanLaneReasonCode | "unknown" = "unknown";
   let suppliedReasonMode: "ralplan" | "autopilot" | null = null;
@@ -22972,10 +23038,10 @@ async function evaluateRalplanNativeSkillDispatch(input: {
     prior_child_verdict: priorThread
       ? readRalplanChildVerdict(verdictState, role, priorThread.thread_id)
       : "unknown",
-    child_completion: action === "continue"
+    child_completion: action === "continue" && !isSendInput
       ? resolveRalplanDispatchChildCompletion(priorThread)
       : "unknown",
-    child_verdict: action === "continue"
+    child_verdict: action === "continue" && !isSendInput
       ? readRalplanChildVerdict(verdictState, role, resultingChildId)
       : "unknown",
   };
@@ -22984,6 +23050,7 @@ async function evaluateRalplanNativeSkillDispatch(input: {
   await appendToLog(cwd, {
     event: "ralplan_dispatch_decision",
     session_id: sessionId,
+    ...(isSendInput ? { tool_name: canonicalTool } : {}),
     non_authoritative: true,
     ...decision,
   }).catch(() => {});
@@ -23171,11 +23238,13 @@ async function reconcileFailedRalplanDispatchFromPostToolUse(input: {
     safeString(input.payload.tool_name ?? input.payload.toolName).trim(),
   );
   const isSpawn = isNativeSubagentSpawnToolName(canonicalTool);
-  const isContinue = !isSpawn && isRalplanContinuationToolName(canonicalTool);
+  const isSendInput = isRalplanSendInputToolName(canonicalTool);
+  const isContinue = !isSpawn && (isRalplanContinuationToolName(canonicalTool) || isSendInput);
+  const toolUseId = safeString(input.payload.tool_use_id ?? input.payload.toolUseId).trim();
+  if (isSendInput && !toolUseId) return;
   if (!isSpawn && !isContinue) return;
   if (!isFailedNativeSubagentToolCall(input.payload)) return;
   const role = readRalplanDispatchRoleFromToolInput(input.payload) ?? undefined;
-  const toolUseId = safeString(input.payload.tool_use_id ?? input.payload.toolUseId).trim();
   try {
     if (isContinue) {
       const failed = await markRalplanDispatchContinuationFailed(input.cwd, {
@@ -23191,6 +23260,7 @@ async function reconcileFailedRalplanDispatchFromPostToolUse(input: {
         decision_id: failed.decision_id,
         action: failed.action,
         dispatch_path: failed.dispatch_path,
+        ...(isSendInput ? { tool_name: canonicalTool } : {}),
         role: failed.role,
         prior_child_id: failed.prior_child_id,
         review_cycle: failed.review_cycle,
