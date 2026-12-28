@@ -1,0 +1,31 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { toUnicodeSlug } from '../slug.js';
+
+describe('toUnicodeSlug', () => {
+  it('keeps the existing slug for ASCII input', () => {
+    assert.equal(toUnicodeSlug('  Fix: Login_flow (v2)!  ', 80), 'fix-login-flow-v2');
+  });
+
+  it('keeps letters and combining marks from other scripts', () => {
+    assert.equal(toUnicodeSlug('결제 API 개선', 80), '결제-api-개선');
+    assert.equal(toUnicodeSlug('支付/优化', 80), '支付-优化');
+    assert.equal(toUnicodeSlug('हिन्दी नाम', 80), 'हिन्दी-नाम');
+  });
+
+  it('gives composed and decomposed names the same slug', () => {
+    assert.equal(toUnicodeSlug('결제-개선'.normalize('NFD'), 80), '결제-개선');
+  });
+
+  it('strips path separators and traversal segments', () => {
+    assert.equal(toUnicodeSlug('../../결제/../개선', 80), '결제-개선');
+  });
+
+  it('truncates by code point without splitting surrogate pairs', () => {
+    assert.equal(toUnicodeSlug('𠮷'.repeat(5), 3), '𠮷'.repeat(3));
+  });
+
+  it('returns an empty string when nothing usable remains', () => {
+    assert.equal(toUnicodeSlug('🎉 !!!', 80), '');
+  });
+});
