@@ -22621,7 +22621,7 @@ function isRalplanReviewAssignment(message: string, role: RalplanDispatchRole): 
   const assignment = /^\s*(?:please\s+)?(?:(architect|critic),\s*)?(?:re-?review|review|evaluate|assess)\s+(?:the|this|our)\s+(?:(?:revised|updated|current|new|next|final)\s+)*(?:ralplan\s+)?(?:plan|draft|spec(?:ification)?)\b/i.exec(message);
   const politeQuestion = /^(?:could|can|would)\s+you\s+please\s+(?:re-?review|review|evaluate|assess)\s+(?:(?:the|this|our)\s+)?(?:(?:revised|updated|current|new|next|final)\s+)*(?:ralplan\s+)?(?:plan|draft|spec(?:ification)?)\?$/i.test(message);
   if (message.includes("?") && !politeQuestion) return false;
-  if (/\bno\s*,\s*just\s+summarize\b|\bno\s+need\s+to\s+re-?review\b|\bno\s+need\s+to\s+review\b|\b(?:ignore|cancel)\s+that\s+request\b|\bhold\s+off\s+for\s+now\b|\bno\s*,?\s*that(?:'|’)s\s+okay\b/i.test(message)) return false;
+  if (/\bno\s*,\s*just\s+summarize\b|\bno\s+need\s+to\s+re-?review\b|\bno\s+need\s+to\s+review\b|\bno\s+(?:further|additional)\s+review\s+is\s+(?:needed|necessary)\b|\b(?:ignore|cancel)\s+that\s+request\b|\bhold\s+off\s+for\s+now\b|\bno\s*,?\s*that(?:'|’)s\s+okay\b/i.test(message)) return false;
   if (politeQuestion) return true;
   return Boolean(assignment)
     && (!assignment?.[1] || assignment[1].toLowerCase() === role)

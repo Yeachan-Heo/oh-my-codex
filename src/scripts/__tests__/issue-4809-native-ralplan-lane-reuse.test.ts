@@ -696,6 +696,8 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: 'Please review the plan hypothetically.' },
       { target: ARCHITECT_A, message: 'Please review the plan. No, just summarize it.' },
       { target: ARCHITECT_A, message: 'Please review the plan. No need to re-review it.' },
+      { target: ARCHITECT_A, message: 'Please review the plan. No further review is necessary.' },
+      { target: ARCHITECT_A, message: 'Please review the plan. No additional review is needed.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Ignore that request.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Cancel that request.' },
       { target: ARCHITECT_A, message: 'Please review the plan. Hold off for now.' },
