@@ -341,6 +341,8 @@ const FLATTENED_NATIVE_COLLABORATION_TOOL_NAMES: ReadonlyMap<string, string> = n
   ['collaborationfollowup_task', 'collaboration.followup_task'],
   ['collaborationwait_agent', 'collaboration.wait_agent'],
   ['collaborationsend_message', 'collaboration.send_message'],
+  ['multi_agent_v1resume_agent', 'multi_agent_v1.resume_agent'],
+  ['multi_agent_v1send_input', 'multi_agent_v1.send_input'],
   ['collaborationinterrupt_agent', 'collaboration.interrupt_agent'],
 ]);
 
