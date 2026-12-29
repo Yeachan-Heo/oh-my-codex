@@ -2373,7 +2373,7 @@ export function quarantinePersistedRootAuthority(
 
 export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
 
-const SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE = '- If the exact saved agent cannot continue or its required one-time retry fails, attempt one replacement spawn for the same verified assignment. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagent creation still fails.';
+const SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE = '- If the exact saved agent cannot continue or its required one-time retry fails, attempt one replacement spawn for the same verified assignment. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagent creation still fails. For a required independent review, report "independent review unavailable" if no clean reviewer can be started.';
 
 /** Copy a verified child with its latest lifecycle and any denial or retry evidence from its attested views. */
 function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: TrackedSubagentSession[]): TrackedSubagentThread {

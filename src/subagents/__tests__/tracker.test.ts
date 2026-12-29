@@ -1124,6 +1124,7 @@ describe('subagents/tracker', () => {
       assert.match(contextUnavailable, /attempt one replacement spawn/);
       assert.match(contextUnavailable, /If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent/);
       assert.match(contextUnavailable, /Use the Leader for delegated work only if subagent creation still fails/);
+      assert.match(contextUnavailable, /For a required independent review, report "independent review unavailable" if no clean reviewer can be started\./);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
       assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
       
@@ -1143,6 +1144,7 @@ describe('subagents/tracker', () => {
       assert.match(contextUnknown, /If no native continuation tool is callable:/);
       assert.match(contextUnknown, /attempt one replacement spawn/);
       assert.match(contextUnknown, /Use the Leader for delegated work only if subagent creation still fails/);
+      assert.match(contextUnknown, /For a required independent review, report "independent review unavailable" if no clean reviewer can be started\./);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
