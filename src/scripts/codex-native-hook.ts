@@ -3426,6 +3426,20 @@ export function looksLikeGoalCompletionPrompt(text: string): boolean {
     || /(?:^|[.!?]\s+)(?:the\s+)?goal\s+(?:is\s+|now\s+|has\s+been\s+)?(?:complete|completed|finished|closed)(?:\s*(?:[.!?]|$)|\s*[:;]\s*\S|\s*[—–-]\s*\S)/i.test(text);
 }
 
+function reportsNullGoalReadbackStop(text: string): boolean {
+  if (!/\bget_goal\b[^.!?\n]{0,80}\breturned\s+(?:null\b|\{\s*"goal"\s*:\s*null\s*\})/i.test(text)) {
+    return false;
+  }
+  if (!/\b(?:preserving\s+(?:the\s+)?plan|not\s+complete|incomplete|stays?\s+open|stopping|could\s+not\s+be\s+verified|cannot\s+be\s+verified|unverified)\b/i.test(text)) {
+    return false;
+  }
+  const withoutNegatedCompletion = text.replace(
+    /\b(?:not|never|no(?:\s+longer)?)\s+(?:yet\s+)?(?:complete|completed|finished|closed)\b/gi,
+    " ",
+  );
+  return !/(?:\bgoal\s+(?:is\s+|now\s+|has\s+been\s+)?(?:complete|completed|finished|closed)\b|\b(?:ultragoal|performance[-\s]goal|autoresearch[-\s]goal)\s+(?:is\s+|now\s+|has\s+been\s+)?(?:complete|completed|finished|closed)\b|\bmark(?:ed|ing)?\b[^.!?\n]{0,40}\b(?:complete|completed|finished|closed)\b)/i.test(withoutNegatedCompletion);
+}
+
 function reportsAutoresearchGoalObjectiveMismatch(text: string): boolean {
   return /\bautoresearch[-\s]goal\b/i.test(text)
     && /\b(?:complete|completion|reconciliation)\b/i.test(text)
@@ -3737,6 +3751,31 @@ function collectTranscriptOutputText(value: unknown, fragments: string[], depth 
   }
 }
 
+function isNativeCodexGoalReadToolName(name: string): boolean {
+  return NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name)
+    || NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(canonicalizeNativeCodexGoalToolName(name));
+}
+
+function transcriptOutputReportsNullGoalReadback(text: string): boolean {
+  const parsesToNullGoal = (candidate: string): boolean => {
+    const trimmed = candidate.trim();
+    if (!trimmed.startsWith("{")) return false;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return false;
+    }
+    return Boolean(parsed)
+      && typeof parsed === "object"
+      && !Array.isArray(parsed)
+      && Object.prototype.hasOwnProperty.call(parsed, "goal")
+      && (parsed as Record<string, unknown>).goal === null;
+  };
+  if (parsesToNullGoal(text)) return true;
+  return text.split(/\r?\n/).some((line) => parsesToNullGoal(line));
+}
+
 interface StopEvidenceBoundary {
   line: number;
   kind: "task_started" | "task_complete" | "turn_aborted";
@@ -3748,6 +3787,7 @@ interface StopEvidenceToolInvocation {
   callId: string;
   kind: "function_call" | "custom_tool_call";
   isUltragoalCheckpoint: boolean;
+  isNativeGoalRead: boolean;
 }
 
 interface StopEvidenceToolOutput {
@@ -3759,17 +3799,25 @@ interface StopEvidenceToolOutput {
 
 type StopEvidenceCheckpointFailure =
   | { code: WritableStateScopeErrorCode; message: string }
-  | { code: "missing_readback"; message: string; checkpointSignature: string };
+  | {
+    code: "missing_readback";
+    message: string;
+    checkpointSignature: string;
+    trigger: "checkpoint" | "get_goal";
+  };
 
 /**
- * Read only paired, current-turn Ultragoal checkpoint tool evidence from the
- * Stop payload transcript. Turn identity requires exactly one matching
- * `event_msg`/`task_started` boundary for the Stop payload `turn_id`; malformed,
- * duplicate, or conflicting boundary records fail closed. A checkpoint
- * invocation is a `response_item` `function_call` named `exec_command` whose
- * JSON `arguments.cmd` shell command directly invokes `omx`/`gjc ultragoal
- * checkpoint`; its output must be the unique later `function_call_output` with
- * the same non-empty `call_id`. Missing or conflicting correlation fails closed.
+ * Read only paired, current-turn Ultragoal checkpoint and native get_goal tool
+ * evidence from the Stop payload transcript. Turn identity requires exactly one
+ * matching `event_msg`/`task_started` boundary for the Stop payload `turn_id`;
+ * malformed, duplicate, or conflicting boundary records fail closed. A
+ * checkpoint invocation is a `response_item` `function_call` named
+ * `exec_command` whose JSON `arguments.cmd` shell command directly invokes
+ * `omx`/`gjc ultragoal checkpoint`; its output must be the unique later
+ * `function_call_output` with the same non-empty `call_id`. A paired native
+ * `get_goal` call whose output is `{"goal":null}` is the checkpoint-failure-
+ * equivalent recovery trigger when no checkpoint failure is present. Missing
+ * or conflicting correlation fails closed.
  */
 async function detectCurrentTurnUltragoalCheckpointFailure(
   payload: CodexHookPayload,
@@ -3848,17 +3896,19 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
       const itemType = itemPayload.type;
       if (itemType === "function_call" || itemType === "custom_tool_call") {
         const callId = readStrictTranscriptRecordString(itemPayload.call_id);
+        const itemName = readStrictTranscriptRecordString(itemPayload.name);
+        const isNativeGoalRead = itemName !== null && isNativeCodexGoalReadToolName(itemName);
         let isUltragoalCheckpoint = false;
         if (itemType === "function_call" && itemPayload.name === "exec_command") {
           const command = parseExecCommandTranscriptArguments(itemPayload.arguments);
           isUltragoalCheckpoint = command !== null && commandInvokesUltragoalCheckpoint(command);
         }
         if (!callId) {
-          if (isUltragoalCheckpoint) return null;
+          if (isUltragoalCheckpoint || isNativeGoalRead) return null;
           continue;
         }
         const existing = invocationsById.get(callId) ?? [];
-        existing.push({ line, callId, kind: itemType, isUltragoalCheckpoint });
+        existing.push({ line, callId, kind: itemType, isUltragoalCheckpoint, isNativeGoalRead });
         invocationsById.set(callId, existing);
       } else if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
         const callId = readStrictTranscriptRecordString(itemPayload.call_id);
@@ -3871,41 +3921,65 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
       }
     }
 
-    let latestCheckpoint: StopEvidenceToolInvocation | null = null;
-    for (const invocations of invocationsById.values()) {
-      for (const invocation of invocations) {
-        if (!invocation.isUltragoalCheckpoint) continue;
-        if (!latestCheckpoint || invocation.line > latestCheckpoint.line) latestCheckpoint = invocation;
+    type PairedInvocation = { invocation: StopEvidenceToolInvocation; output: StopEvidenceToolOutput };
+    const findLatestPairedInvocation = (
+      matches: (invocation: StopEvidenceToolInvocation) => boolean,
+    ): PairedInvocation | "ambiguous" | null => {
+      let latest: StopEvidenceToolInvocation | null = null;
+      for (const invocations of invocationsById.values()) {
+        for (const invocation of invocations) {
+          if (!matches(invocation)) continue;
+          if (!latest || invocation.line > latest.line) latest = invocation;
+        }
+      }
+      if (!latest) return null;
+      const matchingInvocations = invocationsById.get(latest.callId) ?? [];
+      if (matchingInvocations.length !== 1 || matchingInvocations[0] !== latest) return "ambiguous";
+      const matchingOutputs = outputsById.get(latest.callId) ?? [];
+      if (matchingOutputs.length !== 1) return "ambiguous";
+      const output = matchingOutputs[0]!;
+      if (output.line <= latest.line) return "ambiguous";
+      const expectedOutputKind = latest.kind === "function_call"
+        ? "function_call_output"
+        : "custom_tool_call_output";
+      if (output.kind !== expectedOutputKind) return "ambiguous";
+      return { invocation: latest, output };
+    };
+
+    const checkpointEvidence = findLatestPairedInvocation((invocation) => invocation.isUltragoalCheckpoint);
+    if (checkpointEvidence === "ambiguous") return null;
+    if (checkpointEvidence) {
+      const { invocation: latestCheckpoint, output } = checkpointEvidence;
+      for (const code of STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES) {
+        const message = WRITABLE_STATE_SCOPE_ERRORS[code];
+        if (output.text.includes(message)) return { code, message };
+      }
+      if (output.text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) {
+        // The paired call identifies this failure even if the assistant rephrases its acknowledgment.
+        const digest = createHash("sha256")
+          .update(JSON.stringify([readPayloadThreadId(payload), turnId, latestCheckpoint.callId]))
+          .digest("hex");
+        return {
+          code: "missing_readback",
+          message: GOAL_READBACK_RECOVERY,
+          checkpointSignature: `ultragoal_missing_readback|${digest}`,
+          trigger: "checkpoint",
+        };
       }
     }
-    if (!latestCheckpoint) return null;
 
-    const matchingInvocations = invocationsById.get(latestCheckpoint.callId) ?? [];
-    if (
-      matchingInvocations.length !== 1
-      || matchingInvocations[0] !== latestCheckpoint
-      || !latestCheckpoint.isUltragoalCheckpoint
-    ) return null;
-
-    const matchingOutputs = outputsById.get(latestCheckpoint.callId) ?? [];
-    if (matchingOutputs.length !== 1) return null;
-    const output = matchingOutputs[0]!;
-    if (output.line <= latestCheckpoint.line) return null;
-    const expectedOutputKind = latestCheckpoint.kind === "function_call"
-      ? "function_call_output"
-      : "custom_tool_call_output";
-    if (output.kind !== expectedOutputKind) return null;
-
-    for (const code of STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES) {
-      const message = WRITABLE_STATE_SCOPE_ERRORS[code];
-      if (output.text.includes(message)) return { code, message };
-    }
-    if (output.text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) {
-      // The paired call identifies this failure even if the assistant rephrases its acknowledgment.
+    const getGoalEvidence = findLatestPairedInvocation((invocation) => invocation.isNativeGoalRead);
+    if (getGoalEvidence === "ambiguous") return null;
+    if (getGoalEvidence && transcriptOutputReportsNullGoalReadback(getGoalEvidence.output.text)) {
       const digest = createHash("sha256")
-        .update(JSON.stringify([readPayloadThreadId(payload), turnId, latestCheckpoint.callId]))
+        .update(JSON.stringify([readPayloadThreadId(payload), turnId, getGoalEvidence.invocation.callId]))
         .digest("hex");
-      return { code: "missing_readback", message: GOAL_READBACK_RECOVERY, checkpointSignature: `ultragoal_missing_readback|${digest}` };
+      return {
+        code: "missing_readback",
+        message: GOAL_READBACK_RECOVERY,
+        checkpointSignature: `ultragoal_get_goal_null_readback|${digest}`,
+        trigger: "get_goal",
+      };
     }
     return null;
   } catch {
@@ -3963,12 +4037,13 @@ async function buildGoalWorkflowReconciliationStopOutput(
     ? await resolveUltragoalCheckpointRecovery(payload, cwd)
     : null;
   if (recovery?.code === "missing_readback") {
-    return {
-      decision: "block", reason: recovery.message, stopReason: "ultragoal_missing_readback",
-      systemMessage: recovery.message, checkpointSignature: recovery.checkpointSignature,
-    };
-  }
-  if (recovery) {
+    if (recovery.trigger === "checkpoint" || reportsNullGoalReadbackStop(lastAssistantMessage)) {
+      return {
+        decision: "block", reason: recovery.message, stopReason: "ultragoal_missing_readback",
+        systemMessage: recovery.message, checkpointSignature: recovery.checkpointSignature,
+      };
+    }
+  } else if (recovery) {
     const systemMessage = [
       "OMX ultragoal checkpoint cannot run because the writable state scope cannot be resolved in this environment.",
       recovery.message,

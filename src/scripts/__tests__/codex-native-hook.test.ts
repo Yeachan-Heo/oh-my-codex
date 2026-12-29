@@ -199,6 +199,15 @@ function stopCallOutputLine(callId: string, output: string): string {
 	});
 }
 
+function stopGetGoalCallLine(callId: string, name = "get_goal"): string {
+	return stopTranscriptLine("response_item", {
+		type: "function_call",
+		name,
+		call_id: callId,
+		arguments: "{}",
+	});
+}
+
 function stopWritableScopeFailureOutput(): string {
 	return [
 		"Chunk ID: 000000",
@@ -9476,6 +9485,90 @@ standardMaxRounds = 15
           assert.equal(replay.outputJson, null, reply);
         }
       });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("gives null get_goal readback guidance once and allows stop without a checkpoint attempt", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-get-goal-stop-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const goalsPath = join(cwd, ".omx", "ultragoal", "goals.json");
+      const goalsBefore = await readFile(goalsPath, "utf-8");
+      const transcript = await writeStopTranscript(cwd, "null-get-goal.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopGetGoalCallLine("call-get-goal"),
+        stopCallOutputLine("call-get-goal", '{"goal":null}'),
+      ]);
+      const payload = {
+        hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+        turn_id: "turn-current", transcript_path: transcript,
+        last_assistant_message: "Ultragoal is not complete: get_goal returned null; preserving the plan and stopping.",
+      };
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const allowed = await dispatchCodexNativeHook(
+          { ...payload, last_assistant_message: "The original goal could not be verified, so the story stays open." },
+          { cwd },
+        );
+        assert.equal(allowed.outputJson, null);
+
+        const first = await dispatchCodexNativeHook(payload, { cwd });
+        assert.equal(first.outputJson?.decision, "block");
+        assert.equal(first.outputJson?.stopReason, "ultragoal_missing_readback");
+        assert.match(String(first.outputJson?.systemMessage), /do not create or clear/i);
+        assert.doesNotMatch(JSON.stringify(first.outputJson), /--status complete|create_goal|checkpointSignature/);
+
+        const replay = await dispatchCodexNativeHook({ ...payload, stop_hook_active: true }, { cwd });
+        assert.equal(replay.outputJson, null);
+      });
+      assert.equal(await readFile(goalsPath, "utf-8"), goalsBefore);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("still blocks a completion claim after a paired null get_goal readback", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-get-goal-claim-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const transcript = await writeStopTranscript(cwd, "null-get-goal.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopGetGoalCallLine("call-get-goal", "functions.get_goal"),
+        stopCallOutputLine("call-get-goal", '{"goal": null}'),
+      ]);
+      const payload = {
+        hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+        turn_id: "turn-current", transcript_path: transcript, last_assistant_message: "Goal complete.",
+      };
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const first = await dispatchCodexNativeHook(payload, { cwd });
+        assert.equal(first.outputJson?.decision, "block");
+        assert.equal(first.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+        assert.match(String(first.outputJson?.systemMessage), /get_goal snapshot reconciliation/);
+        const replay = await dispatchCodexNativeHook({ ...payload, stop_hook_active: true }, { cwd });
+        assert.equal(replay.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps ordinary reconciliation for unpaired or ambiguous null get_goal diagnostics", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-get-goal-unpaired-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const output = stopCallOutputLine("call-get-goal", '{"goal":null}');
+      for (const records of [[output], [stopGetGoalCallLine("call-get-goal"), output, output], [stopGetGoalCallLine("call-get-goal")]]) {
+        const transcript = await writeStopTranscript(cwd, "null-get-goal.jsonl", [
+          stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }), ...records,
+        ]);
+        const result = await dispatchUltragoalStopTranscriptCase(cwd, transcript, {
+          stop_hook_active: true,
+          last_assistant_message: "Ultragoal is not complete: get_goal returned null; preserving the plan and stopping.",
+        });
+        assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+      }
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
