@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.32.1] - 2026-12-29
+
+Patch release with three fixes since v0.32.0.
+
+### Fixed
+
+- **Autoresearch commands keep their closing quote:** An evaluator command in `sandbox.md` that ends in a quoted argument, such as `node -e "..."`, no longer loses its last quote. Outer quotes are removed only when the value starts and ends with the same quote character (#5053).
+- **Quality gates report a bad `mode`:** A gate whose `mode` is empty or not a string is now reported as invalid instead of being treated as `blocking`. Leaving `mode` out still means `blocking` (#5057).
+- **No false warning for `askuserQuestion`:** A run that ends by asking the user a question no longer logs a warning that `askuserQuestion` is a legacy value (#5054).
+
+### Compatibility
+
+- **Check quality gates that set `mode`:** a gate with an empty or non-string `mode`, such as `""` or `null`, used to run as `blocking`. It is now invalid and left out of the active gates. Set `mode` to `blocking` or `advisory`, or remove it to keep `blocking` (#5057).
+- There are no other changes to configuration, hooks or command syntax.
+
+### Tests and chores
+
+- Brought the v0.32.0 release back into `dev` and set the version to 0.32.1 (#5052).
+- Fixed an Ultragoal test that could fail intermittently and break the tests after it (#5055).
+
+### Contributors
+
+Thanks to Bellman and @xqnode.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.0...v0.32.1
+
 ## [0.32.0] - 2026-12-29
 
 Minor release: adds `--token-budget` to `omx ultragoal create-goals` and `omx ultragoal add-goal` (#5046), with Ultragoal steering and status fixes (#5036, #5037, #5045), Ralplan `send_input` review continuation (#5028), plugin setup repair (#5030, #5023), Unicode workflow slugs (#5024), other fixes, documentation and dependency updates, and the dev sync/version bump since v0.31.7.
