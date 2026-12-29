@@ -9449,6 +9449,33 @@ standardMaxRounds = 15
     }
   });
 
+  it("stops retry guidance after a paired null completion readback without accepting completion", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-stop-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const transcript = await writeStopTranscript(cwd, "null.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("checkpoint"),
+        stopCallOutputLine("checkpoint", "[ultragoal] Completion unverified: get_goal returned null. Private detail"),
+      ]);
+      const payload = {
+        hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+        turn_id: "turn-current", transcript_path: transcript, last_assistant_message: "Goal complete.",
+      };
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const { outputJson } = await dispatchCodexNativeHook(payload, { cwd });
+        assert.equal(outputJson?.decision, "block");
+        assert.equal(outputJson?.stopReason, "ultragoal_missing_readback");
+        assert.match(String(outputJson?.systemMessage), /do not create or clear/i);
+        assert.doesNotMatch(String(outputJson?.systemMessage), /--status complete|create_goal|Private detail/);
+        const replay = await dispatchCodexNativeHook({ ...payload, stop_hook_active: true }, { cwd });
+        assert.equal(replay.outputJson, null);
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("surfaces current-turn transcript writable scope failure when the hook root is healthy", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-scope-stop-"));
     try {

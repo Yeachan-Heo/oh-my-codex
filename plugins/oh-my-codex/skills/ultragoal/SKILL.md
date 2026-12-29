@@ -40,7 +40,7 @@ If refinement is needed, use explicit supported steering rather than editing dur
 Repeat until `omx ultragoal status` reports all goals complete:
 
 1. Run `omx ultragoal complete-goals` and read its handoff.
-2. Call `get_goal`. Call `create_goal` with the printed payload only when no active Codex goal exists; otherwise continue the matching aggregate objective.
+2. Call `get_goal`. Use `create_goal` only at initial setup when no goal exists and this run (or current per-story objective) has never had one. Continue a matching active goal.
 3. Complete one OMX story and audit its objective against real artifacts and verification evidence.
 4. For intermediate aggregate stories, keep the Codex goal active and checkpoint:
    ```bash
@@ -48,6 +48,8 @@ Repeat until `omx ultragoal status` reports all goals complete:
    ```
 5. For a blocked/failed story, use `--status blocked|failed` with evidence; resume failed work with `omx ultragoal complete-goals --retry-failed`.
 6. On the final story, complete the final gate below before `update_goal({status: "complete"})`; then call `get_goal` again and checkpoint the fresh complete snapshot.
+
+If `get_goal` returns `{"goal":null}` after `update_goal`, preserve the plan, ledger and evidence. Report the missing readback and stop. Do not create or clear a goal, repeat the work or substitute the update response. Retry only with a fresh complete readback of the original goal. This also applies to each per-story completion.
 
 ## Explicit steering
 
