@@ -153,6 +153,10 @@ the issue; no release/tag/publish mixed into a fix. User-facing renames still
 carry #3491's bounded migration/deprecation message. Over-engineered open PRs
 may be rewritten from scratch to this standard.
 
+Do not delete an existing safeguard until its replacement is in place. Name the
+invariant it protects, extract its intent and guarantees, and re-implement them
+in a simple, robust form.
+
 See epic #3491 "simplify OMX into a lightweight Gajae-Code-style workflow"
 
 ## Workflow
