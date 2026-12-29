@@ -2,6 +2,7 @@ import { execFileSync } from 'child_process';
 import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { basename, join, relative, resolve } from 'path';
+import { toUnicodeSlug } from '../utils/slug.js';
 
 export type AutoresearchKeepPolicy = 'score_improvement' | 'pass_only';
 
@@ -65,12 +66,7 @@ function readGit(repoPath: string, args: string[]): string {
 }
 
 export function slugifyMissionName(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-    .slice(0, 48) || 'mission';
+  return toUnicodeSlug(value, 48) || 'mission';
 }
 
 function ensurePathInside(parentPath: string, childPath: string): void {

@@ -6,6 +6,7 @@ import { omxUserInstallStampPath } from '../utils/paths.js';
 export interface UserInstallStamp {
   installed_version: string;
   setup_completed_version?: string;
+  setup_completed_package_root?: string;
   install_channel?: 'stable' | 'dev';
   install_source?: string;
   install_revision?: string;
@@ -32,6 +33,9 @@ export async function readUserInstallStamp(
       installed_version: parsed.installed_version,
       ...(typeof parsed.setup_completed_version === 'string'
         ? { setup_completed_version: parsed.setup_completed_version }
+        : {}),
+      ...(typeof parsed.setup_completed_package_root === 'string'
+        ? { setup_completed_package_root: parsed.setup_completed_package_root }
         : {}),
       ...(parsed.install_channel === 'stable' || parsed.install_channel === 'dev'
         ? { install_channel: parsed.install_channel }

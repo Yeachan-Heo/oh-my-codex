@@ -4,7 +4,7 @@ import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
 import { basename, isAbsolute, join, relative } from 'node:path';
 
 import { isCompletePackageManagerOwnership, runNpmCommand, validatePackageManagerOwnership, type PackageManagerOwnership } from './package-manager-ownership.js';
-import { writeUserInstallStamp } from '../scripts/postinstall-advisory.js';
+import { readUserInstallStamp, writeUserInstallStamp } from '../scripts/postinstall-advisory.js';
 import { hydrateOmxRuntimeNonFatal } from '../scripts/postinstall.js';
 import { omxUserInstallStampPath } from '../utils/paths.js';
 
@@ -68,9 +68,18 @@ async function finalizeSuccessfulUpdate(ownership: PackageManagerOwnership, setu
     throw new Error('Updated package version is unavailable for deferred update finalization.');
   }
   const version = manifest.version.trim().replace(/^v/i, '');
+  if (setupCompleted && (!isAbsolute(ownership.packageRoot) || ownership.packageRoot.trim() !== ownership.packageRoot)) {
+    throw new Error('Validated active package root is unavailable for setup provenance.');
+  }
+  const previous = await readUserInstallStamp(omxUserInstallStampPath(ownership.environment.CODEX_HOME));
   await writeUserInstallStamp({
     installed_version: version,
-    ...(setupCompleted ? { setup_completed_version: version } : {}),
+    ...(setupCompleted
+      ? { setup_completed_version: version, setup_completed_package_root: ownership.packageRoot }
+      : {
+          ...(typeof previous?.setup_completed_version === 'string' ? { setup_completed_version: previous.setup_completed_version } : {}),
+          ...(typeof previous?.setup_completed_package_root === 'string' ? { setup_completed_package_root: previous.setup_completed_package_root } : {}),
+        }),
     install_channel: 'stable',
     install_source: installSource,
     package_manager: ownership.manager,

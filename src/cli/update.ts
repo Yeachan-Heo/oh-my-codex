@@ -36,8 +36,9 @@ import {
 import { hydrateOmxRuntime, hydrateOmxRuntimeNonFatal } from '../scripts/postinstall.js';
 import { publishLocalNativeBinary, resolveCachedNativeBinaryCandidatePaths } from './native-assets.js';
 import { isVerifiedCachedRuntimeBinarySync } from '../runtime/bridge.js';
-import { codexHome } from '../utils/paths.js';
-import { discoverOmxPluginCacheDirs } from './plugin-marketplace.js';
+import { codexHome, omxUserInstallStampPath } from '../utils/paths.js';
+import { discoverOmxPluginCacheDirs, hasExpectedOmxPluginCache, hasLocalOmxPluginEnablement, inspectLocalOmxMarketplaceRegistration, resolvePackagedOmxMarketplace } from './plugin-marketplace.js';
+import { sameFilePath } from '../utils/paths.js';
 export {
   isInstallVersionBump,
   readUserInstallStamp,
@@ -799,6 +800,7 @@ function stripLeadingV(version: string): string {
 
 async function writeSuccessfulInstallStamp(
   installedVersion: string,
+  packageRoot: string,
   metadata: {
     channel?: UpdateChannel;
     source?: string;
@@ -806,17 +808,19 @@ async function writeSuccessfulInstallStamp(
     devBaseVersion?: string | null;
     packageManager?: PackageManagerOwnership['manager'];
   } = {},
+  stampPath?: string,
 ): Promise<void> {
   await writeUserInstallStamp({
     installed_version: stripLeadingV(installedVersion),
     setup_completed_version: stripLeadingV(installedVersion),
+    setup_completed_package_root: packageRoot,
     ...(metadata.channel ? { install_channel: metadata.channel } : {}),
     ...(metadata.source ? { install_source: metadata.source } : {}),
     ...(metadata.revision ? { install_revision: metadata.revision } : {}),
     ...(metadata.devBaseVersion ? { dev_base_version: stripLeadingV(metadata.devBaseVersion) } : {}),
     ...(metadata.packageManager ? { package_manager: metadata.packageManager } : {}),
     updated_at: new Date().toISOString(),
-  });
+  }, stampPath);
 }
 
 
@@ -825,6 +829,46 @@ function doesSetupStampMatchVersion(
   stamp: UserInstallStamp | null,
 ): boolean {
   return stripLeadingV(stamp?.setup_completed_version ?? '') === stripLeadingV(currentVersion);
+}
+
+function validAbsolutePath(value: unknown): value is string {
+  return typeof value === 'string' && value !== '' && value === value.trim() && isAbsolute(value);
+}
+
+export async function needsPluginSetupRefresh(
+  cwd: string,
+  activeRoot: string | null,
+  currentVersion: string,
+  stamp: UserInstallStamp | null,
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<boolean | null> {
+  const selectedCodexHome = environment.CODEX_HOME || join(homedir(), '.codex');
+  const preferences = readPersistedSetupPreferencesSync(cwd);
+  const args = await resolveSetupRefreshArgs(cwd, selectedCodexHome);
+  if (!args.includes('--plugin')) return null;
+  if (!validAbsolutePath(activeRoot)) return true;
+  const stampRootMatches = validAbsolutePath(stamp?.setup_completed_package_root)
+    && sameFilePath(stamp.setup_completed_package_root, activeRoot);
+  if (!doesSetupStampMatchVersion(currentVersion, stamp) || !stampRootMatches) return true;
+  const scopeIndex = args.indexOf('--scope');
+  const scope = scopeIndex >= 0 ? args[scopeIndex + 1] : 'user';
+  const setupCodexHome = scope === 'project' ? join(cwd, '.codex') : selectedCodexHome;
+  const configPath = join(setupCodexHome, 'config.toml');
+  let content: string | null = null;
+  try {
+    content = await readFile(configPath, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw new Error(`Cannot read setup config ${configPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    }
+  }
+  if (inspectLocalOmxMarketplaceRegistration(content, activeRoot).status !== 'matching') return true;
+  if (content === null || !hasLocalOmxPluginEnablement(content)) return true;
+  const packagedMarketplace = await resolvePackagedOmxMarketplace(activeRoot);
+  if (!packagedMarketplace) return true;
+  return !(await hasExpectedOmxPluginCache(setupCodexHome, packagedMarketplace, {
+    teamMode: preferences?.teamMode,
+  }));
 }
 
 function resolveUpdateCheckBaseline(
@@ -993,10 +1037,12 @@ async function executeUpdate(
     ? dependencies.runGlobalUpdate === defaultUpdateDependencies.runGlobalUpdate
       || dependencies.runSetupRefresh === defaultUpdateDependencies.runSetupRefresh
     : dependencies.runDeferredGlobalUpdate === defaultUpdateDependencies.runDeferredGlobalUpdate;
-  const ownership = usesNativeTransaction
+  const shouldResolveOwnership = usesNativeTransaction
+    || dependencies.resolvePackageManagerOwnership !== defaultUpdateDependencies.resolvePackageManagerOwnership;
+  const ownership = shouldResolveOwnership
     ? await dependencies.resolvePackageManagerOwnership()
     : null;
-  if (usesNativeTransaction && !ownership) {
+  if (shouldResolveOwnership && !ownership) {
     if (dependencies.isWorkingTreeInstall()) {
       if (immediate) console.log(workingTreeInstallNotice());
       else await recordUpdateCheck(dependencies, cwd, nowMs);
@@ -1005,6 +1051,9 @@ async function executeUpdate(
     console.log(packageManagerOwnershipError());
     return { status: 'failed', currentVersion: null, latestVersion: null };
   }
+  const installStampPath = ownership?.environment.CODEX_HOME
+    ? omxUserInstallStampPath(ownership.environment.CODEX_HOME)
+    : undefined;
   if (ownership?.manager === 'bun' && channel === 'dev') {
     console.log('[omx] Bun dev updates are not yet supported');
     return { status: 'failed', currentVersion: null, latestVersion: null };
@@ -1013,7 +1062,7 @@ async function executeUpdate(
     dependencies.getCurrentVersion(),
     channel === 'stable' || !forceInstall || channel === 'dev' ? dependencies.fetchLatestVersion() : Promise.resolve(null),
   ]);
-  const installStamp = await dependencies.readUserInstallStamp();
+  const installStamp = await dependencies.readUserInstallStamp(installStampPath);
   const updateCheckBaseline = !forceInstall
     ? resolveUpdateCheckBaseline(current, installStamp)
     : current;
@@ -1036,29 +1085,11 @@ async function executeUpdate(
   }
 
   if (!forceInstall && updateCheckBaseline && latest && !isNewerVersion(updateCheckBaseline, latest)) {
-    if (immediate) {
-      if (current && !doesSetupStampMatchVersion(current, installStamp)) {
-        console.log(
-          `[omx] oh-my-codex is already up to date (v${updateCheckBaseline}). Running setup refresh...`,
-        );
-        const setupRefreshResult = await dependencies.runSetupRefresh(cwd, ownership ?? undefined);
-        if (!setupRefreshResult.ok) {
-          console.log(
-            `[omx] Update installed, but the setup refresh failed. Run \`omx setup\` with the new install. (${setupRefreshResult.stderr})`,
-          );
-          return { status: 'failed', currentVersion: current, latestVersion: latest };
-        }
-        await writeSuccessfulInstallStamp(current, { packageManager: ownership?.manager });
-        console.log(`[omx] Setup refresh completed for v${updateCheckBaseline}. Restart to use current code.`);
-        return { status: 'up-to-date', currentVersion: current, latestVersion: latest };
-      }
-    }
     // Same version, nothing to install — but the version-keyed native cache
     // may still be empty (issue #3636: `omx update` on macOS arm64 reinstalled
     // 0.21.3 yet never hydrated omx-runtime, so doctor kept failing). Repair
     // the cache before reporting up-to-date so the check is not a no-op for
-    // this failure mode. Immediate and passive runs share the repair; the
-    // setup-refresh branch above returns before reaching it.
+    // this failure mode. Passive update checks share the repair.
     await dependencies.hydrateRuntime(ownership ?? undefined);
     if (immediate) {
       console.log(`[omx] oh-my-codex is already up to date (v${updateCheckBaseline}).`);
@@ -1113,6 +1144,28 @@ async function executeUpdate(
     await dependencies.hydrateRuntime(ownership ?? undefined);
   }
 
+  const installedVersion = await dependencies.getInstalledVersionAfterUpdate(ownership ?? undefined);
+  const postInstallStamp = await dependencies.readUserInstallStamp(installStampPath);
+  const sameVersionStableReinstall = channelConfig.channel === 'stable'
+    && current !== null
+    && installedVersion !== null
+    && stripLeadingV(current) === stripLeadingV(installedVersion);
+  if (sameVersionStableReinstall && installedVersion) {
+    const refresh = await needsPluginSetupRefresh(cwd, ownership?.packageRoot ?? null, installedVersion, postInstallStamp, ownership?.environment);
+    if (refresh === false) {
+      await writeUserInstallStamp({
+        ...(postInstallStamp ?? { installed_version: stripLeadingV(installedVersion), updated_at: new Date().toISOString() }),
+        installed_version: stripLeadingV(installedVersion),
+        install_channel: 'stable',
+        install_source: channelConfig.installSource,
+        ...(ownership?.manager ? { package_manager: ownership.manager } : {}),
+        updated_at: new Date().toISOString(),
+      }, installStampPath);
+      console.log(`[omx] Reinstalled stable package v${stripLeadingV(current)}; setup is current. Restart to use current code.`);
+      return { status: 'up-to-date', currentVersion: current, latestVersion: latest };
+    }
+  }
+
   const setupRefreshResult = await dependencies.runSetupRefresh(cwd, ownership ?? undefined);
   if (!setupRefreshResult.ok) {
     console.log(
@@ -1120,7 +1173,6 @@ async function executeUpdate(
     );
     return { status: 'failed', currentVersion: current, latestVersion: latest };
   }
-  const installedVersion = await dependencies.getInstalledVersionAfterUpdate(ownership ?? undefined);
   const installedRevision = channelConfig.channel === 'dev'
     ? ((await dependencies.getInstalledRevisionAfterUpdate(ownership ?? undefined)) ?? result.revision ?? null)
     : null;
@@ -1133,13 +1185,17 @@ async function executeUpdate(
     ? (latest ?? installedVersion ?? current)
     : installedVersion;
   if (stampVersion) {
-    await writeSuccessfulInstallStamp(stampVersion, {
+    if (!validAbsolutePath(ownership?.packageRoot)) {
+      console.log('[omx] Update completed, but the validated active package root is unavailable; setup provenance was not stamped.');
+      return { status: 'failed', currentVersion: current, latestVersion: latest };
+    }
+    await writeSuccessfulInstallStamp(stampVersion, ownership.packageRoot, {
       channel: channelConfig.channel,
       source: channelConfig.installSource,
       revision: channelConfig.channel === 'dev' ? installedRevision : null,
       devBaseVersion,
       packageManager: ownership?.manager,
-    });
+    }, installStampPath);
   } else if (channelConfig.channel === 'dev') {
     console.log(
       '[omx] Dev update completed, but the installed package version could not be determined for the setup stamp.',

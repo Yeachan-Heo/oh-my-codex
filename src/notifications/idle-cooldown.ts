@@ -38,8 +38,8 @@ interface IdleNotificationState {
  */
 export function getIdleNotificationCooldownSeconds(): number {
   // 1. Environment variable override
-  const envVal = process.env.OMX_IDLE_COOLDOWN_SECONDS;
-  if (envVal !== undefined) {
+  const envVal = process.env.OMX_IDLE_COOLDOWN_SECONDS?.trim();
+  if (envVal) {
     const parsed = Number(envVal);
     if (Number.isFinite(parsed) && parsed >= 0) {
       return Math.floor(parsed);

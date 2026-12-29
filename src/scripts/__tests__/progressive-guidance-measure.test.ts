@@ -1666,9 +1666,9 @@ describe('progressive guidance offline measurement', () => {
     );
 
     const baselineRevision = results.match(
-      /^## Baseline \(`dev` `([0-9a-f]{40})`, (\d{4}-\d{2}-\d{2})\)$/m,
+      /^## Measured source snapshot \(`([0-9a-f]{40})`, (\d{4}-\d{2}-\d{2})\)$/m,
     );
-    assert.ok(baselineRevision, 'RESULTS.md must record the baseline dev revision and date');
+    assert.ok(baselineRevision, 'RESULTS.md must record the measured source snapshot and date');
     const shallowCheck = spawnSync('git', ['rev-parse', '--is-shallow-repository'], {
       cwd: repoRoot,
       encoding: 'utf8',

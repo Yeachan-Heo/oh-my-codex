@@ -68,6 +68,28 @@ describe('cli/autoresearch-goal', () => {
     });
   });
 
+  it('finds a created goal when the topic is truncated at a separator', async () => {
+    await withCwd(async () => {
+      for (const letter of ['가', 'a']) {
+        const created = await capture(() => autoresearchGoalCommand([
+          'create',
+          '--topic', `${letter.repeat(47)} next`,
+          '--rubric', 'Professor critic must verify sources.',
+        ]));
+        const slug = /autoresearch-goal created: (\S+)/.exec(created.stdout.join('\n'))?.[1];
+        assert.ok(slug, created.stderr.join('\n'));
+
+        for (const args of [
+          ['start', '--slug', slug],
+          ['status', '--slug', slug],
+          ['verdict', '--slug', slug, '--verdict', 'pass', '--evidence', 'sources verified'],
+        ]) {
+          const result = await capture(() => autoresearchGoalCommand(args));
+          assert.equal(result.exitCode, undefined, result.stderr.join('\n'));
+        }
+      }
+    });
+  });
 
   it('rejects missing values for value-taking flags instead of consuming the next flag', async () => {
     await withCwd(async () => {

@@ -80,7 +80,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         turn_id: 'tu',
         input_messages: [],
         last_assistant_message: 'ok',
-      });
+      }, { OMX_SESSION_ID: sessionId });
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
       const updated = JSON.parse(await readFile(join(sessionScopedDir, 'team-state.json'), 'utf-8'));
@@ -114,7 +114,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         turn_id: 'tu2',
         input_messages: [],
         last_assistant_message: 'ok',
-      });
+      }, { OMX_SESSION_ID: sessionId });
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
       const updated = JSON.parse(await readFile(join(sessionScopedDir, 'ralph-state.json'), 'utf-8'));
@@ -155,7 +155,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         turn_id: 'tu2',
         input_messages: [],
         last_assistant_message: 'ok',
-      });
+      }, { OMX_SESSION_ID: sessionId });
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
       const updated = JSON.parse(await readFile(join(sessionScopedDir, 'team-state.json'), 'utf-8'));
@@ -607,6 +607,7 @@ esac
         input_messages: [],
         last_assistant_message: 'ok',
       }, {
+        OMX_SESSION_ID: 'sess-metrics-root',
         OMX_ROOT: runtimeRoot,
         OMX_STATE_ROOT: '',
         OMX_TEAM_STATE_ROOT: '',
@@ -691,6 +692,7 @@ esac
         input_messages: [],
         last_assistant_message: '## Verification Report\n**Status**: PASS\nAll good.',
       }, {
+        OMX_SESSION_ID: 'sess-logs-root',
         OMX_ROOT: runtimeRoot,
         OMX_STATE_ROOT: '',
         OMX_TEAM_STATE_ROOT: '',
@@ -701,6 +703,184 @@ esac
       assert.equal(existsSync(rootLog), true, `expected notify-hook log under ${rootLog}`);
       assert.match(await readFile(rootLog, 'utf-8'), /visual_verdict_persisted/);
       assert.equal(existsSync(join(wd, '.omx', 'logs')), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not activate another chat\'s session state for a thread-only turn-complete notify', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-foreign-thread-'));
+    try {
+      const stateDir = join(wd, '.omx', 'state');
+      const sessionId = 'chat-b-session';
+      const threadB = 'chat-b-thread';
+      const threadA = 'chat-a-thread';
+      const sessionDir = join(stateDir, 'sessions', sessionId);
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(join(wd, '.omx', 'managed'), 'test fixture managed workspace');
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: sessionId,
+        native_session_id: threadB,
+        started_at: new Date().toISOString(),
+        cwd: wd,
+      }));
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        'thread-id': threadA,
+        'turn-id': 'turn-a',
+        'input-messages': ['$ralplan design the fix'],
+        'last-assistant-message': 'Plan ready',
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(existsSync(join(sessionDir, 'ralplan-state.json')), false);
+      assert.equal(existsSync(join(sessionDir, 'skill-active-state.json')), false);
+      assert.equal(existsSync(join(sessionDir, 'notify-hook-state.json')), false);
+      assert.equal(existsSync(join(stateDir, 'sessions', threadA)), false);
+
+      const diagnostics = await readFile(join(wd, '.omx', 'logs', `omx-${new Date().toISOString().slice(0, 10)}.jsonl`), 'utf-8');
+      assert.match(diagnostics, /"reason":"notify_thread_unbound"/);
+      assert.equal(diagnostics.includes(threadA), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a thread-only turn-complete notify bound to the selected session alias', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-bound-thread-'));
+    try {
+      const stateDir = join(wd, '.omx', 'state');
+      const canonicalSessionId = 'omx-canonical-alias';
+      const nativeSessionId = 'codex-native-alias';
+      const sessionDir = join(stateDir, 'sessions', canonicalSessionId);
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(join(wd, '.omx', 'managed'), 'test fixture managed workspace');
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: canonicalSessionId,
+        native_session_id: nativeSessionId,
+        started_at: new Date().toISOString(),
+        cwd: wd,
+      }));
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        'thread-id': nativeSessionId,
+        'turn-id': 'turn-bound',
+        'input-messages': ['$ralplan design the fix'],
+        'last-assistant-message': 'Plan ready',
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const mode = JSON.parse(await readFile(join(sessionDir, 'ralplan-state.json'), 'utf-8')) as Record<string, unknown>;
+      assert.equal(mode.session_id, canonicalSessionId);
+      assert.equal(mode.owner_codex_session_id, nativeSessionId);
+      assert.equal(mode.thread_id, nativeSessionId);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('suppresses a tracked child thread turn-complete notify without mutating the parent session', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-child-thread-'));
+    try {
+      const stateDir = join(wd, '.omx', 'state');
+      const sessionId = 'chat-parent-session';
+      const rootThread = 'chat-parent-thread';
+      const childThread = 'chat-child-thread';
+      const sessionDir = join(stateDir, 'sessions', sessionId);
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(join(wd, '.omx', 'managed'), 'test fixture managed workspace');
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: sessionId,
+        native_session_id: rootThread,
+        started_at: new Date().toISOString(),
+        cwd: wd,
+      }));
+      await recordSubagentTurnForSession(wd, {
+        sessionId,
+        threadId: childThread,
+        kind: 'subagent',
+      });
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        'thread-id': childThread,
+        'turn-id': 'turn-child',
+        'input-messages': ['$ralplan design the fix'],
+        'last-assistant-message': 'Child done',
+      });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(existsSync(join(sessionDir, 'ralplan-state.json')), false);
+      assert.equal(existsSync(join(sessionDir, 'skill-active-state.json')), false);
+      assert.equal(existsSync(join(sessionDir, 'notify-hook-state.json')), false);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('authorizes session-less notify through OMX_SESSION_ID when the pointer has no native id', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-owner-env-no-native-'));
+    try {
+      const stateDir = join(wd, '.omx', 'state');
+      const sessionId = 'omx-session-no-native';
+      const threadId = 'notify-thread-no-native';
+      const sessionDir = join(stateDir, 'sessions', sessionId);
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(join(wd, '.omx', 'managed'), 'test fixture managed workspace');
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: sessionId,
+        started_at: new Date().toISOString(),
+        cwd: wd,
+      }));
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        'thread-id': threadId,
+        'turn-id': 'turn-owner-env-no-native',
+        'input-messages': ['$ralplan design the fix'],
+        'last-assistant-message': 'Plan ready',
+      }, { OMX_SESSION_ID: sessionId });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const mode = JSON.parse(await readFile(join(sessionDir, 'ralplan-state.json'), 'utf-8')) as Record<string, unknown>;
+      assert.equal(mode.session_id, sessionId);
+      assert.equal(mode.thread_id, threadId);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
+  it('authorizes session-less notify through OMX_SESSION_ID when the pointer native id differs', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-notify-owner-env-alias-'));
+    try {
+      const stateDir = join(wd, '.omx', 'state');
+      const sessionId = 'omx-session-stable';
+      const oldNativeId = 'codex-native-old';
+      const newThreadId = 'codex-thread-new';
+      const sessionDir = join(stateDir, 'sessions', sessionId);
+      await mkdir(sessionDir, { recursive: true });
+      await writeFile(join(wd, '.omx', 'managed'), 'test fixture managed workspace');
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: sessionId,
+        native_session_id: oldNativeId,
+        started_at: new Date().toISOString(),
+        cwd: wd,
+      }));
+
+      const result = runNotifyHook({
+        cwd: wd,
+        type: 'agent-turn-complete',
+        'thread-id': newThreadId,
+        'turn-id': 'turn-owner-env-alias',
+        'input-messages': ['$ralplan design the fix'],
+        'last-assistant-message': 'Plan ready',
+      }, { OMX_SESSION_ID: sessionId });
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const mode = JSON.parse(await readFile(join(sessionDir, 'ralplan-state.json'), 'utf-8')) as Record<string, unknown>;
+      assert.equal(mode.session_id, sessionId);
+      assert.equal(mode.thread_id, newThreadId);
     } finally {
       await rm(wd, { recursive: true, force: true });
     }

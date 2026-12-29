@@ -189,6 +189,9 @@ export async function runPostinstall(
     ...(typeof existingStamp?.setup_completed_version === "string"
       ? { setup_completed_version: existingStamp.setup_completed_version }
       : {}),
+    ...(typeof existingStamp?.setup_completed_package_root === "string"
+      ? { setup_completed_package_root: existingStamp.setup_completed_package_root }
+      : {}),
     updated_at: new Date().toISOString(),
   });
 
