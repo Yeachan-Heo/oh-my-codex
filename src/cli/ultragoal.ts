@@ -454,7 +454,7 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
     if (command === 'status') {
       const plan = await readUltragoalPlanSnapshot(cwd);
       const snapshot = await readCodexGoalSnapshotInput(readValue(rest, '--codex-goal-json'), cwd);
-      const activeGoal = plan.goals.find((goal) => goal.id === plan.activeGoalId || goal.status === 'in_progress');
+      const activeGoal = plan.goals.find((goal) => goal.steeringStatus !== 'superseded' && (goal.id === plan.activeGoalId || goal.status === 'in_progress'));
       const expectedObjective = plan.codexGoalMode === 'aggregate'
         ? plan.codexObjective
         : activeGoal?.objective;
