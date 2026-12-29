@@ -1126,7 +1126,7 @@ command = "node"
 			assert.match(
 				res.stdout,
 				new RegExp(
-					`Skills: plugin marketplace oh-my-codex-local is registered, but (?:installed Codex plugin cache manifest version 0\\.0\\.0-stale does not match packaged version ${escapedVersion}|no installed Codex plugin cache was found); run .*omx setup --plugin --repair-plugin-cache.*so /skills can discover OMX plugin skills`,
+					`Skills: plugin marketplace oh-my-codex-local is registered, but (?:installed Codex plugin cache manifest version 0\\.0\\.0-stale does not match packaged version ${escapedVersion}|no installed Codex plugin cache was found); live marketplace registration status matching; source .*; expected local source root .*; run .*omx setup --plugin --repair-plugin-cache.*so /skills can discover OMX plugin skills`,
 				),
 			);
 			assert.match(
@@ -1135,6 +1135,11 @@ command = "node"
 					`Plugin versions: expected cache directory .*${escapedVersion} is not materialized with packaged plugin manifest version ${escapedVersion}; run .*omx setup --plugin --repair-plugin-cache`,
 				),
 			);
+			assert.match(
+				res.stdout,
+				new RegExp(`observed installed cache manifest version\\(s\\) 0\\.0\\.0-stale; expected packaged plugin version ${escapedVersion}`),
+			);
+			assert.ok(res.stdout.includes(`live marketplace registration status matching; source ${repoRoot()}; expected local source root ${repoRoot()}`), res.stdout);
 		} finally {
 			await rm(wd, { recursive: true, force: true });
 		}
@@ -1173,6 +1178,7 @@ command = "node"
 			assert.equal(res.status, 0, res.stderr || res.stdout);
 			assert.match(res.stdout, /Skills: plugin marketplace oh-my-codex-local cache provenance is invalid: expected skill file content differs.*omx setup --plugin --repair-plugin-cache/);
 			assert.match(res.stdout, /Plugin versions: expected cache directory .* has invalid plugin cache provenance: expected skill file content differs.*omx setup --plugin --repair-plugin-cache/);
+			assert.ok(res.stdout.includes(`live marketplace registration status matching; source ${repoRoot()}; expected local source root ${repoRoot()}`), res.stdout);
 		} finally {
 			await rm(wd, { recursive: true, force: true });
 		}
@@ -1292,8 +1298,15 @@ command = "node"
 				const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
 				if (shouldSkipForSpawnPermissions(res.error)) continue;
 				assert.equal(res.status, 0, res.stderr || res.stdout);
-				assert.match(res.stdout, new RegExp(`Skills: plugin marketplace oh-my-codex-local cache provenance is invalid: plugin manifest ${field} pointer is not [^;]+; run omx setup --plugin --repair-plugin-cache`));
-				assert.match(res.stdout, new RegExp(`Plugin versions: expected cache directory .* has invalid plugin cache provenance: plugin manifest ${field} pointer is not [^;]+; run omx setup --plugin --repair-plugin-cache`));
+				const doctorLines = res.stdout.split(/\r?\n/);
+				const skillsWarning = doctorLines.find((line) => line.includes("Skills:"));
+				assert.ok(skillsWarning, res.stdout);
+				assert.match(skillsWarning, new RegExp(`plugin marketplace oh-my-codex-local cache provenance is invalid: plugin manifest ${field} pointer is not [^;]+`));
+				assert.match(skillsWarning, /run omx setup --plugin --repair-plugin-cache/);
+				const pluginVersionsWarning = doctorLines.find((line) => line.includes("Plugin versions:"));
+				assert.ok(pluginVersionsWarning, res.stdout);
+				assert.match(pluginVersionsWarning, new RegExp(`expected cache directory .* has invalid plugin cache provenance: plugin manifest ${field} pointer is not [^;]+`));
+				assert.match(pluginVersionsWarning, /run omx setup --plugin --repair-plugin-cache/);
 			} finally {
 				await rm(wd, { recursive: true, force: true });
 			}
@@ -1376,7 +1389,7 @@ command = "node"
 			assert.equal(res.status, 0, res.stderr || res.stdout);
 			assert.match(
 				res.stdout,
-				/Skills: plugin marketplace oh-my-codex-local is registered, but no installed Codex plugin cache was found; run .*omx setup --plugin --repair-plugin-cache.*so \/skills can discover OMX plugin skills/,
+				/Skills: plugin marketplace oh-my-codex-local is registered, but no installed Codex plugin cache was found; live marketplace registration status matching; source .*; expected local source root .*; run .*omx setup --plugin --repair-plugin-cache.*so \/skills can discover OMX plugin skills/,
 			);
 			assert.match(
 				res.stdout,
@@ -1386,6 +1399,7 @@ command = "node"
 				res.stdout,
 				/Native hooks: plugin-scoped hooks are enabled, but the expected Codex plugin cache manifest is missing .*omx setup --plugin --repair-plugin-cache/,
 			);
+			assert.ok(res.stdout.includes(`live marketplace registration status matching; source ${repoRoot()}; expected local source root ${repoRoot()}`), res.stdout);
 		} finally {
 			await rm(wd, { recursive: true, force: true });
 		}
@@ -1422,6 +1436,9 @@ command = "node"
 				assert.match(warning, /expected plugin cache path .* is a symlink; automatic repair preserves unverified content/);
 				assert.match(warning, /remove only the cache entry at .* itself without following symlinks, then rerun omx setup --plugin/);
 				assert.doesNotMatch(warning, /--repair-plugin-cache|codex plugin remove/);
+				if (section === "Skills:") {
+					assert.ok(warning.includes(`live marketplace registration status matching; source ${repoRoot()}; expected local source root ${repoRoot()}`), warning);
+				}
 			}
 			assert.equal(existsSync(join(externalCache, "hooks", "codex-native-hook.mjs")), true);
 		} finally {
@@ -1512,6 +1529,122 @@ command = "node"
 			);
 			assert.doesNotMatch(res.stdout, /Skills: skills directory not found/);
 			assert.doesNotMatch(res.stdout, /MCP Servers: no MCP servers configured/);
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("reports package, registration, cache, and rootless setup stamp independently without writes", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-doctor-root-facts-"));
+		try {
+			const home = join(wd, "home");
+			const codexDir = join(home, ".codex");
+			const packageRoot = repoRoot();
+			const configPath = join(codexDir, "config.toml");
+			const stampPath = join(codexDir, ".omx", "install-state.json");
+			await mkdir(join(wd, ".omx"), { recursive: true });
+			await mkdir(join(codexDir, ".omx"), { recursive: true });
+			await writeFile(join(wd, ".omx", "setup-scope.json"), JSON.stringify({ scope: "user", installMode: "plugin" }) + "\n");
+			await writeFile(configPath, `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`);
+			await writeFile(stampPath, JSON.stringify({ installed_version: "0.31.7", setup_completed_version: "0.31.7" }) + "\n");
+			const cacheDir = await installPluginCacheFixture(codexDir);
+			const before = await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]);
+
+			const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			if (shouldSkipForSpawnPermissions(res.error)) return;
+			assert.equal(res.status, 0, res.stderr || res.stdout);
+			assert.match(res.stdout, /active package v[^;\n]+ at /);
+			assert.match(res.stdout, /live marketplace registration status matching; source .*; expected local source root /);
+			assert.match(res.stdout, /cache directory version matches packaged plugin manifest version/);
+			assert.match(res.stdout, /setup stamp version 0\.31\.7; setup stamp root unknown\/unverifiable/);
+			assert.doesNotMatch(res.stdout, /registration.*stale.*unknown|unknown.*registration.*stale/i);
+			assert.deepEqual(await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]), before);
+
+			await writeFile(configPath, `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = false\n`);
+			const disabledBefore = await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]);
+			const disabledPlugin = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			if (shouldSkipForSpawnPermissions(disabledPlugin.error)) return;
+			assert.equal(disabledPlugin.status, 0, disabledPlugin.stderr || disabledPlugin.stdout);
+			assert.ok(disabledPlugin.stdout.includes(`Codex plugin oh-my-codex@oh-my-codex-local is not enabled; live marketplace registration status matching; source ${packageRoot}; expected local source root ${packageRoot}; run "omx setup --plugin --force"`), disabledPlugin.stdout);
+			assert.deepEqual(await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]), disabledBefore);
+
+			const differentRootConfig = `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(join(wd, "other-package"))}\n\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`;
+			await writeFile(configPath, differentRootConfig);
+			const differentRootBefore = await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]);
+			const differentRoot = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			if (shouldSkipForSpawnPermissions(differentRoot.error)) return;
+			assert.equal(differentRoot.status, 0, differentRoot.stderr || differentRoot.stdout);
+			assert.ok(differentRoot.stdout.includes(`source ${join(wd, "other-package")}; expected local source root ${packageRoot}; run "omx setup --plugin --force"`));
+			assert.match(differentRoot.stdout, /active package v[^;\n]+ at /);
+			assert.match(differentRoot.stdout, /setup stamp version 0\.31\.7; setup stamp root unknown\/unverifiable/);
+			assert.match(differentRoot.stdout, /cache directory version matches packaged plugin manifest version/);
+			assert.deepEqual(await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]), differentRootBefore);
+
+			await writeFile(configPath, "[marketplaces.\n");
+			const malformedBefore = await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]);
+			const malformed = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			if (shouldSkipForSpawnPermissions(malformed.error)) return;
+			assert.equal(malformed.status, 0, malformed.stderr || malformed.stdout);
+			assert.match(malformed.stdout, /Codex marketplace oh-my-codex-local registration is malformed in config\.toml; repair it with "omx setup --plugin --force"/);
+			assert.match(malformed.stdout, /active package v[^;\n]+ at /);
+			assert.match(malformed.stdout, /cache directory version matches packaged plugin manifest version/);
+			assert.match(malformed.stdout, /setup stamp version 0\.31\.7; setup stamp root unknown\/unverifiable/);
+			assert.deepEqual(await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]), malformedBefore);
+
+			const invalidRegistrationCases = [
+				{
+					name: "missing",
+					config: '[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n',
+					status: /marketplace oh-my-codex-local is not registered/,
+				},
+				{
+					name: "non-local",
+					config: `[marketplaces."oh-my-codex-local"]\nsource_type = "git"\nsource = ${JSON.stringify(packageRoot)}\n\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`,
+					status: /has a non-local source type/,
+				},
+				{
+					name: "invalid-source",
+					config: `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ""\n\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`,
+					status: /registration status is invalid-source/,
+				},
+			];
+			for (const testCase of invalidRegistrationCases) {
+				await writeFile(configPath, testCase.config);
+				const beforeCase = await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]);
+				const diagnostic = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+				if (shouldSkipForSpawnPermissions(diagnostic.error)) return;
+				assert.equal(diagnostic.status, 0, `${testCase.name}: ${diagnostic.stderr || diagnostic.stdout}`);
+				assert.match(diagnostic.stdout, testCase.status, testCase.name);
+				if (testCase.name === "non-local") {
+					assert.ok(
+						diagnostic.stdout.includes(`source ${packageRoot}; expected local source root ${packageRoot}`),
+						diagnostic.stdout,
+					);
+				}
+				assert.match(diagnostic.stdout, /active package v[^;\n]+ at /, testCase.name);
+				assert.match(diagnostic.stdout, /cache directory version matches packaged plugin manifest version/, testCase.name);
+				assert.match(diagnostic.stdout, /setup stamp version 0\.31\.7; setup stamp root unknown\/unverifiable/, testCase.name);
+				assert.deepEqual(await Promise.all([readFile(configPath, "utf8"), readFile(stampPath, "utf8"), readFile(join(cacheDir, ".omx-complete"), "utf8")]), beforeCase, testCase.name);
+			}
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
+	it("reports config read errors separately from plugin cache inspection", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-doctor-unreadable-config-"));
+		try {
+			const home = join(wd, "home");
+			const codexDir = join(home, ".codex");
+			await mkdir(join(wd, ".omx"), { recursive: true });
+			await mkdir(codexDir, { recursive: true });
+			await writeFile(join(wd, ".omx", "setup-scope.json"), JSON.stringify({ scope: "user", installMode: "plugin" }) + "\n");
+			await mkdir(join(codexDir, "config.toml"), { recursive: true });
+			const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
+			if (shouldSkipForSpawnPermissions(res.error)) return;
+			assert.equal(res.status, 0, res.stderr || res.stdout);
+			assert.match(res.stdout, /cannot read or parse config\.toml for plugin marketplace registration: .*EISDIR/);
+			assert.doesNotMatch(res.stdout, /cannot inspect plugin cache/);
 		} finally {
 			await rm(wd, { recursive: true, force: true });
 		}
@@ -2000,7 +2133,8 @@ OMX_LORE_COMMIT_GUARD = "truee"
 				} else {
 					assert.doesNotMatch(res.stdout, /Native hooks: plugin-scoped hooks are enabled/);
 				}
-				assert.doesNotMatch(res.stdout, /Prompts: prompts directory not found|Skills:.*expected/);
+				assert.doesNotMatch(res.stdout, /Prompts: prompts directory not found/);
+				assert.match(res.stdout, /Skills: plugin marketplace oh-my-codex-local registered; OMX skills are supplied by .*; live marketplace registration status matching;/);
 
 			} finally {
 				await rm(wd, { recursive: true, force: true });
@@ -2158,7 +2292,7 @@ OMX_LORE_COMMIT_GUARD = "truee"
 					"",
 					"[marketplaces.oh-my-codex-local]",
 					'source_type = "local"',
-					`source = ${JSON.stringify(installedSourceDir)}`,
+					`source = ${JSON.stringify(repoRoot())}`,
 					"",
 					'[plugins."oh-my-codex@oh-my-codex-local"]',
 					"enabled = true",
@@ -2193,7 +2327,7 @@ OMX_LORE_COMMIT_GUARD = "truee"
 			assert.match(
 				res.stdout,
 				new RegExp(
-					`Plugin versions: package/plugin manifest version ${manifestVersion.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}; dev display version v0\\.18\\.11-dev-deadbeefcafefeed; dev_base_version 0\\.18\\.11; install_revision deadbeefcafefeed; Codex may keep current-session plugin skill metadata until a new Codex session starts`,
+					`dev display version v0\\.18\\.11-dev-deadbeefcafefeed; dev_base_version 0\\.18\\.11; install_revision deadbeefcafefeed; Codex may keep current-session plugin skill metadata until a new Codex session starts`,
 				),
 			);
 			assert.doesNotMatch(
