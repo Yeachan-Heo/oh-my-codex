@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.31.7] - 2026-12-28
+
+Patch release per owner directives 2026-12-16: defaults update setup refresh to user-scope plugin skills when no saved setup choice exists while preserving saved and legacy user delivery on top of the v0.31.6 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Update setup refresh now defaults to `--scope user --plugin` when no saved setup preference exists instead of invoking setup without a scope or install mode; saved `scope` and `installMode` preferences are preserved, cross-folder refresh keeps `--legacy` user delivery when existing prompts, `[OMX]`-badged skills, or an installation receipt show an OMX-managed legacy user install, and a valid installed plugin cache takes precedence over retained legacy `[OMX]` leftovers (#5016).
+- Deferred global update and installed setup refresh now resolve refresh arguments asynchronously against the effective `CODEX_HOME` (`ownership.environment.CODEX_HOME` or `CODEX_HOME`, falling back to `~/.codex`) and await the result before writing the deferred payload or spawning the setup child (#5016).
+
+### Changed
+
+- Dev base version synced to `0.31.7` across `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, and `plugins/oh-my-codex/.codex-plugin/plugin.json` after merging `main` v0.31.6 into `dev` (#5014).
+
+### Contributors
+
+Thanks to Bellman and @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.6...v0.31.7
+
 ## [0.31.6] - 2026-12-27
 
 Patch release per owner directives 2026-12-16: keeps Autopilot cancellation and restart state consistent, rejects unexplained Ralplan reviewer replacement handoffs, and surfaces Ultragoal writable-state-scope diagnostics and Stop-hook recovery on top of the v0.31.5 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
