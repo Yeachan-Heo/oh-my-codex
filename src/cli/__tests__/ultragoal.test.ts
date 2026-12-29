@@ -570,6 +570,69 @@ describe('cli/ultragoal', () => {
     });
   });
 
+  it('issue #5032: reconciles completed aggregate plan when a superseded microgoal remains raw in_progress', async () => {
+    await withCwd(async (cwd) => {
+      const now = '2026-12-29T00:00:00.000Z';
+      const codexObjective = 'Complete the durable ultragoal plan in .omx/ultragoal/goals.json.';
+      const plan = {
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+        briefPath: '.omx/ultragoal/brief.md',
+        goalsPath: '.omx/ultragoal/goals.json',
+        ledgerPath: '.omx/ultragoal/ledger.jsonl',
+        codexGoalMode: 'aggregate',
+        codexObjective,
+        aggregateCompletion: { status: 'complete', completedAt: now, evidence: 'aggregate complete' },
+        goals: [
+          {
+            id: 'G001-original',
+            title: 'Original slice',
+            objective: 'Implement the original slice.',
+            status: 'in_progress',
+            steeringStatus: 'superseded',
+            supersededBy: ['G002-replacement'],
+            attempt: 1,
+            createdAt: now,
+            updatedAt: now,
+            startedAt: now,
+          },
+          {
+            id: 'G002-replacement',
+            title: 'Replacement slice',
+            objective: 'Implement the replacement slice.',
+            status: 'complete',
+            supersedes: ['G001-original'],
+            attempt: 1,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: now,
+            evidence: 'replacement complete',
+          },
+        ],
+      };
+      await mkdir(join(cwd, '.omx', 'ultragoal'), { recursive: true });
+      await writeFile(join(cwd, '.omx', 'ultragoal', 'goals.json'), `${JSON.stringify(plan, null, 2)}\n`);
+
+      const status = await capture(() => ultragoalCommand([
+        'status',
+        '--codex-goal-json',
+        JSON.stringify({ goal: { objective: codexObjective, status: 'complete' } }),
+        '--json',
+      ]));
+      assert.equal(status.exitCode, undefined);
+      const parsed = JSON.parse(status.stdout.join('\n')) as {
+        summary: { aggregateComplete: boolean; artifactComplete: boolean; activeGoalId?: string };
+        reconciliation?: { ok: boolean; errors: string[] };
+      };
+      assert.equal(parsed.summary.aggregateComplete, true);
+      assert.equal(parsed.summary.artifactComplete, true);
+      assert.equal(parsed.summary.activeGoalId, undefined);
+      assert.equal(parsed.reconciliation?.ok, true);
+      assert.deepEqual(parsed.reconciliation?.errors, []);
+    });
+  });
+
   it('steers ultragoal plans through structured CLI fields with audit output', async () => {
     await withCwd(async (cwd) => {
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- CLI bridge']));
