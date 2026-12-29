@@ -3757,10 +3757,9 @@ interface StopEvidenceToolOutput {
   text: string;
 }
 
-interface StopEvidenceCheckpointFailure {
-  code: WritableStateScopeErrorCode | "missing_readback";
-  message: string;
-}
+type StopEvidenceCheckpointFailure =
+  | { code: WritableStateScopeErrorCode; message: string }
+  | { code: "missing_readback"; message: string; checkpointSignature: string };
 
 /**
  * Read only paired, current-turn Ultragoal checkpoint tool evidence from the
@@ -3902,7 +3901,11 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
       if (output.text.includes(message)) return { code, message };
     }
     if (output.text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) {
-      return { code: "missing_readback", message: GOAL_READBACK_RECOVERY };
+      // The paired call identifies this failure even if the assistant rephrases its acknowledgment.
+      const digest = createHash("sha256")
+        .update(JSON.stringify([readPayloadThreadId(payload), turnId, latestCheckpoint.callId]))
+        .digest("hex");
+      return { code: "missing_readback", message: GOAL_READBACK_RECOVERY, checkpointSignature: `ultragoal_missing_readback|${digest}` };
     }
     return null;
   } catch {
@@ -3960,7 +3963,10 @@ async function buildGoalWorkflowReconciliationStopOutput(
     ? await resolveUltragoalCheckpointRecovery(payload, cwd)
     : null;
   if (recovery?.code === "missing_readback") {
-    return { decision: "block", reason: recovery.message, stopReason: "ultragoal_missing_readback", systemMessage: recovery.message };
+    return {
+      decision: "block", reason: recovery.message, stopReason: "ultragoal_missing_readback",
+      systemMessage: recovery.message, checkpointSignature: recovery.checkpointSignature,
+    };
   }
   if (recovery) {
     const systemMessage = [
@@ -22409,8 +22415,14 @@ async function buildStopHookOutput(
     const lastAssistantMessage = safeString(
       payload.last_assistant_message ?? payload.lastAssistantMessage,
     );
-    const goalWorkflowStopOutput = await buildGoalWorkflowReconciliationStopOutput(payload, cwd);
-    if (goalWorkflowStopOutput) {
+    const goalWorkflowStop = await buildGoalWorkflowReconciliationStopOutput(payload, cwd);
+    if (goalWorkflowStop) {
+      const { checkpointSignature, ...goalWorkflowStopOutput } = goalWorkflowStop;
+      if (typeof checkpointSignature === "string") {
+        return await maybeReturnRepeatableStopOutput(
+          payload, stateDir, checkpointSignature, goalWorkflowStopOutput, canonicalSessionId,
+        );
+      }
       const goalWorkflowStopReason = safeString(goalWorkflowStopOutput.stopReason);
       return await returnPersistentStopBlock(
         payload,
@@ -22421,7 +22433,6 @@ async function buildStopHookOutput(
         canonicalSessionId,
         {
           allowRepeatDuringStopHook: goalWorkflowStopReason !== "ultragoal_paused"
-            && goalWorkflowStopReason !== "ultragoal_missing_readback"
             && goalWorkflowStopReason !== "ultragoal_writable_scope_unresolved",
         },
       );

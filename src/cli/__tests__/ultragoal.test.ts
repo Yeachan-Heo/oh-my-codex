@@ -1278,6 +1278,15 @@ describe('cli/ultragoal', () => {
         assert.doesNotMatch(message, /call create_goal|\/goal clear/);
         assert.deepEqual(await readState(), before);
       }
+      const retry = ['checkpoint', '--goal-id', plan.activeGoalId, '--status', 'complete', '--strict',
+        '--evidence', 'tests passed', '--codex-goal-json', JSON.stringify({ goal: { objective: plan.codexObjective, status: 'complete' } })];
+      const missingGate = await capture(() => ultragoalCommand(retry));
+      assert.equal(missingGate.exitCode, 1);
+      assert.match(missingGate.stderr.join(' '), /quality-gate-json/);
+      assert.deepEqual(await readState(), before);
+      const verified = await capture(() => ultragoalCommand([...retry, '--quality-gate-json', cleanQualityGate()]));
+      assert.equal(verified.exitCode, undefined);
+      assert.equal(JSON.parse((await readState())[0]).aggregateCompletion.status, 'complete');
     });
   });
 
