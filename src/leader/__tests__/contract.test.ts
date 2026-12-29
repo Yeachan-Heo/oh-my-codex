@@ -75,36 +75,10 @@ describe('leader conductor contract', () => {
     );
   });
 
-  it('narrows the Silver Rule to clean-start reviewers with same-reviewer re-review', () => {
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Independent review and critic lanes start on a clean context/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /never fork the Leader or author context/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /never substitute the root or author for a required independent review/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /independent review unavailable/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /re-review in the same first-round reviewer lanes when available/i);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Ordinary missing-result continuation with unchanged inputs and no verified handle reports.*never spawns a replacement/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Reviewer-requested, source-only repairs with unchanged scope.*verifiable inputs/i);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /clean-start replacement may receive prior findings\/dispositions and the repair diff/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /keeping unresolved requests open/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /newly introduced CRITICAL\/HIGH regressions/);
-    assert.doesNotMatch(LEADER_CONDUCTOR_SILVER_RULE, /committed repair|P0\/P1/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Leader's judgment/);
-    assert.doesNotMatch(LEADER_CONDUCTOR_SILVER_RULE, /reuse or resume the assigned specialized agent/);
-  });
-
-  it('defines a clean context per exposed spawn schema plus a self-contained brief', () => {
-    assert.match(
+  it('states the exact Silver Rule for verified assignment reuse and capacity fallback', () => {
+    assert.equal(
       LEADER_CONDUCTOR_SILVER_RULE,
-      /start on a clean context \(architect counts only when it is reviewing\), with a self-contained brief\./,
-    );
-    assert.match(
-      LEADER_CONDUCTOR_SILVER_RULE,
-      /Inspect the exposed spawn schema: for Codex V1 pass fork_context=false; for V2 pass fork_turns "none"/,
-    );
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Codex multi_agents_v2 defaults to "all"/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Do not pass one version's arguments to the other\./);
-    assert.match(
-      LEADER_CONDUCTOR_SILVER_RULE,
-      /For other lanes, typed vs ad hoc and fresh vs forked context is the Leader's judgment\./,
+      'Silver Rule (subagent re-use): For follow-up on the same verified assignment (at minimum: same agent type and scope), reuse or resume its assigned agent whenever the host can continue that exact agent, before spawning a replacement. Required first-round reviewers start clean and do not inherit the Leader/author context. After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once before creating a replacement. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagents still cannot be created.',
     );
   });
 

@@ -4684,13 +4684,11 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
       assert.match(additionalContext, /resume_agent\("thread-critic-reuse"\)/);
-      assert.match(additionalContext, /Independent review and critic lanes start on a clean context.*never substitute the root or author for a required independent review/);
-      assert.match(additionalContext, /independent review unavailable/);
-      assert.match(additionalContext, /Reviewer-requested, source-only repairs.*re-review in the same first-round reviewer lanes when available/i);
-      assert.ok(additionalContext.includes('Verify repair authorization and unchanged ownership before re-review'));
-      assert.ok(additionalContext.includes('resume only verified first-round handles'));
-      assert.match(additionalContext, /Do not spawn a replacement solely because continuation failed/);
-      assert.doesNotMatch(additionalContext, /\bspawn\b[^.\n]*\bcritic\b[^.\n]*\breplacement\b/i);
+      assert.ok(additionalContext.includes('Silver Rule (subagent re-use): For follow-up on the same verified assignment'));
+      assert.ok(additionalContext.includes('Required first-round reviewers start clean'));
+      assert.ok(additionalContext.includes('After restart or network error (HTTP 4XX)'));
+      assert.ok(additionalContext.includes('If the subagent capacity limit is full'));
+      assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagents still cannot be created.'));
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
