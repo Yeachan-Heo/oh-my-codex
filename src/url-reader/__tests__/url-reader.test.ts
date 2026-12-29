@@ -718,35 +718,39 @@ describe("readUrl", () => {
 		assert.deepEqual(fetched, ["http://93.184.216.34/start"]);
 	});
 
-	it("decodes response bodies when Content-Type charset parameter is quoted", async () => {
+	it("decodes response bodies when Content-Type charset parameter is quoted or follows quoted params", async () => {
 		const latin1Bytes = Uint8Array.from(
 			Buffer.from("<title>Caf\u00e9</title><body>Cr\u00e8me</body>", "latin1"),
 		);
-		const result = await readUrl("http://example.test/latin1", {
-			resolveHostname: publicResolver,
-			fetch: async (url) => ({
-				ok: true,
-				status: 200,
-				statusText: "OK",
-				url,
-				redirected: false,
-				headers: {
-					get: (name: string) =>
-						name.toLowerCase() === "content-type"
-							? 'text/html; charset="iso-8859-1"'
-							: null,
-				},
-				body: new ReadableStream<Uint8Array>({
-					start(controller) {
-						controller.enqueue(latin1Bytes);
-						controller.close();
+		for (const contentType of [
+			'text/html; charset="iso-8859-1"',
+			'text/html; foo="x; charset=utf-8"; charset=iso-8859-1',
+			'text/html; foo="a\\"b; charset=utf-8"; charset="iso-8859-1"',
+		]) {
+			const result = await readUrl("http://example.test/latin1", {
+				resolveHostname: publicResolver,
+				fetch: async (url) => ({
+					ok: true,
+					status: 200,
+					statusText: "OK",
+					url,
+					redirected: false,
+					headers: {
+						get: (name: string) =>
+							name.toLowerCase() === "content-type" ? contentType : null,
 					},
+					body: new ReadableStream<Uint8Array>({
+						start(controller) {
+							controller.enqueue(latin1Bytes);
+							controller.close();
+						},
+					}),
 				}),
-			}),
-		});
+			});
 
-		assert.equal(result.verdict, "ok");
-		assert.equal(result.title, "Caf\u00e9");
-		assert.equal(result.snippet, "Caf\u00e9 Cr\u00e8me");
+			assert.equal(result.verdict, "ok", contentType);
+			assert.equal(result.title, "Caf\u00e9", contentType);
+			assert.equal(result.snippet, "Caf\u00e9 Cr\u00e8me", contentType);
+		}
 	});
 });
