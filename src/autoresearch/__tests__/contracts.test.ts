@@ -43,6 +43,35 @@ describe('autoresearch contracts', () => {
     assert.equal(parsed.body, 'Stay in bounds.');
   });
 
+  it('preserves quotes in unquoted evaluator commands and only strips matching outer quotes', () => {
+    const doubleQuotedArg = parseSandboxContract(
+      `---\nevaluator:\n  command: node -e "console.log(JSON.stringify({pass: true}))"\n  format: json\n---\nStay in bounds.\n`,
+    );
+    assert.equal(
+      doubleQuotedArg.evaluator.command,
+      'node -e "console.log(JSON.stringify({pass: true}))"',
+    );
+
+    const singleQuotedArg = parseSandboxContract(
+      `---\nevaluator:\n  command: python3 -c 'print("ok")'\n  format: json\n---\nStay in bounds.\n`,
+    );
+    assert.equal(
+      singleQuotedArg.evaluator.command,
+      `python3 -c 'print("ok")'`,
+    );
+
+    const wrappedSingle = parseSandboxContract(
+      `---\nevaluator:\n  command: 'node -e "console.log(1)"'\n  format: "json"\n---\nStay in bounds.\n`,
+    );
+    assert.equal(wrappedSingle.evaluator.command, 'node -e "console.log(1)"');
+    assert.equal(wrappedSingle.evaluator.format, 'json');
+
+    const mismatched = parseSandboxContract(
+      `---\nevaluator:\n  command: 'node eval.js"\n  format: json\n---\nStay in bounds.\n`,
+    );
+    assert.equal(mismatched.evaluator.command, `'node eval.js"`);
+  });
+
   it('rejects sandbox contract without frontmatter', () => {
     assert.throws(
       () => parseSandboxContract('No frontmatter here'),

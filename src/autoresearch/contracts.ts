@@ -86,6 +86,18 @@ function extractFrontmatter(content: string): { frontmatter: string; body: strin
   };
 }
 
+function stripMatchingOuterQuotes(rawValue: string): string {
+  const trimmed = rawValue.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
 function parseSimpleYamlFrontmatter(frontmatter: string): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   let currentSection: string | null = null;
@@ -108,7 +120,7 @@ function parseSimpleYamlFrontmatter(frontmatter: string): Record<string, unknown
     }
 
     const [, key, rawValue] = nestedMatch;
-    const value = rawValue.replace(/^['"]|['"]$/g, '');
+    const value = stripMatchingOuterQuotes(rawValue);
     if (line.startsWith(' ') || line.startsWith('\t')) {
       if (!currentSection) {
         throw contractError(`Nested sandbox.md frontmatter key requires a parent section: ${trimmed}`);
