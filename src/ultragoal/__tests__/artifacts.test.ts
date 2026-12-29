@@ -764,6 +764,78 @@ describe('ultragoal artifacts', () => {
     });
   });
 
+  it('threads tokenBudget through createUltragoalPlan and per-story addUltragoalGoal', async () => {
+    await withTempRepo(async (cwd) => {
+      const created = await createUltragoalPlan(cwd, {
+        brief: 'budgeted per-story plan',
+        codexGoalMode: 'per_story',
+        goals: [{ title: 'Build', objective: 'Build the package.' }],
+        tokenBudget: 6400,
+      });
+      assert.equal(created.goals[0]?.tokenBudget, 6400);
+
+      const added = await addUltragoalGoal(cwd, {
+        title: 'Test',
+        objective: 'Run the tests.',
+        tokenBudget: 3200,
+      });
+      assert.equal(added.plan.goals[0]?.tokenBudget, 6400);
+      assert.equal(added.goal.tokenBudget, 3200);
+
+      const reloaded = await readUltragoalPlan(cwd);
+      assert.deepEqual(reloaded.goals.map((goal) => goal.tokenBudget), [6400, 3200]);
+      const next = await startNextUltragoal(cwd);
+      const instruction = buildCodexGoalInstruction(next.goal!, next.plan);
+      assert.match(instruction, /"token_budget": 6400/);
+    });
+  });
+
+  it('stores one aggregate plan tokenBudget and rejects add-goal budgets or ambiguous per-story plans', async () => {
+    await withTempRepo(async (cwd) => {
+      const created = await createUltragoalPlan(cwd, {
+        brief: '- First milestone\n- Second milestone',
+        tokenBudget: 9000,
+      });
+      assert.equal(created.tokenBudget, 9000);
+      assert.equal(created.goals.length, 2);
+      assert.equal(created.goals.every((goal) => goal.tokenBudget === undefined), true);
+
+      const next = await startNextUltragoal(cwd);
+      const instruction = buildCodexGoalInstruction(next.goal!, next.plan);
+      assert.equal((instruction.match(/token_budget/g) ?? []).length, 1);
+      assert.match(instruction, /"token_budget": 9000/);
+
+      const before = await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8');
+      await assert.rejects(
+        () => addUltragoalGoal(cwd, { title: 'Later', objective: 'Later work.', tokenBudget: 100 }),
+        /aggregate ultragoal plan/,
+      );
+      assert.equal(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8'), before);
+    });
+
+    await withTempRepo(async (cwd) => {
+      await assert.rejects(
+        () => createUltragoalPlan(cwd, {
+          brief: '- First milestone\n- Second milestone',
+          codexGoalMode: 'per_story',
+          tokenBudget: 100,
+        }),
+        /per-story plan with 2 stories.*individually/,
+      );
+      assert.equal(existsSync(join(cwd, '.omx/ultragoal/goals.json')), false);
+    });
+
+    await withTempRepo(async (cwd) => {
+      for (const tokenBudget of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+        await assert.rejects(
+          () => createUltragoalPlan(cwd, { brief: '- First milestone', tokenBudget }),
+          /tokenBudget must be a positive safe integer/,
+        );
+      }
+      assert.equal(existsSync(join(cwd, '.omx/ultragoal/goals.json')), false);
+    });
+  });
+
   it('migrates legacy enumerated aggregate objectives to the pointer contract', async () => {
     await withTempRepo(async (cwd) => {
       await mkdir(join(cwd, '.omx/ultragoal'), { recursive: true });

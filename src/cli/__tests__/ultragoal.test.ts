@@ -257,6 +257,10 @@ describe('cli/ultragoal', () => {
     assert.match(ULTRAGOAL_HELP, /quality-gate-json/);
     assert.match(ULTRAGOAL_HELP, /ai-slop-cleaner/);
     assert.match(ULTRAGOAL_HELP, /code-review/);
+    assert.match(ULTRAGOAL_HELP, /--token-budget <N>/);
+    assert.match(ULTRAGOAL_HELP, /aggregate mode/);
+    assert.match(ULTRAGOAL_HELP, /per-story mode/);
+    assert.match(ULTRAGOAL_HELP, /objective-only create_goal payloads/);
   });
 
   it('creates and starts goals through the command surface', async () => {
@@ -780,6 +784,153 @@ describe('cli/ultragoal', () => {
       assert.equal(parsed.addedGoal.id, 'G002-resolve-final-code-review-blockers');
       assert.equal(parsed.addedGoal.status, 'pending');
       assert.equal(parsed.summary.pending, 2);
+    });
+  });
+
+  it('threads explicit token budgets through per-story create-goals and add-goal', async () => {
+    await withCwd(async (cwd) => {
+      const created = await capture(() => ultragoalCommand([
+        'create-goals',
+        '--brief', 'Budget check',
+        '--codex-goal-mode', 'per-story',
+        '--goal', 'Build::Build the package.',
+        '--token-budget', '6400',
+        '--json',
+      ]));
+      assert.equal(created.exitCode, undefined, created.stderr.join('\n'));
+
+      const added = await capture(() => ultragoalCommand([
+        'add-goal',
+        '--title', 'Test',
+        '--objective', 'Run the tests.',
+        '--token-budget=3200',
+        '--json',
+      ]));
+      assert.equal(added.exitCode, undefined, added.stderr.join('\n'));
+
+      const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as {
+        goals: Array<{ id: string; tokenBudget?: number }>;
+      };
+      assert.deepEqual(plan.goals.map((goal) => [goal.id, goal.tokenBudget]), [
+        ['G001-build', 6400],
+        ['G002-test', 3200],
+      ]);
+
+      const started = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(started.exitCode, undefined, started.stderr.join('\n'));
+      const handoff = started.stdout.join('\n');
+      assert.match(handoff, /"token_budget": 6400/);
+      assert.doesNotMatch(handoff, /"token_budget": 3200/);
+
+      const resumed = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(resumed.exitCode, undefined, resumed.stderr.join('\n'));
+      assert.match(resumed.stdout.join('\n'), /"token_budget": 6400/);
+    });
+  });
+
+  it('stores one plan-level token budget for aggregate create-goals and omits it from stories', async () => {
+    await withCwd(async (cwd) => {
+      const created = await capture(() => ultragoalCommand([
+        'create-goals',
+        '- First milestone\n- Second milestone',
+        '--token-budget', '9000',
+      ]));
+      assert.equal(created.exitCode, undefined, created.stderr.join('\n'));
+      assert.equal((await readFile(join(cwd, '.omx/ultragoal/brief.md'), 'utf-8')).trim(), '- First milestone\n- Second milestone');
+
+      const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as {
+        codexGoalMode: string;
+        tokenBudget?: number;
+        goals: Array<{ tokenBudget?: number }>;
+      };
+      assert.equal(plan.codexGoalMode, 'aggregate');
+      assert.equal(plan.goals.length, 2);
+      assert.equal(plan.tokenBudget, 9000);
+      assert.equal(plan.goals.every((goal) => goal.tokenBudget === undefined), true);
+
+      const started = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(started.exitCode, undefined, started.stderr.join('\n'));
+      const handoff = started.stdout.join('\n');
+      assert.equal((handoff.match(/token_budget/g) ?? []).length, 1);
+      assert.match(handoff, /"token_budget": 9000/);
+    });
+  });
+
+  it('rejects add-goal --token-budget in aggregate mode before writing', async () => {
+    await withCwd(async (cwd) => {
+      await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone', '--token-budget', '6400']));
+      const goalsPath = join(cwd, '.omx/ultragoal/goals.json');
+      const before = await readFile(goalsPath, 'utf-8');
+
+      const rejected = await capture(() => ultragoalCommand([
+        'add-goal',
+        '--title', 'Later',
+        '--objective', 'Append later.',
+        '--token-budget=3200',
+      ]));
+
+      assert.equal(rejected.exitCode, 1);
+      const stderr = rejected.stderr.join('\n');
+      assert.match(stderr, /--token-budget/);
+      assert.match(stderr, /aggregate/);
+      assert.match(stderr, /run budget/);
+      assert.equal(await readFile(goalsPath, 'utf-8'), before);
+    });
+  });
+
+  it('rejects --token-budget for a multi-story per-story create-goals before writing', async () => {
+    await withCwd(async (cwd) => {
+      const rejected = await capture(() => ultragoalCommand([
+        'create-goals',
+        '--brief', '- First milestone\n- Second milestone',
+        '--codex-goal-mode', 'per-story',
+        '--token-budget', '6400',
+      ]));
+
+      assert.equal(rejected.exitCode, 1);
+      const stderr = rejected.stderr.join('\n');
+      assert.match(stderr, /per-story/);
+      assert.match(stderr, /individually/);
+      assert.match(stderr, /add-goal/);
+      assert.equal(existsSync(join(cwd, '.omx/ultragoal/brief.md')), false);
+      assert.equal(existsSync(join(cwd, '.omx/ultragoal/goals.json')), false);
+      assert.equal(existsSync(join(cwd, '.omx/ultragoal/ledger.jsonl')), false);
+    });
+  });
+
+  it('rejects invalid --token-budget values before writing', async () => {
+    for (const budgetArgs of [
+      ['--token-budget'],
+      ['--token-budget', '0'],
+      ['--token-budget', '-5'],
+      ['--token-budget', '1.5'],
+      ['--token-budget', 'abc'],
+      ['--token-budget=9007199254740992'],
+    ]) {
+      await withCwd(async (cwd) => {
+        const rejected = await capture(() => ultragoalCommand([
+          'create-goals',
+          '--brief', 'Budget check',
+          ...budgetArgs,
+        ]));
+
+        assert.equal(rejected.exitCode, 1);
+        assert.match(rejected.stderr.join('\n'), /--token-budget must be a positive safe integer/);
+        assert.equal(existsSync(join(cwd, '.omx/ultragoal/brief.md')), false);
+        assert.equal(existsSync(join(cwd, '.omx/ultragoal/goals.json')), false);
+        assert.equal(existsSync(join(cwd, '.omx/ultragoal/ledger.jsonl')), false);
+      });
+    }
+  });
+
+  it('keeps objective-only create_goal payloads when --token-budget is omitted', async () => {
+    await withCwd(async (cwd) => {
+      await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+      const stored = await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8');
+      assert.equal(stored.includes('tokenBudget'), false);
+      const started = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(started.exitCode, undefined, started.stderr.join('\n'));
+      assert.equal(started.stdout.join('\n').includes('token_budget'), false);
     });
   });
 
