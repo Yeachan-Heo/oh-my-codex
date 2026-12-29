@@ -2132,6 +2132,28 @@ describe('ultragoal artifacts', () => {
     });
   });
 
+  for (const kind of ['split_subgoal', 'mark_blocked_superseded'] as const) {
+    it(`${kind} keeps child budgets out of the aggregate create_goal payload`, async () => {
+      await withTempRepo(async (cwd) => {
+        const plan = await createUltragoalPlan(cwd, { brief: '- Parent' });
+        const result = await steerUltragoal(cwd, {
+          kind, source: 'finding', targetGoalId: plan.goals[0].id,
+          evidence: 'Two independent steps.', rationale: 'Track their budgets separately.',
+          childGoals: [
+            { title: 'Build', objective: 'Build the package.', tokenBudget: 1 },
+            { title: 'Test', objective: 'Run the tests.', tokenBudget: Number.MAX_SAFE_INTEGER },
+          ],
+        });
+        assert.equal(result.accepted, true);
+        const next = await startNextUltragoal(cwd);
+        assert.deepEqual(next.plan.goals.slice(1).map(goal => goal.tokenBudget), [1, Number.MAX_SAFE_INTEGER]);
+        const instruction = buildCodexGoalInstruction(next.goal!, next.plan);
+        const payload = instruction.split('create_goal payload:\n')[1].split('\n\n')[0];
+        assert.deepEqual(JSON.parse(payload), { objective: plan.codexObjective });
+      });
+    });
+  }
+
   it('rejects weakening steering and records rejected audit evidence', async () => {
     await withTempRepo(async (cwd) => {
       const plan = await createUltragoalPlan(cwd, {

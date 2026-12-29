@@ -1170,7 +1170,7 @@ export function parseUltragoalSteeringDirective(raw: string): UltragoalSteeringP
 }
 
 
-function appendGoalToPlan(plan: UltragoalPlan, options: AddUltragoalGoalOptions & { resolvesReviewBlockedGoalId?: string }, nowOverride?: string): UltragoalItem {
+function appendGoalToPlan(plan: UltragoalPlan, options: AddUltragoalGoalOptions & { tokenBudget?: number; resolvesReviewBlockedGoalId?: string }, nowOverride?: string): UltragoalItem {
   const now = nowOverride ?? iso(options.now);
   const title = assertNonEmpty(options.title, '--title');
   const objective = assertNonEmpty(options.objective, '--objective');
@@ -1179,6 +1179,7 @@ function appendGoalToPlan(plan: UltragoalPlan, options: AddUltragoalGoalOptions 
     title,
     objective,
     status: 'pending',
+    tokenBudget: options.tokenBudget,
     attempt: 0,
     createdAt: now,
     updatedAt: now,
@@ -1287,11 +1288,10 @@ function rawChildGoalsFromProposal(proposal: UltragoalSteeringProposal): unknown
 
 function isValidSteeringChildGoal(value: unknown): value is UltragoalSteeringChildGoal {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const candidate = value as { title?: unknown; objective?: unknown };
-  return typeof candidate.title === 'string'
-    && candidate.title.trim().length > 0
-    && typeof candidate.objective === 'string'
-    && candidate.objective.trim().length > 0;
+  const { title, objective, tokenBudget } = value as Record<string, unknown>;
+  return typeof title === 'string' && title.trim().length > 0
+    && typeof objective === 'string' && objective.trim().length > 0
+    && (tokenBudget === undefined || (typeof tokenBudget === 'number' && Number.isSafeInteger(tokenBudget) && tokenBudget > 0));
 }
 
 function childGoalsFromProposal(proposal: UltragoalSteeringProposal): UltragoalSteeringChildGoal[] {
@@ -1346,14 +1346,12 @@ export function validateUltragoalSteeringProposal(plan: UltragoalPlan, proposal:
   if (proposal.kind === 'add_subgoal') {
     if (!proposal.title?.trim() || !proposal.objective?.trim()) rejectedReasons.push('add_subgoal requires title and objective.');
   }
-  if (proposal.kind === 'split_subgoal') {
+  if (proposal.kind === 'split_subgoal' || proposal.kind === 'mark_blocked_superseded') {
     const rawChildren = rawChildGoalsFromProposal(proposal);
-    if (rawChildren.length === 0) rejectedReasons.push('split_subgoal requires replacement child goals.');
-    if (rawChildren.some((child) => !isValidSteeringChildGoal(child))) rejectedReasons.push('split_subgoal children require title and objective.');
-  }
-  if (proposal.kind === 'mark_blocked_superseded') {
-    const rawChildren = rawChildGoalsFromProposal(proposal);
-    if (rawChildren.some((child) => !isValidSteeringChildGoal(child))) rejectedReasons.push('mark_blocked_superseded replacement children require title and objective.');
+    if (proposal.kind === 'split_subgoal' && rawChildren.length === 0) rejectedReasons.push('split_subgoal requires replacement child goals.');
+    if (!rawChildren.every(isValidSteeringChildGoal)) {
+      rejectedReasons.push(`${proposal.kind} replacement children require title and objective; tokenBudget must be a positive safe integer when provided.`);
+    }
   }
   if (proposal.kind === 'reorder_pending') {
     const requested = pendingOrderFromProposal(proposal);
