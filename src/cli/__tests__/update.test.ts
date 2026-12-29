@@ -282,6 +282,47 @@ describe('same-version plugin setup freshness predicate', () => {
     }
   });
 
+  it('checks the project plugin cache instead of a matching user cache', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-update-project-plugin-cache-'));
+    const oldHome = process.env.CODEX_HOME;
+    const userCodexHome = join(root, 'user-codex');
+    const cwd = join(root, 'project');
+    const projectCodexHome = join(cwd, '.codex');
+    const packageRoot = process.cwd();
+    const packagedMarketplace = await resolvePackagedOmxMarketplace(packageRoot);
+    assert.ok(packagedMarketplace, 'test must run from the packaged repository root');
+    const stamp: UserInstallStamp = {
+      installed_version: '0.31.7',
+      setup_completed_version: '0.31.7',
+      setup_completed_package_root: packageRoot,
+      updated_at: '2026-12-28T00:00:00.000Z',
+    };
+
+    try {
+      process.env.CODEX_HOME = userCodexHome;
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(projectCodexHome, { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({
+        scope: 'project',
+        installMode: 'plugin',
+        teamMode: 'enabled',
+      }));
+      await writeFile(join(projectCodexHome, 'config.toml'), `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`);
+
+      const userCache = await materializePackagedOmxPluginCache(userCodexHome, packagedMarketplace, { teamMode: 'enabled' });
+      assert.equal(userCache.status, 'materialized');
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true, 'user cache cannot satisfy project setup freshness');
+
+      const projectCache = await materializePackagedOmxPluginCache(projectCodexHome, packagedMarketplace, { teamMode: 'enabled' });
+      assert.equal(projectCache.status, 'materialized');
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), false, 'project cache satisfies project setup freshness');
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('refreshes for stale stamp, registration, or missing cache facts', async () => {
     const root = await mkdtemp(join(tmpdir(), 'omx-update-freshness-predicate-'));
     const oldHome = process.env.CODEX_HOME;

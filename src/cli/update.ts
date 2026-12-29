@@ -852,9 +852,8 @@ export async function needsPluginSetupRefresh(
   if (!doesSetupStampMatchVersion(currentVersion, stamp) || !stampRootMatches) return true;
   const scopeIndex = args.indexOf('--scope');
   const scope = scopeIndex >= 0 ? args[scopeIndex + 1] : 'user';
-  const configPath = scope === 'project'
-    ? join(cwd, '.codex', 'config.toml')
-    : join(selectedCodexHome, 'config.toml');
+  const setupCodexHome = scope === 'project' ? join(cwd, '.codex') : selectedCodexHome;
+  const configPath = join(setupCodexHome, 'config.toml');
   let content: string | null = null;
   try {
     content = await readFile(configPath, 'utf-8');
@@ -867,7 +866,7 @@ export async function needsPluginSetupRefresh(
   if (content === null || !hasLocalOmxPluginEnablement(content)) return true;
   const packagedMarketplace = await resolvePackagedOmxMarketplace(activeRoot);
   if (!packagedMarketplace) return true;
-  return !(await hasExpectedOmxPluginCache(selectedCodexHome, packagedMarketplace, {
+  return !(await hasExpectedOmxPluginCache(setupCodexHome, packagedMarketplace, {
     teamMode: preferences?.teamMode,
   }));
 }
