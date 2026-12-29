@@ -41,7 +41,23 @@ describe('toUnicodeSlug', () => {
     assert.equal(toUnicodeSlug(`${'𠮷'.repeat(63)}ab 가`, 80), `${'𠮷'.repeat(63)}ab`);
   });
 
+  it('leaves no variation selector or keycap mark behind from emoji', () => {
+    assert.equal(toUnicodeSlug('\u2699\uFE0F Fix login', 80), 'fix-login'); // ⚙️
+    assert.equal(toUnicodeSlug('Fix login \u2699\uFE0F', 80), 'fix-login');
+    assert.equal(toUnicodeSlug('결제 \u2699\uFE0F 개선', 80), '결제-개선');
+    // Keycap emoji (1️⃣) still separate words, as they did under `[^a-z0-9]+`.
+    assert.equal(toUnicodeSlug('1\uFE0F\u20E3 setup', 80), '1-setup');
+    assert.equal(toUnicodeSlug('1\uFE0F\u20E3setup', 80), '1-setup');
+  });
+
+  it('composes characters that a variation selector kept apart', () => {
+    const slug = toUnicodeSlug('e\uFE0F\u0301', 80);
+    assert.equal(slug, '\u00E9');
+    assert.equal(toUnicodeSlug(slug, 80), slug);
+  });
+
   it('returns an empty string when nothing usable remains', () => {
     assert.equal(toUnicodeSlug('🎉 !!!', 80), '');
+    assert.equal(toUnicodeSlug('\u2764\uFE0F', 80), ''); // ❤️
   });
 });

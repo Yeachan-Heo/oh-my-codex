@@ -13,8 +13,11 @@ const MAX_COMPONENT_BYTES = 255;
 export function toUnicodeSlug(value: string, maxLength: number): string {
   const slug = value
     .toLowerCase()
+    // Invisible (emoji `⚙️` carries one). Drop before NFC, since a selector blocks composition.
+    .replace(/\p{Variation_Selector}/gu, '')
     .normalize('NFC')
-    .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
+    // \p{M} minus enclosing marks (\p{Me}), so the keycap in `1️⃣` acts as a separator.
+    .replace(/[^\p{L}\p{Mn}\p{Mc}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '');
   // Truncate by code point so a surrogate pair is never split.
   let result = '';
