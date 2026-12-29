@@ -201,4 +201,28 @@ legacy authentication note
     expect(results.length).toBe(1);
     expect(fs.existsSync(path.join(getWikiDir(tempDir), 'log.md'))).toBe(false);
   });
+
+  it('does not match untagged pages when query text is empty or whitespace', () => {
+    writePage(tempDir, makePage('tagged.md', { title: 'Security', tags: ['security'] }));
+    writePage(tempDir, makePage('untagged.md', { title: 'Database Schema', tags: ['db'] }));
+
+    expect(queryWiki(tempDir, '')).toEqual([]);
+    expect(queryWiki(tempDir, ' ')).toEqual([]);
+    expect(queryWiki(tempDir, '   \t\n  ')).toEqual([]);
+
+    const emptyTagOnly = queryWiki(tempDir, '', { tags: ['security'] });
+    expect(emptyTagOnly.map(r => r.page.filename)).toEqual(['tagged.md']);
+
+    const spaceTagOnly = queryWiki(tempDir, ' ', { tags: ['security'] });
+    expect(spaceTagOnly.map(r => r.page.filename)).toEqual(['tagged.md']);
+  });
+
+  it('trims surrounding whitespace before title matching', () => {
+    writePage(tempDir, makePage('auth.md', { title: 'Authentication Flow', tags: ['auth'] }));
+
+    const exact = queryWiki(tempDir, 'Authentication Flow');
+    const padded = queryWiki(tempDir, '  Authentication Flow  ');
+    expect(padded.length).toBe(1);
+    expect(padded[0].score).toBe(exact[0].score);
+  });
 });
