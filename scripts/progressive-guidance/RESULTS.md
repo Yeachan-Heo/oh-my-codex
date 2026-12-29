@@ -68,7 +68,7 @@ success, verification, retrieval, latency or token values have been recorded.
 | recovery | user/legacy/enabled | available | anchorResolution=present | L0, L3 | L0 7,965 | 17,468 | 20,260 | 1,815 | 28,576 / 32,656 | unobserved |
 | unavailable-hooks | project/legacy/disabled | unavailable | approvalBoundaries=present, evidenceRequirements=present | L0 | L0 6,485 | 15,395 | 18,057 | 0 | 26,373 / 30,453 | unobserved |
 
-## Measured source snapshot (`2ea44f834449a88bc5959e55f88677113d490697`, 2026-12-29)
+## Measured source snapshot (`4a467add20b6167b22ed298a34d3e9663659de00`, 2026-12-30)
 
 - `templates/AGENTS.md`: **19,289 bytes** (19.289 KB), 205 lines, sha256
   `956a512651c1ce1a96f6da10b28b5f1fc35ba26ef40fe2140b326d028c7d285f`.
