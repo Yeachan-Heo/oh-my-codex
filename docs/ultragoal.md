@@ -42,6 +42,20 @@ cat docs/my-brief.md | omx ultragoal create-goals --from-stdin
 omx ultragoal create-goals --codex-goal-mode per-story --brief "Use one Codex goal context per story"
 ```
 
+Pass an optional positive safe integer `--token-budget <N>` (or `--token-budget=<N>`) to set the Codex `create_goal` `token_budget` field:
+
+```sh
+omx ultragoal create-goals --brief "Ship the feature" --token-budget 6400
+omx ultragoal create-goals --codex-goal-mode per-story --brief "One story" --token-budget 6400
+omx ultragoal add-goal --title "Add tests" --objective "Run the suite." --token-budget 3200
+```
+
+Budget scope follows the Codex goal being created:
+
+- Default aggregate mode: `create-goals --token-budget` stores one plan-level budget emitted once in the aggregate `create_goal` payload. `add-goal --token-budget` is rejected before writing because appending a story cannot change the run budget.
+- Per-story mode: `create-goals --token-budget` is accepted only when the plan resolves to a single story; a multi-story plan with `--token-budget` is rejected with guidance to add budgeted stories individually. `add-goal --token-budget` stores the budget on the new story without changing earlier stories.
+- Omitting the option keeps the existing objective-only payload shape.
+
 Start or resume the next goal:
 
 ```sh
