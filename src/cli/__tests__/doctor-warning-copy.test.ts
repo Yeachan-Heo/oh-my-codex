@@ -2134,7 +2134,7 @@ OMX_LORE_COMMIT_GUARD = "truee"
 					assert.doesNotMatch(res.stdout, /Native hooks: plugin-scoped hooks are enabled/);
 				}
 				assert.doesNotMatch(res.stdout, /Prompts: prompts directory not found/);
-				assert.match(res.stdout, /Skills: plugin marketplace oh-my-codex-local registered; OMX skills are supplied by .*; marketplace registration status matching;/);
+				assert.match(res.stdout, /Skills: plugin marketplace oh-my-codex-local registered; OMX skills are supplied by .*; live marketplace registration status matching;/);
 
 			} finally {
 				await rm(wd, { recursive: true, force: true });
