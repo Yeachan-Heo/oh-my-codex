@@ -5,7 +5,11 @@ import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { AGENT_DEFINITIONS } from '../agents/definitions.js';
 import { getBaseStateDir } from '../state/paths.js';
-import { isUnsupportedNativeSubagentEvidenceForScope, LEADER_CONDUCTOR_SILVER_RULE } from '../leader/contract.js';
+import {
+  isUnsupportedNativeSubagentEvidenceForScope,
+  LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
+  LEADER_CONDUCTOR_SILVER_RULE,
+} from '../leader/contract.js';
 import { readConductorConfig } from '../config/conductor.js';
 import { resolveCodexHomeForLaunch } from '../cli/codex-home.js';
 
@@ -2141,7 +2145,7 @@ function persistedReopenAuthorityWarning(reason: string, cwd: string): string {
   return [
     '[Persisted subagent reopen]',
     `- Warning: persisted subagent authority was excluded (${reason}); no resume authority or bookkeeping was granted.`,
-    buildSilverRuleGuidance(cwd),
+    buildConductorGuidance(cwd),
   ].join('\n');
 }
 
@@ -2150,7 +2154,7 @@ function persistedReopenLegacyNotice(excludedCount: number, source: string, cwd:
     '[Persisted subagent reopen]',
     `- SessionStart source: ${source}; saved subagent ids found: 0.`,
     `- Notice: ${excludedCount} persisted subagent record(s) were excluded as non-authoritative or legacy; no resume authority or bookkeeping was granted.`,
-    buildSilverRuleGuidance(cwd),
+    buildConductorGuidance(cwd),
   ].join('\n');
 }
 
@@ -2377,6 +2381,10 @@ export function buildSilverRuleGuidance(cwd = process.cwd()): string {
   const codexHomeOverride = resolveCodexHomeForLaunch(cwd, process.env);
   return readConductorConfig(codexHomeOverride).enabled ? `- ${LEADER_CONDUCTOR_SILVER_RULE}` : '';
 }
+export function buildConductorGuidance(cwd = process.cwd()): string {
+  const codexHomeOverride = resolveCodexHomeForLaunch(cwd, process.env);
+  return readConductorConfig(codexHomeOverride).enabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : '';
+}
 // Preserve the historical default-scope export for existing callers; render paths
 // use buildSilverRuleGuidance(cwd) so project-scoped launches resolve dynamically.
 export const SILVER_RULE_GUIDANCE = buildSilverRuleGuidance();
@@ -2548,7 +2556,7 @@ export function consumeDirectChildReopenContext(
       } else if (continuation === 'unavailable') {
         lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
-        lines.push('- Do not spawn a same-role/same-lane replacement solely because persisted reopen was unavailable; continue in the root or another compatible existing lane.');
+        lines.push('- After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails.');
       } else {
         if (continuation === 'followup_task') {
           lines.push('- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.');
@@ -2563,14 +2571,14 @@ export function consumeDirectChildReopenContext(
           lines.push('- On newer collaboration surfaces, use followup_task with target set to the exact saved child ID and message set to its next task. Use send_message for that purpose only if its tool description says it starts a turn for an idle or restored agent, as in V3.');
           lines.push('- Send a follow-up only when there is work for that child. A queue-only send_message cannot reopen it.');
         }
-        lines.push('- If no native continuation tool is callable, continue in the root or another compatible existing lane. Do not spawn a same-role/same-lane replacement solely because reopen was unavailable.');
+        lines.push('- If no native continuation tool is callable, after restart or HTTP 4XX retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader only if subagent creation still fails. Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
       }
     } else {
-      lines.push('- No compatible saved subagent id is currently marked reopenable; do not spawn a replacement merely because reopen was unavailable.');
+      lines.push('- No saved agent is currently reopenable. After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader only if subagent creation still fails. Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
     }
-    lines.push(buildSilverRuleGuidance(cwd));
+    lines.push(buildConductorGuidance(cwd));
     if (reopenTargets.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
-      lines.push('- If native continuation fails, report the ID and reason, then continue in the root or another compatible existing lane. Do not spawn a replacement solely because continuation failed.');
+      lines.push('- If native continuation fails after the required one-time retry for a verified saved agent marked Unavailable, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails; required independent reviewers must start clean and never inherit Leader/author context.');
     }
     const warnings = [...new Map([...unavailableTargets, ...failedTargets].map((entry) => [entry.agentId, entry])).values()];
     if (warnings.length) {

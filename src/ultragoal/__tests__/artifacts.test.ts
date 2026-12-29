@@ -498,7 +498,7 @@ describe('ultragoal artifacts', () => {
         evidenceSummary: 'native subagents are disabled in this runtime',
       };
       const unsupportedInstruction = buildCodexGoalInstruction(perStory.goal!, perStory.plan, { nativeSubagentSupport });
-      assert.doesNotMatch(unsupportedInstruction, /Conductor mode contract:/);
+      assert.match(unsupportedInstruction, new RegExp(escapeRegExp(LEADER_CONDUCTOR_BLOCK)));
       assert.match(unsupportedInstruction, new RegExp(escapeRegExp(buildUnsupportedNativeSubagentGuidance(nativeSubagentSupport))));
       assert.match(unsupportedInstruction, /record-review-blockers/);
       assert.match(unsupportedInstruction, /non-clean blocker/);
@@ -3668,7 +3668,7 @@ describe('ultragoal artifacts', () => {
         evidenceSummary: 'native subagents are disabled in this runtime',
       };
       const unsupportedInstruction = buildCodexGoalInstruction(started.goal!, started.plan, { nativeSubagentSupport: unsupported });
-      assert.doesNotMatch(unsupportedInstruction, new RegExp(escapeRegExp(LEADER_CONDUCTOR_BLOCK)));
+      assert.match(unsupportedInstruction, new RegExp(escapeRegExp(LEADER_CONDUCTOR_BLOCK)));
       assert.match(unsupportedInstruction, new RegExp(escapeRegExp(buildUnsupportedNativeSubagentGuidance(unsupported))));
       assert.match(unsupportedInstruction, /record-review-blockers/);
     });

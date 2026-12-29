@@ -29,33 +29,44 @@ export function canonicalizeOriginCwd(cwd: string | undefined): string | null {
 }
 
 export const LEADER_CONDUCTOR_PHILOSOPHY =
-  'Conductor Philosophy: The core principle of OMX is: You are the conductor, not the performer.';
+  'Conductor Philosophy\n\nThe core principle of OMX is: You are the conductor, not the performer.';
 
 export const LEADER_CONDUCTOR_GOLDEN_RULE =
-  'When Conductor is enabled, Main never writes plan, spec, source, package, git, or other product/implementation artifacts directly, and never performs broad repository, issue, pull-request, or commit searches or reviews its own work: Main owns orchestration, integration, and final judgment. Delegate bounded repository/source discovery to explore and reviews to independent reviewer lanes; delegated performer lanes (typed subagents, Team workers, performer carve-outs) perform implementation and report back through their native result surface. PR #5040 does not permit Leader/author self-review while Conductor is enabled. Ordinary native reporting is completion, not a separate authority grant. Main-root orchestration metadata, transport, and ledger writes stay with Main and are never delegated away.';
+  'Golden Rule\nNEVER make code changes directly. ALWAYS delegate to specialized agents. Your role is to guide, review, and orchestrate.\nAgents have specialized roles. The architect sees the big picture, the executor writes the code, and the verifier proves it works. Respecting this division ensures higher quality output.';
 export const LEADER_CONDUCTOR_SILVER_RULE =
-  'Silver Rule: Independent review and critic lanes start on a clean context (architect counts only when it is reviewing), with a self-contained brief. Inspect the exposed spawn schema: for Codex V1 pass fork_context=false; for V2 pass fork_turns "none" (Codex multi_agents_v2 defaults to "all"). Do not pass one version\'s arguments to the other. If a clean start cannot be established, report "independent review unavailable"; never fork the Leader or author context into reviewers and never substitute the root or author for a required independent review. Verify repair authorization and unchanged ownership before re-review; if either is unconfirmed, start a fresh full review. Reviewer-requested, source-only repairs with unchanged scope, requirements, gates, and verifiable inputs re-review in the same first-round reviewer lanes when available; resume only verified first-round handles. This creates new evidence for the changed source, never reuses the old verdict. If such a repair lane cannot continue, a clean-start replacement may receive prior findings/dispositions and the repair diff, scoped to requested fixes (keeping unresolved requests open) and newly introduced CRITICAL/HIGH regressions. Ordinary missing-result continuation with unchanged inputs and no verified handle reports "independent review unavailable" and never spawns a replacement. For other lanes, typed vs ad hoc and fresh vs forked context is the Leader\'s judgment.';
+  'Silver Rule (subagent re-use): For follow-up on the same verified assignment (at minimum: same agent type and scope), reuse or resume its assigned agent whenever the host can continue that exact agent, before spawning a replacement. Required first-round reviewers start clean and do not inherit the Leader/author context (protocol V1 fork_context=false, protocol V2 fork_turns="none"). After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once before creating a replacement. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagents still cannot be created.';
 export const LEADER_CONDUCTOR_DELEGATION_NOTE =
   'Delegation note: under ordinary native support with inherited permissions, assign bounded implementation, planning, review, and verification work to the appropriate specialized agents and let them implement, mutate, and report directly; Main owns orchestration, integration, and final judgment only. Where a genuinely mandatory extra authority check applies, establish it before Conductor execution is selected; otherwise emit an accurate unsupported-mode result with a supported recovery path. Never loosen real sandbox, approval, cross-session ownership, or privileged-operation boundaries, and never treat local state, task text, session fields, trackers, or child provenance as authority.';
+export const LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT =
+  'Additional Conductor requirements: Main does not write product or implementation artifacts, perform broad repository/issue/pull-request/commit searches, or review its own authored work. Delegate bounded repository discovery to explore and reviews to independent reviewer lanes. PR #5040 does not authorize Leader/author self-review. Keep Main-root orchestration metadata, transport, and ledger writes with Main.';
+export const LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT =
+  'Independent review and repair requirements: reviewer lanes start clean with a self-contained brief. Inspect the exposed spawn schema: for protocol V1 pass fork_context=false; for protocol V2 pass fork_turns="none". Never fork or substitute the Leader/author for a required reviewer. Verify repair authorization and unchanged ownership before re-review; when ownership or scope is unconfirmed, start a fresh full review. Reviewer-requested source-only repairs with unchanged scope, requirements, gates, and verifiable inputs reuse the same first-round reviewer lanes when available, and produce new evidence for changed source rather than reusing the old verdict. A clean-start replacement may receive prior findings/dispositions and the repair diff, scoped to requested fixes (keeping unresolved requests open) and newly introduced CRITICAL/HIGH regressions. Ordinary missing-result continuation with unchanged inputs and no verified handle reports "independent review unavailable"; do not create a replacement unless the Silver Rule retry/replacement conditions apply.';
 
 export const LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES = [
   'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
   'Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-  'On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. When native continuation is unavailable, continue in the root or another compatible existing lane. For a required independent review, report "independent review unavailable". Do not spawn a replacement solely because reopen is unavailable.',
+  'On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails. Required independent reviewers must start clean and never inherit Leader/author context; if an independent reviewer cannot be created, report "independent review unavailable" and do not self-review.',
   'ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
 ] as const;
 
 export const LEADER_CONDUCTOR_BLOCK = [
-  'Conductor mode contract:',
-  `- Golden Rule: ${LEADER_CONDUCTOR_GOLDEN_RULE}`,
-  `- ${LEADER_CONDUCTOR_DELEGATION_NOTE}`,
-].join('\n');
+  LEADER_CONDUCTOR_PHILOSOPHY,
+  LEADER_CONDUCTOR_GOLDEN_RULE,
+  LEADER_CONDUCTOR_SILVER_RULE,
+].join('\n\n');
 
 export const LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE = [
   'Conductor reuse and ledger guidance:',
-  `- ${LEADER_CONDUCTOR_SILVER_RULE}`,
   ...LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES.map((line) => `- ${line}`),
 ].join('\n');
+
+export const LEADER_CONDUCTOR_COMPLETE_GUIDANCE = [
+  LEADER_CONDUCTOR_BLOCK,
+  LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT,
+  LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT,
+  LEADER_CONDUCTOR_DELEGATION_NOTE,
+  LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE,
+].join('\n\n');
 export type NativeSubagentSupportStatus = 'supported' | 'unsupported' | 'unknown' | 'role_routing_unavailable';
 
 export type NativeSubagentUnsupportedReason =

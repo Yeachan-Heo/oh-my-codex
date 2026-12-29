@@ -15,7 +15,7 @@ import {
   reconcileCodexGoalSnapshot,
 } from '../goal-workflows/codex-goal-snapshot.js';
 import {
-  LEADER_CONDUCTOR_BLOCK,
+  LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
   buildAutopilotUnsupportedNativeGuidance,
   buildRoleRoutingUnavailableGuidance,
   buildUnsupportedNativeSubagentGuidance,
@@ -2214,11 +2214,13 @@ export async function recordFinalReviewBlockers(cwd: string, options: RecordFina
 export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions, finalStory = true): string {
   const codexHomeOverride = resolveCodexHomeForLaunch(options.cwd ?? process.cwd(), process.env);
   if (!readConductorConfig(codexHomeOverride).enabled) return '';
+  const conductorGuidance = LEADER_CONDUCTOR_COMPLETE_GUIDANCE;
   if (options.nativeSubagentSupport?.status === 'role_routing_unavailable') {
-    return buildRoleRoutingUnavailableGuidance(options.nativeSubagentSupport);
+    return [conductorGuidance, buildRoleRoutingUnavailableGuidance(options.nativeSubagentSupport)].join('\n\n');
   }
   if (options.nativeSubagentSupport?.status === 'unsupported') {
     return [
+      conductorGuidance,
       options.autopilotSupervised
         ? buildAutopilotUnsupportedNativeGuidance(options.nativeSubagentSupport)
         : buildUnsupportedNativeSubagentGuidance(options.nativeSubagentSupport),
@@ -2230,7 +2232,7 @@ export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions,
     ].filter(Boolean).join('\n');
   }
   return [
-    LEADER_CONDUCTOR_BLOCK,
+    conductorGuidance,
     'Native capability: under ordinary native support with inherited permissions, delegated performer lanes may implement, mutate, and report bounded work directly through the native result surface; ordinary native reporting is completion, not a separate authority grant.',
   ].join('\n');
 }

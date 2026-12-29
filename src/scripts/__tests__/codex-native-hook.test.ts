@@ -71,6 +71,7 @@ import { getBaseStateDir } from "../../state/paths.js";
 import { readSubagentTrackingState, recordNativeSubagentAuthorityObservation } from "../../subagents/tracker.js";
 import { maybeNudgeLeaderForAllowedWorkerStop } from "../notify-hook/team-worker-stop.js";
 import { MAX_NATIVE_STDIN_JSON_BYTES } from "../hook-payload-guard.js";
+import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE } from "../../leader/contract.js";
 import {
 	injectExecFollowup,
 	markExecFollowupsDelivered,
@@ -11659,6 +11660,8 @@ ${JSON.stringify({
 			// continuation still stays on the active skill.
 			assert.doesNotMatch(message, /"keep going" -> ralph/);
 			assert.match(message, /Autopilot protocol:/);
+			assert.ok(message.includes(LEADER_CONDUCTOR_BLOCK), "Autopilot prompt includes all three exact canonical contract blocks");
+			assert.ok(message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), "Autopilot prompt includes the complete supplemental guidance");
 			assert.match(
 				message,
 				/structured question chain, not a one-question gate/,
