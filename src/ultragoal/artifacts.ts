@@ -21,6 +21,8 @@ import {
   buildUnsupportedNativeSubagentGuidance,
   type NativeSubagentSupportEvidence,
 } from '../leader/contract.js';
+import { readConductorConfig } from '../config/conductor.js';
+import { resolveCodexHomeForLaunch } from '../cli/codex-home.js';
 import { findGitLayout } from '../utils/git-layout.js';
 
 export const ULTRAGOAL_DIR = '.omx/ultragoal';
@@ -270,6 +272,7 @@ export interface RecordFinalReviewBlockersOptions extends AddUltragoalGoalOption
 }
 
 export interface CodexGoalInstructionOptions {
+  cwd?: string;
   nativeSubagentSupport?: NativeSubagentSupportEvidence;
   autopilotSupervised?: boolean;
   capacityBlocked?: boolean;
@@ -2209,6 +2212,8 @@ export async function recordFinalReviewBlockers(cwd: string, options: RecordFina
 }
 
 export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions, finalStory = true): string {
+  const codexHomeOverride = resolveCodexHomeForLaunch(options.cwd ?? process.cwd(), process.env);
+  if (!readConductorConfig(codexHomeOverride).enabled) return '';
   if (options.nativeSubagentSupport?.status === 'role_routing_unavailable') {
     return buildRoleRoutingUnavailableGuidance(options.nativeSubagentSupport);
   }

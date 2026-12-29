@@ -557,7 +557,7 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
         return;
       }
       const guidanceOptions = await resolveCodexGoalNativeSubagentSupport(cwd);
-      const instruction = buildGoalInstruction(result.goal, result.plan, guidanceOptions);
+      const instruction = buildGoalInstruction(result.goal, result.plan, { ...guidanceOptions, cwd });
       if (json) printJson({ ok: true, resumed: result.resumed, goal: result.goal, instruction });
       else console.log(instruction);
       return;

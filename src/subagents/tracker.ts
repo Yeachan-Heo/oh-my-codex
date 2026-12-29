@@ -6,6 +6,8 @@ import { basename, dirname, join } from 'node:path';
 import { AGENT_DEFINITIONS } from '../agents/definitions.js';
 import { getBaseStateDir } from '../state/paths.js';
 import { isUnsupportedNativeSubagentEvidenceForScope, LEADER_CONDUCTOR_SILVER_RULE } from '../leader/contract.js';
+import { readConductorConfig } from '../config/conductor.js';
+import { resolveCodexHomeForLaunch } from '../cli/codex-home.js';
 
 
 import { codexAgentsDir, projectCodexAgentsDir } from '../utils/paths.js';
@@ -2135,20 +2137,20 @@ function formatReopenMetadata(entry: SubagentLedgerEntry): string {
   return values.length ? ` (${values.join('; ')})` : '';
 }
 
-function persistedReopenAuthorityWarning(reason: string): string {
+function persistedReopenAuthorityWarning(reason: string, cwd: string): string {
   return [
     '[Persisted subagent reopen]',
     `- Warning: persisted subagent authority was excluded (${reason}); no resume authority or bookkeeping was granted.`,
-    SILVER_RULE_GUIDANCE,
+    buildSilverRuleGuidance(cwd),
   ].join('\n');
 }
 
-function persistedReopenLegacyNotice(excludedCount: number, source: string): string {
+function persistedReopenLegacyNotice(excludedCount: number, source: string, cwd: string): string {
   return [
     '[Persisted subagent reopen]',
     `- SessionStart source: ${source}; saved subagent ids found: 0.`,
     `- Notice: ${excludedCount} persisted subagent record(s) were excluded as non-authoritative or legacy; no resume authority or bookkeeping was granted.`,
-    SILVER_RULE_GUIDANCE,
+    buildSilverRuleGuidance(cwd),
   ].join('\n');
 }
 
@@ -2371,7 +2373,13 @@ export function quarantinePersistedRootAuthority(
   });
 }
 
-export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
+export function buildSilverRuleGuidance(cwd = process.cwd()): string {
+  const codexHomeOverride = resolveCodexHomeForLaunch(cwd, process.env);
+  return readConductorConfig(codexHomeOverride).enabled ? `- ${LEADER_CONDUCTOR_SILVER_RULE}` : '';
+}
+// Preserve the historical default-scope export for existing callers; render paths
+// use buildSilverRuleGuidance(cwd) so project-scoped launches resolve dynamically.
+export const SILVER_RULE_GUIDANCE = buildSilverRuleGuidance();
 
 /** Copy a verified child with its latest lifecycle and any denial or retry evidence from its attested views. */
 function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: TrackedSubagentSession[]): TrackedSubagentThread {
@@ -2422,15 +2430,15 @@ export function consumeDirectChildReopenContext(
       raw = readFileSync(path, 'utf-8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      return persistedReopenAuthorityWarning('tracker_read_failed');
+      return persistedReopenAuthorityWarning('tracker_read_failed', cwd);
     }
     const state = parseStrictSubagentTrackingState(raw);
-    if (!state) return persistedReopenAuthorityWarning('malformed_tracker_state');
+    if (!state) return persistedReopenAuthorityWarning('malformed_tracker_state', cwd);
     // A revocation that could not be published leaves a durable fence. Fenced
     // ids stay denied here even though the on-disk record still looks valid,
     // so a failed negative observation can never leave old authority usable.
     const fence = readAuthorityFence(cwd);
-    if (!fence.ok) return persistedReopenAuthorityWarning('unreadable_authority_fence');
+    if (!fence.ok) return persistedReopenAuthorityWarning('unreadable_authority_fence', cwd);
     const nowMs = Date.now();
     const repairTimestamp = new Date(nowMs).toISOString();
     // Root identity repair runs before candidate eligibility so a missing
@@ -2520,7 +2528,7 @@ export function consumeDirectChildReopenContext(
           });
         });
       if (everyRelevantViewIsLegacy) {
-        return persistedReopenLegacyNotice(excludedIds.size, context.source);
+        return persistedReopenLegacyNotice(excludedIds.size, context.source, cwd);
       }
       return null;
     }
@@ -2560,7 +2568,7 @@ export function consumeDirectChildReopenContext(
     } else {
       lines.push('- No compatible saved subagent id is currently marked reopenable; do not spawn a replacement merely because reopen was unavailable.');
     }
-    lines.push(SILVER_RULE_GUIDANCE);
+    lines.push(buildSilverRuleGuidance(cwd));
     if (reopenTargets.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
       lines.push('- If native continuation fails, report the ID and reason, then continue in the root or another compatible existing lane. Do not spawn a replacement solely because continuation failed.');
     }
