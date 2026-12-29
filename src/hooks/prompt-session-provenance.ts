@@ -8,6 +8,7 @@ export type PromptProvenanceRejectReason =
   | 'selected_pointer_unusable'
   | 'owner_env_unbound'
   | 'notify_fork_missing'
+  | 'notify_thread_unbound'
   | 'foreign_child'
   | 'ambiguous_child';
 export type PromptOwnershipRejectReason =
@@ -61,6 +62,8 @@ export interface EvaluateResolvedPromptTurnInput {
   readonly producer: PromptProducer;
   /** Raw payload P; presence is validated even when malformed. */
   readonly payloadSessionId?: unknown;
+  /** Raw payload thread ID; notify uses it to bind session-less turns to the selected target. */
+  readonly payloadThreadId?: unknown;
   /** Raw E; presence is validated even when malformed. */
   readonly ownerEnvSessionId?: unknown;
   readonly selectedPointer: Pick<SessionPointerReadResult, 'status' | 'state'>;
@@ -120,6 +123,7 @@ function selectedAliases(state: SessionState | undefined): readonly string[] {
     normalizeSessionId(state.previous_native_session_id),
     normalizeSessionId(state.owner_omx_session_id),
     normalizeSessionId(state.owner_codex_session_id),
+    normalizeSessionId(state.codex_session_id),
   ]);
 }
 
@@ -211,6 +215,7 @@ export function evaluateResolvedPromptTurn(input: EvaluateResolvedPromptTurnInpu
   const payloadPresent = hasRawValue(input.payloadSessionId);
   const envPresent = hasRawValue(input.ownerEnvSessionId);
   const payload = normalizeSessionId(input.payloadSessionId);
+  const payloadThread = normalizeSessionId(input.payloadThreadId);
   const ownerEnv = normalizeSessionId(input.ownerEnvSessionId);
   if (payloadPresent && !payload) return diagnostic('payload_session_invalid', input.producer, input.selectedPointer.status, undefined, nowIso);
   if (envPresent && !ownerEnv) return diagnostic('owner_env_invalid', input.producer, input.selectedPointer.status, undefined, nowIso);
@@ -238,6 +243,14 @@ export function evaluateResolvedPromptTurn(input: EvaluateResolvedPromptTurnInpu
   if (!state || !canonical) return diagnostic(input.selectedPointer.status === 'absent' ? 'payload_session_absent' : 'selected_pointer_unusable', input.producer, input.selectedPointer.status, undefined, nowIso);
   if (ownerEnv && !aliases.includes(ownerEnv)) return diagnostic('owner_env_unbound', input.producer, input.selectedPointer.status, 'pointer-fallback', nowIso);
   const owner = fallbackOwner(state, canonical);
+  if (input.producer === 'notify' && !(ownerEnv && aliases.includes(ownerEnv))) {
+    const owners = orderedUnique([owner, ...aliases]);
+    const boundByAlias = Boolean(payloadThread && aliases.includes(payloadThread));
+    const thread = classifyPromptThread(input.threadFacts, owners);
+    if (!payloadThread || (!boundByAlias && thread.kind === 'unknown')) {
+      return diagnostic('notify_thread_unbound', input.producer, input.selectedPointer.status, 'pointer-fallback', nowIso);
+    }
+  }
   return finishAuthorization(input, authorization(canonical, owner, [owner, ...aliases], [canonical, ...aliases], 'pointer-fallback', 'allow', 'allow', input.threadFacts));
 }
 

@@ -29,11 +29,13 @@ import {
   normalizeSessionId,
   resolveSessionPointerContext,
   type SessionPointerContext,
+  type SessionState,
 } from '../hooks/session.js';
 import {
   evaluateResolvedPromptTurn,
   extractSelectedTargetOwnerEvidence,
   preflightSelectedTargetOwner,
+  type PromptThreadFacts,
   type ResolvedPromptTurnContext,
 } from '../hooks/prompt-session-provenance.js';
 import { readTeamModeConfig } from '../config/team-mode.js';
@@ -529,10 +531,37 @@ async function preflightLeaderNotifyTarget(
   return preflightSelectedTargetOwner(context, evidence, 'notify', new Date().toISOString());
 }
 
+async function readNotifyPromptThreadFacts(
+  cwd: string,
+  payloadThreadId: string,
+  currentSessionState: SessionState | undefined,
+): Promise<PromptThreadFacts | undefined> {
+  const candidateId = payloadThreadId.trim();
+  if (!candidateId) return undefined;
+  const currentNativeIds = new Set([
+    safeString(currentSessionState?.native_session_id).trim(),
+    safeString(currentSessionState?.codex_session_id).trim(),
+    safeString(currentSessionState?.owner_codex_session_id).trim(),
+  ].filter(Boolean));
+  const currentTargetAnchored = currentNativeIds.has(candidateId);
+  const { isTrustedSubagentThread, readSubagentTrackingState } = await import('../subagents/tracker.js');
+  const trackingState = await readSubagentTrackingState(cwd).catch(() => null);
+  if (!trackingState) return currentTargetAnchored ? { currentTargetAnchored: true, rootOrDrift: true } : undefined;
+  const roots = Object.values(trackingState.sessions).flatMap((session) => (
+    isTrustedSubagentThread(session, candidateId)
+      ? [session.session_id]
+      : []
+  ));
+  return roots.length > 0 || currentTargetAnchored
+    ? { trackerRootOwnerSessionIds: roots, currentTargetAnchored, rootOrDrift: currentTargetAnchored }
+    : undefined;
+}
+
 async function resolveLeaderNotifyWriteDecision(
   cwd: string,
   stateDir: string,
   payloadSessionId: unknown,
+  payloadThreadId: string,
 ): Promise<LeaderNotifyWriteDecision> {
   const pointerContext = resolveSessionPointerContext(cwd);
   const selectedPointer = await readSessionPointer(pointerContext);
@@ -541,12 +570,22 @@ async function resolveLeaderNotifyWriteDecision(
   const forkScopeExists = normalizedOwnerEnvSessionId
     ? await hasExistingScopedSessionDir(stateDir, normalizedOwnerEnvSessionId)
     : false;
+  const normalizedPayloadSessionId = normalizeSessionId(payloadSessionId);
+  const threadFacts = normalizedPayloadSessionId
+    ? undefined
+    : await readNotifyPromptThreadFacts(
+      cwd,
+      payloadThreadId,
+      selectedPointer.status === 'usable' ? selectedPointer.state : undefined,
+    );
   const context = evaluateResolvedPromptTurn({
     producer: 'notify',
     payloadSessionId,
+    payloadThreadId,
     ownerEnvSessionId,
     selectedPointer,
     forkScopeExists,
+    threadFacts,
     nowIso: new Date().toISOString(),
   });
   const preflightedContext = await preflightLeaderNotifyTarget(stateDir, context);
@@ -675,7 +714,7 @@ async function main() {
   const logsDir = omxLogsDir(cwd);
   const leaderWriteDecision = isTeamWorker
     ? null
-    : await resolveLeaderNotifyWriteDecision(cwd, stateDir, rawPayloadSessionId);
+    : await resolveLeaderNotifyWriteDecision(cwd, stateDir, rawPayloadSessionId, payloadThreadId);
   if (!isTeamWorker && leaderWriteDecision?.context.status === 'rejected') {
     await appendPromptSessionProvenanceRejection(
       leaderWriteDecision.pointerContext,
