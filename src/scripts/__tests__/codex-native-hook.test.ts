@@ -4701,7 +4701,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
     }
   });
 
-  it("surfaces unavailable persisted subagent warnings with one replacement attempt", async () => {
+  it("retries unavailable persisted subagents before replacement guidance", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-subagent-warning-"));
     try {
       const stateDir = join(cwd, ".omx", "state");
@@ -4755,11 +4755,10 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const additionalContext = String(
         (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
-      assert.match(additionalContext, /No compatible saved subagent id is currently marked reopenable/);
       assert.match(additionalContext, /Reopen warnings:/);
       assert.match(additionalContext, /thread-executor-unavailable/);
       assert.match(additionalContext, /last failure: Codex reported missing thread id/);
-      assert.doesNotMatch(additionalContext, /resume_agent\("thread-executor-unavailable"\)/);
+      assert.match(additionalContext, /If a native continuation tool is callable, retry each verified saved agent marked Unavailable once before creating a replacement/);
       assert.match(additionalContext, /attempt one replacement spawn/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
