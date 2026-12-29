@@ -705,6 +705,76 @@ describe('cli/ultragoal', () => {
     });
   });
 
+  for (const kind of ['split_subgoal', 'mark_blocked_superseded']) {
+    const directive = {
+      kind, targetGoalId: 'G001-parent',
+      evidence: 'Build and test are separate steps.', rationale: 'Verify each step independently.',
+    };
+    const create = ['create-goals', '--brief', 'Budget check', '--goal', 'Parent::Parent work.', '--codex-goal-mode', 'per-story'];
+    const steer = (children: object[]) => capture(() => ultragoalCommand([
+      'steer', '--directive-json', JSON.stringify({ ...directive, after: { children } }), '--json',
+    ]));
+
+    for (const tokenBudget of [6400, undefined]) {
+      it(`${kind} preserves child budgets on start and resume (Build: ${tokenBudget ?? 'omitted'})`, async () => {
+        await withCwd(async (cwd) => {
+          await capture(() => ultragoalCommand(create));
+          const result = await steer([
+            { title: 'Build', objective: 'Build the package.', tokenBudget },
+            { title: 'Test', objective: 'Run the tests.', tokenBudget: 3200 },
+          ]);
+          assert.equal(result.exitCode, undefined, result.stderr.join('\n'));
+          const { accepted, plan } = JSON.parse(result.stdout.join('\n'));
+          assert.equal(accepted, true);
+          const children = plan.goals.slice(1);
+          assert.deepEqual(children.map((child: { tokenBudget?: number }) => child.tokenBudget), [tokenBudget, 3200]);
+          assert.deepEqual(JSON.parse(await readFile(join(cwd, plan.goalsPath), 'utf8')), plan);
+          const ledger = await readFile(join(cwd, plan.ledgerPath), 'utf8');
+          const entry = JSON.parse(ledger.trim().split('\n').at(-1)!);
+          assert.equal(entry.event, 'steering_accepted');
+          assert.deepEqual(entry.steering.after.children, children);
+
+          for (const resumed of [false, true]) {
+            const next = await capture(() => ultragoalCommand(['complete-goals', '--json']));
+            const handoff = JSON.parse(next.stdout.join('\n'));
+            assert.equal(handoff.resumed, resumed);
+            assert.equal(handoff.goal.id, 'G002-build');
+            const payload = handoff.instruction.split('create_goal payload:\n')[1].split('\n\n')[0];
+            assert.deepEqual(JSON.parse(payload), tokenBudget === undefined
+              ? { objective: 'Build the package.' }
+              : { objective: 'Build the package.', token_budget: 6400 });
+          }
+        });
+      });
+    }
+
+    it(`${kind} rejects the whole batch for an invalid child tokenBudget`, async () => {
+      await withCwd(async (cwd) => {
+        await capture(() => ultragoalCommand(create));
+        const goalsPath = join(cwd, '.omx/ultragoal/goals.json');
+        const before = await readFile(goalsPath, 'utf8');
+        const invalid = [0, -1, 1.5, '6400', null, true, Number.MAX_SAFE_INTEGER + 1];
+        for (const tokenBudget of invalid) {
+          const result = await steer([
+            { title: 'Build', objective: 'Build the package.', tokenBudget: 6400 },
+            { title: 'Test', objective: 'Run the tests.', tokenBudget },
+          ]);
+          assert.equal(result.exitCode, 1, `tokenBudget: ${JSON.stringify(tokenBudget)}`);
+          const rejected = JSON.parse(result.stdout.join('\n'));
+          assert.equal(rejected.accepted, false);
+          assert.match(rejected.rejectedReasons.join('\n'), /tokenBudget/);
+          assert.deepEqual(rejected.plan, JSON.parse(before));
+        }
+        assert.equal(await readFile(goalsPath, 'utf8'), before);
+        const ledger = await readFile(join(cwd, '.omx/ultragoal/ledger.jsonl'), 'utf8');
+        const events = ledger.trim().split('\n').map(line => JSON.parse(line).event);
+        assert.deepEqual(events, ['plan_created', ...invalid.map(() => 'steering_rejected')]);
+        const next = await capture(() => ultragoalCommand(['complete-goals', '--json']));
+        assert.equal(JSON.parse(next.stdout.join('\n')).goal.id, 'G001-parent');
+      });
+    });
+  }
+
   it('dedupes structured CLI steering by idempotency key', async () => {
     await withCwd(async () => {
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- CLI bridge']));
