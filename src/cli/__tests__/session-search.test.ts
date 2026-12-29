@@ -44,6 +44,16 @@ describe('parseSessionSearchArgs', () => {
     assert.equal(parsed.options.codexHomeDir, '/tmp/codex');
     assert.equal(parsed.json, true);
   });
+
+  it('rejects numbers that are only partly numeric', () => {
+    for (const value of ['1e3', '2.5', '10x', '0x10', '9007199254740992']) {
+      for (const flag of ['--limit', '--context']) {
+        const expected = { message: `Invalid ${flag} value "${value}". Expected a non-negative integer.` };
+        assert.throws(() => parseSessionSearchArgs(['team', flag, value]), expected);
+        assert.throws(() => parseSessionSearchArgs(['team', `${flag}=${value}`]), expected);
+      }
+    }
+  });
 });
 
 describe('parseSessionFrictionArgs', () => {
@@ -55,6 +65,7 @@ describe('parseSessionFrictionArgs', () => {
     assert.equal(parsed.options.codexHomeDir, '/tmp/codex');
     assert.equal(parsed.json, true);
     assert.throws(() => parseSessionFrictionArgs(['raw prompt']), /Unexpected positional argument/);
+    assert.throws(() => parseSessionFrictionArgs(['--limit', '1e3']), /Invalid --limit value "1e3"/);
   });
 });
 

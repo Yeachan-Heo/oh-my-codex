@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir as osTmpdir } from 'node:os';
@@ -17,12 +17,14 @@ import {
   formatDeferredSetupCommand,
   resolveSetupRefreshArgs,
   installDevRuntime,
+  needsPluginSetupRefresh,
   runDeferredGlobalUpdate,
   runGlobalUpdate,
   runImmediateUpdate,
   shouldCheckForUpdates,
   spawnInstalledSetupRefresh,
   writeUserInstallStamp,
+  type UserInstallStamp,
 } from '../update.js';
 import { resolveCachedNativeBinaryPath } from '../native-assets.js';
 import {
@@ -31,6 +33,7 @@ import {
   resolvePackageManagerOwnership,
   type PackageManagerOwnership,
 } from '../package-manager-ownership.js';
+import { computeOmxPluginCacheClaimDigest, inspectLocalOmxMarketplaceRegistration, materializePackagedOmxPluginCache, resolvePackagedOmxMarketplace } from '../plugin-marketplace.js';
 
 const tmpdir = (): string => realpathSync(osTmpdir());
 
@@ -187,6 +190,228 @@ describe('install stamp helpers', () => {
         updated_at: '2026-04-20T00:00:00.000Z',
       });
     } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('round-trips the setup package root and accepts legacy stamps without it', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-install-stamp-root-'));
+    const stampPath = join(root, 'install-state.json');
+    try {
+      await writeUserInstallStamp({
+        installed_version: 'v0.31.7',
+        setup_completed_version: '0.31.7',
+        setup_completed_package_root: join(root, 'package'),
+        updated_at: '2026-12-28T00:00:00.000Z',
+      }, stampPath);
+      assert.equal((await readUserInstallStamp(stampPath))?.setup_completed_package_root, join(root, 'package'));
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.31.7', setup_completed_version: '0.31.7', updated_at: '2026-12-28T00:00:00.000Z',
+      }));
+      assert.equal((await readUserInstallStamp(stampPath))?.setup_completed_package_root, undefined);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('local OMX marketplace registration inspection', () => {
+  const expected = '/tmp/omx-active';
+  const config = (sourceType: unknown, source: unknown) =>
+    `[marketplaces."oh-my-codex-local"]\nsource_type = ${JSON.stringify(sourceType)}\nsource = ${JSON.stringify(source)}\n`;
+
+  it('distinguishes missing, malformed, non-local, invalid, different, and matching registrations', () => {
+    assert.equal(inspectLocalOmxMarketplaceRegistration(null, expected).status, 'missing');
+    assert.equal(inspectLocalOmxMarketplaceRegistration('[broken', expected).status, 'malformed');
+    assert.equal(inspectLocalOmxMarketplaceRegistration(config('git', expected), expected).status, 'non-local');
+    for (const source of ['', '   ', ` ${expected}`, 'relative/path']) {
+      assert.equal(inspectLocalOmxMarketplaceRegistration(config('local', source), expected).status, 'invalid-source');
+    }
+    assert.equal(inspectLocalOmxMarketplaceRegistration(config('local', '/tmp/other'), expected).status, 'different-root');
+    assert.equal(inspectLocalOmxMarketplaceRegistration(config('local', expected), expected).status, 'matching');
+  });
+
+  it('treats missing or invalid expected roots as invalid without resolving relative paths', () => {
+    assert.equal(inspectLocalOmxMarketplaceRegistration(config('local', expected), null).status, 'invalid-source');
+    assert.equal(inspectLocalOmxMarketplaceRegistration(config('local', expected), 'relative').status, 'invalid-source');
+    assert.equal(inspectLocalOmxMarketplaceRegistration(config('local', expected), 42 as unknown as string).status, 'invalid-source');
+    assert.equal(inspectLocalOmxMarketplaceRegistration(config('local', 42), expected).status, 'invalid-source');
+  });
+});
+
+describe('same-version plugin setup freshness predicate', () => {
+  it('requires an enabled plugin and matching team-mode cache before skipping setup refresh', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-update-missing-plugin-cache-'));
+    const oldHome = process.env.CODEX_HOME;
+    const codexHome = join(root, 'codex');
+    const cwd = join(root, 'project');
+    const packageRoot = process.cwd();
+    const setupScopePath = join(cwd, '.omx', 'setup-scope.json');
+    const configPath = join(codexHome, 'config.toml');
+    const packagedMarketplace = await resolvePackagedOmxMarketplace(packageRoot);
+    assert.ok(packagedMarketplace, 'test must run from the packaged repository root');
+    const stamp: UserInstallStamp = {
+      installed_version: '0.31.7',
+      setup_completed_version: '0.31.7',
+      setup_completed_package_root: packageRoot,
+      updated_at: '2026-12-28T00:00:00.000Z',
+    };
+
+    try {
+      process.env.CODEX_HOME = codexHome;
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(setupScopePath, JSON.stringify({ scope: 'user', installMode: 'plugin', teamMode: 'enabled' }));
+      const marketplaceConfig = `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n`;
+      const enabledConfig = `${marketplaceConfig}\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`;
+      await writeFile(configPath, enabledConfig);
+
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true);
+      const materialized = await materializePackagedOmxPluginCache(codexHome, packagedMarketplace, { teamMode: 'enabled' });
+      assert.equal(materialized.status, 'materialized');
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), false);
+
+      await writeFile(configPath, marketplaceConfig);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true, 'missing plugin enablement requires setup refresh');
+      await writeFile(configPath, `${marketplaceConfig}\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = false\n`);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true, 'disabled plugin requires setup refresh');
+      await writeFile(configPath, enabledConfig);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), false, 'enabled plugin with matching Team cache skips setup refresh');
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('checks the project plugin cache instead of a matching user cache', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-update-project-plugin-cache-'));
+    const oldHome = process.env.CODEX_HOME;
+    const userCodexHome = join(root, 'user-codex');
+    const cwd = join(root, 'project');
+    const projectCodexHome = join(cwd, '.codex');
+    const packageRoot = process.cwd();
+    const packagedMarketplace = await resolvePackagedOmxMarketplace(packageRoot);
+    assert.ok(packagedMarketplace, 'test must run from the packaged repository root');
+    const stamp: UserInstallStamp = {
+      installed_version: '0.31.7',
+      setup_completed_version: '0.31.7',
+      setup_completed_package_root: packageRoot,
+      updated_at: '2026-12-28T00:00:00.000Z',
+    };
+
+    try {
+      process.env.CODEX_HOME = userCodexHome;
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(projectCodexHome, { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({
+        scope: 'project',
+        installMode: 'plugin',
+        teamMode: 'enabled',
+      }));
+      await writeFile(join(projectCodexHome, 'config.toml'), `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`);
+
+      const userCache = await materializePackagedOmxPluginCache(userCodexHome, packagedMarketplace, { teamMode: 'enabled' });
+      assert.equal(userCache.status, 'materialized');
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true, 'user cache cannot satisfy project setup freshness');
+
+      const projectCache = await materializePackagedOmxPluginCache(projectCodexHome, packagedMarketplace, { teamMode: 'enabled' });
+      assert.equal(projectCache.status, 'materialized');
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), false, 'project cache satisfies project setup freshness');
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refreshes for stale stamp, registration, or missing cache facts', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-update-freshness-predicate-'));
+    const oldHome = process.env.CODEX_HOME;
+    const codexHome = join(root, 'codex');
+    const packageRoot = join(root, 'active-package');
+    const packageAlias = join(root, 'active-package-alias');
+    const cwd = join(root, 'project');
+    const configPath = join(codexHome, 'config.toml');
+    const projectConfigPath = join(cwd, '.codex', 'config.toml');
+    const setupScopePath = join(cwd, '.omx', 'setup-scope.json');
+    const matchingConfig = `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n`;
+    const aliasConfig = `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageAlias)}\n`;
+    const stamp = (overrides: Partial<UserInstallStamp> = {}): UserInstallStamp => ({
+      installed_version: '0.31.7',
+      setup_completed_version: '0.31.7',
+      setup_completed_package_root: packageRoot,
+      updated_at: '2026-12-28T00:00:00.000Z',
+      ...overrides,
+    });
+    const scenarios: Array<{ name: string; config: string | null; configScope?: 'user' | 'project'; shadowUserConfig?: string; scope?: 'user' | 'project'; installMode?: 'plugin' | 'legacy'; activeRoot?: string | null; stamp: UserInstallStamp | null; expected: boolean | null }> = [
+      { name: 'matching stamp and registration but missing cache', config: matchingConfig, stamp: stamp(), expected: true },
+      { name: 'canonical stamp root alias but missing cache', config: matchingConfig, stamp: stamp({ setup_completed_package_root: packageAlias }), expected: true },
+      { name: 'canonical live registration alias but missing cache', config: aliasConfig, stamp: stamp(), expected: true },
+      {
+        name: 'canonical aliases with a missing suffix',
+        config: `[marketplaces.\"oh-my-codex-local\"]\nsource_type = \"local\"\nsource = ${JSON.stringify(join(packageAlias, 'not-created', 'package'))}\n`,
+        activeRoot: join(packageRoot, 'not-created', 'package'),
+        stamp: stamp({ setup_completed_package_root: join(packageAlias, 'not-created', 'package') }),
+        expected: true,
+      },
+      { name: 'setup version drift', config: matchingConfig, stamp: stamp({ setup_completed_version: '0.31.6' }), expected: true },
+      { name: 'setup package root drift', config: matchingConfig, stamp: stamp({ setup_completed_package_root: join(root, 'old-package') }), expected: true },
+      { name: 'rootless stamp needs setup refresh', config: matchingConfig, stamp: stamp({ setup_completed_package_root: undefined }), expected: true },
+      ...(['', '   ', ` ${packageRoot}`, 'relative/package'] as const).map((invalidRoot) => ({
+        name: `invalid setup package root ${JSON.stringify(invalidRoot)}`,
+        config: matchingConfig,
+        stamp: stamp({ setup_completed_package_root: invalidRoot }),
+        expected: true,
+      })),
+      { name: 'missing registration', config: null, stamp: stamp(), expected: true },
+      { name: 'malformed registration', config: '[marketplaces.\n', stamp: stamp(), expected: true },
+      { name: 'non-local registration', config: `[marketplaces."oh-my-codex-local"]\nsource_type = "git"\nsource = ${JSON.stringify(packageRoot)}\n`, stamp: stamp(), expected: true },
+      ...(['', '   ', ` ${packageRoot}`, 'relative/package'] as const).map((invalidSource) => ({
+        name: `invalid registration source ${JSON.stringify(invalidSource)}`,
+        config: `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(invalidSource)}\n`,
+        stamp: stamp(),
+        expected: true,
+      })),
+      {
+        name: 'non-string registration source is rejected before path comparison',
+        config: `[marketplaces.\"oh-my-codex-local\"]\nsource_type = \"local\"\nsource = 42\n`,
+        stamp: stamp(),
+        expected: true,
+      },
+      {
+        name: 'non-string setup root is rejected before path comparison',
+        config: matchingConfig,
+        stamp: stamp({ setup_completed_package_root: 42 as unknown as string }),
+        expected: true,
+      },
+      { name: 'different registration root', config: `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(join(root, 'other-package'))}\n`, stamp: stamp(), expected: true },
+      { name: 'missing active package root returns refresh without path resolution', config: matchingConfig, activeRoot: null, stamp: stamp(), expected: true },
+      { name: 'project scope reads project config and detects missing cache', config: matchingConfig, configScope: 'project', shadowUserConfig: `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(join(root, 'wrong-user-root'))}\n`, scope: 'project', stamp: stamp(), expected: true },
+      { name: 'legacy setup mode does not use plugin freshness', config: matchingConfig, installMode: 'legacy', stamp: stamp(), expected: null },
+    ];
+
+    try {
+      process.env.CODEX_HOME = codexHome;
+      await mkdir(packageRoot, { recursive: true });
+      await symlink(packageRoot, packageAlias);
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(codexHome, { recursive: true });
+      for (const scenario of scenarios) {
+        const scope = scenario.scope ?? 'user';
+        await writeFile(setupScopePath, JSON.stringify({ scope, installMode: scenario.installMode ?? 'plugin' }));
+        await rm(configPath, { force: true });
+        await rm(projectConfigPath, { force: true });
+        if (scenario.shadowUserConfig !== undefined) await writeFile(configPath, scenario.shadowUserConfig);
+        if (scenario.config !== null) {
+          const targetConfig = scenario.configScope === 'project' ? projectConfigPath : configPath;
+          await mkdir(dirname(targetConfig), { recursive: true });
+          await writeFile(targetConfig, scenario.config);
+        }
+        const result = await needsPluginSetupRefresh(cwd, scenario.activeRoot === undefined ? packageRoot : scenario.activeRoot, '0.31.7', scenario.stamp);
+        assert.equal(result, scenario.expected, scenario.name);
+      }
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
       await rm(root, { recursive: true, force: true });
     }
   });
@@ -903,6 +1128,11 @@ describe('runImmediateUpdate', () => {
       }, null, 2));
 
       const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: join(cwd, 'installed-package'),
+          environment: { ...frozenNpmOwnership.environment, CODEX_HOME: join(cwd, '.codex') },
+        }),
         getCurrentVersion: async () => '0.14.0',
         fetchLatestVersion: async () => {
           latestCalls += 1;
@@ -934,12 +1164,14 @@ describe('runImmediateUpdate', () => {
       const stamp = JSON.parse(await readFile(stampPath, 'utf-8')) as {
         installed_version: string;
         setup_completed_version: string;
+        setup_completed_package_root: string;
         install_channel: string;
         install_source: string;
         install_revision: string;
       };
       assert.equal(stamp.installed_version, '0.14.1');
       assert.equal(stamp.setup_completed_version, '0.14.1');
+      assert.equal(stamp.setup_completed_package_root, join(cwd, 'installed-package'));
     } finally {
       console.log = originalLog;
       if (typeof originalCodexHome === 'string') {
@@ -951,7 +1183,7 @@ describe('runImmediateUpdate', () => {
     }
   });
 
-  it('force-installs stable for explicit update even when npm is already current', async () => {
+  it('force-installs stable and refreshes setup when the expected plugin cache is missing', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-update-now-'));
     const stampPath = join(cwd, '.codex', '.omx', 'install-state.json');
     const originalCodexHome = process.env.CODEX_HOME;
@@ -967,18 +1199,32 @@ describe('runImmediateUpdate', () => {
     process.env.CODEX_HOME = join(cwd, '.codex');
 
     try {
+      const activeRoot = join(cwd, 'installed-package');
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(join(cwd, '.codex'), { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'user', installMode: 'plugin' }));
+      await writeFile(join(cwd, '.codex', 'config.toml'), `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(activeRoot)}\n`);
       await writeUserInstallStamp(
         {
           installed_version: '0.14.0',
           setup_completed_version: '0.14.0',
+          setup_completed_package_root: activeRoot,
+          install_channel: 'dev',
+          install_source: 'preserve-this',
           updated_at: '2026-04-20T00:00:00.000Z',
         },
         stampPath,
       );
 
       const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: join(cwd, 'installed-package'),
+          environment: { ...frozenNpmOwnership.environment, CODEX_HOME: join(cwd, '.codex') },
+        }),
         getCurrentVersion: async () => '0.14.0',
         fetchLatestVersion: async () => '0.14.0',
+        getInstalledVersionAfterUpdate: async () => '0.14.0',
         runGlobalUpdate: (installSource) => {
           updateCalls += 1;
           installSources.push(installSource);
@@ -994,6 +1240,10 @@ describe('runImmediateUpdate', () => {
       assert.equal(updateCalls, 1);
       assert.equal(refreshCalls, 1);
       assert.deepEqual(installSources, [`${PACKAGE_NAME}@latest`]);
+      const stamp = await readUserInstallStamp(stampPath);
+      assert.equal(stamp?.setup_completed_version, '0.14.0');
+      assert.equal(stamp?.setup_completed_package_root, activeRoot);
+      assert.equal(stamp?.install_source, 'oh-my-codex@latest');
       assert.match(logs.join('\n'), /Selected update channel: stable/);
       assert.match(logs.join('\n'), /Running: npm install -g oh-my-codex@latest/);
     } finally {
@@ -1003,6 +1253,133 @@ describe('runImmediateUpdate', () => {
       } else {
         delete process.env.CODEX_HOME;
       }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('runs setup for registration-only drift and stamps the active package root', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-registration-drift-'));
+    const stampPath = join(cwd, '.codex', '.omx', 'install-state.json');
+    const processCodexHome = join(cwd, '.codex');
+    const selectedCodexHome = join(cwd, 'selected-codex-home');
+    const selectedStampPath = join(selectedCodexHome, '.omx', 'install-state.json');
+    const oldHome = process.env.CODEX_HOME;
+    const activeRoot = join(cwd, 'installed-package');
+    let setupCalls = 0;
+    try {
+      process.env.CODEX_HOME = processCodexHome;
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(processCodexHome, { recursive: true });
+      await mkdir(join(processCodexHome, '.omx'), { recursive: true });
+      await mkdir(selectedCodexHome, { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'user' }));
+      await mkdir(join(processCodexHome, 'prompts'), { recursive: true });
+      await writeFile(join(processCodexHome, 'prompts', 'analyst.md'), 'legacy prompt marker');
+      await writeFile(join(processCodexHome, 'config.toml'), `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(activeRoot)}\n`);
+      await writeFile(join(selectedCodexHome, 'config.toml'), `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(join(cwd, 'old-package'))}\n`);
+      const pluginSnapshot = join(selectedCodexHome, 'plugins', 'cache', 'oh-my-codex-local', 'oh-my-codex', '0.14.0');
+      await mkdir(join(pluginSnapshot, '.codex-plugin'), { recursive: true });
+      await writeFile(join(pluginSnapshot, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'oh-my-codex', version: '0.14.0' }));
+      const claimDigest = await computeOmxPluginCacheClaimDigest(pluginSnapshot);
+      await writeFile(join(pluginSnapshot, '.omx-complete'), JSON.stringify({ version: '0.14.0', claimDigest }));
+      await writeUserInstallStamp({
+        installed_version: '0.14.0',
+        setup_completed_version: '0.14.0',
+        setup_completed_package_root: activeRoot,
+        updated_at: '2026-04-20T00:00:00.000Z',
+      }, selectedStampPath);
+      const processStampSentinel = '{"process_home_stamp":"leave-byte-identical"}\n';
+      await writeFile(stampPath, processStampSentinel);
+      const selectedEnvironment = { ...frozenNpmOwnership.environment, CODEX_HOME: selectedCodexHome };
+      assert.equal(
+        await needsPluginSetupRefresh(cwd, activeRoot, '0.14.0', await readUserInstallStamp(selectedStampPath), selectedEnvironment),
+        true,
+      );
+      const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: activeRoot,
+          environment: selectedEnvironment,
+        }),
+        getCurrentVersion: async () => '0.14.0',
+        getInstalledVersionAfterUpdate: async () => '0.14.0',
+        fetchLatestVersion: async () => '0.14.0',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        runSetupRefresh: async () => {
+          setupCalls += 1;
+          await writeFile(join(selectedCodexHome, 'config.toml'), `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(activeRoot)}\n`);
+          return { ok: true, stderr: '' };
+        },
+      });
+      assert.equal(result.status, 'updated');
+      assert.equal(setupCalls, 1);
+      const stamp = await readUserInstallStamp(selectedStampPath);
+      assert.equal(stamp?.setup_completed_version, '0.14.0');
+      assert.equal(stamp?.setup_completed_package_root, activeRoot);
+      assert.equal(await readFile(stampPath, 'utf8'), processStampSentinel);
+
+      const secondResult = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: activeRoot,
+          environment: selectedEnvironment,
+        }),
+        getCurrentVersion: async () => '0.14.0',
+        getInstalledVersionAfterUpdate: async () => '0.14.0',
+        fetchLatestVersion: async () => '0.14.0',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        hydrateRuntime: async () => undefined,
+        runSetupRefresh: async () => { setupCalls += 1; return { ok: true, stderr: '' }; },
+      });
+      assert.equal(secondResult.status, 'updated');
+      assert.equal(setupCalls, 2);
+      const refreshedStamp = await readUserInstallStamp(selectedStampPath);
+      assert.equal(refreshedStamp?.setup_completed_version, '0.14.0');
+      assert.equal(refreshedStamp?.setup_completed_package_root, activeRoot);
+      assert.equal(await readFile(stampPath, 'utf8'), processStampSentinel);
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('surfaces EISDIR on the same-version update path without setup or setup-stamp changes', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-unreadable-config-'));
+    const stampPath = join(cwd, '.codex', '.omx', 'install-state.json');
+    const oldHome = process.env.CODEX_HOME;
+    const activeRoot = join(cwd, 'installed-package');
+    let setupCalls = 0;
+    const original = {
+      installed_version: '0.14.0',
+      setup_completed_version: '0.14.0',
+      setup_completed_package_root: activeRoot,
+      updated_at: '2026-04-20T00:00:00.000Z',
+    };
+    try {
+      process.env.CODEX_HOME = join(cwd, '.codex');
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(join(cwd, '.codex'), { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'user', installMode: 'plugin' }));
+      await mkdir(join(cwd, '.codex', 'config.toml'), { recursive: true });
+      await writeUserInstallStamp(original, stampPath);
+      await assert.rejects(runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: activeRoot,
+          environment: { ...frozenNpmOwnership.environment, CODEX_HOME: join(cwd, '.codex') },
+        }),
+        getCurrentVersion: async () => '0.14.0',
+        getInstalledVersionAfterUpdate: async () => '0.14.0',
+        fetchLatestVersion: async () => '0.14.0',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        runSetupRefresh: async () => { setupCalls += 1; return { ok: true, stderr: '' }; },
+      }), /Cannot read setup config .*EISDIR/);
+      assert.equal(setupCalls, 0);
+      assert.deepEqual(await readUserInstallStamp(stampPath), original);
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
       await rm(cwd, { recursive: true, force: true });
     }
   });
@@ -1038,6 +1415,7 @@ describe('runImmediateUpdate', () => {
       );
 
       const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({ ...frozenNpmOwnership, packageRoot: join(cwd, 'installed-package') }),
         getCurrentVersion: async () => '0.14.0',
         fetchLatestVersion: async () => '0.14.0',
         runGlobalUpdate: (installSource) => {
@@ -1046,7 +1424,7 @@ describe('runImmediateUpdate', () => {
         },
         runSetupRefresh: async () => {
           refreshCalls += 1;
-          assert.deepEqual(setupArgs(cwd), [
+          assert.deepEqual(await setupArgs(cwd), [
             'setup',
             '--scope',
             'user',
@@ -1071,9 +1449,11 @@ describe('runImmediateUpdate', () => {
         install_channel: string;
         install_source: string;
         install_revision: string;
+        setup_completed_package_root: string;
       };
       assert.equal(stamp.installed_version, '0.14.0');
       assert.equal(stamp.setup_completed_version, '0.14.0');
+      assert.equal(stamp.setup_completed_package_root, join(cwd, 'installed-package'));
     } finally {
       console.log = originalLog;
       if (typeof originalCodexHome === 'string') {
@@ -1102,6 +1482,7 @@ describe('runImmediateUpdate', () => {
 
     try {
       const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({ ...frozenNpmOwnership, packageRoot: join(cwd, 'installed-package') }),
         getCurrentVersion: async () => '0.14.0',
         fetchLatestVersion: async () => {
           latestCalls += 1;
@@ -1136,6 +1517,7 @@ describe('runImmediateUpdate', () => {
         install_source: string;
         install_revision: string;
         dev_base_version: string;
+        setup_completed_package_root: string;
       };
       assert.equal(stamp.installed_version, '0.15.0');
       assert.equal(stamp.setup_completed_version, '0.15.0');
@@ -1143,6 +1525,7 @@ describe('runImmediateUpdate', () => {
       assert.equal(stamp.install_source, 'github:Yeachan-Heo/oh-my-codex#dev');
       assert.equal(stamp.install_revision, '1234567890ab');
       assert.equal(stamp.dev_base_version, '0.15.0');
+      assert.equal(stamp.setup_completed_package_root, join(cwd, 'installed-package'));
     } finally {
       console.log = originalLog;
       if (typeof originalCodexHome === 'string') {
@@ -1163,6 +1546,7 @@ describe('runImmediateUpdate', () => {
 
     try {
       const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({ ...frozenNpmOwnership, packageRoot: join(cwd, 'installed-package') }),
         getCurrentVersion: async () => '0.18.10',
         fetchLatestVersion: async () => '0.18.11',
         runGlobalUpdate: () => ({ ok: true, stderr: '', revision: '4dd0f6455772' }),
@@ -1178,12 +1562,14 @@ describe('runImmediateUpdate', () => {
         install_channel: string;
         install_revision: string;
         dev_base_version: string;
+        setup_completed_package_root: string;
       };
       assert.equal(stamp.installed_version, '0.18.10');
       assert.equal(stamp.setup_completed_version, '0.18.10');
       assert.equal(stamp.install_channel, 'dev');
       assert.equal(stamp.install_revision, '4dd0f6455772');
       assert.equal(stamp.dev_base_version, '0.18.11');
+      assert.equal(stamp.setup_completed_package_root, join(cwd, 'installed-package'));
     } finally {
       if (typeof originalCodexHome === 'string') {
         process.env.CODEX_HOME = originalCodexHome;
@@ -1209,6 +1595,7 @@ describe('runImmediateUpdate', () => {
 
     try {
       const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({ ...frozenNpmOwnership, packageRoot: join(cwd, 'installed-package') }),
         getCurrentVersion: async () => '0.14.0',
         fetchLatestVersion: async () => '0.14.1',
         writeUpdateState: async () => {
@@ -1254,7 +1641,15 @@ describe('runImmediateUpdate', () => {
     process.env.CODEX_HOME = join(cwd, '.codex');
 
     try {
+      const oldStamp = {
+        installed_version: '0.13.9',
+        setup_completed_version: '0.13.8',
+        setup_completed_package_root: join(cwd, 'old-package-root'),
+        updated_at: '2026-12-27T00:00:00.000Z',
+      } satisfies UserInstallStamp;
+      await writeUserInstallStamp(oldStamp, stampPath);
       const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({ ...frozenNpmOwnership, packageRoot: join(cwd, 'new-package-root') }),
         getCurrentVersion: async () => '0.14.0',
         fetchLatestVersion: async () => '0.14.1',
         runGlobalUpdate: () => ({ ok: true, stderr: '' }),
@@ -1267,7 +1662,115 @@ describe('runImmediateUpdate', () => {
       assert.equal(result.status, 'failed');
       assert.equal(refreshCalls, 1);
       assert.match(logs.join('\n'), /Update installed, but the setup refresh failed/);
-      await assert.rejects(readFile(stampPath, 'utf-8'));
+      assert.deepEqual(await readUserInstallStamp(stampPath), oldStamp);
+    } finally {
+      console.log = originalLog;
+      if (typeof originalCodexHome === 'string') {
+        process.env.CODEX_HOME = originalCodexHome;
+      } else {
+        delete process.env.CODEX_HOME;
+      }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('repairs a rootless legacy setup stamp and skips refresh on the next freshness check', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-legacy-rootless-'));
+    const codexHome = join(cwd, 'codex-home');
+    const packageRoot = join(cwd, 'active-package');
+    const stampPath = join(codexHome, '.omx', 'install-state.json');
+    const configPath = join(codexHome, 'config.toml');
+    const originalCodexHome = process.env.CODEX_HOME;
+    const originalLog = console.log;
+    const logs: string[] = [];
+    let refreshCalls = 0;
+    let updateCalls = 0;
+
+    console.log = (...args: unknown[]) => logs.push(args.map((arg) => String(arg)).join(' '));
+    process.env.CODEX_HOME = codexHome;
+    try {
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'user', installMode: 'plugin' }));
+      await writeFile(configPath, `[marketplaces.\"oh-my-codex-local\"]\nsource_type = \"local\"\nsource = ${JSON.stringify(packageRoot)}\n`);
+      await writeUserInstallStamp({
+        installed_version: '0.31.7',
+        setup_completed_version: '0.31.7',
+        updated_at: '2026-12-28T00:00:00.000Z',
+      }, stampPath);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', await readUserInstallStamp(stampPath)), true);
+
+      const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({ ...frozenNpmOwnership, packageRoot }),
+        getCurrentVersion: async () => '0.31.7',
+        fetchLatestVersion: async () => '0.31.7',
+        runGlobalUpdate: () => {
+          updateCalls += 1;
+          return { ok: true, stderr: '' };
+        },
+        getInstalledVersionAfterUpdate: async () => '0.31.7',
+        hydrateRuntime: async () => undefined,
+        runSetupRefresh: async () => {
+          refreshCalls += 1;
+          return { ok: true, stderr: '' };
+        },
+      });
+
+      assert.equal(result.status, 'updated', logs.join('\n'));
+      assert.equal(updateCalls, 1);
+      assert.equal(refreshCalls, 1);
+      const repairedStamp = await readUserInstallStamp(stampPath);
+      assert.equal(repairedStamp?.setup_completed_version, '0.31.7');
+      assert.equal(repairedStamp?.setup_completed_package_root, packageRoot);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', repairedStamp), true);
+      assert.match(logs.join('\n'), /Updated stable channel to v0\.31\.7/);
+    } finally {
+      console.log = originalLog;
+      if (typeof originalCodexHome === 'string') process.env.CODEX_HOME = originalCodexHome;
+      else delete process.env.CODEX_HOME;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not advance setup provenance when explicit update has no validated active package root', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-missing-package-root-'));
+    const stampPath = join(cwd, '.codex', '.omx', 'install-state.json');
+    const originalCodexHome = process.env.CODEX_HOME;
+    const originalLog = console.log;
+    const logs: string[] = [];
+    let refreshCalls = 0;
+
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(' '));
+    };
+    process.env.CODEX_HOME = join(cwd, '.codex');
+
+    try {
+      const oldStamp = {
+        installed_version: '0.13.9',
+        setup_completed_version: '0.13.8',
+        setup_completed_package_root: join(cwd, 'old-package-root'),
+        updated_at: '2026-12-27T00:00:00.000Z',
+      } satisfies UserInstallStamp;
+      await writeUserInstallStamp(oldStamp, stampPath);
+
+      const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({ ...frozenNpmOwnership, packageRoot: '' }),
+        getCurrentVersion: async () => '0.14.0',
+        fetchLatestVersion: async () => '0.14.1',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        runSetupRefresh: async (_refreshCwd, ownership) => {
+          refreshCalls += 1;
+          assert.equal(ownership?.packageRoot, '', 'the empty ownership root must stay unknown');
+          return { ok: true, stderr: '' };
+        },
+      });
+
+      assert.equal(result.status, 'failed');
+      assert.equal(refreshCalls, 1);
+      assert.match(logs.join('\n'), /validated active package root is unavailable; setup provenance was not stamped/);
+      assert.deepEqual(await readUserInstallStamp(stampPath), oldStamp);
+      assert.notEqual((await readUserInstallStamp(stampPath))?.setup_completed_package_root, cwd);
     } finally {
       console.log = originalLog;
       if (typeof originalCodexHome === 'string') {
@@ -1351,9 +1854,13 @@ describe('runDeferredGlobalUpdate', () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-deferred-update-'));
     const calls: Array<{ command: string; args: string[]; options: Record<string, unknown> }> = [];
     const listeners: string[] = [];
+    const ownership: PackageManagerOwnership = {
+      ...frozenNpmOwnership,
+      environment: { ...frozenNpmOwnership.environment, CODEX_HOME: join(cwd, 'codex-home') },
+    };
 
     try {
-      const result = runDeferredGlobalUpdate(
+      const result = await runDeferredGlobalUpdate(
         cwd,
         ((command, args, options) => {
           calls.push({ command, args: args as string[], options: (options ?? {}) as Record<string, unknown> });
@@ -1367,10 +1874,7 @@ describe('runDeferredGlobalUpdate', () => {
         }) as typeof import('node:child_process').spawn,
         'win32',
         12345,
-        {
-          ...frozenNpmOwnership,
-          environment: { ...frozenNpmOwnership.environment },
-        },
+        ownership,
       );
 
       assert.equal(result.ok, true);
@@ -1390,18 +1894,15 @@ describe('runDeferredGlobalUpdate', () => {
         cwd,
         logPath: result.logPath,
         parentPid: 12345,
-        ownership: {
-          ...frozenNpmOwnership,
-          environment: { ...frozenNpmOwnership.environment },
-        },
-        setupArgs: ['setup'],
+        ownership,
+        setupArgs: ['setup', '--scope', 'user', '--plugin'],
       });
       assert.deepEqual(listeners, ['error']);
       assert.equal(calls[0]?.options.detached, true);
       assert.equal(calls[0]?.options.stdio, 'ignore');
       assert.equal(calls[0]?.options.windowsHide, true);
       assert.equal(calls[0]?.options.cwd, cwd);
-      assert.deepEqual(calls[0]?.options.env, { OMX_UPDATE_TEST: '1' });
+      assert.deepEqual(calls[0]?.options.env, ownership.environment);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -1412,7 +1913,7 @@ describe('runDeferredGlobalUpdate', () => {
     let payloadPath = '';
 
     try {
-      const result = runDeferredGlobalUpdate(
+      const result = await runDeferredGlobalUpdate(
         cwd,
         ((_command, args) => {
           payloadPath = String((args as readonly string[])[1]);
@@ -1447,7 +1948,7 @@ describe('runDeferredGlobalUpdate', () => {
         JSON.stringify({ scope: 'user', installMode: 'plugin', mcpMode: 'none', teamMode: 'disabled' }, null, 2),
       );
 
-      const result = runDeferredGlobalUpdate(
+      const result = await runDeferredGlobalUpdate(
         cwd,
         ((command, args, options) => {
           calls.push({ command, args: args as string[], options: (options ?? {}) as Record<string, unknown> });
@@ -1485,7 +1986,7 @@ describe('runDeferredGlobalUpdate', () => {
         JSON.stringify({ scope: 'user', installMode: 'plugin', mcpMode: 'none', teamMode: 'disabled' }, null, 2),
       );
 
-      const result = runDeferredGlobalUpdate(
+      const result = await runDeferredGlobalUpdate(
         cwd,
         ((command, args) => {
           calls.push({ command, args: args as string[] });
@@ -1597,6 +2098,7 @@ describe('deferred update worker', () => {
       assert.deepEqual({ ...stamp, updated_at: undefined }, {
         installed_version: '0.14.1',
         setup_completed_version: '0.14.1',
+        setup_completed_package_root: packageRoot,
         install_channel: 'stable',
         install_source: 'oh-my-codex@latest',
         package_manager: 'npm',
@@ -1606,9 +2108,34 @@ describe('deferred update worker', () => {
       await assert.rejects(readFile(payloadPath), { code: 'ENOENT' });
       await assert.rejects(readFile(stage), { code: 'ENOENT' });
 
+      const failedSetupStamp = {
+        installed_version: '0.14.0',
+        setup_completed_version: '0.13.9',
+        setup_completed_package_root: join(root, 'old-package-root'),
+        updated_at: '2026-12-27T00:00:00.000Z',
+      };
+      await writeFile(stampPath, JSON.stringify(failedSetupStamp));
+      await writeFile(cliPath, 'process.exitCode = 17;\n');
+      await mkdir(stage, { mode: 0o700 });
+      await writeFile(payloadPath, serialized, { mode: 0o600 });
+      const setupFailure = spawnSync(process.execPath, [workerPath, payloadPath, digest(serialized), digest(await readFile(workerPath))], {
+        encoding: 'utf-8',
+        timeout: 10000,
+      });
+      assert.equal(setupFailure.status, 1, setupFailure.stderr);
+      assert.deepEqual(JSON.parse(await readFile(stampPath, 'utf-8')), failedSetupStamp);
+      assert.match(await readFile(join(root, 'update.log'), 'utf-8'), /Deferred update failed: setup exited 17/);
+      await assert.rejects(readFile(stage), { code: 'ENOENT' });
+
       // An external launcher owns this Codex home. Updating must not replay the
       // persisted OMX setup, even if the preceding install used that setup.
       await rm(capturePath);
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.14.0',
+        setup_completed_version: '0.13.9',
+        setup_completed_package_root: join(root, 'old-package-root'),
+        updated_at: '2026-12-27T00:00:00.000Z',
+      }));
       await mkdir(stage, { mode: 0o700 });
       const externallyManaged = JSON.stringify({
         ...JSON.parse(serialized),
@@ -1623,7 +2150,8 @@ describe('deferred update worker', () => {
       assert.equal(existsSync(capturePath), false);
       const externalStamp = JSON.parse(await readFile(stampPath, 'utf-8'));
       assert.equal(externalStamp.installed_version, '0.14.1');
-      assert.equal(externalStamp.setup_completed_version, undefined);
+      assert.equal(externalStamp.setup_completed_version, '0.13.9');
+      assert.equal(externalStamp.setup_completed_package_root, join(root, 'old-package-root'));
       assert.match(await readFile(join(root, 'update.log'), 'utf-8'), /setup is managed by the launcher/);
       await assert.rejects(readFile(stage), { code: 'ENOENT' });
 
@@ -1789,9 +2317,9 @@ describe('post-update setup refresh handoff', () => {
     }
   });
 
-  it('does not impose a timeout on the interactive setup refresh handoff', () => {
+  it('does not impose a timeout on the interactive setup refresh handoff', async () => {
     let receivedTimeout: unknown = Symbol('unset');
-    const result = spawnInstalledSetupRefresh(
+    const result = await spawnInstalledSetupRefresh(
       '/tmp/omx.js',
       '/tmp/project',
       ((_command, _args, options) => {
@@ -1804,13 +2332,13 @@ describe('post-update setup refresh handoff', () => {
     assert.equal(receivedTimeout, undefined);
   });
 
-  it('passes the frozen environment unchanged to the immediate update setup child', () => {
+  it('passes the frozen environment unchanged to the immediate update setup child', async () => {
     const frozenEnvironment: NodeJS.ProcessEnv = {
       CODEX_HOME: '/frozen/codex-home',
     };
     let receivedEnvironment: NodeJS.ProcessEnv | undefined;
 
-    const result = spawnInstalledSetupRefresh(
+    const result = await spawnInstalledSetupRefresh(
       '/tmp/omx.js',
       '/tmp/project',
       ((_command, _args, options) => {
@@ -1836,7 +2364,7 @@ describe('post-update setup refresh handoff', () => {
         JSON.stringify({ scope: 'user', installMode: 'plugin', mcpMode: 'none', teamMode: 'disabled' }, null, 2),
       );
 
-      const result = spawnInstalledSetupRefresh(
+      const result = await spawnInstalledSetupRefresh(
         '/tmp/omx.js',
         cwd,
         ((command, args) => {
@@ -1857,7 +2385,7 @@ describe('post-update setup refresh handoff', () => {
         'none',
         '--disable-team',
       ]);
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), [
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd), [
         'setup',
         '--scope',
         'user',
@@ -1868,6 +2396,133 @@ describe('post-update setup refresh handoff', () => {
       ]);
     } finally {
       await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('defaults an unconfigured update setup refresh to user-scope plugin delivery', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-default-plugin-refresh-'));
+    const userCodexHome = await mkdtemp(join(tmpdir(), 'omx-update-default-plugin-home-'));
+
+    try {
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), [
+        'setup',
+        '--scope',
+        'user',
+        '--plugin',
+      ]);
+
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await writeFile(
+        join(cwd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'user' }, null, 2),
+      );
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), [
+        'setup',
+        '--scope',
+        'user',
+        '--plugin',
+      ]);
+
+      await writeFile(
+        join(cwd, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'project' }, null, 2),
+      );
+
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), [
+        'setup',
+        '--scope',
+        'project',
+      ]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await rm(userCodexHome, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves a user legacy install when update starts from a folder without setup preferences', async () => {
+    const setupFolder = await mkdtemp(join(tmpdir(), 'omx-update-legacy-setup-folder-'));
+    const updateFolder = await mkdtemp(join(tmpdir(), 'omx-update-legacy-update-folder-'));
+    const userCodexHome = await mkdtemp(join(tmpdir(), 'omx-update-legacy-codex-home-'));
+
+    try {
+      await mkdir(join(setupFolder, '.omx'), { recursive: true });
+      await writeFile(
+        join(setupFolder, '.omx', 'setup-scope.json'),
+        JSON.stringify({ scope: 'user', installMode: 'legacy' }, null, 2),
+      );
+      const skillDir = join(userCodexHome, 'skills', 'legacy-example');
+      await mkdir(skillDir, { recursive: true });
+      await writeFile(
+        join(skillDir, 'SKILL.md'),
+        '---\nname: legacy-example\ndescription: "Existing user skill"\n---\n\nExisting legacy skill.\n',
+      );
+      const receiptDir = join(userCodexHome, '.omx', 'state', 'setup');
+      await mkdir(receiptDir, { recursive: true });
+      const receiptPath = join(receiptDir, 'installed-skills.json');
+      await writeFile(
+        receiptPath,
+        JSON.stringify({ version: 1, skills: { 'legacy-example': { files: { 'SKILL.md': '0'.repeat(64) } } } }),
+      );
+
+      assert.deepEqual(await resolveSetupRefreshArgs(updateFolder, userCodexHome), [
+        'setup',
+        '--scope',
+        'user',
+        '--legacy',
+      ]);
+
+      await rm(receiptPath, { force: true });
+      await writeFile(
+        join(skillDir, 'SKILL.md'),
+        '---\nname: legacy-example\ndescription: "[OMX] Existing user skill"\n---\n\nExisting legacy skill.\n',
+      );
+      assert.deepEqual(await resolveSetupRefreshArgs(updateFolder, userCodexHome), [
+        'setup',
+        '--scope',
+        'user',
+        '--legacy',
+      ]);
+
+      const pluginSnapshot = join(
+        userCodexHome,
+        'plugins',
+        'cache',
+        'oh-my-codex-local',
+        'oh-my-codex',
+        '0.31.7',
+      );
+      await mkdir(join(pluginSnapshot, '.codex-plugin'), { recursive: true });
+      await writeFile(
+        join(pluginSnapshot, '.codex-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'oh-my-codex', version: '0.31.7' }),
+      );
+      const claimDigest = await computeOmxPluginCacheClaimDigest(pluginSnapshot);
+      await writeFile(
+        join(pluginSnapshot, '.omx-complete'),
+        JSON.stringify({ version: '0.31.7', claimDigest }),
+      );
+      assert.deepEqual(await resolveSetupRefreshArgs(updateFolder, userCodexHome), [
+        'setup',
+        '--scope',
+        'user',
+        '--plugin',
+      ]);
+
+      await rm(join(userCodexHome, 'plugins'), { recursive: true, force: true });
+      await rm(skillDir, { recursive: true, force: true });
+      const promptDir = join(userCodexHome, 'prompts');
+      await mkdir(promptDir, { recursive: true });
+      await writeFile(join(promptDir, 'architect.md'), '# Existing legacy prompt\n');
+      assert.deepEqual(await resolveSetupRefreshArgs(updateFolder, userCodexHome), [
+        'setup',
+        '--scope',
+        'user',
+        '--legacy',
+      ]);
+    } finally {
+      await rm(setupFolder, { recursive: true, force: true });
+      await rm(updateFolder, { recursive: true, force: true });
+      await rm(userCodexHome, { recursive: true, force: true });
     }
   });
 
@@ -1882,7 +2537,7 @@ describe('post-update setup refresh handoff', () => {
         JSON.stringify({ scope: 'project-local', installMode: 'plugin', mcpMode: 'none' }, null, 2),
       );
 
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), [
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd), [
         'setup',
         '--scope',
         'project',
@@ -1903,11 +2558,11 @@ describe('persisted merge policy update replay', () => {
       await mkdir(join(cwd, '.omx'), { recursive: true });
       const statePath = join(cwd, '.omx', 'setup-scope.json');
       await writeFile(statePath, JSON.stringify({ scope: 'user', installMode: 'plugin', mergeAgents: true, force: true }));
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'user', '--plugin', '--merge-agents']);
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'user', '--plugin', '--merge-agents']);
 
       await writeFile(statePath, JSON.stringify({ scope: 'project', mcpMode: 'compat', teamMode: 'disabled', mergeAgents: false }));
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'project', '--mcp', 'compat', '--disable-team', '--no-merge-agents']);
-      assert.doesNotMatch(resolveSetupRefreshArgs(cwd).join(' '), /--force/);
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd), ['setup', '--scope', 'project', '--mcp', 'compat', '--disable-team', '--no-merge-agents']);
+      assert.doesNotMatch((await resolveSetupRefreshArgs(cwd)).join(' '), /--force/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -1915,39 +2570,45 @@ describe('persisted merge policy update replay', () => {
 
   it('does not replay malformed, unscoped, invalid-scope, or nonboolean merge policy records', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-update-merge-policy-invalid-'));
+    const userCodexHome = await mkdtemp(join(tmpdir(), 'omx-update-merge-policy-invalid-home-'));
     try {
       await mkdir(join(cwd, '.omx'), { recursive: true });
       const statePath = join(cwd, '.omx', 'setup-scope.json');
 		for (const [record, expected] of [
-			[{ mergeAgents: true }, ["setup"]],
-			[{ scope: "workspace", mergeAgents: true }, ["setup"]],
-			[{ scope: "user", mergeAgents: "true" }, ["setup", "--scope", "user"]],
+			[{ mergeAgents: true }, ["setup", "--scope", "user", "--plugin"]],
+			[{ scope: "workspace", mergeAgents: true }, ["setup", "--scope", "user", "--plugin"]],
+			[{ scope: "user", mergeAgents: "true" }, ["setup", "--scope", "user", "--plugin"]],
 		] as const) {
 			await writeFile(statePath, JSON.stringify(record));
-			assert.deepEqual(resolveSetupRefreshArgs(cwd), expected);
+			assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), expected);
 		}
       await writeFile(statePath, '{ broken');
-      assert.deepEqual(resolveSetupRefreshArgs(cwd), ['setup']);
+      assert.deepEqual(await resolveSetupRefreshArgs(cwd, userCodexHome), ['setup', '--scope', 'user', '--plugin']);
     } finally {
       await rm(cwd, { recursive: true, force: true });
+      await rm(userCodexHome, { recursive: true, force: true });
     }
   });
 
   it('snapshots merge-policy argv in the detached Node-worker payload on every platform', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-update-merge-policy-snapshot-'));
+    const ownership: PackageManagerOwnership = {
+      ...frozenNpmOwnership,
+      environment: { ...frozenNpmOwnership.environment, CODEX_HOME: join(cwd, 'codex-home') },
+    };
     const calls: Array<{ args: string[] }> = [];
     try {
       await mkdir(join(cwd, '.omx'), { recursive: true });
       await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'user', mergeAgents: false, force: true }));
       for (const platform of ['linux', 'win32'] as NodeJS.Platform[]) {
         calls.length = 0;
-        const result = runDeferredGlobalUpdate(cwd, ((_, args) => {
+        const result = await runDeferredGlobalUpdate(cwd, ((_, args) => {
           calls.push({ args: args as string[] });
           return { once() { return this; }, unref() {} } as unknown as ReturnType<typeof import('node:child_process').spawn>;
-        }) as typeof import('node:child_process').spawn, platform, 12345, frozenNpmOwnership);
+        }) as typeof import('node:child_process').spawn, platform, 12345, ownership);
         assert.equal(result.ok, true);
         const payload = JSON.parse(await readFile(calls[0]?.args[1] ?? '', 'utf-8')) as { setupArgs: string[] };
-        assert.deepEqual(payload.setupArgs, ['setup', '--scope', 'user', '--no-merge-agents']);
+        assert.deepEqual(payload.setupArgs, ['setup', '--scope', 'user', '--plugin', '--no-merge-agents']);
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -2471,16 +3132,20 @@ describe('package-manager ownership', () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-deferred-bun-'));
     try {
       const deferredCalls: Array<{ command: string; args: string[] }> = [];
-      const deferred = runDeferredGlobalUpdate(cwd, ((command, args) => {
+      const deferredOwner: PackageManagerOwnership = {
+        ...owner,
+        environment: { ...owner.environment, CODEX_HOME: join(cwd, 'codex-home') },
+      };
+      const deferred = await runDeferredGlobalUpdate(cwd, ((command, args) => {
         deferredCalls.push({ command, args: args as string[] });
         return { once() { return this; }, unref() {} } as unknown as ReturnType<typeof import('node:child_process').spawn>;
-      }) as typeof import('node:child_process').spawn, 'linux', 12345, owner);
+      }) as typeof import('node:child_process').spawn, 'linux', 12345, deferredOwner);
       assert.equal(deferred.ok, true);
       assert.equal(deferredCalls[0]?.command, process.execPath);
       assert.match(deferredCalls[0]?.args[0] ?? '', /update-worker\.js$/);
       const payload = JSON.parse(await readFile(deferredCalls[0]?.args[1] ?? '', 'utf-8')) as { ownership: PackageManagerOwnership; setupArgs: string[] };
-      assert.deepEqual(payload.ownership, owner);
-      assert.deepEqual(payload.setupArgs, ['setup']);
+      assert.deepEqual(payload.ownership, deferredOwner);
+      assert.deepEqual(payload.setupArgs, ['setup', '--scope', 'user', '--plugin']);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -2516,7 +3181,7 @@ describe('package-manager ownership', () => {
         assert.deepEqual(managerCalls, []);
 
         const workerCalls: string[] = [];
-        const deferred = runDeferredGlobalUpdate(cwd, ((command) => {
+      const deferred = await runDeferredGlobalUpdate(cwd, ((command) => {
           workerCalls.push(command);
           return { once() { return this; }, unref() {} } as unknown as ReturnType<typeof import('node:child_process').spawn>;
         }) as typeof import('node:child_process').spawn, 'linux', 12345, ownership);

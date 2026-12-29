@@ -82,8 +82,8 @@ export interface ParsedSessionLockArgs {
 }
 
 function parsePositiveInteger(value: string, flag: string): number {
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isInteger(parsed) || parsed < 0) {
+  const parsed = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(parsed)) {
     throw new Error(`Invalid ${flag} value "${value}". Expected a non-negative integer.`);
   }
   return parsed;

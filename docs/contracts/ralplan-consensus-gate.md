@@ -85,9 +85,12 @@ updated from child lifecycle events only when already observed. These records
 never contain prompts, task text, messages, or transcripts, and are descriptive
 handles rather than proof of assignment identity.
 
-Only explicit continuation/reopen tools (`followup_task`, `resume_agent`) are
-recorded as review `continue` decisions; generic input/message tools are not
-counted as review continuation evidence. A spawn that fails before child
+V2 `followup_task` and V1 `resume_agent` remain valid review continuation
+evidence. V1 `send_input` counts only for a direct next review or verification
+assignment to the exact tracked Architect/Critic child in the current session,
+with its role derived from tracked metadata; generic, interrupted, ambiguous,
+unrelated, retracted, and cross-session sends are excluded. Delivery alone does
+not prove review completion or verdict. A spawn that fails before child
 correlation removes its pending decision and restores any consumed reason; a
 spawn denied before execution consumes neither. A failed continuation is marked
 `continuation_failed` and does not count as corrective review evidence. When the active run has no

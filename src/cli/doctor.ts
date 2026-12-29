@@ -100,6 +100,7 @@ import {
 	discoverOmxPluginCacheDirs,
 	expectedPackagedOmxSkillNames,
 	getPinnedLauncherIncompatibilityReason,
+	inspectLocalOmxMarketplaceRegistration,
 	packagedOmxPluginVersion,
 	omxPluginCacheProvenanceReason,
 	pluginHookCacheMatchesPackaged,
@@ -3688,17 +3689,6 @@ async function checkPluginMarketplaceRegistration(
 	configPath: string,
 	codexHomeDir: string,
 ): Promise<Check> {
-	const packagedMarketplace = await resolvePackagedOmxMarketplace(
-		getPackageRoot(),
-	);
-	if (!packagedMarketplace) {
-		return {
-			name: "Skills",
-			status: "warn",
-			message: `plugin mode selected, but packaged ${OMX_LOCAL_MARKETPLACE_NAME} metadata was not found; reinstall oh-my-codex or run from a package that includes plugins/`,
-		};
-	}
-
 	if (!existsSync(configPath)) {
 		return {
 			name: "Skills",
@@ -3707,39 +3697,65 @@ async function checkPluginMarketplaceRegistration(
 		};
 	}
 
+	let content: string;
+	let registrationStatus: ReturnType<typeof inspectLocalOmxMarketplaceRegistration>;
 	try {
-		const content = await readFile(configPath, "utf-8");
-		const { marketplace: registration, plugin } =
-			getParsedPluginMarketplaceConfig(content);
-		if (!registration) {
-			return {
-				name: "Skills",
-				status: "warn",
-				message: `plugin mode selected, but Codex marketplace ${OMX_LOCAL_MARKETPLACE_NAME} is not registered; run "omx setup --plugin --force"`,
-			};
-		}
-		if (registration.source_type !== "local") {
-			return {
-				name: "Skills",
-				status: "warn",
-				message: `Codex marketplace ${OMX_LOCAL_MARKETPLACE_NAME} has source_type=${String(registration.source_type)} (expected local); run "omx setup --plugin --force"`,
-			};
-		}
-		if (registration.source !== getPackageRoot()) {
-			return {
-				name: "Skills",
-				status: "warn",
-				message: `Codex marketplace ${OMX_LOCAL_MARKETPLACE_NAME} points to ${String(registration.source)} (expected ${getPackageRoot()}); run "omx setup --plugin --force"`,
-			};
-		}
-		if (plugin?.enabled !== true) {
-			return {
-				name: "Skills",
-				status: "warn",
-				message: `Codex plugin ${OMX_LOCAL_PLUGIN_CONFIG_KEY} is not enabled; run "omx setup --plugin --force"`,
-			};
-		}
+		content = await readFile(configPath, "utf-8");
+		registrationStatus = inspectLocalOmxMarketplaceRegistration(content, getPackageRoot());
+	} catch (error) {
+		return {
+			name: "Skills",
+			status: "fail",
+			message: `cannot read or parse config.toml for plugin marketplace registration: ${error instanceof Error ? error.message : String(error)}`,
+		};
+	}
+	if (registrationStatus.status === "malformed") {
+		return {
+			name: "Skills",
+			status: "warn",
+			message: `Codex marketplace ${OMX_LOCAL_MARKETPLACE_NAME} registration is malformed in config.toml; repair it with "omx setup --plugin --force"`,
+		};
+	}
+	if (registrationStatus.status === "missing") {
+		return {
+			name: "Skills",
+			status: "warn",
+			message: `plugin mode selected, but Codex marketplace ${OMX_LOCAL_MARKETPLACE_NAME} is not registered; run "omx setup --plugin --force"`,
+		};
+	}
+	if (registrationStatus.status === "non-local") {
+		return {
+			name: "Skills",
+			status: "warn",
+			message: `Codex marketplace ${OMX_LOCAL_MARKETPLACE_NAME} has a non-local source type; source ${String(registrationStatus.source ?? "unknown")}; expected local source root ${getPackageRoot()}; run "omx setup --plugin --force"`,
+		};
+	}
+	if (registrationStatus.status !== "matching") {
+		return {
+			name: "Skills",
+			status: "warn",
+			message: `Codex marketplace ${OMX_LOCAL_MARKETPLACE_NAME} registration status is ${registrationStatus.status}; source ${String(registrationStatus.source ?? "unknown")}; expected local source root ${getPackageRoot()}; run "omx setup --plugin --force"`,
+		};
+	}
+	const marketplaceRegistrationSummary = `live marketplace registration status matching; source ${String(registrationStatus.source ?? "unknown")}; expected local source root ${getPackageRoot()}`;
+	const { plugin } = getParsedPluginMarketplaceConfig(content);
+	if (plugin?.enabled !== true) {
+		return {
+			name: "Skills",
+			status: "warn",
+			message: `Codex plugin ${OMX_LOCAL_PLUGIN_CONFIG_KEY} is not enabled; ${marketplaceRegistrationSummary}; run "omx setup --plugin --force"`,
+		};
+	}
+	const packagedMarketplace = await resolvePackagedOmxMarketplace(getPackageRoot());
+	if (!packagedMarketplace) {
+		return {
+			name: "Skills",
+			status: "warn",
+			message: `plugin mode selected, but packaged ${OMX_LOCAL_MARKETPLACE_NAME} metadata was not found; ${marketplaceRegistrationSummary}; reinstall oh-my-codex or run from a package that includes plugins/`,
+		};
+	}
 
+	try {
 		const [packagedManifestVersion, expectedSkillNames, cacheDirs] =
 			await Promise.all([
 				packagedOmxPluginVersion(packagedMarketplace),
@@ -3750,14 +3766,14 @@ async function checkPluginMarketplaceRegistration(
 			return {
 				name: "Skills",
 				status: "warn",
-				message: `packaged ${OMX_LOCAL_MARKETPLACE_NAME} plugin has no manifest version; reinstall oh-my-codex`,
+				message: `packaged ${OMX_LOCAL_MARKETPLACE_NAME} plugin has no manifest version; ${marketplaceRegistrationSummary}; reinstall oh-my-codex`,
 			};
 		}
 		if (!expectedSkillNames || expectedSkillNames.length === 0) {
 			return {
 				name: "Skills",
 				status: "warn",
-				message: `packaged ${OMX_LOCAL_MARKETPLACE_NAME} plugin has no skills mirror; reinstall oh-my-codex`,
+				message: `packaged ${OMX_LOCAL_MARKETPLACE_NAME} plugin has no skills mirror; ${marketplaceRegistrationSummary}; reinstall oh-my-codex`,
 			};
 		}
 		const expectedCacheDir = join(
@@ -3773,7 +3789,7 @@ async function checkPluginMarketplaceRegistration(
 			return {
 				name: "Skills",
 				status: "warn",
-				message: `plugin marketplace ${OMX_LOCAL_MARKETPLACE_NAME} has ${untrustedOmxPluginCacheRecoveryMessage(expectedCacheDir, untrustedCacheEntryKind)} so /skills can discover OMX plugin skills`,
+				message: `plugin marketplace ${OMX_LOCAL_MARKETPLACE_NAME} has ${untrustedOmxPluginCacheRecoveryMessage(expectedCacheDir, untrustedCacheEntryKind)}; ${marketplaceRegistrationSummary}; so /skills can discover OMX plugin skills`,
 			};
 		}
 		if (existsSync(expectedCacheDir)) {
@@ -3786,7 +3802,7 @@ async function checkPluginMarketplaceRegistration(
 				return {
 					name: "Skills",
 					status: "warn",
-					message: `plugin marketplace ${OMX_LOCAL_MARKETPLACE_NAME} cache provenance is invalid: ${provenanceReason}; run ${PLUGIN_LAUNCHER_RECOVERY_HINT} so /skills can discover OMX plugin skills`,
+					message: `plugin marketplace ${OMX_LOCAL_MARKETPLACE_NAME} cache provenance is invalid: ${provenanceReason}; ${marketplaceRegistrationSummary}; run ${PLUGIN_LAUNCHER_RECOVERY_HINT} so /skills can discover OMX plugin skills`,
 				};
 			}
 		}
@@ -3820,21 +3836,20 @@ async function checkPluginMarketplaceRegistration(
 			return {
 				name: "Skills",
 				status: "warn",
-				message: `plugin marketplace ${OMX_LOCAL_MARKETPLACE_NAME} is registered, but ${detail}; run ${PLUGIN_LAUNCHER_RECOVERY_HINT} so /skills can discover OMX plugin skills`,
+				message: `plugin marketplace ${OMX_LOCAL_MARKETPLACE_NAME} is registered, but ${detail}; ${marketplaceRegistrationSummary}; run ${PLUGIN_LAUNCHER_RECOVERY_HINT} so /skills can discover OMX plugin skills`,
 			};
 		}
 
 		return {
 			name: "Skills",
 			status: "pass",
-			message: `plugin marketplace ${OMX_LOCAL_MARKETPLACE_NAME} registered; OMX skills are supplied by ${readyCache.cacheDir}`,
+			message: `plugin marketplace ${OMX_LOCAL_MARKETPLACE_NAME} registered; OMX skills are supplied by ${readyCache.cacheDir}; ${marketplaceRegistrationSummary}`,
 		};
-	} catch {
+	} catch (error) {
 		return {
 			name: "Skills",
 			status: "fail",
-			message:
-				"cannot read or parse config.toml for plugin marketplace registration",
+			message: `cannot inspect plugin cache for marketplace ${OMX_LOCAL_MARKETPLACE_NAME}: ${error instanceof Error ? error.message : String(error)}; ${marketplaceRegistrationSummary}`,
 		};
 	}
 }
@@ -3843,6 +3858,8 @@ async function readDoctorInstallStamp(codexHomeDir: string): Promise<{
 	install_channel?: string;
 	dev_base_version?: string;
 	install_revision?: string;
+	setup_completed_version?: string;
+	setup_completed_package_root?: string;
 } | null> {
 	try {
 		const parsed = JSON.parse(
@@ -3851,11 +3868,15 @@ async function readDoctorInstallStamp(codexHomeDir: string): Promise<{
 			install_channel?: unknown;
 			dev_base_version?: unknown;
 			install_revision?: unknown;
+			setup_completed_version?: unknown;
+			setup_completed_package_root?: unknown;
 		};
 		return {
 			...(typeof parsed.install_channel === "string" ? { install_channel: parsed.install_channel } : {}),
 			...(typeof parsed.dev_base_version === "string" ? { dev_base_version: parsed.dev_base_version } : {}),
 			...(typeof parsed.install_revision === "string" ? { install_revision: parsed.install_revision } : {}),
+			...(typeof parsed.setup_completed_version === "string" ? { setup_completed_version: parsed.setup_completed_version } : {}),
+			...(typeof parsed.setup_completed_package_root === "string" ? { setup_completed_package_root: parsed.setup_completed_package_root } : {}),
 		};
 	} catch {
 		return null;
@@ -3865,24 +3886,35 @@ async function readDoctorInstallStamp(codexHomeDir: string): Promise<{
 export async function checkPluginVersionDiagnostics(
 	codexHomeDir: string,
 ): Promise<Check> {
-	const packagedMarketplace = await resolvePackagedOmxMarketplace(getPackageRoot());
+	const [stamp, packagedMarketplace] = await Promise.all([
+		readDoctorInstallStamp(codexHomeDir),
+		resolvePackagedOmxMarketplace(getPackageRoot()),
+	]);
+	let activeVersion = "unknown";
+	try {
+		const packageJson = JSON.parse(readFileSync(join(getPackageRoot(), "package.json"), "utf-8")) as { version?: unknown };
+		if (typeof packageJson.version === "string") activeVersion = packageJson.version;
+	} catch { /* package identity remains explicitly unknown */ }
+	const stampSummary = `setup stamp version ${stamp?.setup_completed_version ?? "unknown"}; setup stamp root ${stamp?.setup_completed_package_root ?? "unknown/unverifiable"}`;
+	const cacheDirs = await discoverOmxPluginCacheDirs(codexHomeDir);
+	const cacheStates = (await Promise.all(cacheDirs.map((dir) => readOmxPluginCacheState(dir)))
+	).filter((state) => state !== null);
+	let observedCacheVersions = [...new Set(cacheStates.map((state) => String(state.manifestVersion)))];
+	let observedCacheSummary = `observed installed cache manifest version(s) ${observedCacheVersions.length > 0 ? observedCacheVersions.join(", ") : "none/unknown"}`;
+	const packageSummary = `active package v${activeVersion} at ${getPackageRoot()}`;
 	if (!packagedMarketplace) {
 		return {
 			name: "Plugin versions",
 			status: "warn",
-			message: `packaged ${OMX_LOCAL_MARKETPLACE_NAME} metadata was not found; reinstall oh-my-codex`,
+			message: `packaged ${OMX_LOCAL_MARKETPLACE_NAME} metadata was not found; expected packaged plugin version unknown; ${packageSummary}; ${observedCacheSummary}; ${stampSummary}; reinstall oh-my-codex`,
 		};
 	}
-
-	const [manifestVersion, stamp] = await Promise.all([
-		packagedOmxPluginVersion(packagedMarketplace),
-		readDoctorInstallStamp(codexHomeDir),
-	]);
+	const manifestVersion = await packagedOmxPluginVersion(packagedMarketplace);
 	if (!manifestVersion) {
 		return {
 			name: "Plugin versions",
 			status: "warn",
-			message: "packaged plugin manifest has no version; reinstall oh-my-codex",
+			message: `packaged plugin manifest has no version; expected packaged plugin version unknown; ${packageSummary}; ${observedCacheSummary}; ${stampSummary}; reinstall oh-my-codex`,
 		};
 	}
 
@@ -3894,12 +3926,18 @@ export async function checkPluginVersionDiagnostics(
 		"oh-my-codex",
 		manifestVersion,
 	);
+	const expectedCacheState = await readOmxPluginCacheState(cacheDir);
+	if (expectedCacheState && !observedCacheVersions.includes(String(expectedCacheState.manifestVersion))) {
+		observedCacheVersions = [...observedCacheVersions, String(expectedCacheState.manifestVersion)];
+		observedCacheSummary = `observed installed cache manifest version(s) ${observedCacheVersions.join(", ")}`;
+	}
+	const identitySummary = `${packageSummary}; ${observedCacheSummary}; expected packaged plugin version ${manifestVersion}`;
 	const untrustedCacheEntryKind = await getUntrustedOmxPluginCacheEntryKind(cacheDir);
 	if (untrustedCacheEntryKind) {
 		return {
 			name: "Plugin versions",
 			status: "warn",
-			message: untrustedOmxPluginCacheRecoveryMessage(cacheDir, untrustedCacheEntryKind),
+			message: `${untrustedOmxPluginCacheRecoveryMessage(cacheDir, untrustedCacheEntryKind)}; ${identitySummary}; ${stampSummary}`,
 		};
 	}
 	if (existsSync(cacheDir)) {
@@ -3912,16 +3950,16 @@ export async function checkPluginVersionDiagnostics(
 			return {
 				name: "Plugin versions",
 				status: "warn",
-				message: `expected cache directory ${cacheDir} has invalid plugin cache provenance: ${provenanceReason}; run ${PLUGIN_LAUNCHER_RECOVERY_HINT} to refresh the plugin cache`,
+				message: `expected cache directory ${cacheDir} has invalid plugin cache provenance: ${provenanceReason}; run ${PLUGIN_LAUNCHER_RECOVERY_HINT} to refresh the plugin cache; ${identitySummary}; ${stampSummary}`,
 			};
 		}
 	}
-	const cacheState = await readOmxPluginCacheState(cacheDir);
+	const cacheState = expectedCacheState;
 	if (cacheState?.manifestVersion !== manifestVersion) {
 		return {
 			name: "Plugin versions",
 			status: "warn",
-			message: `expected cache directory ${cacheDir} is not materialized with packaged plugin manifest version ${manifestVersion}; run \`${PLUGIN_LAUNCHER_RECOVERY_HINT}\` to refresh the plugin cache`,
+			message: `expected cache directory ${cacheDir} is not materialized with packaged plugin manifest version ${manifestVersion}; run \`${PLUGIN_LAUNCHER_RECOVERY_HINT}\` to refresh the plugin cache; ${identitySummary}; ${stampSummary}`,
 		};
 	}
 	if (stamp?.install_channel === "dev") {
@@ -3937,14 +3975,14 @@ export async function checkPluginVersionDiagnostics(
 		return {
 			name: "Plugin versions",
 			status: "pass",
-			message: `${stampDetail}; Codex may keep current-session plugin skill metadata until a new Codex session starts`,
+			message: `${identitySummary}; ${stampSummary}; ${stampDetail}; Codex may keep current-session plugin skill metadata until a new Codex session starts`,
 		};
 	}
 
 	return {
 		name: "Plugin versions",
 		status: "pass",
-		message: `cache directory version matches packaged plugin manifest version ${manifestVersion}`,
+		message: `${identitySummary}; ${stampSummary}; cache directory version matches packaged plugin manifest version ${manifestVersion}`,
 	};
 }
 

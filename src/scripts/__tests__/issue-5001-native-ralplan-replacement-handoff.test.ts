@@ -183,6 +183,19 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     assert.equal(result.outputJson?.decision, undefined);
   }
 
+  async function sendInputReview(target: string, message: string, toolUseId?: string): Promise<void> {
+    const result = await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      ...(toolUseId ? { tool_use_id: toolUseId } : {}),
+      tool_name: 'multi_agent_v1.send_input',
+      tool_input: { target, message },
+    }, { cwd });
+    assert.equal(result.outputJson?.decision, undefined);
+  }
+
   async function failContinueArchitect(target: string, toolUseId: string): Promise<void> {
     const payload = continuationPayload(target, toolUseId);
     const pre = await dispatchCodexNativeHook(payload, { cwd });
@@ -281,6 +294,19 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     assert.equal(decisions[1]?.resulting_child_id, ARCHITECT_B);
     assert.equal(decisions[1]?.reason_code, 'unknown');
 
+    const idlessMarkedRequest = 'OMX-RALPLAN-REVIEW-CONTINUATION\nPlease review the plan.';
+    await sendInputReview(ARCHITECT_A, idlessMarkedRequest);
+    await dispatchCodexNativeHook({
+      hook_event_name: 'PostToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'multi_agent_v1.send_input',
+      tool_input: { target: ARCHITECT_A, message: idlessMarkedRequest },
+      tool_response: { success: false, error: 'delivery failed' },
+    }, { cwd });
+    assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
+
     const response = await writeTerminalHandoff(ARCHITECT_B);
     assert.equal(response.isError, true, 'unexplained reviewer replacement must not produce a compliant handoff');
     assert.match(JSON.stringify(response.payload), /architect/i);
@@ -296,6 +322,19 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
     );
     const afterUpdate = await readRalplanState(cwd);
     assert.equal(afterUpdate.active, true);
+
+    await sendInputReview(
+      ARCHITECT_A,
+      'OMX-RALPLAN-REVIEW-CONTINUATION\nCould you please review the updated plan? Return APPROVE or ITERATE.',
+      'marked-current-run-review',
+    );
+    const continued = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(continued.length, 3);
+    assert.equal(continued[2]?.action, 'continue');
+    assert.equal(continued[2]?.prior_child_id, ARCHITECT_A);
+    const continuedHandoff = await writeTerminalHandoff(ARCHITECT_B);
+    assert.notEqual(continuedHandoff.isError, true, JSON.stringify(continuedHandoff.payload));
+    assert.equal((await readRalplanState(cwd)).active, false);
   });
 
   it('allows a justified reviewer replacement to hand off', async () => {

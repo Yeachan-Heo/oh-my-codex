@@ -9,6 +9,8 @@ import { readSubagentTrackingState } from '../subagents/tracker.js';
 export interface ResumeBlockInput {
   /** Codex session id, or null when none was captured. */
   sessionId: string | null;
+  /** OMX runtime session id for this launch, when available. */
+  omxSessionId?: string | null;
   /** Original omx launch args (flags that shape the context are re-emitted). */
   launchArgs: readonly string[];
   /** Directory the launch started from (source cwd for madmax). */
@@ -307,7 +309,8 @@ export function formatResumeBlock(input: ResumeBlockInput): string {
   const lines: string[] = [];
   if (input.madmaxStateDir) lines.push(`[omx] madmax isolated state: ${input.madmaxStateDir} (source: ${input.launchCwd})`);
   if (input.worktree) {
-    lines.push(`[omx] worktree: ${input.worktree.name || basename(input.worktree.path)} (${input.worktree.path})`);
+    lines.push(`[omx] worktree: ${input.worktree.name || basename(input.worktree.path)}`);
+    lines.push(`[omx] path: ${input.worktree.path}`);
   }
   const resolvedLeaderSessionId = input.resolvedLeaderSessionId?.trim() || null;
   const effectiveInput = resolvedLeaderSessionId && resolvedLeaderSessionId !== input.sessionId
@@ -315,19 +318,27 @@ export function formatResumeBlock(input: ResumeBlockInput): string {
     : input;
   const command = buildResumeCommand(effectiveInput);
   if (!command) {
+    const fallbackCommand = input.worktree
+      ? `cd ${shellQuote(input.worktree.path)} && omx resume --last`
+      : 'omx resume --last';
     lines.push('[omx] No Codex session id was captured for this run, so there is no resume command to print.');
-    lines.push('[omx] To pick up the newest session in this context, run: omx resume --last');
+    lines.push('[omx] To pick up the newest session in this context, run:');
+    lines.push(`  ${fallbackCommand}`);
     return `${lines.join('\n')}\n`;
   }
+  const omxSessionId = input.omxSessionId?.trim() || null;
   if (resolvedLeaderSessionId && resolvedLeaderSessionId !== input.sessionId) {
-    lines.push(`[omx] Session id: ${resolvedLeaderSessionId}`);
+    lines.push(`[omx] codex-session-id: ${resolvedLeaderSessionId}`);
+    if (omxSessionId) lines.push(`[omx] omx-session-id: ${omxSessionId}`);
     lines.push('[omx] To resume this session, run:');
   } else if (input.isSideChatThread) {
     lines.push(`[omx] Side-chat/thread id: ${input.sessionId}`);
+    if (omxSessionId) lines.push(`[omx] omx-session-id: ${omxSessionId}`);
     lines.push('[omx] Leader session could not be resolved for this side-chat/thread id.');
     lines.push('[omx] To resume this side-chat/thread, run:');
   } else {
-    lines.push(`[omx] Session id: ${input.sessionId}`);
+    lines.push(`[omx] codex-session-id: ${input.sessionId}`);
+    if (omxSessionId) lines.push(`[omx] omx-session-id: ${omxSessionId}`);
     lines.push('[omx] To resume this session, run:');
   }
   lines.push(`  ${command}`);
