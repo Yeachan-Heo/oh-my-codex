@@ -775,6 +775,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the plan. No need to evaluate it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the plan. Don't evaluate at all.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the updated plan, but don't evaluate it.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the updated plan and don't evaluate it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nIf you review the plan, return APPROVE.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nIf you evaluate the plan, return APPROVE or ITERATE.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan only after I confirm.` },
