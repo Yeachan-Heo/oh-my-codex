@@ -672,9 +672,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the updated plan and return APPROVE or ITERATE.`, {}, 'send-input-evaluate-updated-plan');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the plan and verify users can cancel it.`, {}, 'send-input-evaluate-plan-cancel-criterion');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the updated plan. Don't evaluate formatting; focus on architecture.`, {}, 'send-input-evaluate-exclude-formatting');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nIf you need more context, ask me; please review the plan.`, {}, 'send-input-independent-review-after-condition');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 40);
-    assert.deepEqual(decisions.slice(-37).map((decision) => decision?.decision_id), [
+    assert.equal(decisions.length, 41);
+    assert.deepEqual(decisions.slice(-38).map((decision) => decision?.decision_id), [
       'send-input-addressed-findings',
       'send-input-revision-ready',
       'send-input-re-review',
@@ -712,8 +713,9 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       'send-input-evaluate-updated-plan',
       'send-input-evaluate-plan-cancel-criterion',
       'send-input-evaluate-exclude-formatting',
+      'send-input-independent-review-after-condition',
     ]);
-    for (const decision of decisions.slice(-37)) {
+    for (const decision of decisions.slice(-38)) {
       assert.equal(decision?.action, 'continue');
       assert.equal(decision?.role, 'architect');
     }
@@ -727,10 +729,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       ] },
     }, { cwd });
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 41);
-    assert.equal(decisions[40]?.decision_id, 'send-input-items-review');
-    assert.equal(decisions[40]?.action, 'continue');
-    assert.equal(decisions[40]?.role, 'architect');
+    assert.equal(decisions.length, 42);
+    assert.equal(decisions[41]?.decision_id, 'send-input-items-review');
+    assert.equal(decisions[41]?.action, 'continue');
+    assert.equal(decisions[41]?.role, 'architect');
 
     await stopAgentChild(ARCHITECT_A, 'architect-send-input-turn');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
@@ -772,6 +774,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the plan. Don't evaluate it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the plan. No need to evaluate it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the plan. Don't evaluate at all.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the updated plan, but don't evaluate it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nIf you review the plan, return APPROVE.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nIf you evaluate the plan, return APPROVE or ITERATE.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan only after I confirm.` },
