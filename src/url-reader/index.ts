@@ -64,7 +64,7 @@ export async function readUrl(
 		options.maxBytes,
 		DEFAULT_MAX_BYTES,
 	);
-	const maxRedirects = normalizePositiveInteger(
+	const maxRedirects = normalizeNonNegativeInteger(
 		options.maxRedirects,
 		DEFAULT_MAX_REDIRECTS,
 	);
@@ -551,7 +551,10 @@ function classifySignals(response: FetchLikeResponse, text: string): string[] {
 
 function decodeBody(bytes: Uint8Array, contentType: string | null): string {
 	if (bytes.byteLength === 0) return "";
-	const charset = /charset=([^;]+)/i.exec(contentType ?? "")?.[1]?.trim();
+	const match = /(?:^|[;\s])charset\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\s]+))/i.exec(
+		contentType ?? "",
+	);
+	const charset = (match?.[1] ?? match?.[2] ?? match?.[3])?.trim();
 	try {
 		return new TextDecoder(charset || "utf-8", { fatal: false }).decode(bytes);
 	} catch {
@@ -627,6 +630,15 @@ function normalizePositiveInteger(
 	fallback: number,
 ): number {
 	return typeof value === "number" && Number.isInteger(value) && value > 0
+		? value
+		: fallback;
+}
+
+function normalizeNonNegativeInteger(
+	value: number | undefined,
+	fallback: number,
+): number {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0
 		? value
 		: fallback;
 }
