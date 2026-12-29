@@ -2,6 +2,8 @@ import { constants as fsConstants, existsSync, type Stats } from "fs";
 import { createHash, randomUUID } from "crypto";
 import { link, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir, type FileHandle } from "fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "path";
+import { parse as parseToml } from "@iarna/toml";
+import { sameFilePath } from "../utils/paths.js";
 import { resolveStableNodePath } from "../config/codex-hooks.js";
 import { OMX_FIRST_PARTY_MCP_SERVER_NAMES } from "../config/omx-first-party-mcp.js";
 import { teamModeEnabled, type SetupTeamMode } from "../config/team-mode.js";
@@ -19,6 +21,37 @@ import { codexHome } from "../utils/paths.js";
 export const OMX_LOCAL_MARKETPLACE_NAME = "oh-my-codex-local";
 export const OMX_PLUGIN_NAME = "oh-my-codex";
 export const OMX_LOCAL_PLUGIN_CONFIG_KEY = `${OMX_PLUGIN_NAME}@${OMX_LOCAL_MARKETPLACE_NAME}`;
+
+export type LocalOmxMarketplaceRegistration = {
+	status: "missing" | "malformed" | "non-local" | "invalid-source" | "different-root" | "matching";
+	source: unknown;
+};
+
+function validAbsoluteRoot(value: unknown): value is string {
+	return typeof value === "string" && value !== "" && value === value.trim() && isAbsolute(value);
+}
+
+export function inspectLocalOmxMarketplaceRegistration(
+	content: string | null,
+	expectedRoot: string | null,
+): LocalOmxMarketplaceRegistration {
+	if (content === null) return { status: "missing", source: null };
+	let registration: { source_type?: unknown; source?: unknown } | undefined;
+	try {
+		const parsed = parseToml(content) as { marketplaces?: Record<string, { source_type?: unknown; source?: unknown }> };
+		registration = parsed.marketplaces?.[OMX_LOCAL_MARKETPLACE_NAME];
+	} catch {
+		return { status: "malformed", source: null };
+	}
+	if (!registration) return { status: "missing", source: null };
+	if (registration.source_type !== "local") return { status: "non-local", source: registration.source };
+	if (!validAbsoluteRoot(registration.source)) return { status: "invalid-source", source: registration.source };
+	if (!validAbsoluteRoot(expectedRoot)) return { status: "invalid-source", source: registration.source };
+	return {
+		status: sameFilePath(registration.source, expectedRoot) ? "matching" : "different-root",
+		source: registration.source,
+	};
+}
 
 export interface PackagedOmxMarketplace {
 	marketplacePath: string;

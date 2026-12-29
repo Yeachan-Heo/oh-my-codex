@@ -194,6 +194,7 @@ describe("runPostinstall", () => {
         readStamp: async () => ({
           installed_version: "0.14.0",
           setup_completed_version: "0.14.0",
+          setup_completed_package_root: "/old/node/oh-my-codex",
           updated_at: "2026-04-20T00:00:00.000Z",
         }),
         writeStamp: async (stamp) => writeUserInstallStamp(stamp, stampPath),
@@ -205,16 +206,22 @@ describe("runPostinstall", () => {
       const stamp = JSON.parse(await readFile(stampPath, "utf-8")) as {
         installed_version: string;
         setup_completed_version: string;
+        setup_completed_package_root: string;
       };
       assert.equal(stamp.installed_version, "0.14.1");
       assert.equal(stamp.setup_completed_version, "0.14.0");
+      assert.equal(stamp.setup_completed_package_root, "/old/node/oh-my-codex");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  it("does not infer Bun provenance from a Bun user agent", async () => {
-    let writtenStamp: { package_manager?: "npm" | "bun" } | undefined;
+  it("leaves setup provenance absent without a prior stamp and does not infer Bun provenance", async () => {
+    let writtenStamp: {
+      package_manager?: "npm" | "bun";
+      setup_completed_version?: string;
+      setup_completed_package_root?: string;
+    } | undefined;
 
     const result = await runPostinstall({
       env: {
@@ -231,6 +238,8 @@ describe("runPostinstall", () => {
 
     assert.equal(result.status, "hinted");
     assert.equal(writtenStamp?.package_manager, undefined);
+    assert.equal(writtenStamp?.setup_completed_version, undefined);
+    assert.equal(writtenStamp?.setup_completed_package_root, undefined);
   });
 
   it("skips local installs", async () => {

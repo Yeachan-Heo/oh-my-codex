@@ -86,15 +86,24 @@ describe("plugin marketplace config upserts", () => {
 		const packageRoot = "/tmp/oh-my-codex-new";
 		const duplicated = [
 			'model = "gpt-5.6-sol"',
+			'theme = "night"',
+			'',
+			'[marketplaces.third_party]',
+			'source_type = "git"',
+			'source = "https://example.test/third-party.git"',
+			'',
+			'[plugins.third_party_plugin]',
+			'enabled = true',
 			'',
 			'[mcp_servers.user_tool]',
 			'command = "user-tool"',
+			'args = ["--keep", "value"]',
 			'',
 			`[plugins.${JSON.stringify(OMX_LOCAL_PLUGIN_CONFIG_KEY)}]`,
-			'enabled = false',
+			'enabled = true',
 			'',
 			`[plugins.${JSON.stringify(OMX_LOCAL_PLUGIN_CONFIG_KEY)}]`,
-			'enabled = false',
+			'enabled = true',
 			'',
 			`[plugins.${JSON.stringify(OMX_LOCAL_PLUGIN_CONFIG_KEY)}.mcp_servers.omx_state]`,
 			'enabled = false',
@@ -119,6 +128,11 @@ describe("plugin marketplace config upserts", () => {
 		assert.doesNotThrow(() => TOML.parse(repaired));
 		assert.match(repaired, /^\[mcp_servers\.user_tool\]$/m);
 		assert.match(repaired, /^command = "user-tool"$/m);
+		const parsed = TOML.parse(repaired) as Record<string, any>;
+		assert.equal(parsed.theme, 'night');
+		assert.deepEqual(parsed.marketplaces.third_party, { source_type: 'git', source: 'https://example.test/third-party.git' });
+		assert.deepEqual(parsed.plugins.third_party_plugin, { enabled: true });
+		assert.deepEqual(parsed.mcp_servers.user_tool, { command: 'user-tool', args: ['--keep', 'value'] });
 		assert.equal(
 			countMatches(repaired, /^\[marketplaces\.oh-my-codex-local\]$/gm),
 			1,

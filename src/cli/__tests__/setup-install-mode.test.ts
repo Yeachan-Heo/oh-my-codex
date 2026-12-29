@@ -1372,6 +1372,95 @@ describe("omx setup install mode behavior", () => {
 		}
 	});
 
+	it("repairs a stale local marketplace source without rewriting the healthy current plugin cache", async () => {
+		const wd = await mkdtemp(join(tmpdir(), "omx-setup-stale-marketplace-root-"));
+		try {
+			await withIsolatedUserHome(wd, async (codexHomeDir) => {
+				await withTempCwd(wd, async () => {
+					const packagedMarketplace = await resolvePackagedOmxMarketplace(packageRoot);
+					assert.ok(packagedMarketplace);
+					const materialized = await materializePackagedOmxPluginCache(codexHomeDir, packagedMarketplace);
+					assert.ok(materialized.cacheDir);
+					const cacheDir = materialized.cacheDir;
+					const configPath = join(codexHomeDir, "config.toml");
+					const staleRoot = join(wd, "old-package-root");
+					const initialConfig = [
+						'model = "gpt-5.6-sol"',
+						'theme = "night"',
+						"",
+						"[marketplaces.third_party]",
+						'source_type = "git"',
+						'source = "https://example.test/third-party.git"',
+						"",
+						"[plugins.third_party_plugin]",
+						"enabled = true",
+						"",
+						"[mcp_servers.user_tool]",
+						'command = "user-tool"',
+						'args = ["--keep", "value"]',
+						"",
+						"[marketplaces.oh-my-codex-local]",
+						'source_type = "local"',
+						`source = ${JSON.stringify(staleRoot)}`,
+						"",
+						'[plugins."oh-my-codex@oh-my-codex-local"]',
+						"enabled = true",
+						"",
+						...OMX_FIRST_PARTY_MCP_SERVER_NAMES.flatMap((serverName) => [
+							`[plugins.${JSON.stringify("oh-my-codex@oh-my-codex-local")}.mcp_servers.${serverName}]`,
+							"enabled = true",
+							"",
+						]),
+					].join("\n");
+					await writeFile(configPath, initialConfig);
+
+					const cacheFiles = [
+						join(cacheDir, ".codex-plugin", "plugin.json"),
+						join(cacheDir, "skills", "ask", "SKILL.md"),
+						join(cacheDir, "hooks", "hooks.json"),
+						join(cacheDir, ".omx-complete"),
+					];
+					const cacheSnapshot = await Promise.all(cacheFiles.map(async (path) => ({
+						bytes: await readFile(path),
+						stat: await lstat(path),
+					})));
+					const cacheDirInode = (await lstat(cacheDir)).ino;
+
+					const output = await captureConsoleOutput(async () => {
+						await setup({ scope: "user" });
+					});
+
+					const parsedConfig = parseToml(await readFile(configPath, "utf-8")) as {
+						model?: string;
+						theme?: string;
+						mcp_servers?: Record<string, unknown>;
+						marketplaces?: Record<string, { source?: string }>;
+						plugins?: Record<string, { enabled?: boolean; mcp_servers?: Record<string, { enabled?: boolean }> }>;
+					};
+					assert.equal(parsedConfig.marketplaces?.["oh-my-codex-local"]?.source, packageRoot);
+					assert.equal(parsedConfig.plugins?.["oh-my-codex@oh-my-codex-local"]?.enabled, true);
+					assert.equal(parsedConfig.model, "gpt-5.6-sol");
+					assert.equal(parsedConfig.theme, "night");
+					assert.deepEqual(parsedConfig.marketplaces?.third_party, { source_type: "git", source: "https://example.test/third-party.git" });
+					assert.deepEqual(parsedConfig.plugins?.third_party_plugin, { enabled: true });
+					assert.deepEqual(parsedConfig.mcp_servers?.user_tool, { command: "user-tool", args: ["--keep", "value"] });
+					for (const serverName of OMX_FIRST_PARTY_MCP_SERVER_NAMES) {
+						assert.equal(parsedConfig.plugins?.["oh-my-codex@oh-my-codex-local"]?.mcp_servers?.[serverName]?.enabled, true, `${serverName} remains seeded at its expected enabled value`);
+					}
+					assert.match(output, /Local Codex plugin cache already exposes packaged OMX skills/);
+					assert.equal((await lstat(cacheDir)).ino, cacheDirInode, "the published cache directory remains in place");
+					for (const [index, path] of cacheFiles.entries()) {
+						const after = await lstat(path);
+						assert.deepEqual(await readFile(path), cacheSnapshot[index]?.bytes, path);
+						assert.equal(after.ino, cacheSnapshot[index]?.stat.ino, `${path} keeps its inode`);
+					}
+				});
+			});
+		} finally {
+			await rm(wd, { recursive: true, force: true });
+		}
+	});
+
 	it("defaults project setup to plugin mode when an installed oh-my-codex plugin cache is discovered", async () => {
 		const wd = await mkdtemp(join(tmpdir(), "omx-setup-install-mode-"));
 		try {
