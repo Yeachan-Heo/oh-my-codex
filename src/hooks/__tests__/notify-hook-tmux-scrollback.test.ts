@@ -166,6 +166,7 @@ async function setupFixture(cwd: string, paneInMode: '0' | '1', skipIfScrolling 
 function runNotifyHook(cwd: string, fakeBinDir: string, threadId: string) {
   const payload = {
     cwd,
+    session_id: 'omx-scroll-test',
     type: 'agent-turn-complete',
     'thread-id': threadId,
     'turn-id': `turn-${threadId}`,
