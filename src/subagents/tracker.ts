@@ -2373,6 +2373,8 @@ export function quarantinePersistedRootAuthority(
 
 export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
 
+const SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE = '- If the same verified assignment cannot continue, attempt one replacement spawn. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagent creation still fails.';
+
 /** Copy a verified child with its latest lifecycle and any denial or retry evidence from its attested views. */
 function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: TrackedSubagentSession[]): TrackedSubagentThread {
   const copy = { ...thread };
@@ -2532,6 +2534,7 @@ export function consumeDirectChildReopenContext(
       '[Persisted subagent reopen]',
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
     ];
+    lines.push(SILVER_RULE_GUIDANCE);
     if (reopenTargets.length) {
       if (continuation === 'resume_agent') {
         lines.push('- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:');
@@ -2540,7 +2543,7 @@ export function consumeDirectChildReopenContext(
       } else if (continuation === 'unavailable') {
         lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
-        lines.push('- Do not spawn a same-role/same-lane replacement solely because persisted reopen was unavailable; continue in the root or another compatible existing lane.');
+        lines.push(SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE);
       } else {
         if (continuation === 'followup_task') {
           lines.push('- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.');
@@ -2555,14 +2558,16 @@ export function consumeDirectChildReopenContext(
           lines.push('- On newer collaboration surfaces, use followup_task with target set to the exact saved child ID and message set to its next task. Use send_message for that purpose only if its tool description says it starts a turn for an idle or restored agent, as in V3.');
           lines.push('- Send a follow-up only when there is work for that child. A queue-only send_message cannot reopen it.');
         }
-        lines.push('- If no native continuation tool is callable, continue in the root or another compatible existing lane. Do not spawn a same-role/same-lane replacement solely because reopen was unavailable.');
+        lines.push('- If no native continuation tool is callable:');
+        lines.push(SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE);
       }
     } else {
-      lines.push('- No compatible saved subagent id is currently marked reopenable; do not spawn a replacement merely because reopen was unavailable.');
+      lines.push('- No compatible saved subagent id is currently marked reopenable.');
+      lines.push(SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE);
     }
-    lines.push(SILVER_RULE_GUIDANCE);
     if (reopenTargets.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
-      lines.push('- If native continuation fails, report the ID and reason, then continue in the root or another compatible existing lane. Do not spawn a replacement solely because continuation failed.');
+      lines.push('- If native continuation fails, report the ID and reason.');
+      lines.push(SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE);
     }
     const warnings = [...new Map([...unavailableTargets, ...failedTargets].map((entry) => [entry.agentId, entry])).values()];
     if (warnings.length) {

@@ -4689,12 +4689,19 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.ok(additionalContext.includes('After restart or network error (HTTP 4XX)'));
       assert.ok(additionalContext.includes('If the subagent capacity limit is full'));
       assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagents still cannot be created.'));
+      assert.ok(additionalContext.includes('If native continuation fails, report the ID and reason.'));
+      assert.ok(additionalContext.includes('attempt one replacement spawn'));
+      assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagent creation still fails.'));
+      assert.ok(
+        additionalContext.indexOf('Silver Rule (subagent re-use): For follow-up on the same verified assignment')
+          < additionalContext.indexOf('attempt one replacement spawn'),
+      );
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
   });
 
-  it("surfaces clear warnings for unavailable persisted subagents without spawning replacements", async () => {
+  it("surfaces unavailable persisted subagent warnings with one replacement attempt", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-subagent-warning-"));
     try {
       const stateDir = join(cwd, ".omx", "state");
@@ -4753,6 +4760,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(additionalContext, /thread-executor-unavailable/);
       assert.match(additionalContext, /last failure: Codex reported missing thread id/);
       assert.doesNotMatch(additionalContext, /resume_agent\("thread-executor-unavailable"\)/);
+      assert.match(additionalContext, /attempt one replacement spawn/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -6053,7 +6061,8 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(contextWithoutTools, /If the native resume_agent tool is callable, use it/);
       assert.match(contextWithoutTools, /followup_task with target set to the exact saved child ID/);
       assert.match(contextWithoutTools, /send_message.*starts a turn for an idle or restored agent/);
-      assert.match(contextWithoutTools, /If no native continuation tool is callable, continue in the root/);
+      assert.match(contextWithoutTools, /If no native continuation tool is callable:/);
+      assert.match(contextWithoutTools, /attempt one replacement spawn/);
 
       // SessionStart with partial available_tools (not including resume_agent) also yields Unknown guidance
       const resultWithPartialTools = await dispatchCodexNativeHook(

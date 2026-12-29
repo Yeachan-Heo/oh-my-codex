@@ -1000,7 +1000,8 @@ describe('subagents/tracker', () => {
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextUnknown, /"child"/);
       assert.match(contextUnknown, /If the native resume_agent tool is callable, use it to reopen the exact saved ID/);
-      assert.match(contextUnknown, /If no native continuation tool is callable, continue in the root/);
+      assert.match(contextUnknown, /If no native continuation tool is callable:/);
+      assert.match(contextUnknown, /attempt one replacement spawn/);
       assert.match(contextUnknown, /use followup_task with target set to the exact saved child ID/);
       assert.match(contextUnknown, /Use send_message for that purpose only if its tool description says it starts a turn/);
       
@@ -1116,11 +1117,11 @@ describe('subagents/tracker', () => {
       // Should emit warning about unavailable resume_agent
       assert.match(contextUnavailable, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailable, /resume_agent\(/);
-      assert.match(contextUnavailable, /Do not spawn a same-role\/same-lane replacement/);
+      assert.match(contextUnavailable, /attempt one replacement spawn/);
+      assert.match(contextUnavailable, /If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent/);
+      assert.match(contextUnavailable, /Use the Leader for delegated work only if subagent creation still fails/);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
       assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
-      assert.match(contextUnavailable, /Ordinary missing-result continuation with unchanged inputs and no verified handle reports "independent review unavailable" and never spawns a replacement/);
-      assert.match(contextUnavailable, /If such a repair lane cannot continue, a clean-start replacement may receive prior findings\/dispositions and the repair diff/);
       
       // With unsupported evidence but without availableTools, still unavailable (not unknown)
       const contextUnavailableNoTools = consumeDirectChildReopenContext(cwd, {
@@ -1135,8 +1136,9 @@ describe('subagents/tracker', () => {
       // Without unsupported evidence, back to unknown state (no tools in inventory)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
-      assert.match(contextUnknown, /never spawns a replacement/);
-      assert.match(contextUnknown, /If such a repair lane cannot continue, a clean-start replacement may receive prior findings\/dispositions and the repair diff/);
+      assert.match(contextUnknown, /If no native continuation tool is callable:/);
+      assert.match(contextUnknown, /attempt one replacement spawn/);
+      assert.match(contextUnknown, /Use the Leader for delegated work only if subagent creation still fails/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
