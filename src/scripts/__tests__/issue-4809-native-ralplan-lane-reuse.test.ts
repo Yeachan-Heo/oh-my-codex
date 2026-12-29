@@ -654,9 +654,17 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. What should I adjust? Current status: draft. Do not edit or implement anything yet; don't summarize logs.`, {}, 'send-input-benign-question-constraint');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan if you have time. The appendix has a hypothetical example.`, {}, 'send-input-benign-condition-hypothetical');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. No further review is necessary on formatting; focus on rollback.`, {}, 'send-input-limit-formatting-review-rollback');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Do not review formatting; focus on rollback.`, {}, 'send-input-exclude-formatting');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Do not review the plan's formatting; focus on rollback.`, {}, 'send-input-exclude-plan-formatting');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Do not review the plan format; focus on rollback.`, {}, 'send-input-exclude-plan-format');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Do not review the plan formatting; focus on rollback.`, {}, 'send-input-exclude-plan-formatting-bare');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Do not review the plan layout; focus on rollback.`, {}, 'send-input-exclude-plan-layout');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. No need to review formatting; focus on rollback.`, {}, 'send-input-no-need-review-formatting');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease re-review .omx/plans/auth.md.`, {}, 'send-input-review-file-path');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review:\nThe updated plan is below.`, {}, 'send-input-review-newline');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 22);
-    assert.deepEqual(decisions.slice(-19).map((decision) => decision?.decision_id), [
+    assert.equal(decisions.length, 30);
+    assert.deepEqual(decisions.slice(-27).map((decision) => decision?.decision_id), [
       'send-input-addressed-findings',
       'send-input-revision-ready',
       'send-input-re-review',
@@ -676,8 +684,16 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       'send-input-benign-question-constraint',
       'send-input-benign-condition-hypothetical',
       'send-input-limit-formatting-review-rollback',
+      'send-input-exclude-formatting',
+      'send-input-exclude-plan-formatting',
+      'send-input-exclude-plan-format',
+      'send-input-exclude-plan-formatting-bare',
+      'send-input-exclude-plan-layout',
+      'send-input-no-need-review-formatting',
+      'send-input-review-file-path',
+      'send-input-review-newline',
     ]);
-    for (const decision of decisions.slice(-19)) {
+    for (const decision of decisions.slice(-27)) {
       assert.equal(decision?.action, 'continue');
       assert.equal(decision?.role, 'architect');
     }
@@ -691,10 +707,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       ] },
     }, { cwd });
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 23);
-    assert.equal(decisions[22]?.decision_id, 'send-input-items-review');
-    assert.equal(decisions[22]?.action, 'continue');
-    assert.equal(decisions[22]?.role, 'architect');
+    assert.equal(decisions.length, 31);
+    assert.equal(decisions[30]?.decision_id, 'send-input-items-review');
+    assert.equal(decisions[30]?.action, 'continue');
+    assert.equal(decisions[30]?.role, 'architect');
 
     await stopAgentChild(ARCHITECT_A, 'architect-send-input-turn');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
@@ -728,6 +744,15 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: REVIEW_CONTINUATION_MARKER },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nDo not review the plan.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Don’t do that.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Don’t review the request; summarize instead.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Don’t review this request; summarize instead.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Don’t review; summarize instead.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Don’t review, just summarize.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Don’t review anything; just summarize.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nIf you review the plan, return APPROVE.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan only after I confirm.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Don’t review.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Don’t review at all.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nI don't want you to review the plan; just summarize it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Actually, don't.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Actually, don't; just summarize it instead.` },
@@ -735,6 +760,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Actually, don't. Just summarize it instead.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Do not.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. No, that’s okay.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. Cancel it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nContinue here and report current status only.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nWhat is the status of the plan?` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nWhat is the review status of the plan?` },
@@ -748,6 +774,12 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. No further review is necessary.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. No further review is necessary, thanks.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. No additional review is needed.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review status.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan status only.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the status of the plan and report status only.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the current status of the plan and report status only.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan’s current status only.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan’s current status and report status only.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nCancel that request.` },
       { target: ARCHITECT_A, message: 'Please review the revised plan.' },
       { target: ARCHITECT_A, message: 'Please review the plan only after I confirm.' },
@@ -759,7 +791,6 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: 'The plan needs review.' },
       { target: ARCHITECT_A, message: 'Do not review the plan.' },
       { target: ARCHITECT_A, message: 'If you review the plan, return APPROVE.' },
-      { target: ARCHITECT_A, message: 'Please review the plan if you have time.' },
       { target: ARCHITECT_A, message: 'If anything else is needed, ask me. Please review the plan.' },
       { target: ARCHITECT_A, message: 'Please review the plan.', interrupt: true },
       { target: ARCHITECT_A, message: 'Please review the plan hypothetically.' },

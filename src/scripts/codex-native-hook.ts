@@ -22622,10 +22622,17 @@ function isRalplanReviewAssignment(message: string): boolean {
   const [marker, ...contextLines] = message.split(/\r?\n/);
   const context = contextLines.join("\n").trim();
   if (marker !== RALPLAN_REVIEW_CONTINUATION_MARKER || !context) return false;
-  const reviewStatusPrefix = /^(?:review task:\s*)?(?:what is|what['’]s|(?:can|could|would) you tell me|please tell me)\s+(?:the\s+)?(?:review\s+)?status of the (?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)\b/i.exec(context);
-  if (reviewStatusPrefix && !/(?:^|[,.!?;:]\s*)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:re-)?review\b[^\r\n.!?]*\b(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)\b/i.test(context.slice(reviewStatusPrefix[0].length))) return false;
-  if (/\b(?:do not|don['’]t)\s+want\s+(?:you\s+)?to\s+(?:re-?)?review\b|\b(?:do not|don['’]t)\s+(?:re-?review|review|do that)\b|\b(?:scratch that|ignore that request|cancel that request|disregard that request|withdraw that request|changed my mind|hold off for now)\b|\bnever mind\s+(?:(?:the|that|this)\s+)?(?:review(?:\s+request)?|request)\b(?=\s*(?:[.!?;,]|$))|\bnever mind[.!?]|\bno\s*,\s*(?:that(?:'|’)s\s+okay|just summarize)\b|\bno\s+need\s+to\s+(?:re-?)?review\b|\bno\s+(?:further|additional)\s+review\s+(?:is\s+)?(?:necessary|needed)\b(?=\s*(?:[.!?;]|,\s*thank(?:s| you)\b|$))|(?:^|[.!?;]\s*)(?:actually,?\s+)?(?:do not|don['’]t)\s*(?:[.!?;](?:\s|$)|—\s*(?:just\b|instead\b))/i.test(context)) return false;
-  return /\b(?:re-)?review\b[^\r\n.!?]*\b(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)\b|^review task:/im.test(context);
+  const artifact = String.raw`(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)`;
+  const reviewCommand = new RegExp(String.raw`(?:^|[.!?;]\s*|\band\s+)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:re-)?review\s+(?:the\s+)?(?:(?:updated|revised|current)\s+)?(?:(?:implementation\s+)?${artifact}\b|[\w./-]*\bplans?(?=[/\\]))`, 'i');
+  const statusPrefix = new RegExp(String.raw`^(?:review task:\s*)?(?:(?:what is|what['’]s)\s+(?:the\s+)?(?:review\s+)?status of the ${artifact}|(?:please\s+)?(?:re-)?review\s+(?:the\s+)?(?:status(?:\s+of the ${artifact})?|${artifact}(?:['’]s)?\s+(?:current\s+)?status))\b`, 'i').exec(context);
+  if (statusPrefix && !reviewCommand.test(context.slice(statusPrefix[0].length))) return false;
+  if (/^(?:if|when|unless)\b[^.!?]*\b(?:re-)?review\b|\bonly after i confirm\b/i.test(context)) return false;
+  const noNeedToReview = new RegExp(String.raw`\bno need to (?:re-?)?review(?:\s+(?:(?:the|this)\s+)?(?:${artifact}|it|request|anything)(?:\s+at all)?(?=\s*[,.!?;]|$))?(?=\s*[,.!?;]|$)`, 'i');
+  if (noNeedToReview.test(context) || /\b(?:do not|don['’]t)\s+(?:want\s+(?:you\s+)?to\s+(?:re-?)?review\b|(?:re-?)?review\s+(?:(?:the|this)\s+)?(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft|it|request|anything)(?:\s+at all)?(?=\s*[,.!?;]|$)|(?:re-?)?review\s+at all\b|(?:re-?)?review\s*(?=[,.!?;]|$)|do that\b)|\b(?:scratch that|ignore that request|cancel (?:that request|it)|disregard that request|withdraw that request|changed my mind|hold off for now)\b|\bnever mind(?:[.!?]|\s+(?:the|that|this)\s+(?:review(?:\s+request)?|request)(?=\s*[.!?;,]|$))|\bno (?:further|additional) review is (?:necessary|needed)[.!?]?\s*(?:,?\s*(?:thanks|thank you)[.!?]?)?\s*$|(?:^|[.!?;]\s*)(?:actually,?\s*)?(?:do not|don['’]t)\s*(?:[.!?;]|—)|\bno,?\s+(?:that['’]s okay|just summarize)\b|\bthat wasn['’]t an instruction\b|\breview\b[^.!?]*\bhypothetically\b/i.test(context)) return false;
+
+  const labeledPlanReview = new RegExp(String.raw`^review task:\s*(?:the\s+)?(?:updated\s+)?${artifact}\b`, 'i');
+  const colonNewlineReview = new RegExp(String.raw`^please\s+(?:re-)?review\s*:\s*\r?\n[^\r\n.!?]*\b${artifact}\b`, 'i');
+  return reviewCommand.test(context) || labeledPlanReview.test(context) || colonNewlineReview.test(context);
 }
 
 function hasCurrentRunRalplanSpawnDecision(
