@@ -95,10 +95,7 @@ function hasFlag(args: readonly string[], flag: string): boolean {
 }
 
 function readValue(args: readonly string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index >= 0) return args[index + 1];
-  const prefix = `${flag}=`;
-  return args.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+  return readRepeated(args, flag)[0];
 }
 
 function readRepeated(args: readonly string[], flag: string): string[] {
@@ -106,20 +103,22 @@ function readRepeated(args: readonly string[], flag: string): string[] {
   const prefix = `${flag}=`;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
-    if (arg === flag && args[index + 1]) {
-      values.push(args[index + 1]);
-      index += 1;
-    } else if (arg.startsWith(prefix)) {
-      values.push(arg.slice(prefix.length));
+    const inline = arg.startsWith(prefix);
+    if (arg !== flag && !inline) continue;
+    const value = inline ? arg.slice(prefix.length) : args[++index];
+    if (!value?.trim() || (!inline && value.startsWith('--'))) {
+      throw new UltragoalError(`Missing value for ${flag}.`);
     }
+    values.push(value);
   }
   return values;
 }
 
 function parseGoalArg(raw: string): { title?: string; objective: string; tokenBudget?: number } {
   const [title, ...rest] = raw.split('::');
-  if (rest.length === 0) return { objective: raw.trim() };
-  return { title: title.trim(), objective: rest.join('::').trim() };
+  const objective = (rest.length ? rest.join('::') : raw).trim();
+  if (!objective) throw new UltragoalError('Missing value for --goal.');
+  return rest.length ? { title: title.trim(), objective } : { objective };
 }
 
 function parseTokenBudget(args: readonly string[]): number | undefined {

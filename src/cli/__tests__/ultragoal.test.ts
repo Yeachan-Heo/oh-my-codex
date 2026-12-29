@@ -263,6 +263,40 @@ describe('cli/ultragoal', () => {
     assert.match(ULTRAGOAL_HELP, /objective-only create_goal payloads/);
   });
 
+  for (const [flag, args] of [
+    ['--brief', ['--brief', '--json']],
+    ['--goal', ['--brief', 'Check', '--goal', '--json']],
+    ['--goal', ['--brief', 'Check', '--goal']],
+    ['--goal', ['--brief', 'Check', '--goal=', '--json']],
+    ['--goal', ['--brief', 'Check', '--goal', '']],
+    ['--goal', ['--brief', 'Check', '--goal', '   ']],
+    ['--goal', ['--brief', 'Check', '--goal', 'Build::']],
+    ['--goal', ['--brief', 'Check', '--goal', 'Build::   ', '--json']],
+    ['--goal', ['--brief', 'Check', '--goal', 'Parent::Parent work.', '--goal', '--json']],
+    ['--goal', ['--brief', 'Check', '--goal', '--goal=Build::Compile']],
+  ] as const) {
+    it(`#5034: rejects ${JSON.stringify(args)} before creating artifacts`, async () => {
+      await withCwd(async (cwd) => {
+        const result = await capture(() => ultragoalCommand(['create-goals', '--codex-goal-mode', 'per-story', ...args]));
+        assert.equal(result.exitCode, 1);
+        assert.ok(result.stderr.join('\n').includes(`Missing value for ${flag}.`));
+        assert.deepEqual(result.stdout, []);
+        assert.equal(existsSync(join(cwd, '.omx/ultragoal')), false);
+      });
+    });
+  }
+
+  it('#5034: preserves explicit goal order and delimiters in saved objectives', async () => {
+    await withCwd(async (cwd) => {
+      const result = await capture(() => ultragoalCommand([
+        'create-goals', '--brief', 'Check', '--goal=Build::Compile', '--goal', 'Test::A::B', '--goal', 'Verify', '--json',
+      ]));
+      assert.equal(result.exitCode, undefined, result.stderr.join('\n'));
+      const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf8'));
+      assert.deepEqual(plan.goals.map((goal: { objective: string }) => goal.objective), ['Compile', 'A::B', 'Verify']);
+    });
+  });
+
   it('creates and starts goals through the command surface', async () => {
     await withCwd(async (cwd) => {
       const created = await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone\n- Second milestone']));
@@ -830,6 +864,27 @@ describe('cli/ultragoal', () => {
       assert.match(parsed.rejectedReasons.join(' | '), /unknown/);
     });
   });
+
+  for (const [flag, args] of [
+    ['--objective', ['add-goal', '--title', 'Test', '--objective', '--json']],
+    ['--objective', ['add-goal', '--title', 'Test', '--objective=']],
+    ['--goal', ['create-goals', '--brief', 'Replacement', '--goal', '--force', '--json']],
+  ] as const) {
+    it(`#5034: preserves existing artifacts on invalid ${JSON.stringify(args)}`, async () => {
+      await withCwd(async (cwd) => {
+        const created = await capture(() => ultragoalCommand(['create-goals', '--brief', 'Original']));
+        assert.equal(created.exitCode, undefined, created.stderr.join('\n'));
+        const snapshot = () => Promise.all(['brief.md', 'goals.json', 'ledger.jsonl'].map(
+          name => readFile(join(cwd, '.omx/ultragoal', name)),
+        ));
+        const before = await snapshot();
+        const result = await capture(() => ultragoalCommand([...args]));
+        assert.equal(result.exitCode, 1);
+        assert.ok(result.stderr.join('\n').includes(`Missing value for ${flag}.`));
+        assert.deepEqual(await snapshot(), before);
+      });
+    });
+  }
 
   it('adds goals through the command surface', async () => {
     await withCwd(async () => {
