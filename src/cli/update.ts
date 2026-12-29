@@ -37,7 +37,7 @@ import { hydrateOmxRuntime, hydrateOmxRuntimeNonFatal } from '../scripts/postins
 import { publishLocalNativeBinary, resolveCachedNativeBinaryCandidatePaths } from './native-assets.js';
 import { isVerifiedCachedRuntimeBinarySync } from '../runtime/bridge.js';
 import { codexHome, omxUserInstallStampPath } from '../utils/paths.js';
-import { discoverOmxPluginCacheDirs, inspectLocalOmxMarketplaceRegistration } from './plugin-marketplace.js';
+import { discoverOmxPluginCacheDirs, hasExpectedOmxPluginCache, inspectLocalOmxMarketplaceRegistration, resolvePackagedOmxMarketplace } from './plugin-marketplace.js';
 import { sameFilePath } from '../utils/paths.js';
 export {
   isInstallVersionBump,
@@ -843,6 +843,7 @@ export async function needsPluginSetupRefresh(
   environment: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean | null> {
   const selectedCodexHome = environment.CODEX_HOME || join(homedir(), '.codex');
+  const preferences = readPersistedSetupPreferencesSync(cwd);
   const args = await resolveSetupRefreshArgs(cwd, selectedCodexHome);
   if (!args.includes('--plugin')) return null;
   if (!validAbsolutePath(activeRoot)) return true;
@@ -862,7 +863,12 @@ export async function needsPluginSetupRefresh(
       throw new Error(`Cannot read setup config ${configPath}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
   }
-  return inspectLocalOmxMarketplaceRegistration(content, activeRoot).status !== 'matching';
+  if (inspectLocalOmxMarketplaceRegistration(content, activeRoot).status !== 'matching') return true;
+  const packagedMarketplace = await resolvePackagedOmxMarketplace(activeRoot);
+  if (!packagedMarketplace) return true;
+  return !(await hasExpectedOmxPluginCache(selectedCodexHome, packagedMarketplace, {
+    teamMode: preferences?.teamMode,
+  }));
 }
 
 function resolveUpdateCheckBaseline(

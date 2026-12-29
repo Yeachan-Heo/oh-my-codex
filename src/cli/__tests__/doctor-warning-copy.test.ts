@@ -1298,8 +1298,15 @@ command = "node"
 				const res = runOmx(wd, ["doctor"], { HOME: home, CODEX_HOME: codexDir });
 				if (shouldSkipForSpawnPermissions(res.error)) continue;
 				assert.equal(res.status, 0, res.stderr || res.stdout);
-				assert.match(res.stdout, new RegExp(`Skills: plugin marketplace oh-my-codex-local cache provenance is invalid: plugin manifest ${field} pointer is not [^;]+; run omx setup --plugin --repair-plugin-cache`));
-				assert.match(res.stdout, new RegExp(`Plugin versions: expected cache directory .* has invalid plugin cache provenance: plugin manifest ${field} pointer is not [^;]+; run omx setup --plugin --repair-plugin-cache`));
+				const doctorLines = res.stdout.split(/\r?\n/);
+				const skillsWarning = doctorLines.find((line) => line.includes("Skills:"));
+				assert.ok(skillsWarning, res.stdout);
+				assert.match(skillsWarning, new RegExp(`plugin marketplace oh-my-codex-local cache provenance is invalid: plugin manifest ${field} pointer is not [^;]+`));
+				assert.match(skillsWarning, /run omx setup --plugin --repair-plugin-cache/);
+				const pluginVersionsWarning = doctorLines.find((line) => line.includes("Plugin versions:"));
+				assert.ok(pluginVersionsWarning, res.stdout);
+				assert.match(pluginVersionsWarning, new RegExp(`expected cache directory .* has invalid plugin cache provenance: plugin manifest ${field} pointer is not [^;]+`));
+				assert.match(pluginVersionsWarning, /run omx setup --plugin --repair-plugin-cache/);
 			} finally {
 				await rm(wd, { recursive: true, force: true });
 			}

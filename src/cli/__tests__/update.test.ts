@@ -33,7 +33,7 @@ import {
   resolvePackageManagerOwnership,
   type PackageManagerOwnership,
 } from '../package-manager-ownership.js';
-import { computeOmxPluginCacheClaimDigest, inspectLocalOmxMarketplaceRegistration } from '../plugin-marketplace.js';
+import { computeOmxPluginCacheClaimDigest, inspectLocalOmxMarketplaceRegistration, materializePackagedOmxPluginCache, resolvePackagedOmxMarketplace } from '../plugin-marketplace.js';
 
 const tmpdir = (): string => realpathSync(osTmpdir());
 
@@ -238,7 +238,42 @@ describe('local OMX marketplace registration inspection', () => {
 });
 
 describe('same-version plugin setup freshness predicate', () => {
-  it('refreshes for stale stamp or registration facts and skips only when all facts match', async () => {
+  it('refreshes when the expected plugin cache is missing and skips after it is materialized', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'omx-update-missing-plugin-cache-'));
+    const oldHome = process.env.CODEX_HOME;
+    const codexHome = join(root, 'codex');
+    const cwd = join(root, 'project');
+    const packageRoot = process.cwd();
+    const setupScopePath = join(cwd, '.omx', 'setup-scope.json');
+    const configPath = join(codexHome, 'config.toml');
+    const packagedMarketplace = await resolvePackagedOmxMarketplace(packageRoot);
+    assert.ok(packagedMarketplace, 'test must run from the packaged repository root');
+    const stamp: UserInstallStamp = {
+      installed_version: '0.31.7',
+      setup_completed_version: '0.31.7',
+      setup_completed_package_root: packageRoot,
+      updated_at: '2026-12-28T00:00:00.000Z',
+    };
+
+    try {
+      process.env.CODEX_HOME = codexHome;
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(setupScopePath, JSON.stringify({ scope: 'user', installMode: 'plugin', teamMode: 'enabled' }));
+      await writeFile(configPath, `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n`);
+
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true);
+      const materialized = await materializePackagedOmxPluginCache(codexHome, packagedMarketplace, { teamMode: 'enabled' });
+      assert.equal(materialized.status, 'materialized');
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), false);
+    } finally {
+      if (oldHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = oldHome;
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refreshes for stale stamp, registration, or missing cache facts', async () => {
     const root = await mkdtemp(join(tmpdir(), 'omx-update-freshness-predicate-'));
     const oldHome = process.env.CODEX_HOME;
     const codexHome = join(root, 'codex');
@@ -258,15 +293,15 @@ describe('same-version plugin setup freshness predicate', () => {
       ...overrides,
     });
     const scenarios: Array<{ name: string; config: string | null; configScope?: 'user' | 'project'; shadowUserConfig?: string; scope?: 'user' | 'project'; installMode?: 'plugin' | 'legacy'; activeRoot?: string | null; stamp: UserInstallStamp | null; expected: boolean | null }> = [
-      { name: 'matching stamp and registration', config: matchingConfig, stamp: stamp(), expected: false },
-      { name: 'canonical stamp root alias', config: matchingConfig, stamp: stamp({ setup_completed_package_root: packageAlias }), expected: false },
-      { name: 'canonical live registration alias', config: aliasConfig, stamp: stamp(), expected: false },
+      { name: 'matching stamp and registration but missing cache', config: matchingConfig, stamp: stamp(), expected: true },
+      { name: 'canonical stamp root alias but missing cache', config: matchingConfig, stamp: stamp({ setup_completed_package_root: packageAlias }), expected: true },
+      { name: 'canonical live registration alias but missing cache', config: aliasConfig, stamp: stamp(), expected: true },
       {
         name: 'canonical aliases with a missing suffix',
         config: `[marketplaces.\"oh-my-codex-local\"]\nsource_type = \"local\"\nsource = ${JSON.stringify(join(packageAlias, 'not-created', 'package'))}\n`,
         activeRoot: join(packageRoot, 'not-created', 'package'),
         stamp: stamp({ setup_completed_package_root: join(packageAlias, 'not-created', 'package') }),
-        expected: false,
+        expected: true,
       },
       { name: 'setup version drift', config: matchingConfig, stamp: stamp({ setup_completed_version: '0.31.6' }), expected: true },
       { name: 'setup package root drift', config: matchingConfig, stamp: stamp({ setup_completed_package_root: join(root, 'old-package') }), expected: true },
@@ -300,7 +335,7 @@ describe('same-version plugin setup freshness predicate', () => {
       },
       { name: 'different registration root', config: `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(join(root, 'other-package'))}\n`, stamp: stamp(), expected: true },
       { name: 'missing active package root returns refresh without path resolution', config: matchingConfig, activeRoot: null, stamp: stamp(), expected: true },
-      { name: 'project scope reads project config instead of user config', config: matchingConfig, configScope: 'project', shadowUserConfig: `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(join(root, 'wrong-user-root'))}\n`, scope: 'project', stamp: stamp(), expected: false },
+      { name: 'project scope reads project config and detects missing cache', config: matchingConfig, configScope: 'project', shadowUserConfig: `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(join(root, 'wrong-user-root'))}\n`, scope: 'project', stamp: stamp(), expected: true },
       { name: 'legacy setup mode does not use plugin freshness', config: matchingConfig, installMode: 'legacy', stamp: stamp(), expected: null },
     ];
 
@@ -1098,7 +1133,7 @@ describe('runImmediateUpdate', () => {
     }
   });
 
-  it('force-installs stable when current and skips setup when post-install stamp and registration match', async () => {
+  it('force-installs stable and refreshes setup when the expected plugin cache is missing', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-update-now-'));
     const stampPath = join(cwd, '.codex', '.omx', 'install-state.json');
     const originalCodexHome = process.env.CODEX_HOME;
@@ -1151,9 +1186,9 @@ describe('runImmediateUpdate', () => {
         },
       });
 
-      assert.equal(result.status, 'up-to-date');
+      assert.equal(result.status, 'updated');
       assert.equal(updateCalls, 1);
-      assert.equal(refreshCalls, 0);
+      assert.equal(refreshCalls, 1);
       assert.deepEqual(installSources, [`${PACKAGE_NAME}@latest`]);
       const stamp = await readUserInstallStamp(stampPath);
       assert.equal(stamp?.setup_completed_version, '0.14.0');
@@ -1246,8 +1281,8 @@ describe('runImmediateUpdate', () => {
         hydrateRuntime: async () => undefined,
         runSetupRefresh: async () => { setupCalls += 1; return { ok: true, stderr: '' }; },
       });
-      assert.equal(secondResult.status, 'up-to-date');
-      assert.equal(setupCalls, 1);
+      assert.equal(secondResult.status, 'updated');
+      assert.equal(setupCalls, 2);
       const refreshedStamp = await readUserInstallStamp(selectedStampPath);
       assert.equal(refreshedStamp?.setup_completed_version, '0.14.0');
       assert.equal(refreshedStamp?.setup_completed_package_root, activeRoot);
@@ -1637,7 +1672,7 @@ describe('runImmediateUpdate', () => {
       const repairedStamp = await readUserInstallStamp(stampPath);
       assert.equal(repairedStamp?.setup_completed_version, '0.31.7');
       assert.equal(repairedStamp?.setup_completed_package_root, packageRoot);
-      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', repairedStamp), false);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', repairedStamp), true);
       assert.match(logs.join('\n'), /Updated stable channel to v0\.31\.7/);
     } finally {
       console.log = originalLog;
