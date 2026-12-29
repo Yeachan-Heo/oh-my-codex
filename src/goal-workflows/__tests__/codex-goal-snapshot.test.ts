@@ -149,7 +149,7 @@ describe('codex goal snapshot reconciliation', () => {
 
     assert.equal(required.ok, false);
     assert.match(required.errors.join('\n'), /no active goal\/null/);
-    assert.match(required.errors.join('\n'), /call create_goal/);
+    assert.doesNotMatch(required.errors.join('\n'), /call create_goal|\/goal clear/);
     assert.match(required.errors.join('\n'), /do not mark complete from OMX state alone/);
   });
 
