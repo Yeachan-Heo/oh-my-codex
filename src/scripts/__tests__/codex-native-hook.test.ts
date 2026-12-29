@@ -20158,6 +20158,79 @@ exit 0
     }
   });
 
+  it("allows idle Stop only after a later completion supersedes a verified historical failure", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-stop-history-"));
+    const team = "stop-history";
+    const worker = "worker-1";
+    const dir = join(cwd, ".omx", "state", "team", team);
+    const prevPath = process.env.PATH;
+    try {
+      await configureAuthoritativeTeamWorker(cwd, team);
+      await writeFile(join(cwd, "tmux"), buildWorkerStopFakeTmux(join(cwd, "tmux.log")), { mode: 0o755 });
+      process.env.PATH = `${cwd}:${prevPath}`;
+      const identity = { name: worker, index: 1, role: "executor", assigned_tasks: [],
+        pane_id: "%10", team_state_root: join(cwd, ".omx", "state") };
+      await writeWorkerIdentity(team, worker, identity, cwd);
+      const idle = () => writeWorkerStatus(team, worker, { state: "idle", updated_at: new Date().toISOString() }, cwd);
+      async function finish(to: "completed" | "failed") {
+        const task = await createTask(team, {
+          subject: "inspect", description: "read only", status: "pending", requires_code_change: false,
+        }, cwd);
+        const claim = await claimTask(team, task.id, worker, null, cwd);
+        assert.ok(claim.ok);
+        const result = await transitionTaskStatus(team, task.id, "in_progress", to, claim.claimToken, cwd,
+          to === "failed" ? { error: "missing input" } : { result: "checked" });
+        assert.ok(result.ok);
+        await idle();
+        return result.task;
+      }
+      let turn = 0;
+      async function stop() {
+        const result = await dispatchCodexNativeHook({
+          hook_event_name: "Stop", cwd, session_id: "history", thread_id: "history", turn_id: String(++turn),
+        }, { cwd });
+        return result.outputJson?.decision;
+      }
+
+      await finish("completed"); // Earlier onboarding is not a recovery.
+      const failed = await finish("failed");
+      assert.equal(await stop(), "block");
+      const later = await finish("completed");
+      const failedPath = join(dir, "tasks", `task-${failed.id}.json`);
+      const before = await readFile(failedPath, "utf8");
+      assert.notEqual(await stop(), "block");
+      assert.equal(await readFile(failedPath, "utf8"), before);
+
+      await writeWorkerStatus(team, worker, { state: "idle", current_task_id: failed.id, updated_at: new Date().toISOString() }, cwd);
+      assert.equal(await stop(), "block");
+      await idle();
+      await writeWorkerIdentity(team, worker, { ...identity, assigned_tasks: [failed.id] }, cwd);
+      assert.equal(await stop(), "block");
+      await writeWorkerIdentity(team, worker, identity, cwd);
+      await writeJson(failedPath, { ...failed, claim: { owner: worker } });
+      assert.equal(await stop(), "block");
+      await writeJson(failedPath, { ...failed, terminal_version: failed.version + 1 });
+      assert.equal(await stop(), "block");
+      await writeFile(failedPath, before);
+      const completedPath = join(dir, "tasks", `task-${later.id}.json`);
+      await writeJson(completedPath, { ...later, requires_code_change: true });
+      assert.equal(await stop(), "block");
+      await writeJson(completedPath, later);
+      const log = join(dir, "events", "events.ndjson");
+      const events = await readFile(log, "utf8");
+      await writeFile(log, events.split("\n").filter(line => !line.includes("task_failed")).join("\n"));
+      assert.equal(await stop(), "block");
+      await writeFile(log, events);
+      assert.notEqual(await stop(), "block");
+      await createTask(team, { subject: "next", description: "next", owner: worker, status: "pending" }, cwd);
+      assert.equal(await stop(), "block");
+    } finally {
+      process.env.PATH = prevPath;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+
   it("does not treat failed or ambiguous worker task state as completed Stop evidence", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-stop-team-worker-failed-"));
     const prevTeamWorker = process.env.OMX_TEAM_WORKER;

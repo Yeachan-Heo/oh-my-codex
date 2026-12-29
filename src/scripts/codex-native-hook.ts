@@ -100,10 +100,12 @@ import {
   appendTeamEvent,
   readTeamLeaderAttention,
   readTeamManifestV2,
+  teamEventLogPath,
   readTeamPhase,
   writeTeamLeaderAttention,
   writeTeamPhase,
 } from "../team/state.js";
+import { readTeamEvents } from "../team/state/events.js";
 import { TEAM_TASK_STATUSES } from "../team/contracts.js";
 import { parseTeamNoticeLedgerPrompt, reconcileTeamNoticeLedger } from "../team/notice-ledger.js";
 import {
@@ -3097,6 +3099,52 @@ type TeamWorkerStopDecision =
       reason: string;
     };
 
+// A retained owner is audit history, not a new assignment. Only consult the
+// event log on the exceptional path, and never count a failure as a success.
+async function hasVerifiedWorkerRecovery(
+  stateDir: string,
+  teamName: string,
+  workerName: string,
+  tasks: Map<string, Record<string, unknown>>,
+  idleAt: number,
+): Promise<boolean> {
+  const teamDir = join(stateDir, "team", teamName);
+  const manifest = await readJsonIfExists(join(teamDir, "manifest.v2.json"));
+  const instance = safeString(manifest?.team_instance_id);
+  const leader = safeString(manifest?.leader_cwd);
+  if (!instance || manifest?.name !== teamName || !leader || !Number.isFinite(idleAt) ||
+      !Array.isArray(manifest.workers) || !manifest.workers.some(w => w?.name === workerName)) return false;
+  const log = teamEventLogPath(teamName, leader);
+  if (log !== join(teamDir, "events", "events.ndjson") || !(await lstat(log).catch(() => null))?.isFile()) return false;
+
+  const events = await readTeamEvents(teamName, leader, { worker: workerName });
+  // Both the terminal versions and publication order must match this team instance.
+  const failures = new Set<string>();
+  for (const [id, task] of tasks) {
+    if (task.status === "failed") failures.add(id);
+  }
+  let laterCompletion = -Infinity;
+  for (const event of events.reverse()) {
+    const id = event.task_id;
+    if (!id || event.team !== teamName || event.metadata?.team_instance_id !== instance) continue;
+    const task = tasks.get(id);
+    if (!task || task.id !== id || task.owner !== workerName || task.claim != null ||
+        typeof task.version !== "number" || !Number.isSafeInteger(task.version) || task.version < 1 ||
+        task.terminal_version !== task.version ||
+        event.metadata.terminal_task_version !== task.version) continue;
+    const ended = Date.parse(safeString(task.completed_at));
+    if (!Number.isFinite(ended) || ended > idleAt) continue;
+    if (event.type === "task_completed" && task.status === "completed" &&
+        safeString(task.result).trim() && (task.requires_code_change !== true || /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(safeString(task.verified_head)))) {
+      laterCompletion = Math.max(laterCompletion, ended);
+    }
+    if (event.type === "task_failed" && task.status === "failed" && ended <= laterCompletion &&
+        safeString(task.error).trim() && event.reason === task.error) failures.delete(id);
+  }
+  return failures.size === 0;
+}
+
+
 async function resolveTeamWorkerStopDecision(
   cwd: string,
 ): Promise<TeamWorkerStopDecision> {
@@ -3195,7 +3243,8 @@ async function resolveTeamWorkerStopDecision(
     return blockWorkerStop("missing_task_assignment", "no current_task_id or assigned_tasks are recorded", workerRoot);
   }
 
-  let completedTaskCount = 0;
+  const terminal = new Map<string, Record<string, unknown>>();
+  let historicalFailure: string | undefined;
   for (const taskId of candidateTaskIds) {
     const task = await readJsonIfExists(
       join(stateDir, "team", workerContext.teamName, "tasks", `task-${taskId}.json`),
@@ -3204,8 +3253,16 @@ async function resolveTeamWorkerStopDecision(
     if (!statusValue) {
       return blockWorkerStop(`missing_task_state_${taskId}`, `task ${taskId} has no readable status`, workerRoot);
     }
-    if (statusValue === "completed") {
-      completedTaskCount += 1;
+    if (task && statusValue === "completed") {
+      terminal.set(taskId, task);
+      continue;
+    }
+    if (task?.status === "failed" && workerRunState === "idle" &&
+        identity?.name === workerContext.workerName && Array.isArray(identity.assigned_tasks) &&
+        !status?.current_task_id && !status?.current_claim_token &&
+        !assignedTasks.some(id => String(id).trim() === taskId)) {
+      historicalFailure ??= taskId;
+      terminal.set(taskId, task);
       continue;
     }
     if (!TEAM_STOP_BLOCKING_TASK_STATUSES.has(statusValue)) {
@@ -3234,11 +3291,13 @@ async function resolveTeamWorkerStopDecision(
     };
   }
 
-  if (completedTaskCount === candidateTaskIds.size) {
-    return { kind: "allowed", stateDir, workerContext };
+  if (historicalFailure && !await hasVerifiedWorkerRecovery(
+    stateDir, workerContext.teamName, workerContext.workerName, terminal, Date.parse(safeString(status?.updated_at)),
+  )) {
+    return blockWorkerStop(`non_completed_task_${historicalFailure}_failed`,
+      `task ${historicalFailure} is failed, not completed`, workerRoot);
   }
-
-  return blockWorkerStop("missing_completed_task_evidence", "no referenced worker task is completed", workerRoot);
+  return { kind: "allowed", stateDir, workerContext };
 }
 
 function isStopExempt(payload: CodexHookPayload): boolean {
