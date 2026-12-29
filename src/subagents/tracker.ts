@@ -2373,6 +2373,8 @@ export function quarantinePersistedRootAuthority(
 
 export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
 
+const SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE = '- If the exact saved agent cannot continue or its required one-time retry fails, attempt one replacement spawn for the same verified assignment. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagent creation still fails. For a required independent review, report "independent review unavailable" if no clean reviewer can be started.';
+
 /** Copy a verified child with its latest lifecycle and any denial or retry evidence from its attested views. */
 function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: TrackedSubagentSession[]): TrackedSubagentThread {
   const copy = { ...thread };
@@ -2526,43 +2528,55 @@ export function consumeDirectChildReopenContext(
     }
     const reopenTargets = savedSubagents.filter((entry) => entry.status !== 'unavailable');
     const unavailableTargets = savedSubagents.filter((entry) => entry.status === 'unavailable');
+    const displayedTargets = [...reopenTargets.slice(0, 12), ...unavailableTargets];
+    const omittedAvailableTargets = Math.max(0, reopenTargets.length - 12);
     const failedTargets = savedSubagents.filter((entry) => entry.resumeFailedAt || entry.resumeFailureReason);
     const continuation = getChildContinuation(context.availableTools, context.unsupportedNativeSubagentEvidence);
     const lines = [
       '[Persisted subagent reopen]',
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
     ];
-    if (reopenTargets.length) {
+    lines.push(SILVER_RULE_GUIDANCE);
+    if (savedSubagents.length) {
       if (continuation === 'resume_agent') {
-        lines.push('- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:');
-        lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
+        if (reopenTargets.length) {
+          lines.push('- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:');
+          lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
+        }
+        if (unavailableTargets.length) {
+          lines.push('- Retry each verified saved agent marked Unavailable once before creating a replacement:');
+          lines.push(...unavailableTargets.map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
+        }
         if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json before spawning replacements.`);
       } else if (continuation === 'unavailable') {
         lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
-        lines.push('- Do not spawn a same-role/same-lane replacement solely because persisted reopen was unavailable; continue in the root or another compatible existing lane.');
+        lines.push(SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE);
       } else {
         if (continuation === 'followup_task') {
           lines.push('- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.');
+          if (unavailableTargets.length) lines.push('- Retry each verified saved agent marked Unavailable once before creating a replacement, using its exact saved ID and next task.');
         } else {
           lines.push('- Unknown: native child continuation tool availability could not be determined from this hook.');
+          if (unavailableTargets.length) lines.push('- If a native continuation tool is callable, retry each verified saved agent marked Unavailable once before creating a replacement.');
         }
         lines.push('- Saved persisted subagent ids available for reopen:');
-        lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
-        if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
+        lines.push(...displayedTargets.map((entry) => `  - ${entry.status === 'unavailable' ? 'Unavailable; retry once: ' : ''}${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
         if (continuation !== 'followup_task') {
           lines.push('- If the native resume_agent tool is callable, use it to reopen the exact saved ID.');
           lines.push('- On newer collaboration surfaces, use followup_task with target set to the exact saved child ID and message set to its next task. Use send_message for that purpose only if its tool description says it starts a turn for an idle or restored agent, as in V3.');
           lines.push('- Send a follow-up only when there is work for that child. A queue-only send_message cannot reopen it.');
         }
-        lines.push('- If no native continuation tool is callable, continue in the root or another compatible existing lane. Do not spawn a same-role/same-lane replacement solely because reopen was unavailable.');
+        lines.push('- If no native continuation tool is callable:');
+        lines.push(SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE);
       }
     } else {
-      lines.push('- No compatible saved subagent id is currently marked reopenable; do not spawn a replacement merely because reopen was unavailable.');
+      lines.push('- No compatible saved subagent id is currently marked reopenable.');
     }
-    lines.push(SILVER_RULE_GUIDANCE);
-    if (reopenTargets.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
-      lines.push('- If native continuation fails, report the ID and reason, then continue in the root or another compatible existing lane. Do not spawn a replacement solely because continuation failed.');
+    if (savedSubagents.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
+      lines.push('- If native continuation fails, report the ID and reason.');
+      lines.push(SAME_ASSIGNMENT_REPLACEMENT_GUIDANCE);
     }
     const warnings = [...new Map([...unavailableTargets, ...failedTargets].map((entry) => [entry.agentId, entry])).values()];
     if (warnings.length) {
