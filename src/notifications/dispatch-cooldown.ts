@@ -30,8 +30,8 @@ const SESSION_ID_SAFE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,255}$/;
  */
 export function getDispatchNotificationCooldownSeconds(): number {
   // 1. Environment variable override
-  const envVal = process.env.OMX_DISPATCH_COOLDOWN_SECONDS;
-  if (envVal !== undefined) {
+  const envVal = process.env.OMX_DISPATCH_COOLDOWN_SECONDS?.trim();
+  if (envVal) {
     const parsed = Number(envVal);
     if (Number.isFinite(parsed) && parsed >= 0) {
       return Math.floor(parsed);
