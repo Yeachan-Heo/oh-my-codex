@@ -202,4 +202,4 @@ This section is the single source of truth for durable state ownership, hook bou
 
 ## Setup
 
-Execute `omx setup` to install all components. Execute `omx doctor` to verify installation.
+When the task authorizes setup, run `omx setup --scope project` from the target project or `omx setup --scope user` for a user-level install. Run `omx doctor` from the environment where you’ll launch OMX.
