@@ -306,6 +306,42 @@ describe('#5001 native Ralplan reviewer replacement handoff enforcement', () => 
       tool_response: { success: false, error: 'delivery failed' },
     }, { cwd });
     assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
+    await sendInputReview(
+      ARCHITECT_A,
+      'OMX-RALPLAN-REVIEW-CONTINUATION\nPlease review the plan. Don’t do that.',
+      'marked-negated-review',
+    );
+    assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
+    await sendInputReview(
+      ARCHITECT_A,
+      'OMX-RALPLAN-REVIEW-CONTINUATION\nPlease review the plan. Actually, don\'t.',
+      'marked-bare-negation',
+    );
+    assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
+    await sendInputReview(
+      ARCHITECT_A,
+      'OMX-RALPLAN-REVIEW-CONTINUATION\nPlease review the plan. Actually, don\'t. Just summarize it instead.',
+      'marked-bare-negation-followed-by-text',
+    );
+    assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
+    await sendInputReview(
+      ARCHITECT_A,
+      'OMX-RALPLAN-REVIEW-CONTINUATION\nPlease review the plan. No, that’s okay.',
+      'marked-no-thats-okay',
+    );
+    assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
+    await sendInputReview(
+      ARCHITECT_A,
+      'OMX-RALPLAN-REVIEW-CONTINUATION\nContinue and report current status only.',
+      'marked-status-only',
+    );
+    assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
+    await sendInputReview(
+      ARCHITECT_A,
+      'OMX-RALPLAN-REVIEW-CONTINUATION\nCancel that request.',
+      'marked-cancel-request',
+    );
+    assert.equal(dispatchDecisions(await readSubagentTrackingState(cwd)).length, 2);
 
     const response = await writeTerminalHandoff(ARCHITECT_B);
     assert.equal(response.isError, true, 'unexplained reviewer replacement must not produce a compliant handoff');

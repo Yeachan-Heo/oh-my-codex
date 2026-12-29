@@ -22619,7 +22619,13 @@ function readRalplanSendInput(payload: CodexHookPayload): { target: string; mess
 const RALPLAN_REVIEW_CONTINUATION_MARKER = "OMX-RALPLAN-REVIEW-CONTINUATION";
 
 function isRalplanReviewAssignment(message: string): boolean {
-  return message.split(/\r?\n/, 1)[0] === RALPLAN_REVIEW_CONTINUATION_MARKER;
+  const [marker, ...contextLines] = message.split(/\r?\n/);
+  const context = contextLines.join("\n").trim();
+  if (marker !== RALPLAN_REVIEW_CONTINUATION_MARKER || !context) return false;
+  const reviewStatusPrefix = /^(?:review task:\s*)?(?:what is|what['’]s|(?:can|could|would) you tell me|please tell me)\s+(?:the\s+)?(?:review\s+)?status of the (?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)\b/i.exec(context);
+  if (reviewStatusPrefix && !/(?:^|[,.!?;:]\s*)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:re-)?review\b[^\r\n.!?]*\b(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)\b/i.test(context.slice(reviewStatusPrefix[0].length))) return false;
+  if (/\b(?:do not|don['’]t)\s+want\s+(?:you\s+)?to\s+(?:re-?)?review\b|\b(?:do not|don['’]t)\s+(?:re-?review|review|do that)\b|\b(?:scratch that|ignore that request|cancel that request|disregard that request|withdraw that request|changed my mind|hold off for now)\b|\bnever mind\s+(?:(?:the|that|this)\s+)?(?:review(?:\s+request)?|request)\b(?=\s*(?:[.!?;,]|$))|\bnever mind[.!?]|\bno\s*,\s*(?:that(?:'|’)s\s+okay|just summarize)\b|\bno\s+need\s+to\s+(?:re-?)?review\b|\bno\s+(?:further|additional)\s+review\s+(?:is\s+)?(?:necessary|needed)\b(?=\s*(?:[.!?;]|,\s*thank(?:s| you)\b|$))|(?:^|[.!?;]\s*)(?:actually,?\s+)?(?:do not|don['’]t)\s*(?:[.!?;](?:\s|$)|—\s*(?:just\b|instead\b))/i.test(context)) return false;
+  return /\b(?:re-)?review\b[^\r\n.!?]*\b(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)\b|^review task:/im.test(context);
 }
 
 function hasCurrentRunRalplanSpawnDecision(
