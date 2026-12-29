@@ -11,6 +11,7 @@ import type { ResolvedStateScope } from '../mcp/state-paths.js';
 import {
   formatCodexGoalReconciliation,
   buildCompletedCodexGoalRemediation,
+  isExplicitNullGoalReadback,
   parseCodexGoalSnapshot,
   reconcileCodexGoalSnapshot,
 } from '../goal-workflows/codex-goal-snapshot.js';
@@ -1830,11 +1831,20 @@ export async function startNextUltragoal(cwd: string, options: StartNextOptions 
   });
 }
 
+export const MISSING_GOAL_READBACK = 'Completion unverified: get_goal returned null.';
+export const GOAL_READBACK_RECOVERY = 'If get_goal returns null after update_goal, do not create or clear a goal or substitute the update response. Preserve the plan, ledger and evidence. Report the missing readback and stop. Retry only with a fresh get_goal snapshot showing the original goal as complete.';
+
 export async function checkpointUltragoal(cwd: string, options: CheckpointOptions): Promise<UltragoalPlan> {
   return withUltragoalMutationLock(cwd, async () => {
-  const plan = await readUltragoalPlanUnderLock(cwd);
+  const plan = await readUltragoalPlanFile(cwd);
   const goal = plan.goals.find((candidate) => candidate.id === options.goalId);
   if (!goal) throw new UltragoalError(`Unknown ultragoal id: ${options.goalId}`);
+  // Reject an empty terminal read before even a legacy objective migration writes state.
+  if (options.status === 'complete' && isExplicitNullGoalReadback(options.codexGoal)
+    && (codexGoalMode(plan) === 'per_story' || (!options.allowActiveFinalCodexGoal && isFinalRunCompletionCandidate(plan, goal)))) {
+    throw new UltragoalError(`${MISSING_GOAL_READBACK} ${GOAL_READBACK_RECOVERY}`);
+  }
+  await migrateAggregateObjectiveUnderLock(cwd, plan);
   if (plan.aggregateCompletion?.status === 'complete' && options.status !== 'complete') {
     throw new UltragoalError(`Cannot record a ${options.status} checkpoint for ${goal.id} after the aggregate ultragoal plan is complete; the terminal aggregate receipt is immutable.`);
   }
@@ -2274,7 +2284,8 @@ function buildPerStoryCodexGoalInstruction(goal: UltragoalItem, plan: UltragoalP
     `Goal: ${goal.id} — ${goal.title}`,
     '',
     'Codex goal integration constraints:',
-    '- First call get_goal. If no active goal exists, call create_goal with the payload below.',
+    '- First call get_goal. At initial setup only, if this story has never had a goal and none exists, call create_goal with the payload below.',
+    `- ${GOAL_READBACK_RECOVERY}`,
     `- If get_goal reports status complete before create_goal, do not call create_goal over it. ${buildCompletedCodexGoalRemediation('Ultragoal preflight')}`,
     '- If a different active Codex goal exists, finish/checkpoint that goal before starting this ultragoal.',
     '- Ultragoal cannot call /goal clear from the model/shell tool surface. For another per-story goal in the same session/thread after a completed Codex goal, manually run /goal clear in the Codex UI before creating the next goal.',
@@ -2335,7 +2346,8 @@ function buildAggregateCodexGoalInstruction(goal: UltragoalItem, plan: Ultragoal
     '',
     'Codex goal integration constraints:',
     '- Codex goal = the whole ultragoal run; OMX G001/G002/etc. = ledger stories.',
-    '- First call get_goal. If no active goal exists, call create_goal with the aggregate payload below.',
+    '- First call get_goal. At initial setup only, if this run has never had a goal and none exists, call create_goal with the aggregate payload below.',
+    finalStory ? `- ${GOAL_READBACK_RECOVERY}` : null,
     '- If get_goal reports the same aggregate objective as active, continue this OMX story without creating a new Codex goal.',
     `- If get_goal reports status complete before create_goal, do not call create_goal over it. ${buildCompletedCodexGoalRemediation('Ultragoal preflight')}`,
     '- If a different active or incomplete Codex goal exists, finish/checkpoint that goal before starting this ultragoal; do not replace hidden Codex state from the shell.',
