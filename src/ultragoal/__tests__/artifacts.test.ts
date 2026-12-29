@@ -42,6 +42,52 @@ async function withTempRepo<T>(run: (cwd: string) => Promise<T>): Promise<T> {
   }
 }
 
+type ScheduledTask = { promise: Promise<void>; cancel: () => void };
+
+function scheduleDelayedAction(delayMs: number, action: () => void | Promise<void>): ScheduledTask {
+  let timer: NodeJS.Timeout | undefined;
+  let settled = false;
+  let resolveTask!: () => void;
+  let rejectTask!: (error: unknown) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    resolveTask = resolve;
+    rejectTask = reject;
+  });
+  // Callers always await the task before restoring test state; mark rejections
+  // handled so a failure before that await cannot surface as an unhandled rejection.
+  void promise.catch(() => undefined);
+  const succeed = (): void => {
+    if (settled) return;
+    settled = true;
+    resolveTask();
+  };
+  const fail = (error: unknown): void => {
+    if (settled) return;
+    settled = true;
+    rejectTask(error);
+  };
+  timer = setTimeout(() => {
+    timer = undefined;
+    void Promise.resolve().then(action).then(succeed, fail);
+  }, delayMs);
+  return {
+    promise,
+    cancel: () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      succeed();
+    },
+  };
+}
+
+async function awaitScheduledTasks(tasks: ScheduledTask[]): Promise<void> {
+  for (const task of tasks) task.cancel();
+  const results = await Promise.allSettled(tasks.map((task) => task.promise));
+  const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failure) throw failure.reason;
+}
+
 function cleanQualityGate(): object {
   return {
     aiSlopCleaner: { status: 'passed', evidence: 'ai-slop-cleaner ran on changed files' },
@@ -3264,8 +3310,12 @@ describe('ultragoal artifacts', () => {
 
         process.env.OMX_SESSION_ID = 'sess-compat';
         await writeFile(lockPath, 'held');
-        setTimeout(() => { void rm(lockPath, { force: true }); }, 25);
-        await addUltragoalGoal(cwd, { title: 'Stable compatibility authority', objective: 'Mutation proceeds.' });
+        const stableCompatRelease = scheduleDelayedAction(25, () => rm(lockPath, { force: true }));
+        try {
+          await addUltragoalGoal(cwd, { title: 'Stable compatibility authority', objective: 'Mutation proceeds.' });
+        } finally {
+          await awaitScheduledTasks([stableCompatRelease]);
+        }
 
         await writeFile(pointerPath, pointer('sess-compat'));
         await addUltragoalGoal(cwd, { title: 'Stable resolved authority', objective: 'Mutation proceeds.' });
@@ -3280,14 +3330,27 @@ describe('ultragoal artifacts', () => {
           const beforeGoals = await readFile(goalsPath, 'utf-8');
           const beforeLedger = await readFile(ledgerPath, 'utf-8');
           await writeFile(lockPath, 'held');
-          setTimeout(() => { void change(); }, 20);
-          setTimeout(() => { void rm(lockPath, { force: true }); }, 45);
-          await assert.rejects(
-            () => addUltragoalGoal(cwd, { title: kind, objective: 'Must not persist.' }),
-            UltragoalError,
+          const mutation = addUltragoalGoal(cwd, { title: kind, objective: 'Must not persist.' });
+          const rejection = assert.rejects(
+            mutation,
+            (error: unknown) => {
+              assert.ok(error instanceof UltragoalError);
+              assert.match(String(error), /drift while waiting for the mutation lock/);
+              return true;
+            },
           );
-          assert.equal(await readFile(goalsPath, 'utf-8'), beforeGoals);
-          assert.equal(await readFile(ledgerPath, 'utf-8'), beforeLedger);
+          // The mutation has already entered its pre-lock authority check; give
+          // it time to block on the held lock before changing authority, and keep
+          // every scheduled callback tracked so env changes cannot outlive it.
+          const authorityChange = scheduleDelayedAction(50, change);
+          const lockRelease = scheduleDelayedAction(100, () => rm(lockPath, { force: true }));
+          try {
+            await rejection;
+            assert.equal(await readFile(goalsPath, 'utf-8'), beforeGoals);
+            assert.equal(await readFile(ledgerPath, 'utf-8'), beforeLedger);
+          } finally {
+            await awaitScheduledTasks([authorityChange, lockRelease]);
+          }
         }
       } finally {
         await rm(lockPath, { force: true });
