@@ -238,7 +238,7 @@ describe('local OMX marketplace registration inspection', () => {
 });
 
 describe('same-version plugin setup freshness predicate', () => {
-  it('refreshes when the expected plugin cache is missing and skips after it is materialized', async () => {
+  it('requires an enabled plugin and matching team-mode cache before skipping setup refresh', async () => {
     const root = await mkdtemp(join(tmpdir(), 'omx-update-missing-plugin-cache-'));
     const oldHome = process.env.CODEX_HOME;
     const codexHome = join(root, 'codex');
@@ -260,12 +260,21 @@ describe('same-version plugin setup freshness predicate', () => {
       await mkdir(join(cwd, '.omx'), { recursive: true });
       await mkdir(codexHome, { recursive: true });
       await writeFile(setupScopePath, JSON.stringify({ scope: 'user', installMode: 'plugin', teamMode: 'enabled' }));
-      await writeFile(configPath, `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n`);
+      const marketplaceConfig = `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n`;
+      const enabledConfig = `${marketplaceConfig}\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`;
+      await writeFile(configPath, enabledConfig);
 
       assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true);
       const materialized = await materializePackagedOmxPluginCache(codexHome, packagedMarketplace, { teamMode: 'enabled' });
       assert.equal(materialized.status, 'materialized');
       assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), false);
+
+      await writeFile(configPath, marketplaceConfig);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true, 'missing plugin enablement requires setup refresh');
+      await writeFile(configPath, `${marketplaceConfig}\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = false\n`);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), true, 'disabled plugin requires setup refresh');
+      await writeFile(configPath, enabledConfig);
+      assert.equal(await needsPluginSetupRefresh(cwd, packageRoot, '0.31.7', stamp), false, 'enabled plugin with matching Team cache skips setup refresh');
     } finally {
       if (oldHome === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = oldHome;

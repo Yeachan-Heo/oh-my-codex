@@ -37,7 +37,7 @@ import { hydrateOmxRuntime, hydrateOmxRuntimeNonFatal } from '../scripts/postins
 import { publishLocalNativeBinary, resolveCachedNativeBinaryCandidatePaths } from './native-assets.js';
 import { isVerifiedCachedRuntimeBinarySync } from '../runtime/bridge.js';
 import { codexHome, omxUserInstallStampPath } from '../utils/paths.js';
-import { discoverOmxPluginCacheDirs, hasExpectedOmxPluginCache, inspectLocalOmxMarketplaceRegistration, resolvePackagedOmxMarketplace } from './plugin-marketplace.js';
+import { discoverOmxPluginCacheDirs, hasExpectedOmxPluginCache, hasLocalOmxPluginEnablement, inspectLocalOmxMarketplaceRegistration, resolvePackagedOmxMarketplace } from './plugin-marketplace.js';
 import { sameFilePath } from '../utils/paths.js';
 export {
   isInstallVersionBump,
@@ -864,6 +864,7 @@ export async function needsPluginSetupRefresh(
     }
   }
   if (inspectLocalOmxMarketplaceRegistration(content, activeRoot).status !== 'matching') return true;
+  if (content === null || !hasLocalOmxPluginEnablement(content)) return true;
   const packagedMarketplace = await resolvePackagedOmxMarketplace(activeRoot);
   if (!packagedMarketplace) return true;
   return !(await hasExpectedOmxPluginCache(selectedCodexHome, packagedMarketplace, {
