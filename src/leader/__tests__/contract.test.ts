@@ -33,6 +33,9 @@ import {
 describe('leader conductor contract', () => {
   it('keeps the Main-root Conductor contract reachable for delegated performer lanes (#3635)', () => {
     assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /Main never writes plan, spec, source, package, git/i);
+    assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /conducts no broad searches across repository code or issue\/PR\/commit history/i);
+    assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /does not perform reviews itself/i);
+    assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /delegates bounded research to an `explore` lane and reviews to independent reviewer lanes/i);
     assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /delegated performer lanes.*perform the bounded implementation and report back/i);
     assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /Ordinary native reporting is completion, not a separate authority grant/i);
     assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /orchestration metadata, transport, and ledger writes stay with Main/i);
