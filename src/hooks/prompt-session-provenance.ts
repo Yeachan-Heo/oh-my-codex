@@ -243,7 +243,7 @@ export function evaluateResolvedPromptTurn(input: EvaluateResolvedPromptTurnInpu
   if (!state || !canonical) return diagnostic(input.selectedPointer.status === 'absent' ? 'payload_session_absent' : 'selected_pointer_unusable', input.producer, input.selectedPointer.status, undefined, nowIso);
   if (ownerEnv && !aliases.includes(ownerEnv)) return diagnostic('owner_env_unbound', input.producer, input.selectedPointer.status, 'pointer-fallback', nowIso);
   const owner = fallbackOwner(state, canonical);
-  if (input.producer === 'notify') {
+  if (input.producer === 'notify' && !(ownerEnv && aliases.includes(ownerEnv))) {
     const owners = orderedUnique([owner, ...aliases]);
     const boundByAlias = Boolean(payloadThread && aliases.includes(payloadThread));
     const thread = classifyPromptThread(input.threadFacts, owners);
