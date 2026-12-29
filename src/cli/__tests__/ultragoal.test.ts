@@ -1087,14 +1087,18 @@ describe('cli/ultragoal', () => {
   });
 
   it('rejects invalid --token-budget values before writing', async () => {
-    for (const budgetArgs of [
-      ['--token-budget'],
-      ['--token-budget', '0'],
-      ['--token-budget', '-5'],
-      ['--token-budget', '1.5'],
-      ['--token-budget', 'abc'],
-      ['--token-budget=9007199254740992'],
-    ]) {
+    const missing = /Missing value for --token-budget\./;
+    const invalid = /--token-budget must be a positive safe integer/;
+    const cases: Array<[string[], RegExp]> = [
+      [['--token-budget'], missing],
+      [['--token-budget='], missing],
+      [['--token-budget', '0'], invalid],
+      [['--token-budget', '-5'], invalid],
+      [['--token-budget', '1.5'], invalid],
+      [['--token-budget', 'abc'], invalid],
+      [['--token-budget=9007199254740992'], invalid],
+    ];
+    for (const [budgetArgs, expected] of cases) {
       await withCwd(async (cwd) => {
         const rejected = await capture(() => ultragoalCommand([
           'create-goals',
@@ -1103,7 +1107,7 @@ describe('cli/ultragoal', () => {
         ]));
 
         assert.equal(rejected.exitCode, 1);
-        assert.match(rejected.stderr.join('\n'), /--token-budget must be a positive safe integer/);
+        assert.match(rejected.stderr.join('\n'), expected);
         assert.equal(existsSync(join(cwd, '.omx/ultragoal/brief.md')), false);
         assert.equal(existsSync(join(cwd, '.omx/ultragoal/goals.json')), false);
         assert.equal(existsSync(join(cwd, '.omx/ultragoal/ledger.jsonl')), false);
