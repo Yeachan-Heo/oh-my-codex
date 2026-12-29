@@ -667,9 +667,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review this updated plan.\n\n# Updated plan\n1. Add a rollback gate`, {}, 'send-input-review-this-updated-plan');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review that updated plan.\n\n# Updated plan\n1. Add a rollback gate`, {}, 'send-input-review-that-updated-plan');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nReview task: Please re-review the updated plan.`, {}, 'send-input-review-task-prefixed-command');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\n# Updated plan\n1. Add a rollback gate\n\nReview task: The updated plan needs architectural review.`, {}, 'send-input-review-task-after-plan-heading');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 35);
-    assert.deepEqual(decisions.slice(-32).map((decision) => decision?.decision_id), [
+    assert.equal(decisions.length, 36);
+    assert.deepEqual(decisions.slice(-33).map((decision) => decision?.decision_id), [
       'send-input-addressed-findings',
       'send-input-revision-ready',
       'send-input-re-review',
@@ -702,8 +703,9 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       'send-input-review-this-updated-plan',
       'send-input-review-that-updated-plan',
       'send-input-review-task-prefixed-command',
+      'send-input-review-task-after-plan-heading',
     ]);
-    for (const decision of decisions.slice(-32)) {
+    for (const decision of decisions.slice(-33)) {
       assert.equal(decision?.action, 'continue');
       assert.equal(decision?.role, 'architect');
     }
@@ -717,10 +719,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       ] },
     }, { cwd });
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 36);
-    assert.equal(decisions[35]?.decision_id, 'send-input-items-review');
-    assert.equal(decisions[35]?.action, 'continue');
-    assert.equal(decisions[35]?.role, 'architect');
+    assert.equal(decisions.length, 37);
+    assert.equal(decisions[36]?.decision_id, 'send-input-items-review');
+    assert.equal(decisions[36]?.action, 'continue');
+    assert.equal(decisions[36]?.role, 'architect');
 
     await stopAgentChild(ARCHITECT_A, 'architect-send-input-turn');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
