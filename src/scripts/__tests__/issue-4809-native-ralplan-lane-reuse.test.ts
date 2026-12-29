@@ -790,6 +790,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nReview task: What's the review status of the draft?` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nReview task: What's the review status of the draft? Please let me know.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nReview task: What's the status of the plan? Please let me know.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\n# Updated plan\n1. Add a rollback gate\n\nReview task: The updated plan status is unclear.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nReview task: Could you tell me the review status of the draft? Please let me know.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. No further review is necessary.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan. No further review is necessary, thanks.` },

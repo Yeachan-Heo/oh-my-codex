@@ -22654,7 +22654,7 @@ function isRalplanReviewAssignment(message: string): boolean {
       context = afterPlan.slice(Math.min(...taskStarts));
     }
   }
-  const statusPrefix = new RegExp(String.raw`^(?:review task:\s*)?(?:(?:what is|what['’]s)\s+(?:the\s+)?(?:review\s+)?status of the ${artifact}|(?:please\s+)?(?:re-)?review\s+(?:the\s+)?(?:status(?:\s+of the ${artifact})?|${artifact}(?:['’]s)?\s+(?:current\s+)?status))\b`, 'i').exec(context);
+  const statusPrefix = new RegExp(String.raw`^(?:review task:\s*)?(?:(?:the\s+)?(?:updated\s+)?${artifact}\s+status\b|(?:what is|what['’]s)\s+(?:the\s+)?(?:review\s+)?status of the ${artifact}|(?:please\s+)?(?:re-)?review\s+(?:the\s+)?(?:status(?:\s+of the ${artifact})?|${artifact}(?:['’]s)?\s+(?:current\s+)?status))\b`, 'i').exec(context);
   if (statusPrefix && !reviewCommand.test(context.slice(statusPrefix[0].length))) return false;
   if (/^(?:if|when|unless)\b[^.!?]*\b(?:re-)?review\b|\bonly after i confirm\b/i.test(context)) return false;
   if (noNeedToReview.test(context) || cancellationOrRetraction.test(context)) return false;
