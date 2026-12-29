@@ -47,7 +47,7 @@ describe('leader conductor contract', () => {
       'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
       'Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
       'On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. Retry each verified saved agent marked Unavailable once before creating a replacement. If the exact saved agent cannot continue or its required one-time retry fails, attempt one replacement for the same verified assignment. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagent creation still fails. For a required independent review, report "independent review unavailable" if no clean reviewer can be started.',
-      'ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
+      'Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force.',
     ]);
 
     assert.equal(
@@ -70,7 +70,7 @@ describe('leader conductor contract', () => {
         '- Conductor mode is a Main-root contract only; typed subagents never receive this block.',
         '- Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
         '- On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. Retry each verified saved agent marked Unavailable once before creating a replacement. If the exact saved agent cannot continue or its required one-time retry fails, attempt one replacement for the same verified assignment. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagent creation still fails. For a required independent review, report "independent review unavailable" if no clean reviewer can be started.',
-        '- ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
+        '- Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force.',
       ].join('\n'),
     );
   });
