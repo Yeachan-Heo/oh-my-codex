@@ -1,27 +1,34 @@
-# oh-my-codex v0.31.6
+# oh-my-codex v0.32.2
 
-Original target date: 2026-12-27
+Original target date: 2026-12-29
 
 ## Highlights
 
-- **Autopilot cancellation and restart state stay consistent:** cancellation now serializes with progress updates, replaces only a verified matching summary on macOS and Linux, preserves run IDs and handoffs during recovery, rejects delayed progress after cancellation, distinguishes fresh starts from retries, and checks the active supervisor when run IDs differ in native Stop and the plugin oversized-input fallback (#5011).
-- **Ralplan rejects unexplained reviewer replacement handoffs:** terminal Ralplan handoff writes and Autopilot `ralplan -> ultragoal` handoffs now fail closed when the active run contains an unexplained native reviewer replacement, reporting the missing `new_lane_reason` and recognized reason codes while preserving legitimate continuations, justified replacements, fresh first reviews, and cancellation/failure closeouts (#5007; #5001).
-- **Ultragoal writable-state-scope failures surface actionable recovery:** OMX-managed local interactive Codex launches and resume pass `--no-daemon` to avoid shared app-server environment leaks, writable-state-scope diagnostics name the selected state root, source, and `session.json` status, and the active-goal Stop hook emits a bounded `ultragoal_writable_scope_unresolved` block including current-turn transcript evidence instead of repeating an unachievable checkpoint request (#4996, #5010; #4993).
+- **Spaces around `OMX_OPENCLAW_CONFIG` no longer break OpenClaw:** a config path with leading or trailing spaces now loads. A value that is only spaces counts as unset, so OpenClaw uses `.omx-config.json` (#5056).
 
-## Versioning
+## Documentation and chores
 
-Patch bump from `0.31.5` to `0.31.6` per owner directives 2026-12-16 (decide version from actual change content, not the conventional-commit prefix). Included PRs: #4996, #4999, #5007, #5009, #5010, #5011, #5012. The release contains fixes to Ultragoal state-root diagnostics and Stop-hook writable-scope recovery, Ralplan reviewer replacement handoff rejection, and Autopilot cancellation/restart state consistency, plus documentation (#4999), a `.gitignore` clarification (#5009), and the dev sync/version bump (#5012). None adds a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability; `--no-daemon` is an internal launch fix for OMX-managed local interactive sessions, so this is a patch release rather than a minor release.
+- Brought the v0.32.1 release back into `dev` and set the version to 0.32.2 (#5059).
 
-## Compatibility
+## Compatibility notes
 
-No breaking changes to existing configuration schemas, hooks, or CLI command syntax. OMX-managed local interactive Codex launches and resume now pass `--no-daemon`, while explicit remote/server and `omx exec` paths are unchanged (#4996). Autopilot cancellation serializes with progress updates and replaces only verified matching summaries, and recovery rejects delayed progress after cancellation while preserving run IDs and handoffs (#5011). Ralplan handoffs fail closed when the active run contains an unexplained reviewer replacement while legitimate continuations, justified replacements, fresh first reviews, and cancellation/failure closeouts keep working (#5007). The Stop hook now emits a bounded writable-state-scope block with recovery guidance instead of repeating an unachievable checkpoint request (#4996, #5010). The Silver Rule documentation now covers both Codex collaboration V1 and V2 (#4999).
+- No action is needed. There are no other changes to configuration, hooks or command syntax.
+
+## Versioning rationale
+
+This is a patch release: its only user-facing change is a fix (#5056), plus the dev sync and version bump (#5059). None of the included PRs adds a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+## Merged PR inventory
+
+- [#5056](https://github.com/Yeachan-Heo/oh-my-codex/pull/5056) fix(openclaw): trim OMX_OPENCLAW_CONFIG path in getOpenClawConfig (@xqnode)
+- [#5059](https://github.com/Yeachan-Heo/oh-my-codex/pull/5059) chore(dev): sync dev with main v0.32.1 and bump base version to 0.32.2 (@Yeachan-Heo)
 
 ## Verification
 
-`release/v0.31.6` carries `dev` `ec7d414bebaa246c0910ce268a108b695fb1df15` created from `origin/dev`; `main` `06e7fdba7b56fd9c4865ebaf0fdb0ecf3422f3fc` (the merged `v0.31.5` release PR #5005) is already an ancestor of `dev` via PR #5012 merge `a8f3d9820c9527ec93104c3412a8c2b62906e3d8`. Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.31.6`, and `RELEASE_BODY.md` carries the v0.31.6 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.31.6.md`.
+`release/v0.32.2` is based on `dev` `64620bc0958a350a9a36fb081b95300aad307d3c`, with version metadata already at `0.32.2`. The compare range `v0.32.1..64620bc0958a350a9a36fb081b95300aad307d3c` has 4 commits and 2 PRs (#5056, #5059 listed above). `main` `aac460253f2772f224e05c5ba0b6f97f63b5d3c9` (the merged `v0.32.1` release PR #5058) is already an ancestor of `dev` via PR #5059 merge `64620bc0958a350a9a36fb081b95300aad307d3c` (dev sync commit `f87e79ac230c6a4579dd367b37efba4e5ef125ae`). Dev CI run `52550533067` for `64620bc0958a350a9a36fb081b95300aad307d3c` completed successfully at `2026-12-29T16:04:27Z`. The v0.32.1 release is verified (GitHub release with 65 assets and npm `oh-my-codex@0.32.1`). Version sync is checked with `node dist/scripts/check-version-sync.js --tag v0.32.2`, and `RELEASE_BODY.md` carries the v0.32.2 heading validated by `generate-release-body`. Release checks and publication are verified separately by the release workflow; see `docs/qa/release-readiness-0.32.2.md`.
 
 ## Contributors
 
-Thanks to Bellman, @iqdoctor, and @ev78394.
+Thanks to Bellman and @xqnode.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.5...v0.31.6
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.1...v0.32.2

@@ -132,8 +132,8 @@ export function normalizeGateEntry(entry: unknown): NormalizedGate | null {
       return null;
     }
     skill = obj.skill;
-    if (obj.mode && typeof obj.mode === 'string') {
-      if (!['blocking', 'advisory'].includes(obj.mode)) {
+    if (obj.mode !== undefined) {
+      if (typeof obj.mode !== 'string' || !['blocking', 'advisory'].includes(obj.mode)) {
         return null; // Invalid mode
       }
       mode = obj.mode as 'blocking' | 'advisory';
@@ -276,7 +276,10 @@ export function validateAllQualityGates(codexHomeOverride?: string, cwd?: string
             error = 'Gate object must have a "skill" property';
           } else if (typeof obj.skill !== 'string') {
             error = 'Gate skill must be a string';
-          } else if (obj.mode && !['blocking', 'advisory'].includes(obj.mode as string)) {
+          } else if (
+            obj.mode !== undefined &&
+            (typeof obj.mode !== 'string' || !['blocking', 'advisory'].includes(obj.mode))
+          ) {
             error = `Invalid mode: ${obj.mode}; must be 'blocking' or 'advisory'`;
           } else {
             error = validateSkillName(obj.skill).error || 'Invalid skill';

@@ -9455,6 +9455,81 @@ standardMaxRounds = 15
     }
   });
 
+  const nullCheckpointOutput = "[ultragoal] Completion unverified: get_goal returned null. Private detail";
+
+  it("stops retry guidance after a paired null completion readback without accepting completion", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-stop-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const transcript = await writeStopTranscript(cwd, "null.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("checkpoint"),
+        stopCallOutputLine("checkpoint", nullCheckpointOutput),
+      ]);
+      const payload = {
+        hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+        turn_id: "turn-current", transcript_path: transcript, last_assistant_message: "Goal complete.",
+      };
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const { outputJson } = await dispatchCodexNativeHook(payload, { cwd });
+        assert.equal(outputJson?.decision, "block");
+        assert.equal(outputJson?.stopReason, "ultragoal_missing_readback");
+        assert.match(String(outputJson?.systemMessage), /do not create or clear/i);
+        assert.doesNotMatch(JSON.stringify(outputJson), /--status complete|create_goal|Private detail|checkpointSignature/);
+        for (const reply of [payload.last_assistant_message, "Ultragoal is not complete. get_goal returned null. Preserving the plan and stopping."]) {
+          assert.ok(looksLikeGoalCompletionPrompt(reply));
+          const replay = await dispatchCodexNativeHook({ ...payload, stop_hook_active: true, last_assistant_message: reply }, { cwd });
+          assert.equal(replay.outputJson, null, reply);
+        }
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a new checkpoint or turn even when the reply is unchanged", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-next-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const lines: string[] = [];
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        for (const [turn, call] of [["first", "call-A"], ["first", "call-a"], ["second", "call-a"]]) {
+          if (call === "call-A" || turn === "second") {
+            lines.push(stopTranscriptLine("event_msg", { type: "task_started", turn_id: turn }));
+          }
+          lines.push(stopCheckpointCallLine(call), stopCallOutputLine(call, nullCheckpointOutput));
+          const payload = {
+            hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+            turn_id: turn, transcript_path: await writeStopTranscript(cwd, "null.jsonl", lines),
+            last_assistant_message: "Goal complete.", stop_hook_active: true,
+          };
+          const result = await dispatchCodexNativeHook(payload, { cwd });
+          assert.equal(result.outputJson?.stopReason, "ultragoal_missing_readback", [turn, call].join("/"));
+          assert.equal((await dispatchCodexNativeHook(payload, { cwd })).outputJson, null);
+        }
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps ordinary reconciliation for unpaired or ambiguous null diagnostics", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-unpaired-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const output = stopCallOutputLine("checkpoint", nullCheckpointOutput);
+      for (const records of [[output], [stopCheckpointCallLine("checkpoint"), output, output]]) {
+        const transcript = await writeStopTranscript(cwd, "null.jsonl", [
+          stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }), ...records,
+        ]);
+        const result = await dispatchUltragoalStopTranscriptCase(cwd, transcript, { stop_hook_active: true });
+        assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("surfaces current-turn transcript writable scope failure when the hook root is healthy", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-ultragoal-transcript-scope-stop-"));
     try {

@@ -48,6 +48,36 @@ describe('getIdleNotificationCooldownSeconds', () => {
     process.env.OMX_IDLE_COOLDOWN_SECONDS = 'not-a-number';
     assert.equal(getIdleNotificationCooldownSeconds(), 60);
   });
+
+  it('ignores blank env values and falls through to config or default instead of disabling cooldown', () => {
+    const prevCodexHome = process.env.CODEX_HOME;
+    const tmpCodexHome = makeTmpStateDir();
+    try {
+      process.env.CODEX_HOME = tmpCodexHome;
+      for (const blank of ['', '   ', '\t\n']) {
+        process.env.OMX_IDLE_COOLDOWN_SECONDS = blank;
+        assert.equal(getIdleNotificationCooldownSeconds(), 60);
+      }
+
+      writeFileSync(
+        join(tmpCodexHome, '.omx-config.json'),
+        JSON.stringify({ notifications: { idleCooldownSeconds: 45 } }),
+      );
+      for (const blank of ['', '   ']) {
+        process.env.OMX_IDLE_COOLDOWN_SECONDS = blank;
+        assert.equal(getIdleNotificationCooldownSeconds(), 45);
+      }
+      process.env.OMX_IDLE_COOLDOWN_SECONDS = ' 0 ';
+      assert.equal(getIdleNotificationCooldownSeconds(), 0);
+    } finally {
+      if (prevCodexHome === undefined) {
+        delete process.env.CODEX_HOME;
+      } else {
+        process.env.CODEX_HOME = prevCodexHome;
+      }
+      rmSync(tmpCodexHome, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('shouldSendIdleNotification', () => {

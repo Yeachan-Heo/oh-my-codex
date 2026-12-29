@@ -250,6 +250,58 @@ describe('isEventEnabled with verbosity', () => {
     });
     assert.equal(isEventEnabled(topLevelEvents, 'session-start'), false);
   });
+
+  it('respects per-event platform enabled: false overrides consistently with getEnabledPlatforms', () => {
+    delete process.env.OMX_NOTIFY_VERBOSITY;
+
+    // Single top-level platform explicitly disabled on this event -> false
+    const allDisabledForEvent = makeConfig({
+      events: {
+        'session-idle': {
+          enabled: true,
+          discord: { enabled: false, webhookUrl: 'https://discord.com/api/webhooks/test' },
+        },
+      },
+    });
+    assert.equal(isEventEnabled(allDisabledForEvent, 'session-idle'), false);
+
+    // One platform disabled for the event while another top-level platform remains enabled -> true
+    const partialDisabledForEvent = makeConfig({
+      slack: { enabled: true, webhookUrl: 'https://hooks.slack.com/services/T/B/X' },
+      events: {
+        'session-idle': {
+          enabled: true,
+          discord: { enabled: false, webhookUrl: 'https://discord.com/api/webhooks/test' },
+        },
+      },
+    });
+    assert.equal(isEventEnabled(partialDisabledForEvent, 'session-idle'), true);
+
+    // Platform disabled for the event while OpenClaw remains enabled -> true
+    const openclawFallback = makeConfig({
+      openclaw: { enabled: true },
+      events: {
+        'session-idle': {
+          enabled: true,
+          discord: { enabled: false, webhookUrl: 'https://discord.com/api/webhooks/test' },
+        },
+      },
+    });
+    assert.equal(isEventEnabled(openclawFallback, 'session-idle'), true);
+
+    // Top-level platform disabled, re-enabled on this specific event -> true
+    const eventReenabled: FullNotificationConfig = {
+      enabled: true,
+      discord: { enabled: false, webhookUrl: 'https://discord.com/api/webhooks/test' },
+      events: {
+        'session-idle': {
+          enabled: true,
+          discord: { enabled: true, webhookUrl: 'https://discord.com/api/webhooks/test' },
+        },
+      },
+    };
+    assert.equal(isEventEnabled(eventReenabled, 'session-idle'), true);
+  });
 });
 
 // ---------------------------------------------------------------------------

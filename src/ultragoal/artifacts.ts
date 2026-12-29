@@ -11,6 +11,7 @@ import type { ResolvedStateScope } from '../mcp/state-paths.js';
 import {
   formatCodexGoalReconciliation,
   buildCompletedCodexGoalRemediation,
+  isExplicitNullGoalReadback,
   parseCodexGoalSnapshot,
   reconcileCodexGoalSnapshot,
 } from '../goal-workflows/codex-goal-snapshot.js';
@@ -188,6 +189,7 @@ export interface UltragoalPlan {
   goalsPath: string;
   ledgerPath: string;
   codexGoalMode?: UltragoalCodexGoalMode;
+  tokenBudget?: number;
   codexObjective?: string;
   codexObjectiveAliases?: string[];
   statePathPrefix?: string;
@@ -234,6 +236,7 @@ export interface CreateUltragoalOptions {
   brief: string;
   goals?: Array<{ title?: string; objective: string; tokenBudget?: number }>;
   codexGoalMode?: UltragoalCodexGoalMode;
+  tokenBudget?: number;
   now?: Date;
   force?: boolean;
 }
@@ -258,6 +261,7 @@ export interface AddUltragoalGoalOptions {
   title: string;
   objective: string;
   evidence?: string;
+  tokenBudget?: number;
   now?: Date;
 }
 
@@ -1072,6 +1076,13 @@ export async function readUltragoalPlan(cwd: string): Promise<UltragoalPlan> {
   return withUltragoalMutationLock(cwd, async () => readUltragoalPlanUnderLock(cwd));
 }
 
+function assertValidTokenBudget(value: number): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new UltragoalError('tokenBudget must be a positive safe integer.');
+  }
+  return value;
+}
+
 async function writePlan(cwd: string, plan: UltragoalPlan): Promise<void> {
   await mkdir(ultragoalDir(cwd), { recursive: true });
   const path = ultragoalGoalsPath(cwd);
@@ -1082,20 +1093,27 @@ async function writePlan(cwd: string, plan: UltragoalPlan): Promise<void> {
 
 export async function createUltragoalPlan(cwd: string, options: CreateUltragoalOptions): Promise<UltragoalPlan> {
   return withUltragoalMutationLock(cwd, async () => {
+  const requestedTokenBudget = options.tokenBudget !== undefined
+    ? assertValidTokenBudget(options.tokenBudget)
+    : undefined;
   if (!options.force && existsSync(ultragoalGoalsPath(cwd))) {
     throw new UltragoalError(`Refusing to overwrite existing ${ULTRAGOAL_DIR}/${ULTRAGOAL_GOALS}; pass --force to recreate it.`);
   }
   const now = iso(options.now);
+  const mode = options.codexGoalMode ?? 'aggregate';
   const sourceGoals: Array<{ title?: string; objective: string; tokenBudget?: number }> = options.goals?.length
     ? options.goals
     : deriveGoalCandidates(options.brief);
+  if (requestedTokenBudget !== undefined && mode === 'per_story' && sourceGoals.length !== 1) {
+    throw new UltragoalError(`Cannot apply --token-budget to a per-story plan with ${sourceGoals.length} stories. Omit --token-budget and add budgeted stories individually with omx ultragoal add-goal --token-budget <N>, or use aggregate mode for one plan-level budget.`);
+  }
   const candidates = sourceGoals
     .map((goal, index): UltragoalItem => ({
       id: normalizeGoalId(goal.title ?? titleFromObjective(goal.objective, `Goal ${index + 1}`), index),
       title: goal.title ?? titleFromObjective(goal.objective, `Goal ${index + 1}`),
       objective: goal.objective.trim(),
       status: 'pending',
-      tokenBudget: goal.tokenBudget,
+      tokenBudget: requestedTokenBudget !== undefined && mode === 'per_story' ? requestedTokenBudget : goal.tokenBudget,
       attempt: 0,
       createdAt: now,
       updatedAt: now,
@@ -1108,13 +1126,14 @@ export async function createUltragoalPlan(cwd: string, options: CreateUltragoalO
     briefPath: `${ULTRAGOAL_DIR}/${ULTRAGOAL_BRIEF}`,
     goalsPath: `${ULTRAGOAL_DIR}/${ULTRAGOAL_GOALS}`,
     ledgerPath: `${ULTRAGOAL_DIR}/${ULTRAGOAL_LEDGER}`,
-    codexGoalMode: options.codexGoalMode ?? 'aggregate',
+    codexGoalMode: mode,
     goals: candidates,
   };
-  if (plan.codexGoalMode === 'aggregate') {
+  if (mode === 'aggregate') {
     const statePathPrefix = ultragoalStatePathPrefix(cwd);
     if (statePathPrefix !== '') plan.statePathPrefix = statePathPrefix;
     plan.codexObjective = aggregateCodexObjective(statePathPrefix);
+    if (requestedTokenBudget !== undefined) plan.tokenBudget = requestedTokenBudget;
   }
 
   await mkdir(ultragoalDir(cwd), { recursive: true });
@@ -1170,7 +1189,7 @@ export function parseUltragoalSteeringDirective(raw: string): UltragoalSteeringP
 }
 
 
-function appendGoalToPlan(plan: UltragoalPlan, options: AddUltragoalGoalOptions & { resolvesReviewBlockedGoalId?: string }, nowOverride?: string): UltragoalItem {
+function appendGoalToPlan(plan: UltragoalPlan, options: AddUltragoalGoalOptions & { tokenBudget?: number; resolvesReviewBlockedGoalId?: string }, nowOverride?: string): UltragoalItem {
   const now = nowOverride ?? iso(options.now);
   const title = assertNonEmpty(options.title, '--title');
   const objective = assertNonEmpty(options.objective, '--objective');
@@ -1179,9 +1198,11 @@ function appendGoalToPlan(plan: UltragoalPlan, options: AddUltragoalGoalOptions 
     title,
     objective,
     status: 'pending',
+    tokenBudget: options.tokenBudget,
     attempt: 0,
     createdAt: now,
     updatedAt: now,
+    ...(options.tokenBudget !== undefined ? { tokenBudget: options.tokenBudget } : {}),
     evidence: options.evidence,
     resolvesReviewBlockedGoalId: options.resolvesReviewBlockedGoalId,
   };
@@ -1192,12 +1213,24 @@ function appendGoalToPlan(plan: UltragoalPlan, options: AddUltragoalGoalOptions 
 
 export async function addUltragoalGoal(cwd: string, options: AddUltragoalGoalOptions): Promise<{ plan: UltragoalPlan; goal: UltragoalItem }> {
   return withUltragoalMutationLock(cwd, async () => {
+  const rawPlan = await readUltragoalPlanFile(cwd);
+  const requestedTokenBudget = options.tokenBudget !== undefined
+    ? assertValidTokenBudget(options.tokenBudget)
+    : undefined;
+  if (requestedTokenBudget !== undefined
+    && codexGoalMode(rawPlan) === 'aggregate'
+    && rawPlan.aggregateCompletion?.status !== 'complete') {
+    throw new UltragoalError('Cannot apply --token-budget to add-goal on an aggregate ultragoal plan: the token budget belongs to the plan-level Codex goal and appending a story cannot change the run budget.');
+  }
   const plan = await readUltragoalPlanUnderLock(cwd);
   if (plan.aggregateCompletion?.status === 'complete') {
     throw new UltragoalError('Cannot add a goal to an already completed aggregate ultragoal plan; start a new plan for post-terminal work.');
   }
+  if (requestedTokenBudget !== undefined && codexGoalMode(plan) === 'aggregate') {
+    throw new UltragoalError('Cannot apply --token-budget to add-goal on an aggregate ultragoal plan: the token budget belongs to the plan-level Codex goal and appending a story cannot change the run budget.');
+  }
   const now = iso(options.now);
-  const goal = appendGoalToPlan(plan, options);
+  const goal = appendGoalToPlan(plan, { ...options, tokenBudget: requestedTokenBudget });
   await writePlan(cwd, plan);
   await appendLedger(cwd, {
     ts: now,
@@ -1287,11 +1320,10 @@ function rawChildGoalsFromProposal(proposal: UltragoalSteeringProposal): unknown
 
 function isValidSteeringChildGoal(value: unknown): value is UltragoalSteeringChildGoal {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const candidate = value as { title?: unknown; objective?: unknown };
-  return typeof candidate.title === 'string'
-    && candidate.title.trim().length > 0
-    && typeof candidate.objective === 'string'
-    && candidate.objective.trim().length > 0;
+  const { title, objective, tokenBudget } = value as Record<string, unknown>;
+  return typeof title === 'string' && title.trim().length > 0
+    && typeof objective === 'string' && objective.trim().length > 0
+    && (tokenBudget === undefined || (typeof tokenBudget === 'number' && Number.isSafeInteger(tokenBudget) && tokenBudget > 0));
 }
 
 function childGoalsFromProposal(proposal: UltragoalSteeringProposal): UltragoalSteeringChildGoal[] {
@@ -1346,14 +1378,12 @@ export function validateUltragoalSteeringProposal(plan: UltragoalPlan, proposal:
   if (proposal.kind === 'add_subgoal') {
     if (!proposal.title?.trim() || !proposal.objective?.trim()) rejectedReasons.push('add_subgoal requires title and objective.');
   }
-  if (proposal.kind === 'split_subgoal') {
+  if (proposal.kind === 'split_subgoal' || proposal.kind === 'mark_blocked_superseded') {
     const rawChildren = rawChildGoalsFromProposal(proposal);
-    if (rawChildren.length === 0) rejectedReasons.push('split_subgoal requires replacement child goals.');
-    if (rawChildren.some((child) => !isValidSteeringChildGoal(child))) rejectedReasons.push('split_subgoal children require title and objective.');
-  }
-  if (proposal.kind === 'mark_blocked_superseded') {
-    const rawChildren = rawChildGoalsFromProposal(proposal);
-    if (rawChildren.some((child) => !isValidSteeringChildGoal(child))) rejectedReasons.push('mark_blocked_superseded replacement children require title and objective.');
+    if (proposal.kind === 'split_subgoal' && rawChildren.length === 0) rejectedReasons.push('split_subgoal requires replacement child goals.');
+    if (!rawChildren.every(isValidSteeringChildGoal)) {
+      rejectedReasons.push(`${proposal.kind} replacement children require title and objective; tokenBudget must be a positive safe integer when provided.`);
+    }
   }
   if (proposal.kind === 'reorder_pending') {
     const requested = pendingOrderFromProposal(proposal);
@@ -1801,11 +1831,20 @@ export async function startNextUltragoal(cwd: string, options: StartNextOptions 
   });
 }
 
+export const MISSING_GOAL_READBACK = 'Completion unverified: get_goal returned null.';
+export const GOAL_READBACK_RECOVERY = 'If get_goal returns null after update_goal, do not create or clear a goal or substitute the update response. Preserve the plan, ledger and evidence. Report the missing readback and stop. Retry only with a fresh get_goal snapshot showing the original goal as complete.';
+
 export async function checkpointUltragoal(cwd: string, options: CheckpointOptions): Promise<UltragoalPlan> {
   return withUltragoalMutationLock(cwd, async () => {
-  const plan = await readUltragoalPlanUnderLock(cwd);
+  const plan = await readUltragoalPlanFile(cwd);
   const goal = plan.goals.find((candidate) => candidate.id === options.goalId);
   if (!goal) throw new UltragoalError(`Unknown ultragoal id: ${options.goalId}`);
+  // Reject an empty terminal read before even a legacy objective migration writes state.
+  if (options.status === 'complete' && isExplicitNullGoalReadback(options.codexGoal)
+    && (codexGoalMode(plan) === 'per_story' || (!options.allowActiveFinalCodexGoal && isFinalRunCompletionCandidate(plan, goal)))) {
+    throw new UltragoalError(`${MISSING_GOAL_READBACK} ${GOAL_READBACK_RECOVERY}`);
+  }
+  await migrateAggregateObjectiveUnderLock(cwd, plan);
   if (plan.aggregateCompletion?.status === 'complete' && options.status !== 'complete') {
     throw new UltragoalError(`Cannot record a ${options.status} checkpoint for ${goal.id} after the aggregate ultragoal plan is complete; the terminal aggregate receipt is immutable.`);
   }
@@ -2245,7 +2284,8 @@ function buildPerStoryCodexGoalInstruction(goal: UltragoalItem, plan: UltragoalP
     `Goal: ${goal.id} — ${goal.title}`,
     '',
     'Codex goal integration constraints:',
-    '- First call get_goal. If no active goal exists, call create_goal with the payload below.',
+    '- First call get_goal. At initial setup only, if this story has never had a goal and none exists, call create_goal with the payload below.',
+    `- ${GOAL_READBACK_RECOVERY}`,
     `- If get_goal reports status complete before create_goal, do not call create_goal over it. ${buildCompletedCodexGoalRemediation('Ultragoal preflight')}`,
     '- If a different active Codex goal exists, finish/checkpoint that goal before starting this ultragoal.',
     '- Ultragoal cannot call /goal clear from the model/shell tool surface. For another per-story goal in the same session/thread after a completed Codex goal, manually run /goal clear in the Codex UI before creating the next goal.',
@@ -2290,7 +2330,10 @@ function buildAggregateCodexGoalInstruction(goal: UltragoalItem, plan: Ultragoal
   const statePathPrefix = plan.statePathPrefix ?? '';
   const objective = plan.codexObjective ?? aggregateCodexObjective(statePathPrefix);
   const finalStory = isFinalRunCompletionCandidate(plan, goal);
-  const createPayload = { objective };
+  const createPayload = {
+    objective,
+    ...(plan.tokenBudget ? { token_budget: plan.tokenBudget } : {}),
+  };
   const checkpointStatus = finalStory ? 'complete' : 'active';
   return [
     codexGoalConductorGuidance(options, finalStory),
@@ -2303,7 +2346,8 @@ function buildAggregateCodexGoalInstruction(goal: UltragoalItem, plan: Ultragoal
     '',
     'Codex goal integration constraints:',
     '- Codex goal = the whole ultragoal run; OMX G001/G002/etc. = ledger stories.',
-    '- First call get_goal. If no active goal exists, call create_goal with the aggregate payload below.',
+    '- First call get_goal. At initial setup only, if this run has never had a goal and none exists, call create_goal with the aggregate payload below.',
+    finalStory ? `- ${GOAL_READBACK_RECOVERY}` : null,
     '- If get_goal reports the same aggregate objective as active, continue this OMX story without creating a new Codex goal.',
     `- If get_goal reports status complete before create_goal, do not call create_goal over it. ${buildCompletedCodexGoalRemediation('Ultragoal preflight')}`,
     '- If a different active or incomplete Codex goal exists, finish/checkpoint that goal before starting this ultragoal; do not replace hidden Codex state from the shell.',
