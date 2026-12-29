@@ -3130,8 +3130,9 @@ async function hasVerifiedWorkerRecovery(
     const task = tasks.get(id);
     if (!task || task.id !== id || task.owner !== workerName || task.claim != null ||
         typeof task.version !== "number" || !Number.isSafeInteger(task.version) || task.version < 1 ||
-        task.terminal_version !== task.version ||
-        event.metadata.terminal_task_version !== task.version) continue;
+        typeof task.terminal_version !== "number" || !Number.isSafeInteger(task.terminal_version) || task.terminal_version < 1 ||
+        task.terminal_version > task.version ||
+        event.metadata.terminal_task_version !== task.terminal_version) continue;
     const ended = Date.parse(safeString(task.completed_at));
     if (!Number.isFinite(ended) || ended > idleAt) continue;
     if (event.type === "task_completed" && task.status === "completed" &&

@@ -21,7 +21,7 @@ import { buildManagedCodexHooksConfig } from "../../config/codex-hooks.js";
 import { DOCUMENT_REFRESH_EXEMPTION_PREFIX } from "../../document-refresh/enforcer.js";
 import {
 	initTeamState,
-  createTask, claimTask, withTeamTaskBarrier, transitionTaskStatus, writeWorkerStatus,
+  createTask, claimTask, withTeamTaskBarrier, transitionTaskStatus, updateTask, writeWorkerStatus,
   readTeamConfig,
 	readTeamLeaderAttention,
 	readTeamPhase,
@@ -20201,6 +20201,12 @@ exit 0
       assert.notEqual(await stop(), "block");
       assert.equal(await readFile(failedPath, "utf8"), before);
 
+      const edited = await updateTask(team, failed.id, { description: "metadata edit after recovery" }, cwd);
+      assert.ok(edited);
+      assert.equal(edited.version, failed.version + 1);
+      assert.equal(edited.terminal_version, failed.terminal_version);
+      assert.notEqual(await stop(), "block");
+
       await writeWorkerStatus(team, worker, { state: "idle", current_task_id: failed.id, updated_at: new Date().toISOString() }, cwd);
       assert.equal(await stop(), "block");
       await idle();
@@ -20210,6 +20216,10 @@ exit 0
       await writeJson(failedPath, { ...failed, claim: { owner: worker } });
       assert.equal(await stop(), "block");
       await writeJson(failedPath, { ...failed, terminal_version: failed.version + 1 });
+      assert.equal(await stop(), "block");
+      await writeJson(failedPath, { ...failed, terminal_version: 0 });
+      assert.equal(await stop(), "block");
+      await writeJson(failedPath, { ...failed, terminal_version: -1 });
       assert.equal(await stop(), "block");
       await writeFile(failedPath, before);
       const completedPath = join(dir, "tasks", `task-${later.id}.json`);
