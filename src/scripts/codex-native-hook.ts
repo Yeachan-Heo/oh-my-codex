@@ -22620,18 +22620,43 @@ const RALPLAN_REVIEW_CONTINUATION_MARKER = "OMX-RALPLAN-REVIEW-CONTINUATION";
 
 function isRalplanReviewAssignment(message: string): boolean {
   const [marker, ...contextLines] = message.split(/\r?\n/);
-  const context = contextLines.join("\n").trim();
-  if (marker !== RALPLAN_REVIEW_CONTINUATION_MARKER || !context) return false;
+  const messageContext = contextLines.join("\n").trim();
+  if (marker !== RALPLAN_REVIEW_CONTINUATION_MARKER || !messageContext) return false;
   const artifact = String.raw`(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)`;
-  const reviewCommand = new RegExp(String.raw`(?:^|[.!?;]\s*|\band\s+)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:re-)?review\s+(?:the\s+)?(?:(?:updated|revised|current)\s+)?(?:(?:implementation\s+)?${artifact}\b|[\w./-]*\bplans?(?=[/\\]))`, 'i');
+  const reviewCommand = new RegExp(String.raw`(?:^|[\r\n]|[.!?;]\s*|\band\s+)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:re-)?review\s+(?:the\s+)?(?:(?:updated|revised|current)\s+)?(?:(?:implementation\s+)?${artifact}\b|[\w./-]*\bplans?(?=[/\\]))`, 'i');
+  const labeledPlanReview = new RegExp(String.raw`^review task:\s*(?:the\s+)?(?:updated\s+)?${artifact}\b`, 'i');
+  const colonNewlineReview = new RegExp(String.raw`^please\s+(?:re-)?review\s*:\s*\r?\n[^\r\n.!?]*\b${artifact}\b`, 'i');
+  const noNeedToReview = new RegExp(String.raw`\bno need to (?:re-?)?review(?:\s+(?:(?:the|this)\s+)?(?:${artifact}|it|request|anything)(?:\s+at all)?(?=\s*[,.!?;]|$))?(?=\s*[,.!?;]|$)`, 'i');
+  const cancellationOrRetraction = /\b(?:do not|don['’]t)\s+(?:want\s+(?:you\s+)?to\s+(?:re-?)?review\b|(?:re-?)?review\s+(?:(?:the|this)\s+)?(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft|it|request|anything)(?:\s+at all)?(?=\s*[,.!?;]|$)|(?:re-?)?review\s+at all\b|(?:re-?)?review\s*(?=[,.!?;]|$)|do that\b)|\b(?:scratch that|ignore that request|cancel (?:that request|it)|disregard that request|withdraw that request|changed my mind|hold off for now)\b|\bnever mind(?:[.!?]|\s+(?:the|that|this)\s+(?:review(?:\s+request)?|request)(?=\s*[.!?;,]|$))|\bno (?:further|additional) review is (?:necessary|needed)[.!?]?\s*(?:,?\s*(?:thanks|thank you)[.!?]?)?\s*$|(?:^|[.!?;]\s*)(?:actually,?\s*)?(?:do not|don['’]t)\s*(?:[.!?;]|—)|\bno,?\s+(?:that['’]s okay|just summarize)\b|\bthat wasn['’]t an instruction\b|\breview\b[^.!?]*\bhypothetically\b/i;
+  const startsWithRetraction = (paragraph: string) => {
+    const directive = paragraph.replace(/^(?:(?:I|we)\s+|please\s+)/i, '');
+    return noNeedToReview.exec(directive)?.index === 0 || cancellationOrRetraction.exec(directive)?.index === 0;
+  };
+  const planContentStart = /^[ \t]*#{1,6}[ \t]+[^\r\n]*\bplan\b/im.exec(messageContext);
+  let context = messageContext;
+  if (planContentStart) {
+    const beforePlan = messageContext.slice(0, planContentStart.index);
+    const afterPlan = messageContext.slice(planContentStart.index);
+    if (reviewCommand.test(beforePlan) || labeledPlanReview.test(beforePlan) || colonNewlineReview.test(beforePlan)) {
+      context = beforePlan;
+      const trailingParagraph = afterPlan.trim().split(/\r?\n\s*\r?\n/).at(-1)?.trim();
+      if (trailingParagraph
+        && !/^(?:#{1,6}[ \t]+|[-*+][ \t]+|\d+[.)][ \t]+)/.test(trailingParagraph)
+        && startsWithRetraction(trailingParagraph)) {
+        context = `${beforePlan}\n${trailingParagraph}`;
+      }
+    } else {
+      const taskStarts = [reviewCommand.exec(afterPlan), labeledPlanReview.exec(afterPlan), colonNewlineReview.exec(afterPlan)]
+        .flatMap((match) => match ? [match.index] : []);
+      if (taskStarts.length === 0) return false;
+      context = afterPlan.slice(Math.min(...taskStarts));
+    }
+  }
   const statusPrefix = new RegExp(String.raw`^(?:review task:\s*)?(?:(?:what is|what['’]s)\s+(?:the\s+)?(?:review\s+)?status of the ${artifact}|(?:please\s+)?(?:re-)?review\s+(?:the\s+)?(?:status(?:\s+of the ${artifact})?|${artifact}(?:['’]s)?\s+(?:current\s+)?status))\b`, 'i').exec(context);
   if (statusPrefix && !reviewCommand.test(context.slice(statusPrefix[0].length))) return false;
   if (/^(?:if|when|unless)\b[^.!?]*\b(?:re-)?review\b|\bonly after i confirm\b/i.test(context)) return false;
-  const noNeedToReview = new RegExp(String.raw`\bno need to (?:re-?)?review(?:\s+(?:(?:the|this)\s+)?(?:${artifact}|it|request|anything)(?:\s+at all)?(?=\s*[,.!?;]|$))?(?=\s*[,.!?;]|$)`, 'i');
-  if (noNeedToReview.test(context) || /\b(?:do not|don['’]t)\s+(?:want\s+(?:you\s+)?to\s+(?:re-?)?review\b|(?:re-?)?review\s+(?:(?:the|this)\s+)?(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft|it|request|anything)(?:\s+at all)?(?=\s*[,.!?;]|$)|(?:re-?)?review\s+at all\b|(?:re-?)?review\s*(?=[,.!?;]|$)|do that\b)|\b(?:scratch that|ignore that request|cancel (?:that request|it)|disregard that request|withdraw that request|changed my mind|hold off for now)\b|\bnever mind(?:[.!?]|\s+(?:the|that|this)\s+(?:review(?:\s+request)?|request)(?=\s*[.!?;,]|$))|\bno (?:further|additional) review is (?:necessary|needed)[.!?]?\s*(?:,?\s*(?:thanks|thank you)[.!?]?)?\s*$|(?:^|[.!?;]\s*)(?:actually,?\s*)?(?:do not|don['’]t)\s*(?:[.!?;]|—)|\bno,?\s+(?:that['’]s okay|just summarize)\b|\bthat wasn['’]t an instruction\b|\breview\b[^.!?]*\bhypothetically\b/i.test(context)) return false;
+  if (noNeedToReview.test(context) || cancellationOrRetraction.test(context)) return false;
 
-  const labeledPlanReview = new RegExp(String.raw`^review task:\s*(?:the\s+)?(?:updated\s+)?${artifact}\b`, 'i');
-  const colonNewlineReview = new RegExp(String.raw`^please\s+(?:re-)?review\s*:\s*\r?\n[^\r\n.!?]*\b${artifact}\b`, 'i');
   return reviewCommand.test(context) || labeledPlanReview.test(context) || colonNewlineReview.test(context);
 }
 
