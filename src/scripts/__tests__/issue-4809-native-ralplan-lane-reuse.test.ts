@@ -664,9 +664,11 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review:\nThe updated plan is below.`, {}, 'send-input-review-newline');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the revised plan and return APPROVE or ITERATE.\n\n# Revised plan\n1. Add a cancellation test with input "Cancel it."`, {}, 'send-input-review-plan-with-cancel-quoted-in-body');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\n# Updated plan\n1. Add a rollback gate\n\nPlease review the plan and return APPROVE or ITERATE.`, {}, 'send-input-review-task-after-plan');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review this updated plan.\n\n# Updated plan\n1. Add a rollback gate`, {}, 'send-input-review-this-updated-plan');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review that updated plan.\n\n# Updated plan\n1. Add a rollback gate`, {}, 'send-input-review-that-updated-plan');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 32);
-    assert.deepEqual(decisions.slice(-29).map((decision) => decision?.decision_id), [
+    assert.equal(decisions.length, 34);
+    assert.deepEqual(decisions.slice(-31).map((decision) => decision?.decision_id), [
       'send-input-addressed-findings',
       'send-input-revision-ready',
       'send-input-re-review',
@@ -696,8 +698,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       'send-input-review-newline',
       'send-input-review-plan-with-cancel-quoted-in-body',
       'send-input-review-task-after-plan',
+      'send-input-review-this-updated-plan',
+      'send-input-review-that-updated-plan',
     ]);
-    for (const decision of decisions.slice(-29)) {
+    for (const decision of decisions.slice(-31)) {
       assert.equal(decision?.action, 'continue');
       assert.equal(decision?.role, 'architect');
     }
@@ -711,10 +715,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       ] },
     }, { cwd });
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 33);
-    assert.equal(decisions[32]?.decision_id, 'send-input-items-review');
-    assert.equal(decisions[32]?.action, 'continue');
-    assert.equal(decisions[32]?.role, 'architect');
+    assert.equal(decisions.length, 35);
+    assert.equal(decisions[34]?.decision_id, 'send-input-items-review');
+    assert.equal(decisions[34]?.action, 'continue');
+    assert.equal(decisions[34]?.role, 'architect');
 
     await stopAgentChild(ARCHITECT_A, 'architect-send-input-turn');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
@@ -768,6 +772,8 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan.\n\nCancel it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the plan.\n- Cancel it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the revised plan and return APPROVE or ITERATE.\n\n# Revised plan\n1. Add a cancellation test with input "Cancel it."\n\nCancel it.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the revised plan and return APPROVE or ITERATE.\n\n# Revised plan\n1. Add a cancellation test with input "Cancel it."\nCancel it.` },
+      { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nPlease review the revised plan and return APPROVE or ITERATE.\n\n# Revised plan\n1. Add a cancellation test with input "Cancel it."\n\n- Cancel it.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nContinue here and report current status only.` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nWhat is the status of the plan?` },
       { target: ARCHITECT_A, message: `${REVIEW_CONTINUATION_MARKER}\nWhat is the review status of the plan?` },

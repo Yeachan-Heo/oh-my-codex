@@ -22623,7 +22623,7 @@ function isRalplanReviewAssignment(message: string): boolean {
   const messageContext = contextLines.join("\n").trim();
   if (marker !== RALPLAN_REVIEW_CONTINUATION_MARKER || !messageContext) return false;
   const artifact = String.raw`(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft)`;
-  const reviewCommand = new RegExp(String.raw`(?:^|[\r\n]|[.!?;]\s*|\band\s+)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:re-)?review\s+(?:the\s+)?(?:(?:updated|revised|current)\s+)?(?:(?:implementation\s+)?${artifact}\b|[\w./-]*\bplans?(?=[/\\]))`, 'i');
+  const reviewCommand = new RegExp(String.raw`(?:^|[\r\n]|[.!?;]\s*|\band\s+)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:re-)?review\s+(?:(?:the|this|that)\s+)?(?:(?:updated|revised|current)\s+)?(?:(?:implementation\s+)?${artifact}\b|[\w./-]*\bplans?(?=[/\\]))`, 'i');
   const labeledPlanReview = new RegExp(String.raw`^review task:\s*(?:the\s+)?(?:updated\s+)?${artifact}\b`, 'i');
   const colonNewlineReview = new RegExp(String.raw`^please\s+(?:re-)?review\s*:\s*\r?\n[^\r\n.!?]*\b${artifact}\b`, 'i');
   const noNeedToReview = new RegExp(String.raw`\bno need to (?:re-?)?review(?:\s+(?:(?:the|this)\s+)?(?:${artifact}|it|request|anything)(?:\s+at all)?(?=\s*[,.!?;]|$))?(?=\s*[,.!?;]|$)`, 'i');
@@ -22640,10 +22640,12 @@ function isRalplanReviewAssignment(message: string): boolean {
     if (reviewCommand.test(beforePlan) || labeledPlanReview.test(beforePlan) || colonNewlineReview.test(beforePlan)) {
       context = beforePlan;
       const trailingParagraph = afterPlan.trim().split(/\r?\n\s*\r?\n/).at(-1)?.trim();
-      if (trailingParagraph
-        && !/^(?:#{1,6}[ \t]+|[-*+][ \t]+|\d+[.)][ \t]+)/.test(trailingParagraph)
-        && startsWithRetraction(trailingParagraph)) {
-        context = `${beforePlan}\n${trailingParagraph}`;
+      const trailingLine = afterPlan.trimEnd().split(/\r?\n/).at(-1)?.trim();
+      const trailingBullet = /^(?:[-*+]|\d+[.)])\s+(.+)$/.exec(trailingParagraph ?? '');
+      const trailingDirective = trailingBullet?.[1].trim() ?? trailingLine;
+      const isStandalonePlainLine = trailingLine && !/^(?:[-*+]|\d+[.)])\s+/.test(trailingLine);
+      if (trailingDirective && (trailingBullet ? startsWithRetraction(trailingDirective) : isStandalonePlainLine && startsWithRetraction(trailingDirective))) {
+        context = `${beforePlan}\n${trailingDirective}`;
       }
     } else {
       const taskStarts = [reviewCommand.exec(afterPlan), labeledPlanReview.exec(afterPlan), colonNewlineReview.exec(afterPlan)]
