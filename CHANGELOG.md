@@ -2,6 +2,28 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.32.2] - 2026-12-29
+
+Patch release with one OpenClaw config fix since v0.32.1.
+
+### Fixed
+
+- **Spaces around `OMX_OPENCLAW_CONFIG` no longer break OpenClaw:** a config path with leading or trailing spaces now loads. A value that is only spaces counts as unset, so OpenClaw uses `.omx-config.json` (#5056).
+
+### Compatibility
+
+- No action is needed. There are no other changes to configuration, hooks or command syntax.
+
+### Tests and chores
+
+- Brought the v0.32.1 release back into `dev` and set the version to 0.32.2 (#5059).
+
+### Contributors
+
+Thanks to Bellman and @xqnode.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.1...v0.32.2
+
 ## [0.32.1] - 2026-12-29
 
 Patch release with three fixes since v0.32.0.
