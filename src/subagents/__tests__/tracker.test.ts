@@ -1103,6 +1103,68 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('keeps saved-agent descriptions but omits Conductor recovery requirements when opted out', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-conductor-disabled-tracker-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
+      mkdirSync(join(cwd, '.codex'), { recursive: true });
+      writeFileSync(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'project' }));
+      writeFileSync(join(cwd, '.codex', '.omx-config.json'), JSON.stringify({ conductor: { enabled: false } }));
+      writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads: {
+        child: { thread_id: 'child', kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'unavailable', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 },
+      } } } }));
+      const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
+      assert.match(context, /saved subagent ids found: 1/);
+      assert.match(context, /No saved agent is currently reopenable/);
+      assert.doesNotMatch(context, /retry each verified saved agent marked Unavailable once|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
+      assert.doesNotMatch(context, /Conductor Philosophy/);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps resume and followup availability descriptive when Conductor is opted out', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-conductor-disabled-continuation-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
+      mkdirSync(join(cwd, '.codex'), { recursive: true });
+      writeFileSync(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'project' }));
+      writeFileSync(join(cwd, '.codex', '.omx-config.json'), JSON.stringify({ conductor: { enabled: false } }));
+
+      const unavailableEvidence = {
+        status: 'unsupported' as const,
+        reason: 'native_subagents_unsupported' as const,
+        source: 'hook_payload_capability' as const,
+        evidenceSummary: 'native subagent continuation unavailable',
+      };
+      for (const { tool, availability, unsupportedNativeSubagentEvidence } of [
+        { tool: 'resume_agent', availability: 'Native resume_agent is callable; saved persisted subagent ids and metadata:', unsupportedNativeSubagentEvidence: undefined },
+        { tool: 'collaboration.followup_task', availability: 'Native followup_task is callable; saved persisted subagent ids and metadata:', unsupportedNativeSubagentEvidence: undefined },
+        { tool: 'resume_agent', availability: 'Warning: native subagent continuation is unavailable on this host.', unsupportedNativeSubagentEvidence: unavailableEvidence },
+      ]) {
+        writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads: {
+          child: { thread_id: 'child', kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'available', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 },
+        } } } }));
+        const context = consumeDirectChildReopenContext(cwd, {
+          sessionId: 'root',
+          rootNativeSessionId: 'root',
+          source: 'resume',
+          availableTools: [tool],
+          unsupportedNativeSubagentEvidence,
+        }) ?? '';
+        assert.ok(context.includes(availability));
+        assert.match(context, /"child"/);
+        assert.match(context, /status: available/);
+        assert.match(context, /Required independent reviewers must start clean/);
+        assert.doesNotMatch(context, /Reopen these persisted subagents|resume_agent\("child"\)|When there is work for a saved child, use the native collaboration followup_task|On newer collaboration surfaces, use followup_task|retry each verified saved agent marked Unavailable once|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('emits unavailable warning when explicit unsupported native subagent evidence is provided', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3866-tracker-unsupported-evidence-'));
     try {

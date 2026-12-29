@@ -2213,10 +2213,9 @@ export async function recordFinalReviewBlockers(cwd: string, options: RecordFina
 
 export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions, finalStory = true): string {
   const codexHomeOverride = resolveCodexHomeForLaunch(options.cwd ?? process.cwd(), process.env);
-  if (!readConductorConfig(codexHomeOverride).enabled) return '';
-  const conductorGuidance = LEADER_CONDUCTOR_COMPLETE_GUIDANCE;
+  const conductorGuidance = readConductorConfig(codexHomeOverride).enabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : '';
   if (options.nativeSubagentSupport?.status === 'role_routing_unavailable') {
-    return [conductorGuidance, buildRoleRoutingUnavailableGuidance(options.nativeSubagentSupport)].join('\n\n');
+    return [conductorGuidance, buildRoleRoutingUnavailableGuidance(options.nativeSubagentSupport)].filter(Boolean).join('\n\n');
   }
   if (options.nativeSubagentSupport?.status === 'unsupported') {
     return [
@@ -2231,6 +2230,7 @@ export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions,
           : null,
     ].filter(Boolean).join('\n');
   }
+  if (!conductorGuidance) return '';
   return [
     conductorGuidance,
     'Native capability: under ordinary native support with inherited permissions, delegated performer lanes may implement, mutate, and report bounded work directly through the native result surface; ordinary native reporting is completion, not a separate authority grant.',

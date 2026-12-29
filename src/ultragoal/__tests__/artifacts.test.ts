@@ -12,6 +12,7 @@ import {
   addUltragoalGoal,
   assertUltragoalWritableLifecycleAuthority,
   buildCodexGoalInstruction,
+  codexGoalConductorGuidance,
   checkpointUltragoal,
   createUltragoalPlan,
   isFinalRunCompletionCandidate,
@@ -28,7 +29,7 @@ import {
   type UltragoalPlan,
   type UltragoalSteeringProposal,
 } from '../artifacts.js';
-import { LEADER_CONDUCTOR_BLOCK, buildUnsupportedNativeSubagentGuidance } from '../../leader/contract.js';
+import { LEADER_CONDUCTOR_BLOCK, buildRoleRoutingUnavailableGuidance, buildUnsupportedNativeSubagentGuidance } from '../../leader/contract.js';
 import { steeringFixtures, type SteeringFixtureProposal } from './steering-fixtures.js';
 
 const tmpdir = (): string => realpathSync(osTmpdir());
@@ -41,6 +42,38 @@ async function withTempRepo<T>(run: (cwd: string) => Promise<T>): Promise<T> {
     await rm(cwd, { recursive: true, force: true });
   }
 }
+
+describe('Ultragoal Conductor opt-out capability guidance', () => {
+  it('keeps native capability warnings when Conductor is explicitly disabled', async () => {
+    await withTempRepo(async (cwd) => {
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(join(cwd, '.codex'), { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'project' }));
+      await writeFile(join(cwd, '.codex', '.omx-config.json'), JSON.stringify({ conductor: { enabled: false } }));
+
+      const unsupported = {
+        status: 'unsupported' as const,
+        reason: 'native_subagents_unsupported' as const,
+        source: 'persisted_support_blocker' as const,
+        evidenceSummary: 'native delegation unavailable',
+      };
+      const unsupportedGuidance = codexGoalConductorGuidance({ cwd, nativeSubagentSupport: unsupported });
+      assert.doesNotMatch(unsupportedGuidance, /Conductor Philosophy/);
+      assert.ok(unsupportedGuidance.includes(buildUnsupportedNativeSubagentGuidance(unsupported)));
+      assert.match(unsupportedGuidance, /Native independent review unavailable/);
+
+      const roleRouting = {
+        status: 'role_routing_unavailable' as const,
+        source: 'persisted_role_routing_marker' as const,
+        evidenceSummary: 'typed role routing unavailable',
+      };
+      const roleRoutingGuidance = codexGoalConductorGuidance({ cwd, nativeSubagentSupport: roleRouting });
+      assert.doesNotMatch(roleRoutingGuidance, /Conductor Philosophy/);
+      assert.ok(roleRoutingGuidance.includes(buildRoleRoutingUnavailableGuidance(roleRouting)));
+      assert.doesNotMatch(codexGoalConductorGuidance({ cwd }), /Conductor Philosophy|Native capability:/);
+    });
+  });
+});
 
 type ScheduledTask = { promise: Promise<void>; cancel: () => void };
 
