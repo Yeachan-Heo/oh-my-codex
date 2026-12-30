@@ -38,7 +38,7 @@ Current code recognizes these top-level `.omx-config.json` keys:
 
 ### `conductor`
 
-Conductor is strict by default. Its Golden Rule keeps product artifact writes with delegated performer lanes, prohibits broad repository, issue, pull-request, and commit searches by Main, and requires discovery and review to use delegated `explore` and independent reviewer lanes. PR [#5040](https://github.com/Yeachan-Heo/oh-my-codex/pull/5040) does not authorize Leader/author self-review while Conductor is enabled.
+Conductor is strict by default. Main delegates product edits to specialized performers and may review delegated results, never its own authored work. Route broad repository, issue, pull-request, and commit discovery to `explore`. Main owns orchestration, transport, and ledger writes. Required independent reviewers start clean under the Silver Rule.
 
 The only opt-out is an explicit boolean `false` in the active `.omx-config.json`:
 

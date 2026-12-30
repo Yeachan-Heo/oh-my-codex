@@ -4689,21 +4689,15 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.ok(additionalContext.includes(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT));
       assert.ok(additionalContext.includes('Silver Rule (subagent re-use): For follow-up on the same verified assignment'));
       assert.ok(additionalContext.includes('Required first-round reviewers start clean'));
-      assert.ok(additionalContext.includes('Verify repair authorization and unchanged ownership before re-review'));
-      assert.ok(additionalContext.includes('when ownership or scope is unconfirmed, start a fresh full review'));
+      assert.ok(additionalContext.includes('re-review only an authorized repair with ownership and scope confirmed'));
+      assert.ok(additionalContext.includes('otherwise run a fresh full review'));
+      assert.ok(additionalContext.includes('With unchanged inputs and no verified handle, report "independent review unavailable"; create a replacement only under the Silver Rule retry/replacement conditions.'));
       assert.ok(additionalContext.includes('After restart or network error (HTTP 4XX)'));
       assert.ok(additionalContext.includes('If the subagent capacity limit is full'));
       assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagents still cannot be created.'));
       assert.ok(additionalContext.includes('If native continuation fails, report the ID and reason.'));
-      assert.ok(additionalContext.includes('attempt one replacement for the same verified assignment'));
-      assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagent creation still fails.'));
-      const retryIndex = additionalContext.indexOf('After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once');
-      const replacementIndex = additionalContext.indexOf('attempt one replacement for the same verified assignment');
-      const leaderIndex = additionalContext.indexOf('Use the Leader for delegated work only if subagent creation still fails.');
-      assert.ok(
-        retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex,
-        'retry the verified saved agent, attempt one same-assignment replacement, then use Leader only if spawning fails',
-      );
+      assert.equal(additionalContext.split('retry each verified saved agent marked Unavailable once').length - 1, 1);
+      assert.equal(additionalContext.split('Use the Leader for delegated work only if subagents still cannot be created.').length - 1, 1);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -4766,9 +4760,9 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(additionalContext, /Reopen warnings:/);
       assert.match(additionalContext, /thread-executor-unavailable/);
       assert.match(additionalContext, /last failure: Codex reported missing thread id/);
-      assert.match(additionalContext, /If a native continuation tool is callable, retry each verified saved agent marked Unavailable once before creating a replacement/);
-      assert.match(additionalContext, /attempt one replacement for the same verified assignment/);
-      assert.match(additionalContext, /Use the Leader only if subagent creation still fails/);
+      assert.match(additionalContext, /After restart or network error \(HTTP 4XX\), retry each verified saved agent marked Unavailable once/);
+      assert.match(additionalContext, /creating a replacement/);
+      assert.match(additionalContext, /Use the Leader for delegated work only if subagents still cannot be created/);
       assert.match(additionalContext, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
       assert.ok(additionalContext.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
     } finally {
@@ -6071,9 +6065,9 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(contextWithoutTools, /If the native resume_agent tool is callable, use it/);
       assert.match(contextWithoutTools, /followup_task with target set to the exact saved child ID/);
       assert.match(contextWithoutTools, /send_message.*starts a turn for an idle or restored agent/);
-      const retryIndex = contextWithoutTools.indexOf('If no native continuation tool is callable, after restart or HTTP 4XX retry each verified saved agent marked Unavailable once');
-      const replacementIndex = contextWithoutTools.indexOf('attempt one replacement for the same verified assignment');
-      const leaderIndex = contextWithoutTools.indexOf('Use the Leader only if subagent creation still fails');
+      const retryIndex = contextWithoutTools.indexOf('After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once');
+      const replacementIndex = contextWithoutTools.indexOf('creating a replacement');
+      const leaderIndex = contextWithoutTools.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
       assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
       assert.match(contextWithoutTools, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
 
@@ -6115,10 +6109,8 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         assert.match(context, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
         const persistedGuidance = context.split('Conductor Philosophy')[0];
         assert.doesNotMatch(persistedGuidance, /followup_task|send_message|resume_agent/);
-        const retryIndex = persistedGuidance.indexOf('After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once');
-        const replacementIndex = persistedGuidance.indexOf('attempt one replacement for the same verified assignment');
-        const leaderIndex = persistedGuidance.indexOf('Use the Leader for delegated work only if subagent creation still fails');
-        assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
+        assert.doesNotMatch(persistedGuidance, /retry each verified saved agent marked Unavailable once|creating a replacement|Use the Leader for delegated work only if subagents still cannot be created/);
+        assert.ok(context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });

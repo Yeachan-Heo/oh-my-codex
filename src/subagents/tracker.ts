@@ -2568,12 +2568,8 @@ export function consumeDirectChildReopenContext(
           lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
         }
         if (unavailableTargets.length) {
-          lines.push(conductorGuidance
-            ? '- Retry each verified saved agent marked Unavailable once before creating a replacement:'
-            : '- Saved agents marked Unavailable:');
-          lines.push(...unavailableTargets.map((entry) => conductorGuidance
-            ? `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`
-            : `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+          lines.push('- Saved agents marked Unavailable:');
+          lines.push(...unavailableTargets.map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
         }
         if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json${conductorGuidance ? ' before spawning replacements' : ''}.`);
       } else if (continuation === 'unavailable') {
@@ -2583,25 +2579,16 @@ export function consumeDirectChildReopenContext(
         lines.push(...savedSubagents.slice(0, 12).map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
         if (savedSubagents.length > 12) lines.push(`  - ... ${savedSubagents.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
         lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
-        if (conductorGuidance) {
-          lines.push('- After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails.');
-        }
       } else {
         if (continuation === 'followup_task') {
           lines.push(conductorGuidance
             ? '- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.'
             : '- Native followup_task is callable; saved persisted subagent ids and metadata:');
-          if (unavailableTargets.length && conductorGuidance) {
-            lines.push('- Retry each verified saved agent marked Unavailable once before creating a replacement, using its exact saved ID and next task.');
-          }
         } else {
           lines.push('- Unknown: native child continuation tool availability could not be determined from this hook.');
-          if (unavailableTargets.length && conductorGuidance) {
-            lines.push('- If a native continuation tool is callable, retry each verified saved agent marked Unavailable once before creating a replacement.');
-          }
         }
         lines.push('- Saved persisted subagent ids available for reopen:');
-        lines.push(...displayedTargets.map((entry) => `  - ${entry.status === 'unavailable' ? (conductorGuidance ? 'Unavailable; retry once: ' : 'Unavailable: ') : ''}${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        lines.push(...displayedTargets.map((entry) => `  - ${entry.status === 'unavailable' ? 'Unavailable: ' : ''}${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
         if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
         if (continuation !== 'followup_task' && conductorGuidance) {
           lines.push('- If the native resume_agent tool is callable, use it to reopen the exact saved ID.');
@@ -2609,21 +2596,14 @@ export function consumeDirectChildReopenContext(
           lines.push('- Send a follow-up only when there is work for that child. A queue-only send_message cannot reopen it.');
         }
         lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
-        if (conductorGuidance) {
-          lines.push('- If no native continuation tool is callable, after restart or HTTP 4XX retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader only if subagent creation still fails.');
-        }
       }
     } else {
       lines.push('- No saved agent is currently reopenable.');
       lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
-      if (conductorGuidance) {
-        lines.push('- After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader only if subagent creation still fails.');
-      }
     }
     lines.push(conductorGuidance);
     if (conductorGuidance && savedSubagents.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
       lines.push('- If native continuation fails, report the ID and reason.');
-      lines.push('- If native continuation fails after the required one-time retry for a verified saved agent marked Unavailable, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails; required independent reviewers must start clean and never inherit Leader/author context.');
     }
     const warnings = [...new Map([...unavailableTargets, ...failedTargets].map((entry) => [entry.agentId, entry])).values()];
     if (warnings.length) {

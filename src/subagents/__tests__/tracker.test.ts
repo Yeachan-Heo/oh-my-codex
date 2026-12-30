@@ -806,8 +806,8 @@ describe('subagents/tracker', () => {
       const guidance = consumeDirectChildReopenContext(cwd, context) ?? '';
       assert.match(guidance, /resume_agent\("child"\)/);
       assert.match(guidance, /unavailable \(status: unavailable; last failure: host refused retry\)/);
-      assert.match(guidance, /Retry each verified saved agent marked Unavailable once before creating a replacement/);
-      assert.match(guidance, /resume_agent\("unavailable"\) \(status: unavailable; last failure: host refused retry\)/);
+      assert.match(guidance, /"unavailable" \(status: unavailable; last failure: host refused retry\)/);
+      assert.ok(guidance.includes(LEADER_CONDUCTOR_SILVER_RULE));
       assert.doesNotMatch(guidance, /resume_agent\("(?:fenced|new-launch|root)"\)/);
       const adopted = await readSubagentTrackingState(cwd);
       const newPartition = adopted.sessions['new-launch'];
@@ -1003,8 +1003,8 @@ describe('subagents/tracker', () => {
       assert.match(contextUnknown, /"child"/);
       assert.match(contextUnknown, /If the native resume_agent tool is callable, use it to reopen the exact saved ID/);
       const retryIndex = contextUnknown.indexOf('retry each verified saved agent marked Unavailable once');
-      const replacementIndex = contextUnknown.indexOf('attempt one replacement for the same verified assignment');
-      const leaderIndex = contextUnknown.indexOf('Use the Leader only if subagent creation still fails');
+      const replacementIndex = contextUnknown.indexOf('creating a replacement');
+      const leaderIndex = contextUnknown.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
       assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex, 'SessionStart orders retry, one same-assignment replacement, then Leader fallback');
       assert.match(contextUnknown, /use followup_task with target set to the exact saved child ID/);
       assert.match(contextUnknown, /Use send_message for that purpose only if its tool description says it starts a turn/);
@@ -1078,8 +1078,8 @@ describe('subagents/tracker', () => {
       assert.match(contextEmptyObject, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextEmptyObject, /If the native resume_agent tool is callable/);
       const retryIndex = contextEmptyObject.indexOf('retry each verified saved agent marked Unavailable once');
-      const replacementIndex = contextEmptyObject.indexOf('attempt one replacement for the same verified assignment');
-      const leaderIndex = contextEmptyObject.indexOf('Use the Leader only if subagent creation still fails');
+      const replacementIndex = contextEmptyObject.indexOf('creating a replacement');
+      const leaderIndex = contextEmptyObject.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
       assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -1096,8 +1096,7 @@ describe('subagents/tracker', () => {
       } } } }));
       const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
       assert.match(context, /No saved agent is currently reopenable/);
-      assert.match(context, /Retry each verified saved agent marked Unavailable once before creating a replacement/);
-      assert.match(context, /resume_agent\("child"\)/);
+      assert.match(context, /"child"/);
       assert.ok(context.includes(LEADER_CONDUCTOR_SILVER_RULE), 'no-reopen-target SessionStart carries the canonical Silver Rule');
       assert.ok(context.includes(LEADER_CONDUCTOR_BLOCK), 'generated SessionStart guidance carries all exact canonical Conductor blocks');
       assert.ok(context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), 'generated SessionStart guidance carries all supplemental safeguards');
@@ -1191,14 +1190,13 @@ describe('subagents/tracker', () => {
       assert.match(contextUnavailable, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailable, /resume_agent\(/);
       assert.match(contextUnavailable, /retry each verified saved agent marked Unavailable once/);
-      assert.match(contextUnavailable, /attempt one replacement for the same verified assignment/);
+      assert.match(contextUnavailable, /creating a replacement/);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_BLOCK), 'generated SessionStart warning carries all exact canonical Conductor blocks');
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), 'generated SessionStart warning carries all supplemental safeguards');
       assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
-      assert.match(contextUnavailable, /do not create a replacement unless the Silver Rule retry\/replacement conditions apply/);
-      assert.match(contextUnavailable, /do not self-review/);
-      assert.match(contextUnavailable, /clean-start replacement may receive prior findings\/dispositions and the repair diff/);
+      assert.match(contextUnavailable, /never its own authored work/);
+      assert.match(contextUnavailable, /A clean replacement reviews requested fixes/);
       
       // With unsupported evidence but without availableTools, still unavailable (not unknown)
       const contextUnavailableNoTools = consumeDirectChildReopenContext(cwd, {
@@ -1213,8 +1211,8 @@ describe('subagents/tracker', () => {
       // Without unsupported evidence, back to unknown state (no tools in inventory)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
-      assert.match(contextUnknown, /attempt one replacement for the same verified assignment/);
-      assert.match(contextUnknown, /clean-start replacement may receive prior findings\/dispositions and the repair diff/);
+      assert.match(contextUnknown, /creating a replacement/);
+      assert.match(contextUnknown, /A clean replacement reviews requested fixes/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

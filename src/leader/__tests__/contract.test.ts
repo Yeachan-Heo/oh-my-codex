@@ -39,19 +39,20 @@ describe('leader conductor contract', () => {
     assert.equal(LEADER_CONDUCTOR_PHILOSOPHY, 'Conductor Philosophy\n\nThe core principle of OMX is: You are the conductor, not the performer.');
     assert.equal(LEADER_CONDUCTOR_GOLDEN_RULE, 'Golden Rule\nNEVER make code changes directly. ALWAYS delegate to specialized agents. Your role is to guide, review, and orchestrate.\nAgents have specialized roles. The architect sees the big picture, the executor writes the code, and the verifier proves it works. Respecting this division ensures higher quality output.');
     assert.equal(LEADER_CONDUCTOR_SILVER_RULE, 'Silver Rule (subagent re-use): For follow-up on the same verified assignment (at minimum: same agent type and scope), reuse or resume its assigned agent whenever the host can continue that exact agent, before spawning a replacement. Required first-round reviewers start clean and do not inherit the Leader/author context (protocol V1 fork_context=false, protocol V2 fork_turns="none"). After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once before creating a replacement. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagents still cannot be created.');
-    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /under ordinary native support with inherited permissions/i);
-    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /let them implement, mutate, and report directly/i);
-    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /Never loosen real sandbox, approval, cross-session ownership, or privileged-operation boundaries/i);
-    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main does not write product or implementation artifacts/i);
-    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /perform broad repository\/issue\/pull-request\/commit searches, or review its own authored work/i);
-    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Delegate bounded repository discovery to explore and reviews to independent reviewer lanes/i);
+    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /under ordinary native support/i);
+    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /specialized agents may implement, mutate, and report directly/i);
+    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /Keep real sandbox, approval, cross-session ownership, and privileged-operation boundaries intact/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main delegates product edits to specialized performers and may review delegated results, never its own authored work/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Route broad repository, issue, pull-request, and commit discovery to explore/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main owns orchestration, transport, and ledger writes/i);
+    assert.doesNotMatch(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /PR #\d+/);
   });
 
   it('exports the exact complete block followed by separate supplemental guidance', () => {
     assert.deepEqual(LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES, [
       'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
       'Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-      'On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails. Required independent reviewers must start clean and never inherit Leader/author context; if an independent reviewer cannot be created, report "independent review unavailable" and do not self-review.',
+      'On SessionStart, use native continuation guidance and exact saved IDs for eligible continuations.',
       'Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force. Autopilot rework stays exempt. Ralplan consensus planning may activate Conductor.',
     ]);
 
@@ -74,22 +75,28 @@ describe('leader conductor contract', () => {
         'Conductor reuse and ledger guidance:',
         '- Conductor mode is a Main-root contract only; typed subagents never receive this block.',
         '- Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-        '- On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails. Required independent reviewers must start clean and never inherit Leader/author context; if an independent reviewer cannot be created, report "independent review unavailable" and do not self-review.',
+        '- On SessionStart, use native continuation guidance and exact saved IDs for eligible continuations.',
         '- Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force. Autopilot rework stays exempt. Ralplan consensus planning may activate Conductor.',
       ].join('\n'),
     );
     const retryIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('retry each verified saved agent marked Unavailable once');
-    const replacementIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('attempt one replacement for the same verified assignment');
-    const leaderIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('Use the Leader for delegated work only if subagent creation still fails');
+    const replacementIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('before creating a replacement.');
+    const leaderIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('Use the Leader for delegated work only if subagents still cannot be created.');
     assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
+    assert.equal(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.split('retry each verified saved agent marked Unavailable once').length - 1, 1);
+    assert.equal(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.split('before creating a replacement.').length - 1, 1);
+    assert.equal(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.split('Use the Leader for delegated work only if subagents still cannot be created').length - 1, 1);
+    assert.ok(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.length < 2900, 'supplemental guidance stays compact around the exact canonical contract');
   });
 
   it('preserves independent review and repair re-review safeguards in supplemental guidance', () => {
-    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /Verify repair authorization and unchanged ownership before re-review/i);
-    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /when ownership or scope is unconfirmed, start a fresh full review/i);
-    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /Reviewer-requested source-only repairs with unchanged scope, requirements, gates, and verifiable inputs reuse the same first-round reviewer lanes when available/i);
-    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /produce new evidence for changed source rather than reusing the old verdict/i);
-    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /clean-start replacement may receive prior findings\/dispositions and the repair diff, scoped to requested fixes \(keeping unresolved requests open\) and newly introduced CRITICAL\/HIGH regressions/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /re-review only an authorized repair with ownership and scope confirmed/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /otherwise run a fresh full review/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /authorized same-scope source-only repairs, reuse first-round reviewer lanes when available/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /changed source with new evidence, never the old verdict/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /clean replacement reviews requested fixes, keeps unresolved requests open, and checks for newly introduced CRITICAL\/HIGH regressions/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /With unchanged inputs and no verified handle, report "independent review unavailable"; create a replacement only under the Silver Rule retry\/replacement conditions/i);
+    assert.equal(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT.split('retry each verified saved agent marked Unavailable once').length - 1, 0);
   });
 
   it('classifies and authorizes Conductor writes by phase/lane/action/artifact, not path alone', () => {
@@ -424,8 +431,11 @@ describe('leader conductor contract', () => {
     assert.equal(evidence.status, 'unsupported');
     assert.equal(evidence.reason, 'multi_agent_v1_unavailable');
     assert.equal(isUnsupportedNativeSubagentEvidence(evidence), true);
-    assert.match(buildUnsupportedNativeSubagentGuidance(evidence), /blocked\/cancelled\/failed/);
+    assert.match(buildUnsupportedNativeSubagentGuidance(evidence), /report the workflow blocked/);
     assert.match(buildUnsupportedNativeSubagentGuidance(evidence), /Do not call multi_agent_v1\.close_agent/);
+    assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /Strict Conductor remains active: Main must not perform product edits/i);
+    assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /recover on a supported native surface/i);
+    assert.doesNotMatch(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /Do not enter or preserve strict Main-root Conductor delegation/);
     assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /permission for Main-root source\/package\/git edits/);
   });
 
