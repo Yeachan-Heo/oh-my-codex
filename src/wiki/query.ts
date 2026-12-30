@@ -31,7 +31,7 @@ export function tokenize(text: string): string[] {
   const tokens: string[] = [];
 
   // Latin/numeric tokens (including accented Latin: café, naïve, etc.)
-  const latinMatches = lower.match(/[a-z0-9\u00C0-\u024F]+/g);
+  const latinMatches = lower.match(/[a-z0-9\u00C0-\u024F\u1E00-\u1EFF]+/g);
   if (latinMatches) tokens.push(...latinMatches);
 
   // CJK segments (Hiragana + Katakana + CJK Unified Ideographs + Hangul)
@@ -52,7 +52,7 @@ export function tokenize(text: string): string[] {
   // Remove already-matched Latin and CJK, then whitespace-split the remainder
   // Filter out pure-punctuation tokens to avoid false-positive matches.
   const remaining = lower
-    .replace(/[a-z0-9\u00C0-\u024F]+/g, ' ')
+    .replace(/[a-z0-9\u00C0-\u024F\u1E00-\u1EFF]+/g, ' ')
     .replace(cjkPattern, ' ')
     .split(/\s+/)
     .filter(t => t.length > 0 && /\p{L}/u.test(t));
