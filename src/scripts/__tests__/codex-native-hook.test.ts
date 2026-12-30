@@ -8913,6 +8913,14 @@ standardMaxRounds = 15
 			'Call update_goal({status: "complete"}) after verification.',
 			"Goal complete.",
 			"The goal is complete.",
+			"The goal is now complete.",
+			"Ultragoal is now complete.",
+			"The goal is already complete.",
+			"The goal now is complete.",
+			"The goal has now been completed.",
+			"The goal has already been completed.",
+			"The goal has been completed.",
+			"Now the goal is complete.",
 			"Goal complete: verified with tests.",
 			"Goal complete — verified with tests.",
 			"The goal is complete: verified.",
@@ -8924,6 +8932,8 @@ standardMaxRounds = 15
 			"Our goal is to finish this carefully after tests pass.",
 			"The goal of this patch is to close a review gap.",
 			"A goal can be complete only after a human review.",
+			"The goal is not complete.",
+			"get_goal returned null; preserving the plan and stopping.",
 		];
 
 		for (const text of actionable) {
@@ -9334,6 +9344,89 @@ standardMaxRounds = 15
 				JSON.stringify(result.outputJson),
 				/omx ultragoal checkpoint --goal-id G001-demo --status complete/,
 			);
+		} finally {
+			await rm(cwd, { recursive: true, force: true });
+		}
+	});
+
+	it("blocks stacked-modifier goal completion claims and allows explicit non-completion reports", async () => {
+		const cwd = await mkdtemp(
+			join(tmpdir(), "omx-native-hook-ultragoal-combined-modifiers-stop-"),
+		);
+		try {
+			await writeUltragoalStopScopeFixture(cwd);
+			const goalsPath = join(cwd, ".omx", "ultragoal", "goals.json");
+			const goalsBefore = await readFile(goalsPath, "utf-8");
+			const completionClaims = [
+				"Goal complete.",
+				"The goal is complete.",
+				"The goal is now complete.",
+				"Ultragoal is now complete.",
+				"The goal is already complete.",
+				"The goal now is complete.",
+				"The goal has now been completed.",
+				"The goal has already been completed.",
+				"The goal has been completed.",
+				"Now the goal is complete.",
+			];
+			const nonCompletionReports = [
+				"The goal is not complete.",
+				"get_goal returned null; preserving the plan and stopping.",
+			];
+			await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+				for (const message of completionClaims) {
+					const payload = {
+						hook_event_name: "Stop",
+						cwd,
+						session_id: "sess-isolated-owner",
+						thread_id: "thread-combined-modifiers",
+						turn_id: "turn-combined-modifiers",
+						last_assistant_message: message,
+					};
+					const first = await dispatchCodexNativeHook(payload, { cwd });
+					assert.equal(first.outputJson?.decision, "block", message);
+					assert.equal(
+						first.outputJson?.stopReason,
+						"ultragoal_codex_goal_snapshot_required",
+						message,
+					);
+					assert.match(
+						String(first.outputJson?.systemMessage),
+						/get_goal snapshot reconciliation/,
+						message,
+					);
+					const replay = await dispatchCodexNativeHook(
+						{ ...payload, stop_hook_active: true },
+						{ cwd },
+					);
+					assert.equal(replay.outputJson?.decision, "block", message);
+					assert.equal(
+						replay.outputJson?.stopReason,
+						"ultragoal_codex_goal_snapshot_required",
+						message,
+					);
+				}
+				for (const message of nonCompletionReports) {
+					const result = await dispatchCodexNativeHook(
+						{
+							hook_event_name: "Stop",
+							cwd,
+							session_id: "sess-isolated-owner",
+							thread_id: "thread-combined-modifiers-allowed",
+							turn_id: "turn-combined-modifiers-allowed",
+							last_assistant_message: message,
+						},
+						{ cwd },
+					);
+					assert.notEqual(result.outputJson?.decision, "block", message);
+					assert.notEqual(
+						result.outputJson?.stopReason,
+						"ultragoal_codex_goal_snapshot_required",
+						message,
+					);
+				}
+			});
+			assert.equal(await readFile(goalsPath, "utf-8"), goalsBefore);
 		} finally {
 			await rm(cwd, { recursive: true, force: true });
 		}
