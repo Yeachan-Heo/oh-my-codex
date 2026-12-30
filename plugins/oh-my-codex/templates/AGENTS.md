@@ -23,7 +23,7 @@ User-installed skills may still live under `./.codex/skills` for project scope, 
 <!-- OMX:OPTION:plugin-skills-project:END -->
 
 <guidance_schema_contract>
-Canonical guidance schema: `docs/guidance-schema.md`.
+Canonical guidance schema: [docs/guidance-schema.md]({{guidanceSchemaUrl}}).
 <!-- OMX:OPTION:worker-marker:START -->
 Keep marker contracts stable and non-destructive:
 - `<!-- OMX:TEAM:WORKER:START --> ... <!-- OMX:TEAM:WORKER:END -->`
