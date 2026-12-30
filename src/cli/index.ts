@@ -5961,7 +5961,14 @@ export async function launchWithHud(args: string[]): Promise<void> {
   // TOML parser rejects duplicates, so we repair before spawning the CLI.
   await repairLaunchConfig(launchCwd);
   if (!isCodexVersionRequest(normalizedArgs)) {
-    await warnIfNativeSessionContextHooksUnavailable(cwd, process.env);
+    const resumeCodexHomeOverride = isResumeCodexLaunch(normalizedArgs)
+      ? parseResumeCodexHomeSelection(normalizedArgs).explicitCodexHome
+      : undefined;
+    await warnIfNativeSessionContextHooksUnavailable(
+      cwd,
+      process.env,
+      resumeCodexHomeOverride ? { codexHomeDir: resolve(resumeCodexHomeOverride) } : undefined,
+    );
   }
 
   // Validate user-supplied OMX selectors before resume preparation can create
