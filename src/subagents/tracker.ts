@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { AGENT_DEFINITIONS } from '../agents/definitions.js';
+import { getSavedSubagentDisplayLimit } from '../config/subagents.js';
 import { getBaseStateDir } from '../state/paths.js';
 import { isUnsupportedNativeSubagentEvidenceForScope, LEADER_CONDUCTOR_SILVER_RULE } from '../leader/contract.js';
 
@@ -2528,26 +2529,28 @@ export function consumeDirectChildReopenContext(
     }
     const reopenTargets = savedSubagents.filter((entry) => entry.status !== 'unavailable');
     const unavailableTargets = savedSubagents.filter((entry) => entry.status === 'unavailable');
-    const displayedTargets = [...reopenTargets.slice(0, 12), ...unavailableTargets];
-    const omittedAvailableTargets = Math.max(0, reopenTargets.length - 12);
+    const displayLimit = getSavedSubagentDisplayLimit();
+    const displayedTargets = [...reopenTargets.slice(0, displayLimit.limit), ...unavailableTargets];
+    const omittedAvailableTargets = Math.max(0, reopenTargets.length - displayLimit.limit);
     const failedTargets = savedSubagents.filter((entry) => entry.resumeFailedAt || entry.resumeFailureReason);
     const continuation = getChildContinuation(context.availableTools, context.unsupportedNativeSubagentEvidence);
     const lines = [
       '[Persisted subagent reopen]',
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
     ];
+    if (displayLimit.warning) lines.push(`- Warning: ${displayLimit.warning}`);
     lines.push(SILVER_RULE_GUIDANCE);
     if (savedSubagents.length) {
       if (continuation === 'resume_agent') {
         if (reopenTargets.length) {
           lines.push('- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:');
-          lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
+          lines.push(...reopenTargets.slice(0, displayLimit.limit).map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
         }
         if (unavailableTargets.length) {
           lines.push('- Retry each verified saved agent marked Unavailable once before creating a replacement:');
           lines.push(...unavailableTargets.map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
         }
-        if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json before spawning replacements.`);
+        if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json before spawning replacements.`);
       } else if (continuation === 'unavailable') {
         lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
