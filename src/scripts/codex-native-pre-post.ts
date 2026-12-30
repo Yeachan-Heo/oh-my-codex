@@ -560,7 +560,7 @@ function findGitCommandTokenIndex(tokens: ShellToken[]): number {
   return -1;
 }
 
-const APPLY_PATCH_COMMAND_WRAPPER_TOKENS = new Set(["sudo", "command", "exec"]);
+const SHELL_COMMAND_WRAPPER_TOKENS = new Set(["sudo", "command", "exec"]);
 
 // Detects a real `apply_patch` invocation at a shell command position using the
 // same tokenized command-head walk the git commit guard uses
@@ -617,7 +617,7 @@ export function commandInvokesApplyPatch(command: string): boolean {
         }
       }
 
-      while (index < commandEnd && APPLY_PATCH_COMMAND_WRAPPER_TOKENS.has((tokens[index]?.value ?? "").toLowerCase())) {
+      while (index < commandEnd && SHELL_COMMAND_WRAPPER_TOKENS.has((tokens[index]?.value ?? "").toLowerCase())) {
         index += 1;
         advanced = true;
       }
@@ -1328,26 +1328,78 @@ function commandHasQuestionReturnPane(command: string): boolean {
   return tokens.some(isQuestionReturnPaneAssignment);
 }
 
-function commandInvokesOmxTeam(command: string): boolean {
-  const tokens = tokenizeShellCommand(command)?.map((token) => token.toLowerCase()) ?? [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const rawToken = tokens[index] || '';
-    const token = rawToken.replace(/\\/g, '/').split('/').pop() || '';
-    if ((token === 'omx' || token === 'omx.js') && tokens[index + 1] === 'team') return true;
-    if ((token === 'node' || token === 'node.exe') && /(?:^|\/)omx\.js$/.test(tokens[index + 1] || '') && tokens[index + 2] === 'team') return true;
+function commandInvokesOmxSubcommand(command: string, subcommand: "team" | "hud"): boolean {
+  const tokens = tokenizeShellCommandWithBoundaries(removeHereDocBodies(command));
+  if (!tokens) return false;
+
+  for (let commandStart = 0; commandStart < tokens.length; commandStart = nextCommandStart(tokens, commandStart)) {
+    const commandEnd = nextCommandStart(tokens, commandStart);
+    let index = commandStart;
+
+    let advanced = true;
+    while (advanced && index < commandEnd) {
+      advanced = false;
+
+      while (index < commandEnd && isInlineShellEnvAssignment(tokens[index]?.value ?? "")) {
+        index += 1;
+        advanced = true;
+      }
+
+      while (index < commandEnd && isEnvExecutableToken(tokens[index]?.value ?? "")) {
+        index += 1;
+        advanced = true;
+        while (index < commandEnd) {
+          const token = tokens[index]?.value ?? "";
+          if (token === "--") {
+            index += 1;
+            break;
+          }
+          if (isInlineShellEnvAssignment(token)) {
+            index += 1;
+            continue;
+          }
+          if (token === "-i" || token === "--ignore-environment" || token.startsWith("--unset=")) {
+            index += 1;
+            continue;
+          }
+          if (token.startsWith("-")) {
+            index += envOptionConsumesNextValue(token) ? 2 : 1;
+            continue;
+          }
+          break;
+        }
+      }
+
+      while (index < commandEnd && SHELL_COMMAND_WRAPPER_TOKENS.has((tokens[index]?.value ?? "").toLowerCase())) {
+        index += 1;
+        advanced = true;
+      }
+    }
+
+    if (index < commandEnd) {
+      const executable = shellCommandBasename(tokens[index]?.value ?? "");
+      const nextToken = index + 1 < commandEnd ? (tokens[index + 1]?.value ?? "").toLowerCase() : "";
+      if ((executable === "omx" || executable === "omx.js") && nextToken === subcommand) return true;
+      if (executable === "node" || executable === "node.exe") {
+        const script = index + 1 < commandEnd ? (tokens[index + 1]?.value ?? "").toLowerCase() : "";
+        const scriptSubcommand = index + 2 < commandEnd ? (tokens[index + 2]?.value ?? "").toLowerCase() : "";
+        if (/(?:^|\/)omx\.js$/.test(script) && scriptSubcommand === subcommand) return true;
+      }
+    }
+
+    if (commandEnd <= commandStart) break;
+    commandStart = commandEnd - 1;
   }
-  return /\bomx\s+team\b/i.test(command) || /\bomx\.js['"]?\s+team\b/i.test(command);
+
+  return false;
+}
+
+function commandInvokesOmxTeam(command: string): boolean {
+  return commandInvokesOmxSubcommand(command, "team");
 }
 
 function commandInvokesOmxHud(command: string): boolean {
-  const tokens = tokenizeShellCommand(command)?.map((token) => token.toLowerCase()) ?? [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const rawToken = tokens[index] || '';
-    const token = rawToken.replace(/\\/g, '/').split('/').pop() || '';
-    if ((token === 'omx' || token === 'omx.js') && tokens[index + 1] === 'hud') return true;
-    if ((token === 'node' || token === 'node.exe') && /(?:^|\/)omx\.js$/.test(tokens[index + 1] || '') && tokens[index + 2] === 'hud') return true;
-  }
-  return /\bomx\s+hud\b/i.test(command) || /\bomx\.js['"]?\s+hud\b/i.test(command);
+  return commandInvokesOmxSubcommand(command, "hud");
 }
 
 function buildNativeOmxHudPreToolUseEnforcementOutput(
