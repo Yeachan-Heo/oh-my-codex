@@ -857,28 +857,33 @@ function readCompatibilitySessionSelectorFromEnvironment(
   return undefined;
 }
 
-async function isVerifiedNativeSessionOwnerForWritableScope(
+type NativeSessionOwnerWritableVerification = 'verified' | 'absent' | 'unverified';
+
+async function verifyNativeSessionOwnerForWritableScope(
   cwd: string,
   baseStateDir: string,
   sessionId: string,
-): Promise<boolean> {
+): Promise<NativeSessionOwnerWritableVerification> {
   try {
     const evidence = await readNativeSessionOwnerEvidence(cwd, sessionId);
-    if (evidence.status !== 'usable' || !evidence.state) return false;
+    if (evidence.status === 'absent') return 'absent';
+    if (evidence.status !== 'usable' || !evidence.state) return 'unverified';
     const state = evidence.state;
     if (normalizeSessionId(state.session_id) !== sessionId
       || normalizeSessionId(state.native_session_id) !== sessionId
       || !isSessionStateAuthoritativeForCwd(state, cwd)) {
-      return false;
+      return 'unverified';
     }
     const recordedStateRoot = typeof state.state_root === 'string' && state.state_root.trim() !== ''
       ? state.state_root.trim()
       : undefined;
-    if (!recordedStateRoot) return false;
+    if (!recordedStateRoot) return 'unverified';
     return canonicalizeExistingPath(resolvePath(recordedStateRoot))
-      === canonicalizeExistingPath(join(baseStateDir, 'sessions', sessionId));
+      === canonicalizeExistingPath(join(baseStateDir, 'sessions', sessionId))
+      ? 'verified'
+      : 'unverified';
   } catch {
-    return false;
+    return 'unverified';
   }
 }
 
@@ -1111,8 +1116,9 @@ export function __setWritableStateScopeTestHooksForTests(hooks: WritableStateSco
  * - a usable session.json supplies the implicit session scope;
  * - OMX_SESSION_ID binds only the live session or a known canonical alias;
  * - compatibility selectors (CODEX_SESSION_ID/SESSION_ID) bind the live
- *   session or a known alias, or may select their own session only when a
- *   same-root session-owner sidecar verifies that ownership; an environment
+ *   session or a known alias; a differing id with no session-owner record is
+ *   ignored in favor of the live session.json scope, while a present but
+ *   unverified same-root session-owner record fails closed; an environment
  *   string alone never authorizes a write;
  * - a stale-dead session.json yields to an explicit exact-current
  *   OMX_SESSION_ID binding (the dead owner holds no authority; SessionStart
@@ -1224,13 +1230,15 @@ export async function resolveWritableStateScope(
   if (compatibility.sessionId === metadata.sessionId || isKnownSessionAlias(compatibility.sessionId, metadata)) {
     return canonicalSessionScope();
   }
-  if (await isVerifiedNativeSessionOwnerForWritableScope(cwd, baseStateDir, compatibility.sessionId)) {
+  const ownerVerification = await verifyNativeSessionOwnerForWritableScope(cwd, baseStateDir, compatibility.sessionId);
+  if (ownerVerification === 'verified') {
     return {
       source: 'session',
       sessionId: compatibility.sessionId,
       stateDir: join(baseStateDir, 'sessions', compatibility.sessionId),
     };
   }
+  if (ownerVerification === 'absent') return canonicalSessionScope();
   throw new WritableStateScopeError('sessionBindingMismatch', {
     ...scopeErrorDetails,
     environmentSelector: compatibility.selector,

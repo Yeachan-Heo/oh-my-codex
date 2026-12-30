@@ -1139,8 +1139,8 @@ describe('state paths', () => {
       }
     });
 
-    it('fails closed when CODEX_SESSION_ID is not verified by a usable session-owner record (#5089)', async () => {
-      const wd = await mkRealTemp('omx-writable-issue-5089-unverified-');
+    it('ignores compatibility selectors with no session-owner record and fails closed for an unverifiable owner record (#5089)', async () => {
+      const wd = await mkRealTemp('omx-writable-issue-5089-owner-verification-');
       const identity = { platform: process.platform, birth: '123456789' } as const;
       __setSessionPointerTransactionDependenciesForTests({
         probePid: () => 'alive',
@@ -1154,16 +1154,20 @@ describe('state paths', () => {
           state_root: stateDir, platform: process.platform,
           identity_schema_version: 2, process_identity: identity,
         }));
-        process.env.CODEX_SESSION_ID = 'chat-a';
+        const liveScope = {
+          source: 'session',
+          sessionId: 'chat-b',
+          stateDir: join(stateDir, 'sessions', 'chat-b'),
+        };
 
-        await assert.rejects(
-          () => resolveWritableStateScope(wd),
-          (error: unknown) => {
-            assert.equal(isWritableStateScopeError(error, 'sessionBindingMismatch'), true);
-            assert.match((error as Error).message, /CODEX_SESSION_ID/);
-            return true;
-          },
-        );
+        // No owner record exists for chat-a: both compatibility selectors are
+        // ambient noise and the live session.json scope wins, as on dev.
+        for (const selector of ['CODEX_SESSION_ID', 'SESSION_ID'] as const) {
+          delete process.env.CODEX_SESSION_ID;
+          delete process.env.SESSION_ID;
+          process.env[selector] = 'chat-a';
+          assert.deepEqual(await resolveWritableStateScope(wd), liveScope);
+        }
         assert.equal(existsSync(join(stateDir, 'sessions', 'chat-a')), false);
         assert.deepEqual(await resolveWritableStateScope(wd, 'chat-b'), {
           source: 'explicit',
@@ -1171,8 +1175,8 @@ describe('state paths', () => {
           stateDir: join(stateDir, 'sessions', 'chat-b'),
         });
 
-        // A session-owner sidecar whose recorded state_root is not its own
-        // sessions/<id> directory is not proof of ownership.
+        // A present session-owner sidecar whose recorded state_root is not its
+        // own sessions/<id> directory is not proof of ownership.
         const ownerDir = join(stateDir, 'sessions', 'chat-a');
         await mkdir(ownerDir, { recursive: true });
         await writeFile(join(ownerDir, 'session-owner.json'), JSON.stringify({
@@ -1180,10 +1184,29 @@ describe('state paths', () => {
           state_root: stateDir, platform: process.platform,
           identity_schema_version: 2, process_identity: identity,
         }));
+        for (const selector of ['CODEX_SESSION_ID', 'SESSION_ID'] as const) {
+          delete process.env.CODEX_SESSION_ID;
+          delete process.env.SESSION_ID;
+          process.env[selector] = 'chat-a';
+          await assert.rejects(
+            () => resolveWritableStateScope(wd),
+            (error: unknown) => {
+              assert.equal(isWritableStateScopeError(error, 'sessionBindingMismatch'), true);
+              assert.match((error as Error).message, new RegExp(selector));
+              return true;
+            },
+          );
+        }
+
+        // A malformed present owner record is also fail-closed.
+        await writeFile(join(ownerDir, 'session-owner.json'), '{');
+        delete process.env.SESSION_ID;
+        process.env.CODEX_SESSION_ID = 'chat-a';
         await assert.rejects(
           () => resolveWritableStateScope(wd),
           (error: unknown) => {
             assert.equal(isWritableStateScopeError(error, 'sessionBindingMismatch'), true);
+            assert.match((error as Error).message, /CODEX_SESSION_ID/);
             return true;
           },
         );
