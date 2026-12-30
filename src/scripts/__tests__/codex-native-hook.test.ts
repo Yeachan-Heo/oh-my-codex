@@ -9544,6 +9544,8 @@ standardMaxRounds = 15
           "Ultragoal is not complete. I did not complete the goal until now.",
           "Ultragoal is not complete. Actually, it is.",
           "Ultragoal is not complete. I did not complete the goal. I have now.",
+          "Ultragoal not complete before update_goal reported complete.",
+          "Ultragoal incomplete before update_goal reported complete.",
         ]) {
           const result = await dispatchCodexNativeHook({ ...replay, last_assistant_message: claim }, { cwd });
           assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", claim);

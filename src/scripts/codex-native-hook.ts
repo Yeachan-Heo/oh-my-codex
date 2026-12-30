@@ -3792,9 +3792,11 @@ function reportsUnfinishedGoal(message: string): boolean {
     .replace(/\*\*|__|`/g, "").replace(/’/g, "'")
     .replace(/\{\s*"goal"\s*:\s*null\s*\}/g, "null")
     .replace(/\s+/g, " ").trim();
-  const [status, ...details] = text.split(/\s*(?:[.:;,!—]|\b(?:because|since|before|after|and|but|so)\b)\s*/);
+  // Keep temporal qualifiers attached to the status. A past state says nothing about this read.
+  const [status, ...details] = text.split(/\s*(?:[.:;,!—]|\b(?:because|since|and|but|so)\b)\s*/);
   if (!/^(?:the )?(?:ultra)?goal (?:is )?(?:incomplete|not (?:yet )?complete(?: yet)?)$/.test(status)) return false;
-  return details.every(clause => !clause || UNFINISHED_GOAL_DETAILS.some(pattern => pattern.test(clause)));
+  return details.every(detail => !detail || detail.split(/ (?:before|after) /)
+    .every(clause => UNFINISHED_GOAL_DETAILS.some(pattern => pattern.test(clause))));
 }
 
 function isSuccessfulNullGoalOutput(value: unknown): boolean {
