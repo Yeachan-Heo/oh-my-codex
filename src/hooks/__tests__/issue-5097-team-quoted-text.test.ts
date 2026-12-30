@@ -151,4 +151,72 @@ describe("issue #5097 native advisory ignores quoted and heredoc command text", 
       assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*HUD runtime/i, command);
     }
   });
+
+  it("still warns for omx team invocations after quoted heredoc-like text, here-strings, arithmetic, and redirections", () => {
+    const commands = [
+      "printf '%s\\n' '<<EOF'\nomx team status demo",
+      'echo "<<EOF"\nomx team status demo',
+      "# see <<EOF\nomx team status demo",
+      "cat <<<EOF\nomx team status demo",
+      "echo $((1<<2))\nomx team status demo",
+      "omx >/tmp/team.log team status demo",
+      ">/tmp/team.log omx team status demo",
+      "> /tmp/team.log omx team status demo",
+      "2>&1 omx team status demo",
+      "2>/dev/null omx team status demo",
+      "&>/tmp/a omx team status demo",
+      "</dev/null omx team status demo",
+      "omx team status demo > /tmp/team.log 2>&1",
+      "node >/tmp/a dist/cli/omx.js team status demo",
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*team.*features require/i, command);
+    }
+  });
+
+  it("does not warn for omx team inside multi-heredoc bodies, heredoc redirections, redirect targets, or quoted redirections", () => {
+    const commands = [
+      "cat > a.md <<'EOF'\nomx team x\nEOF",
+      "cat <<'EOF' > a.md\nomx team x\nEOF",
+      "cat <<A <<B\nomx team x\nA\nomx team y\nB",
+      "cat <<-'EOF'\n\tomx team x\n\tEOF",
+      "echo hi > omx team",
+      "echo '> omx team'",
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.equal(output, null, command);
+    }
+  });
+
+  it("applies heredoc and redirection handling to the omx hud detector", () => {
+    const commands = [
+      "printf '%s\\n' '<<EOF'\nomx hud --watch",
+      "# see <<EOF\nomx hud --watch",
+      "cat <<<EOF\nomx hud --watch",
+      "echo $((1<<2))\nomx hud --watch",
+      "omx >/tmp/hud.log hud --watch",
+      "2>&1 omx hud --watch",
+      "&>/tmp/a omx hud --watch",
+      "node >/tmp/a dist/cli/omx.js hud --watch",
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*HUD runtime/i, command);
+    }
+
+    const textCommands = [
+      "cat <<A <<B\nomx hud x\nA\nomx hud y\nB",
+      "cat <<-'EOF'\n\tomx hud x\n\tEOF",
+      "echo hi > omx hud",
+      "echo '> omx hud --watch'",
+    ];
+    for (const command of textCommands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.equal(output, null, command);
+    }
+  });
 });

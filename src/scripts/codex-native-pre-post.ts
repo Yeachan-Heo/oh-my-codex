@@ -1418,6 +1418,261 @@ function skipTimeoutCommandPrefix(tokens: ShellToken[], startIndex: number, comm
   return Math.min(index, commandEnd);
 }
 
+interface OmxSubcommandHereDoc {
+  delimiter: string;
+  stripLeadingTabs: boolean;
+}
+
+function matchShellRedirectionOperator(
+  command: string,
+  index: number,
+): { operator: string; length: number } | null {
+  const triple = command.slice(index, index + 3);
+  if (triple === "<<<" || triple === "<<-" || triple === "&>>") {
+    return { operator: triple, length: 3 };
+  }
+  const pair = command.slice(index, index + 2);
+  if (
+    pair === "<<"
+    || pair === ">>"
+    || pair === ">|"
+    || pair === "<>"
+    || pair === "<&"
+    || pair === ">&"
+    || pair === "&>"
+  ) {
+    return { operator: pair, length: 2 };
+  }
+  const single = command[index];
+  if (single === "<" || single === ">") return { operator: single, length: 1 };
+  return null;
+}
+
+// Local shell pre-pass for the omx team/hud detector: remove heredoc bodies
+// (honoring quotes, comments, arithmetic, here-strings, multiple heredocs per
+// line and `<<-` tab indentation) and redirection operator+target pairs while
+// preserving quoted text. Shared removeHereDocBodies and the tokenizer stay
+// unchanged for the question/apply_patch/git guards.
+function prepareOmxSubcommandShellCommand(command: string): string {
+  const out: string[] = [];
+  let index = 0;
+  let quote: "'" | "\"" | null = null;
+  let atWordBoundary = true;
+  let arithmeticParenDepth = 0;
+  let pendingHereDocs: OmxSubcommandHereDoc[] = [];
+
+  const readHereDocDelimiter = (start: number): { delimiter: string; nextIndex: number } => {
+    let cursor = start;
+    while (cursor < command.length && (command[cursor] === " " || command[cursor] === "\t")) cursor += 1;
+    let delimiter = "";
+    while (cursor < command.length) {
+      const current = command[cursor] ?? "";
+      if (current === "'" || current === "\"") {
+        const closeQuote = current;
+        cursor += 1;
+        while (cursor < command.length && command[cursor] !== closeQuote) {
+          if (closeQuote === "\"" && command[cursor] === "\\" && cursor + 1 < command.length) {
+            delimiter += command[cursor + 1] ?? "";
+            cursor += 2;
+            continue;
+          }
+          delimiter += command[cursor] ?? "";
+          cursor += 1;
+        }
+        if (cursor < command.length) cursor += 1;
+        continue;
+      }
+      if (current === "\\" && cursor + 1 < command.length) {
+        delimiter += command[cursor + 1] ?? "";
+        cursor += 2;
+        continue;
+      }
+      if (/\s/.test(current) || current === ";" || current === "&" || current === "|" || current === "<" || current === ">" || current === "(" || current === ")") {
+        break;
+      }
+      delimiter += current;
+      cursor += 1;
+    }
+    return { delimiter, nextIndex: cursor };
+  };
+
+  const skipRedirectionTarget = (start: number): number => {
+    let cursor = start;
+    while (cursor < command.length && (command[cursor] === " " || command[cursor] === "\t")) cursor += 1;
+    if (cursor >= command.length) return cursor;
+    const first = command[cursor] ?? "";
+    if (/\s/.test(first) || first === ";" || first === "&" || first === "|" || first === "<" || first === ">" || first === "(" || first === ")") {
+      return cursor;
+    }
+    while (cursor < command.length) {
+      const current = command[cursor] ?? "";
+      if (current === "'" || current === "\"") {
+        const closeQuote = current;
+        cursor += 1;
+        while (cursor < command.length && command[cursor] !== closeQuote) {
+          if (closeQuote === "\"" && command[cursor] === "\\" && cursor + 1 < command.length) {
+            cursor += 2;
+            continue;
+          }
+          cursor += 1;
+        }
+        if (cursor < command.length) cursor += 1;
+        continue;
+      }
+      if (current === "\\" && cursor + 1 < command.length) {
+        cursor += 2;
+        continue;
+      }
+      if (/\s/.test(current) || current === ";" || current === "&" || current === "|" || current === "<" || current === ">" || current === "(" || current === ")") {
+        break;
+      }
+      cursor += 1;
+    }
+    return cursor;
+  };
+
+  const skipHereDocBodies = (start: number): number => {
+    let cursor = start;
+    for (const hereDoc of pendingHereDocs) {
+      while (cursor <= command.length) {
+        let lineEnd = cursor;
+        while (lineEnd < command.length && command[lineEnd] !== "\n") lineEnd += 1;
+        const line = command.slice(cursor, lineEnd).replace(/\r$/, "");
+        const candidate = hereDoc.stripLeadingTabs ? line.replace(/^\t+/, "") : line;
+        cursor = lineEnd < command.length ? lineEnd + 1 : lineEnd;
+        if (candidate === hereDoc.delimiter || lineEnd >= command.length) break;
+      }
+    }
+    pendingHereDocs = [];
+    return cursor;
+  };
+
+  while (index < command.length) {
+    const char = command[index] ?? "";
+
+    if (arithmeticParenDepth > 0) {
+      if (char === "(") arithmeticParenDepth += 1;
+      else if (char === ")") arithmeticParenDepth -= 1;
+      out.push(char);
+      index += 1;
+      continue;
+    }
+
+    if (quote === "'") {
+      out.push(char);
+      index += 1;
+      if (char === "'") quote = null;
+      continue;
+    }
+
+    if (quote === "\"") {
+      if (char === "\\" && index + 1 < command.length) {
+        out.push(char, command[index + 1] ?? "");
+        index += 2;
+        continue;
+      }
+      out.push(char);
+      index += 1;
+      if (char === "\"") quote = null;
+      continue;
+    }
+
+    if (char === "'" || char === "\"") {
+      quote = char;
+      out.push(char);
+      index += 1;
+      atWordBoundary = false;
+      continue;
+    }
+
+    if (char === "\\" && index + 1 < command.length) {
+      out.push(char, command[index + 1] ?? "");
+      index += 2;
+      atWordBoundary = false;
+      continue;
+    }
+
+    if (atWordBoundary && char === "#") {
+      while (index < command.length && command[index] !== "\n") {
+        out.push(command[index] ?? "");
+        index += 1;
+      }
+      continue;
+    }
+
+    if (char === "$" && command[index + 1] === "(" && command[index + 2] === "(") {
+      out.push("$", "(", "(");
+      index += 3;
+      arithmeticParenDepth = 2;
+      atWordBoundary = false;
+      continue;
+    }
+
+    if (char === "(" && command[index + 1] === "(") {
+      out.push("(", "(");
+      index += 2;
+      arithmeticParenDepth = 2;
+      atWordBoundary = false;
+      continue;
+    }
+
+    let operatorIndex = index;
+    if (atWordBoundary) {
+      let digitsEnd = index;
+      while (digitsEnd < command.length && /[0-9]/.test(command[digitsEnd] ?? "")) digitsEnd += 1;
+      if (digitsEnd > index && matchShellRedirectionOperator(command, digitsEnd)) {
+        operatorIndex = digitsEnd;
+      }
+    }
+    const redirection = matchShellRedirectionOperator(command, operatorIndex);
+    if (redirection) {
+      index = operatorIndex + redirection.length;
+      if (redirection.operator === "<<" || redirection.operator === "<<-") {
+        const { delimiter, nextIndex } = readHereDocDelimiter(index);
+        if (delimiter) {
+          pendingHereDocs.push({
+            delimiter,
+            stripLeadingTabs: redirection.operator === "<<-",
+          });
+        }
+        index = nextIndex;
+      } else {
+        index = skipRedirectionTarget(index);
+      }
+      atWordBoundary = true;
+      continue;
+    }
+
+    if (char === "\n") {
+      out.push(char);
+      index += 1;
+      atWordBoundary = true;
+      if (pendingHereDocs.length > 0) index = skipHereDocBodies(index);
+      continue;
+    }
+
+    if (/\s/.test(char)) {
+      out.push(char);
+      index += 1;
+      atWordBoundary = true;
+      continue;
+    }
+
+    if (char === ";" || char === "&" || char === "|" || char === "(" || char === ")") {
+      out.push(char);
+      index += 1;
+      atWordBoundary = true;
+      continue;
+    }
+
+    out.push(char);
+    index += 1;
+    atWordBoundary = false;
+  }
+
+  return out.join("");
+}
+
 function firstLineStartsOmxSubcommand(command: string, subcommand: "team" | "hud"): boolean {
   const firstLine = command.split(/\r?\n/, 1)[0]?.trim() ?? "";
   const words = (firstLine.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((word) =>
@@ -1439,7 +1694,7 @@ function firstLineStartsOmxSubcommand(command: string, subcommand: "team" | "hud
 
 function commandInvokesOmxSubcommand(command: string, subcommand: "team" | "hud", depth = 0): boolean {
   if (depth > 3) return false;
-  const normalizedCommand = removeHereDocBodies(command).replace(/\\\r?\n/g, "");
+  const normalizedCommand = prepareOmxSubcommandShellCommand(command).replace(/\\\r?\n/g, "");
   const tokens = tokenizeShellCommandWithBoundaries(normalizedCommand);
   if (!tokens) return firstLineStartsOmxSubcommand(normalizedCommand, subcommand);
 
