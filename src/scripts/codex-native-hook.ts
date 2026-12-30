@@ -23608,12 +23608,21 @@ export async function dispatchCodexNativeHook(
   const cwd = options.cwd ?? (safeString(payload.cwd).trim() || process.cwd());
   const reconcileAdvisory = options.reconcileRalplanAdvisoryFn ?? reconcileRalplanAdvisory;
   const omxEventName = mapCodexHookEventToOmxEvent(hookEventName);
+  let desktopPointer: Awaited<ReturnType<typeof readSessionPointer>> | undefined;
   if (hookEventName === "SessionStart"
     && (Object.hasOwn(payload, "session_id") || Object.hasOwn(payload, "sessionId"))
     && !readUnambiguousSessionStartNativeId(payload).ok) {
+    const pointer = desktopPointer ?? options.selectedPointerForTest ?? await readSessionPointer(resolveSessionPointerContext(cwd));
+    if (pointer.status === "usable" && pointer.state) {
+      const pointerAliases = sessionPointerAliases(pointer.state);
+      const childId = normalizeSessionId(payload.agent_id)
+        ?? readSessionStartNativeCandidates(payload).find((candidate) => !pointerAliases.has(candidate));
+      if (childId) {
+        await recordNativeSubagentHookStart(cwd, { ...payload, agent_id: childId }, options.desktopSessionId, pointer);
+      }
+    }
     return { hookEventName, omxEventName, skillState: null, outputJson: null };
   }
-  let desktopPointer: Awaited<ReturnType<typeof readSessionPointer>> | undefined;
   let desktopOwnerPid: number | undefined;
   if (options.desktopSessionId !== undefined) {
     const context = resolveSessionPointerContext(cwd);
