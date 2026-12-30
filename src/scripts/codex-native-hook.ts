@@ -3617,6 +3617,7 @@ async function findActiveGoalWorkflowReconciliationRequirement(cwd: string): Pro
       command: `omx ultragoal checkpoint --goal-id ${goalId} --status complete --codex-goal-json '<get_goal JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<evidence>' --json`,
       remediation: [
         GOAL_READBACK_RECOVERY,
+        "If get_goal returned null before any checkpoint, use this exact report and stop: \"Ultragoal is not complete. get_goal returned null.\"",
         `If get_goal returns a completed task-scoped objective for the same aggregate ultragoal plan, checkpoint ${goalId} with evidence naming ${goalId} plus .omx/ultragoal/goals.json or ledger.jsonl and pass final quality-gate JSON; OMX will reconcile the completed planned scope without mutating Codex goal state.`,
         `If get_goal instead returns a different completed legacy objective and complete checkpointing fails, do not repeat --status complete in this thread.`,
         `Record the non-terminal blocker with: omx ultragoal checkpoint --goal-id ${goalId} --status blocked --codex-goal-json '<different completed get_goal JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<completed legacy Codex goal blocks create_goal in this thread>' --json.`,
@@ -3772,22 +3773,28 @@ type StopEvidenceCheckpointFailure =
   | { code: WritableStateScopeErrorCode; message: string }
   | { code: "missing_readback"; message: string; checkpointSignature: string };
 
-// A null read can explain a negative status report, never a claim of completion.
+// Only suppress a replay when every clause fits a nonterminal report. An unknown
+// clause could reverse the opening status, so keep the ordinary proof requirement.
+const UNFINISHED_GOAL_DETAILS = [
+  /^get_goal (?:returned|returns|reported) null$/,
+  /^update_goal (?:reported|returned|acknowledged) complete$/,
+  /^(?:the )?(?:earlier|previous) update was incorrect$/,
+  /^(?:i )?(?:(?:did|do|have|could|will) not|didn't|don't|haven't|couldn't|won't|never) (?:mark (?:the )?(?:ultra)?goal (?:as )?complete|completed? (?:the )?(?:ultra)?goal)$/,
+  /^(?:the )?(?:tests?|checks?|verification|build) (?:(?:is|are|have|has) )?(?:completed?|finished|done)$/,
+  /^(?:i )?(?:finished|completed) (?:the )?(?:implementation|tests?|checks?|build|verification)$/,
+  /^(?:i(?:'m| am)? )?(?:preserving|preserved|keeping|leaving) (?:the )?(?:plan|ledger|evidence)(?: unchanged| open)?$/,
+  /^(?:i(?:'m| am)? )?stopping(?: now)?$/,
+  /^retry only with a fresh get_goal snapshot showing the original goal as complete$/,
+];
+
 function reportsUnfinishedGoal(message: string): boolean {
-  const text = message.replace(/\*\*|__|`/g, "").trim();
-  const status = /^(?:the\s+)?(?:ultra)?goal\s+(?:is\s+)?(?:incomplete|not\s+(?:yet\s+)?complete(?:\s+yet)?)(?=\s*(?:[.:;,!—-]|because\b|since\b|$))/i.exec(text);
-  if (!status) return false;
-  // Discount references to tool results, negative actions and conditional recovery.
-  // Treat a retraction or a second completion claim as ambiguous and require proof.
-  const rest = text.slice(status[0].length)
-    .replace(/\bupdate_goal\s+(?:reported|returned|acknowledged)\s+complete\b/gi, "")
-    .replace(/\b(?:not|never)\s+(?:mark\s+(?:the\s+)?(?:ultra)?goal\s+(?:as\s+)?complete|completed?\s+(?:the\s+)?(?:ultra)?goal)(?=\s*(?:[.!;]|$|,?\s*(?:because|since)\b))/gi, "")
-    .replace(/\bretry only with a fresh get_goal snapshot showing the original goal as complete\b/gi, "")
-    .replace(/\b(?:tests?|checks?|verification|build)\s+(?:(?:is|are|have|has)\s+)?(?:completed?|finished|done)(?=\s*(?:[.!;,]|$|before\b|after\b))/gi, "")
-    .replace(/\b(?:finished|completed)\s+(?:the\s+)?(?:implementation|tests?|checks?|build|verification)(?=\s*(?:[.!;,]|$|before\b|after\b))/gi, "");
-  return !looksLikeGoalCompletionPrompt(rest)
-    && !/\b(?:completed?|finished|closed|done|retract(?:ed)?)\b/i.test(rest)
-    && !/\b(?:that|this|it|statement|claim|report|assertion|status)\b[^.!?;\n]{0,80}\b(?:false|untrue|incorrect|wrong)\b/i.test(rest);
+  const text = message.toLowerCase()
+    .replace(/\*\*|__|`/g, "").replace(/’/g, "'")
+    .replace(/\{\s*"goal"\s*:\s*null\s*\}/g, "null")
+    .replace(/\s+/g, " ").trim();
+  const [status, ...details] = text.split(/\s*(?:[.:;,!—]|\b(?:because|since|before|after|and|but|so)\b)\s*/);
+  if (!/^(?:the )?(?:ultra)?goal (?:is )?(?:incomplete|not (?:yet )?complete(?: yet)?)$/.test(status)) return false;
+  return details.every(clause => !clause || UNFINISHED_GOAL_DETAILS.some(pattern => pattern.test(clause)));
 }
 
 function isSuccessfulNullGoalOutput(value: unknown): boolean {
@@ -3881,7 +3888,6 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
     const currentTurnEndLine = currentTurnEnd?.line ?? Number.POSITIVE_INFINITY;
 
     let latestCheckpoint: StopEvidenceToolInvocation | null = null;
-    let latestRead: StopEvidenceToolInvocation | null = null;
     const goalOperations: { call: StopEvidenceToolInvocation | null; read: boolean }[] = [];
     const invocationCounts = new Map<string, number>();
     const outputsById = new Map<string, StopEvidenceToolOutput[]>();
@@ -3895,17 +3901,15 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
         const callId = readStrictTranscriptRecordString(itemPayload.call_id);
         const call = callId ? { line, callId } : null;
         const name = safeString(itemPayload.name);
+        const read = NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name);
         if (itemType === "function_call" && name === "exec_command") {
           const command = parseExecCommandTranscriptArguments(itemPayload.arguments);
           if (command !== null && commandInvokesUltragoalCheckpoint(command)) {
             if (!call) return null;
             latestCheckpoint = call;
           }
-        } else if (NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name) || NATIVE_CODEX_GOAL_LIFECYCLE_TOOL_NAMES.has(name)) {
-          const operation = itemType === "function_call" ? call : null;
-          const read = NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name);
-          goalOperations.push({ call: operation, read });
-          latestRead = read ? operation : null;
+        } else if (read || NATIVE_CODEX_GOAL_LIFECYCLE_TOOL_NAMES.has(name)) {
+          goalOperations.push({ call: itemType === "function_call" ? call : null, read });
         }
         if (callId) invocationCounts.set(callId, (invocationCounts.get(callId) ?? 0) + 1);
       } else if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
@@ -3925,7 +3929,8 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
       return output.line > call.line && output.kind === "function_call_output" ? output : null;
     }
 
-    const call = latestCheckpoint ?? latestRead;
+    const latest = goalOperations.at(-1);
+    const call = latestCheckpoint ?? (latest?.read ? latest.call : null);
     if (!call) return null;
     const output = pairedOutput(call);
     if (!output) return null;

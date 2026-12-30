@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import {
@@ -9496,16 +9497,19 @@ standardMaxRounds = 15
         const first = await dispatchCodexNativeHook(payload, { cwd });
         const replay = { ...payload, stop_hook_active: true };
         const second = await dispatchCodexNativeHook(replay, { cwd });
-        assert.deepEqual([first.outputJson?.stopReason, second.outputJson?.stopReason], ["ultragoal_missing_readback", undefined]);
+        assert.equal(first.outputJson?.stopReason, "ultragoal_missing_readback");
         assert.equal(second.outputJson, null);
         for (const reply of [
           "Ultragoal is not complete. The tests finished before get_goal returned null.",
           "Ultragoal is not complete because get_goal returned null.",
+          'Ultragoal is not complete. get_goal returned {"goal":null}.',
           "Ultragoal is not complete. get_goal returned null, so the earlier update was incorrect.",
           "Ultragoal is not complete. `get_goal` returned null. I’m leaving the plan unchanged.",
           "Ultragoal is not complete. I did not complete the goal because get_goal returned null.",
           "Ultragoal is not complete. I did not complete the goal, because get_goal returned null.",
           "Ultragoal is not complete. I have not completed the goal because get_goal returned null.",
+          "Ultragoal is not complete. I haven't completed the goal because get_goal returned null.",
+          "Ultragoal is not complete. get_goal returned null. I finished the implementation and preserved the plan.",
           "**Ultragoal is not complete.** I did not mark the goal complete because get_goal returned null.",
           "The Ultragoal is incomplete. I could not mark the goal complete because get_goal returned null.",
           "Ultragoal is not complete. I finished the implementation before get_goal returned null.",
@@ -9538,11 +9542,20 @@ standardMaxRounds = 15
           "Ultragoal is not complete. That statement is plainly false.",
           "Ultragoal is not complete. Verification completed the goal.",
           "Ultragoal is not complete. I did not complete the goal until now.",
+          "Ultragoal is not complete. Actually, it is.",
+          "Ultragoal is not complete. I did not complete the goal. I have now.",
         ]) {
           const result = await dispatchCodexNativeHook({ ...replay, last_assistant_message: claim }, { cwd });
           assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", claim);
         }
-        assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
+        const ambiguous = await dispatchCodexNativeHook({
+          ...replay, last_assistant_message: "Ultragoal is not complete. I changed my mind.",
+        }, { cwd });
+        const safeReport = "Ultragoal is not complete. get_goal returned null.";
+        assert.equal(ambiguous.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+        assert.ok(String(ambiguous.outputJson?.systemMessage).includes(safeReport));
+        const corrected = await dispatchCodexNativeHook({ ...replay, last_assistant_message: safeReport }, { cwd });
+        assert.equal(corrected.outputJson, null);
       });
       assert.equal(await readFile(plan, "utf8"), before);
       assert.equal(existsSync(join(cwd, ".omx", "ultragoal", "ledger.jsonl")), false);
@@ -9558,8 +9571,20 @@ standardMaxRounds = 15
       await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async root => {
         const path = join(root, ".omx", "state", "native-stop-state.json");
         const session = "sess-isolated-owner";
-        const legacy = "ultragoal_missing_readback|old-digest";
+        const transcript = await writeStopTranscript(cwd, "checkpoint.jsonl", [
+          stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+          stopCheckpointCallLine("checkpoint"),
+          stopCallOutputLine("checkpoint", nullCheckpointOutput),
+        ]);
+        // Reproduce the session marker written by #5064 before the dedicated slot existed.
+        const digest = createHash("sha256").update(JSON.stringify(["thread-stop", "turn-current", "checkpoint"])).digest("hex");
+        const legacy = "ultragoal_missing_readback|" + digest;
         await writeJson(path, { sessions: { [session]: { last_signature: legacy } } });
+        const replay = {
+          hook_event_name: "Stop", cwd, session_id: session, thread_id: "thread-stop",
+          turn_id: "turn-current", transcript_path: transcript, last_assistant_message: nullReport, stop_hook_active: true,
+        };
+        assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
         const claim = await dispatchCodexNativeHook({
           hook_event_name: "Stop", cwd, session_id: session, thread_id: "thread-stop",
           turn_id: "turn-current", last_assistant_message: "Goal complete.", stop_hook_active: true,
@@ -9568,6 +9593,7 @@ standardMaxRounds = 15
         const state = JSON.parse(await readFile(path, "utf8")).sessions[session];
         assert.equal(state.last_readback_signature, legacy);
         assert.match(state.last_signature, /ultragoal_codex_goal_snapshot_required/);
+        assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
       });
     } finally {
       await rm(cwd, { recursive: true, force: true });
