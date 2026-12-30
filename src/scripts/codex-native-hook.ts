@@ -23576,7 +23576,14 @@ async function recordNativeSubagentHookStart(
     return;
   }
   const proof = await resolveSelectedSubagentOwnershipProof(cwd, state.session_id, agentId, transcriptPath, pointer);
-  if (proof.ownership !== "subagent" || proof.rootThreadId !== rootNativeSessionId) return;
+  if (proof.ownership !== "subagent" || proof.rootThreadId !== rootNativeSessionId) {
+    if (metadata.parentThreadId && metadata.parentThreadId !== rootNativeSessionId) {
+      await revokeObservedNativeSubagentAuthority(
+        cwd, state.session_id, rootNativeSessionId, agentId, implicatedChildThreadIds, "foreign_parent",
+      );
+    }
+    return;
+  }
   const turnId = readPayloadTurnId(payload) || undefined;
   const mode = metadata.agentRole ?? safeString(payload.agent_type).trim();
   if (proof.rootThreadId === rootNativeSessionId && proof.provenSubagentThreadIds.includes(agentId)) {
@@ -24229,17 +24236,28 @@ export async function dispatchCodexNativeHook(
       safeString(currentSessionState?.native_session_id).trim(),
     )
     : false;
-  const selectedStopOwnershipProof = hookEventName === "Stop" && canonicalSessionId
+  const stopTranscriptPath = hookEventName === "Stop" ? readSubagentCompletionTranscriptPath(payload) : undefined;
+  const unmatchedChildStopRootSessionId = hookEventName === "Stop"
+    && stopAuthorizationFailure?.stopReason === "session_scope_unmatched"
+    && pointer.status === "usable"
+    && pointer.state
+    && stopTranscriptPath
+    && readStrictStopPayloadSessionId(payload) === normalizeSessionId(threadId)
+    && readStrictStopPayloadSessionId(payload) !== pointer.state.session_id
+    && threadId !== pointer.state.native_session_id
+      ? pointer.state.session_id
+      : undefined;
+  const selectedStopProofSessionId = canonicalSessionId || unmatchedChildStopRootSessionId;
+  const selectedStopOwnershipProof = hookEventName === "Stop" && selectedStopProofSessionId
     ? await resolveSelectedSubagentOwnershipProof(
       cwd,
-      canonicalSessionId,
+      selectedStopProofSessionId,
       threadId,
-      readSubagentCompletionTranscriptPath(payload),
+      stopTranscriptPath,
       pointer,
     )
     : undefined;
   const isSubagentStop = selectedStopOwnershipProof?.ownership === "subagent";
-  const stopTranscriptPath = hookEventName === "Stop" ? readSubagentCompletionTranscriptPath(payload) : undefined;
   const stopThreadMetadata = stopTranscriptPath ? readNativeSubagentSessionStartMetadata(stopTranscriptPath) : null;
   const selectedStopRootId = normalizeSessionId(pointer.status === "usable" ? pointer.state?.native_session_id : undefined);
   const explicitStopAgentIds = payloadAliasValues(payload, ["agent_id", "agentId"])
@@ -24258,7 +24276,9 @@ export async function dispatchCodexNativeHook(
     && stopAuthorizationFailure?.stopReason === "session_scope_unmatched"
     && !(declaredTeamWorker && !authoritativeWorkerPayloadSessionId)
   ) {
-    canonicalSessionId = normalizeSessionId(readPayloadSessionId(payload)) ?? "";
+    canonicalSessionId = unmatchedChildStopRootSessionId
+      ?? normalizeSessionId(readPayloadSessionId(payload))
+      ?? "";
     allowImplicitSessionSideEffects = true;
     stopAuthorizationFailure = null;
     eventSessionId = canonicalSessionId || nativeSessionId || undefined;
@@ -24792,13 +24812,13 @@ export async function dispatchCodexNativeHook(
         if (isSubagentStop) {
           const threadId = readPayloadThreadId(payload);
           if (canonicalSessionId?.trim() && threadId?.trim()) {
-            const stopProof = await resolveSelectedSubagentOwnershipProof(
-              cwd,
-              canonicalSessionId.trim(),
-              threadId.trim(),
-              readSubagentCompletionTranscriptPath(payload),
-              pointer,
-            );
+            const stopProof = selectedStopOwnershipProof ?? await resolveSelectedSubagentOwnershipProof(
+                cwd,
+                canonicalSessionId.trim(),
+                threadId.trim(),
+                stopTranscriptPath,
+                pointer,
+              );
             if (stopProof.ownership !== "subagent" || !stopProof.rootThreadId) {
               outputJson = stopOutput;
             } else {

@@ -5835,6 +5835,8 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       await dispatch({ ...start, session_id: child });
       await writeTranscript(child, "foreign-parent", root);
       await dispatch();
+      assert.equal((await tracking())?.threads[child]?.reopen_authority_revoked, true,
+        "an unprovable foreign Parent revokes the stale direct-child grant");
       await writeTranscript(nested, child, root);
       await dispatch({ ...start, agent_id: nested });
       assert.equal((await tracking())?.threads[nested], undefined, "an incomplete Parent chain remains unknown");
@@ -6025,6 +6027,41 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const completed = (await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads[childId];
       assert.equal(completed?.completion_source, "native_stop_event");
       assert.equal(completed?.last_completed_turn_id, "late-proof-turn");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("records a child-shaped Stop from selected-root proof without an owner sidecar", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-child-stop-selected-root-proof-"));
+    try {
+      const sessionId = "selected-root-stop-session";
+      const rootId = "selected-root-stop-root";
+      const childId = "selected-root-stop-child";
+      const transcript = join(cwd, "child.jsonl");
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      const hookOptions = {
+        cwd,
+        selectedPointerForTest: { status: "usable", state: { session_id: sessionId, native_session_id: rootId } } as never,
+      };
+      await writeFile(transcript, `${JSON.stringify({
+        type: "session_meta",
+        payload: { id: childId, source: { subagent_spawn: { parent_thread_id: rootId } } },
+      })}\n`);
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStart", cwd, session_id: rootId, agent_id: childId, transcript_path: transcript,
+      }, hookOptions);
+      assert.ok((await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads[childId]?.native_started_at);
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "Stop", cwd, session_id: childId, thread_id: childId,
+        transcript_path: transcript, turn_id: "selected-root-child-stop",
+      }, hookOptions);
+
+      const completed = await readSubagentTrackingState(cwd);
+      assert.equal(completed.sessions[sessionId]?.threads[childId]?.completion_source, "native_stop_event");
+      assert.equal(completed.sessions[sessionId]?.threads[childId]?.last_completed_turn_id, "selected-root-child-stop");
+      assert.equal(completed.sessions[childId], undefined, "completion stays in the selected root partition");
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
