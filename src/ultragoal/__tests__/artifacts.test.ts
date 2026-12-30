@@ -29,7 +29,7 @@ import {
   type UltragoalPlan,
   type UltragoalSteeringProposal,
 } from '../artifacts.js';
-import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, buildAutopilotUnsupportedNativeCapabilityGuidance, buildRoleRoutingUnavailableGuidance, buildUnsupportedNativeCapabilityGuidance, buildUnsupportedNativeSubagentGuidance } from '../../leader/contract.js';
+import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, buildAutopilotUnsupportedNativeCapabilityGuidance, buildRoleRoutingUnavailableCapabilityGuidance, buildRoleRoutingUnavailableGuidance, buildUnsupportedNativeCapabilityGuidance, buildUnsupportedNativeSubagentGuidance } from '../../leader/contract.js';
 import { steeringFixtures, type SteeringFixtureProposal } from './steering-fixtures.js';
 
 const tmpdir = (): string => realpathSync(osTmpdir());
@@ -61,6 +61,7 @@ describe('Ultragoal Conductor opt-out capability guidance', () => {
       assert.doesNotMatch(unsupportedGuidance, /Conductor Philosophy/);
       assert.ok(unsupportedGuidance.includes(buildUnsupportedNativeCapabilityGuidance(unsupported)));
       assert.match(unsupportedGuidance, /Do not call multi_agent_v1\.close_agent/);
+      assert.match(unsupportedGuidance, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
       assert.doesNotMatch(unsupportedGuidance, /Strict Conductor remains active: Main must not perform product edits/);
       assert.match(unsupportedGuidance, /Native independent review unavailable/);
 
@@ -88,6 +89,7 @@ describe('Ultragoal Conductor opt-out capability guidance', () => {
       });
       assert.ok(autopilotPrompt.includes(buildAutopilotUnsupportedNativeCapabilityGuidance(unsupported)));
       assert.match(autopilotPrompt, /Native independent review unavailable/);
+      assert.match(autopilotPrompt, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
       assert.match(autopilotPrompt, /do not treat final review as clean or call update_goal for clean completion/);
       assert.match(autopilotPrompt, /Do not call multi_agent_v1\.close_agent/);
       assert.ok(!autopilotPrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
@@ -112,7 +114,25 @@ describe('Ultragoal Conductor opt-out capability guidance', () => {
       };
       const roleRoutingGuidance = codexGoalConductorGuidance({ cwd, nativeSubagentSupport: roleRouting });
       assert.doesNotMatch(roleRoutingGuidance, /Conductor Philosophy/);
-      assert.ok(roleRoutingGuidance.includes(buildRoleRoutingUnavailableGuidance(roleRouting)));
+      assert.ok(roleRoutingGuidance.includes(buildRoleRoutingUnavailableCapabilityGuidance(roleRouting)));
+      assert.match(roleRoutingGuidance, /Continue ordinary workflow execution within actual sandbox/);
+      assert.match(roleRoutingGuidance, /Do not fabricate agent_type/);
+      assert.match(roleRoutingGuidance, /When adapted Ralplan authority is requested, run `omx ralplan preflight --json`/);
+      assert.match(roleRoutingGuidance, /Do not claim independent review passed without review evidence/);
+
+      const roleRoutingAutopilotPrompt = buildCodexGoalInstruction(started.goal, started.plan, {
+        cwd,
+        autopilotSupervised: true,
+        nativeSubagentSupport: roleRouting,
+      });
+      assert.ok(roleRoutingAutopilotPrompt.includes(buildRoleRoutingUnavailableCapabilityGuidance(roleRouting)));
+      assert.match(roleRoutingAutopilotPrompt, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
+      assert.match(roleRoutingAutopilotPrompt, /Do not fabricate agent_type/);
+      assert.match(roleRoutingAutopilotPrompt, /When adapted Ralplan authority is requested, run `omx ralplan preflight --json`/);
+      assert.match(roleRoutingAutopilotPrompt, /Do not claim independent review passed without review evidence/);
+      assert.match(roleRoutingAutopilotPrompt, /independent delegation is unavailable\/skipped\/failed, do not call update_goal/);
+      assert.ok(!roleRoutingAutopilotPrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.doesNotMatch(roleRoutingAutopilotPrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Do not implement in Main/);
       assert.doesNotMatch(codexGoalConductorGuidance({ cwd }), /Conductor Philosophy|Native capability:/);
     });
   });

@@ -22,6 +22,7 @@ import {
   LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK,
   NATIVE_SUBAGENT_SUPPORT_BLOCKER_FILE,
   buildRoleRoutingUnavailableGuidance,
+  buildRoleRoutingUnavailableCapabilityGuidance,
   buildUnsupportedNativeSubagentGuidance,
   buildUnsupportedNativeCapabilityGuidance,
   buildAutopilotUnsupportedNativeCapabilityGuidance,
@@ -438,14 +439,29 @@ describe('leader conductor contract', () => {
     assert.match(buildUnsupportedNativeSubagentGuidance(evidence), /report the workflow blocked/);
     assert.match(buildUnsupportedNativeSubagentGuidance(evidence), /Do not call multi_agent_v1\.close_agent/);
     assert.match(buildUnsupportedNativeCapabilityGuidance(evidence), /Do not call multi_agent_v1\.close_agent/);
+    assert.match(buildUnsupportedNativeCapabilityGuidance(evidence), /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox, approval, cross-session ownership, and privileged-operation boundaries/);
     assert.doesNotMatch(buildUnsupportedNativeCapabilityGuidance(evidence), /Strict Conductor remains active: Main must not perform product edits/);
     assert.match(buildAutopilotUnsupportedNativeCapabilityGuidance(evidence), /Native independent final review remains unavailable/);
+    assert.match(buildAutopilotUnsupportedNativeCapabilityGuidance(evidence), /Continue ordinary workflow execution within actual sandbox/);
     assert.match(buildAutopilotUnsupportedNativeCapabilityGuidance(evidence), /Do not call multi_agent_v1\.close_agent/);
     assert.doesNotMatch(buildAutopilotUnsupportedNativeCapabilityGuidance(evidence), /Main-root source\/package\/git edits/);
     assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /Strict Conductor remains active: Main must not perform product edits/i);
     assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /recover on a supported native surface/i);
     assert.doesNotMatch(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /Do not enter or preserve strict Main-root Conductor delegation/);
     assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /permission for Main-root source\/package\/git edits/);
+  });
+
+  it('keeps disabled role-routing guidance permissive for ordinary work and strict on authority evidence', () => {
+    const guidance = buildRoleRoutingUnavailableCapabilityGuidance({
+      status: 'role_routing_unavailable',
+      source: 'persisted_role_routing_marker',
+      evidenceSummary: 'typed role routing unavailable',
+    });
+    assert.match(guidance, /Continue ordinary workflow execution within actual sandbox, approval, cross-session ownership, and privileged-operation boundaries/);
+    assert.match(guidance, /Do not fabricate agent_type/);
+    assert.match(guidance, /omx ralplan preflight --json/);
+    assert.match(guidance, /Do not claim independent review passed without review evidence/);
+    assert.doesNotMatch(guidance, /Strict Conductor remains active|Conductor Philosophy|Main-root source\/package\/git edits/);
   });
 
   it('ignores stale or mismatched unsupported native blocker evidence', () => {

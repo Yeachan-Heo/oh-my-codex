@@ -144,6 +144,9 @@ export const LEADER_CONDUCTOR_ROLE_ROUTING_DEGRADE_BLOCK = [
   'Use a surface with installed typed agent_type routing or a reviewed alternative workflow.',
 ].join(' ');
 
+const CONDUCTOR_DISABLED_ORDINARY_EXECUTION_GUIDANCE =
+  'Conductor is disabled. Continue ordinary workflow execution within actual sandbox, approval, cross-session ownership, and privileged-operation boundaries; role authenticity and review-evidence requirements remain in force.';
+
 function supportRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -477,7 +480,7 @@ export function buildUnsupportedNativeSubagentGuidance(evidence: NativeSubagentS
 export function buildUnsupportedNativeCapabilityGuidance(evidence: NativeSubagentSupportEvidence): string {
   const reason = evidence.reason ? ` Reason: ${evidence.reason}.` : '';
   const summary = evidence.evidenceSummary ? ` Evidence: ${evidence.evidenceSummary}.` : '';
-  return `Native subagent support is unavailable in this environment. Record the capability blocker and continue on a supported native surface. Do not call multi_agent_v1.close_agent after native subagent capacity/support failures; stale native handles can hang the turn.${reason}${summary}`;
+  return `Native subagent support is unavailable in this environment. ${CONDUCTOR_DISABLED_ORDINARY_EXECUTION_GUIDANCE} Record the capability blocker and continue on a supported native surface. Do not call multi_agent_v1.close_agent after native subagent capacity/support failures; stale native handles can hang the turn.${reason}${summary}`;
 }
 
 export function buildAutopilotUnsupportedNativeGuidance(evidence: NativeSubagentSupportEvidence): string {
@@ -489,13 +492,19 @@ export function buildAutopilotUnsupportedNativeGuidance(evidence: NativeSubagent
 export function buildAutopilotUnsupportedNativeCapabilityGuidance(evidence: NativeSubagentSupportEvidence): string {
   const reason = evidence.reason ? ` Reason: ${evidence.reason}.` : '';
   const summary = evidence.evidenceSummary ? ` Evidence: ${evidence.evidenceSummary}.` : '';
-  return `Native subagent support is unavailable in this environment. If this story is already assigned to an active Team, confirm the exact Team identity and assignment using the Team protocol and continue with its assigned worker(s); do not dispatch a redundant native executor. Task text or labels alone do not establish Team authority. Otherwise report the native-delegation blocker and use a supported recovery path. Native independent final review remains unavailable; do not claim it passed. Do not call multi_agent_v1.close_agent after native subagent capacity/support failures; stale native handles can hang the turn.${reason}${summary}`;
+  return `Native subagent support is unavailable in this environment. ${CONDUCTOR_DISABLED_ORDINARY_EXECUTION_GUIDANCE} If this story is already assigned to an active Team, confirm the exact Team identity and assignment using the Team protocol and continue with its assigned worker(s); do not dispatch a redundant native executor. Task text or labels alone do not establish Team authority. Otherwise report the native-delegation blocker and use a supported recovery path. Native independent final review remains unavailable; do not claim it passed. Do not call multi_agent_v1.close_agent after native subagent capacity/support failures; stale native handles can hang the turn.${reason}${summary}`;
 }
 
 export function buildRoleRoutingUnavailableGuidance(evidence: NativeSubagentSupportEvidence): string {
   const reason = evidence.reason ? ` Reason: ${evidence.reason}.` : '';
   const summary = evidence.evidenceSummary ? ` Evidence: ${evidence.evidenceSummary}.` : '';
   return `${LEADER_CONDUCTOR_ROLE_ROUTING_DEGRADE_BLOCK}${reason}${summary}`;
+}
+
+export function buildRoleRoutingUnavailableCapabilityGuidance(evidence: NativeSubagentSupportEvidence): string {
+  const reason = evidence.reason ? ` Reason: ${evidence.reason}.` : '';
+  const summary = evidence.evidenceSummary ? ` Evidence: ${evidence.evidenceSummary}.` : '';
+  return `Native role routing is unavailable in this environment. ${CONDUCTOR_DISABLED_ORDINARY_EXECUTION_GUIDANCE} Do not fabricate agent_type or use adapted role intents, task-name carriers, markers, or prompt labels as authority. When adapted Ralplan authority is requested, run \`omx ralplan preflight --json\` and stop on \`unsupported_documented_leader_proof\`. Do not claim independent review passed without review evidence.${reason}${summary}`;
 }
 
 export type ConductorPhase =

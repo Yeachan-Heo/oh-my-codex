@@ -196,6 +196,7 @@ import {
   authorizeConductorAction,
   buildAutopilotUnsupportedNativeCapabilityGuidance,
   buildAutopilotUnsupportedNativeGuidance,
+  buildRoleRoutingUnavailableCapabilityGuidance,
   buildRoleRoutingUnavailableGuidance,
   canonicalizeNativeCollaborationToolName,
   classifyConductorArtifactKind,
@@ -2879,7 +2880,9 @@ function buildAutopilotPromptActivationNote(
         ? buildAutopilotUnsupportedNativeGuidance(nativeSubagentSupport)
         : buildAutopilotUnsupportedNativeCapabilityGuidance(nativeSubagentSupport)
       : nativeSubagentSupport.status === "role_routing_unavailable"
-        ? buildRoleRoutingUnavailableGuidance(nativeSubagentSupport)
+        ? conductorEnabled
+          ? buildRoleRoutingUnavailableGuidance(nativeSubagentSupport)
+          : buildRoleRoutingUnavailableCapabilityGuidance(nativeSubagentSupport)
         : null,
   ].filter(Boolean).join("\n\n");
   return [

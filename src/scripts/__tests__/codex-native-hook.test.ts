@@ -69,6 +69,7 @@ import {
 } from "../../ultragoal/artifacts.js";
 import { getBaseStateDir } from "../../state/paths.js";
 import { readSubagentTrackingState, recordNativeSubagentAuthorityObservation } from "../../subagents/tracker.js";
+import { writeRoleRoutingMarker } from "../../subagents/role-routing-marker.js";
 import { maybeNudgeLeaderForAllowedWorkerStop } from "../notify-hook/team-worker-stop.js";
 import { MAX_NATIVE_STDIN_JSON_BYTES } from "../hook-payload-guard.js";
 import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT } from "../../leader/contract.js";
@@ -11211,6 +11212,51 @@ standardMaxRounds = 15
 			assert.doesNotMatch(message, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Main-root source\/package\/git edits/);
 			// #3463: deep-interview state may now exist
 			// #3463: ultragoal state not created yet
+		} finally {
+			await rm(cwd, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps role-routing capability guidance in disabled-Conductor Autopilot prompt", async () => {
+		const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-autopilot-disabled-role-routing-"));
+		try {
+			const stateDir = join(cwd, ".omx", "state");
+			const sessionId = "sess-autopilot-disabled-role-routing";
+			await mkdir(stateDir, { recursive: true });
+			await mkdir(join(cwd, ".codex"), { recursive: true });
+			await writeJson(join(cwd, ".omx", "setup-scope.json"), { scope: "project" });
+			await writeJson(join(cwd, ".codex", ".omx-config.json"), { conductor: { enabled: false } });
+			writeRoleRoutingMarker(stateDir, {
+				schema_version: 1,
+				cwd,
+				session_id: sessionId,
+				parent_thread_id: "thread-autopilot-disabled-role-routing",
+				observed_at: new Date(Date.now() - 1_000).toISOString(),
+				expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+				evidence: "spawn surface does not expose agent_type",
+			});
+
+			const result = await dispatchCodexNativeHook({
+				hook_event_name: "UserPromptSubmit",
+				cwd,
+				session_id: sessionId,
+				thread_id: "thread-autopilot-disabled-role-routing",
+				turn_id: "turn-autopilot-disabled-role-routing",
+				prompt: "$autopilot implement bounded role-routing capability coverage",
+			}, { cwd });
+
+			assert.equal(result.skillState?.skill, "autopilot");
+			const message = String(
+				(result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })
+					?.hookSpecificOutput?.additionalContext ?? "",
+			);
+			assert.match(message, /Native role routing is unavailable in this environment/);
+			assert.match(message, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
+			assert.match(message, /Do not fabricate agent_type/);
+			assert.match(message, /When adapted Ralplan authority is requested, run `omx ralplan preflight --json`/);
+			assert.match(message, /Do not claim independent review passed without review evidence/);
+			assert.doesNotMatch(message, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits/);
+			assert.ok(!message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
 		} finally {
 			await rm(cwd, { recursive: true, force: true });
 		}

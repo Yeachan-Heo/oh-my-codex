@@ -19,6 +19,7 @@ import {
   LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
   buildAutopilotUnsupportedNativeCapabilityGuidance,
   buildAutopilotUnsupportedNativeGuidance,
+  buildRoleRoutingUnavailableCapabilityGuidance,
   buildRoleRoutingUnavailableGuidance,
   buildUnsupportedNativeCapabilityGuidance,
   buildUnsupportedNativeSubagentGuidance,
@@ -2228,7 +2229,12 @@ export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions,
   const conductorEnabled = readConductorConfig(codexHomeOverride).enabled;
   const conductorGuidance = conductorEnabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : '';
   if (options.nativeSubagentSupport?.status === 'role_routing_unavailable') {
-    return [conductorGuidance, buildRoleRoutingUnavailableGuidance(options.nativeSubagentSupport)].filter(Boolean).join('\n\n');
+    return [
+      conductorGuidance,
+      conductorEnabled
+        ? buildRoleRoutingUnavailableGuidance(options.nativeSubagentSupport)
+        : buildRoleRoutingUnavailableCapabilityGuidance(options.nativeSubagentSupport),
+    ].filter(Boolean).join('\n\n');
   }
   if (options.nativeSubagentSupport?.status === 'unsupported') {
     const unsupportedGuidance = conductorEnabled
