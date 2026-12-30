@@ -5,6 +5,7 @@ import {
   classifySessionStateLiveness,
   isSessionStateAuthoritativeForCwd,
   isSessionStateUsable,
+  readNativeSessionOwnerEvidence,
   type SessionState,
 } from '../hooks/session.js';
 
@@ -64,6 +65,8 @@ const OMX_ROOT_ENV = 'OMX_ROOT';
 const OMX_STATE_ROOT_ENV = 'OMX_STATE_ROOT';
 const OMX_TEAM_STATE_ROOT_ENV = 'OMX_TEAM_STATE_ROOT';
 const OMX_SESSION_ID_ENV = 'OMX_SESSION_ID';
+const CODEX_SESSION_ID_ENV = 'CODEX_SESSION_ID';
+const SESSION_ID_ENV = 'SESSION_ID';
 
 export const WRITABLE_STATE_SCOPE_ERRORS = {
   unusableSession: 'Cannot resolve writable state scope: session.json is present but unusable.',
@@ -79,6 +82,7 @@ export interface WritableStateScopeErrorDetails {
   rootSource?: StateRootSource;
   pointerStatus?: CanonicalSessionBindingStatus;
   selectedSessionJson?: string;
+  environmentSelector?: string;
 }
 
 function describeStateRootSource(source: StateRootSource): string {
@@ -114,6 +118,9 @@ export function formatWritableStateScopeErrorMessage(
   if (details.pointerStatus) {
     diagnostics.push(`Selected session.json status: ${details.pointerStatus}.`);
   }
+  if (details.environmentSelector) {
+    diagnostics.push(`Environment selector: ${details.environmentSelector}.`);
+  }
   return diagnostics.length > 0 ? `${base} ${diagnostics.join(' ')}` : base;
 }
 
@@ -123,6 +130,7 @@ export class WritableStateScopeError extends Error {
   readonly rootSource?: StateRootSource;
   readonly pointerStatus?: CanonicalSessionBindingStatus;
   readonly selectedSessionJson?: string;
+  readonly environmentSelector?: string;
 
   constructor(code: WritableStateScopeErrorCode, details: WritableStateScopeErrorDetails = {}) {
     super(formatWritableStateScopeErrorMessage(code, details));
@@ -132,6 +140,7 @@ export class WritableStateScopeError extends Error {
     this.rootSource = details.rootSource;
     this.pointerStatus = details.pointerStatus;
     this.selectedSessionJson = details.selectedSessionJson;
+    this.environmentSelector = details.environmentSelector;
   }
 }
 
@@ -830,12 +839,52 @@ export interface ResolvedStateScope {
 }
 
 function readSessionIdFromEnvironment(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const candidates = [env[OMX_SESSION_ID_ENV], env.CODEX_SESSION_ID, env.SESSION_ID];
+  const candidates = [env[OMX_SESSION_ID_ENV], env[CODEX_SESSION_ID_ENV], env[SESSION_ID_ENV]];
   for (const candidate of candidates) {
     const sessionId = normalizeSessionId(candidate);
     if (sessionId) return sessionId;
   }
   return undefined;
+}
+
+function readCompatibilitySessionSelectorFromEnvironment(
+  env: NodeJS.ProcessEnv = process.env,
+): { selector: typeof CODEX_SESSION_ID_ENV | typeof SESSION_ID_ENV; sessionId: string } | undefined {
+  for (const selector of [CODEX_SESSION_ID_ENV, SESSION_ID_ENV] as const) {
+    const sessionId = normalizeSessionId(env[selector]);
+    if (sessionId) return { selector, sessionId };
+  }
+  return undefined;
+}
+
+type NativeSessionOwnerWritableVerification = 'verified' | 'absent' | 'unverified';
+
+async function verifyNativeSessionOwnerForWritableScope(
+  cwd: string,
+  baseStateDir: string,
+  sessionId: string,
+): Promise<NativeSessionOwnerWritableVerification> {
+  try {
+    const evidence = await readNativeSessionOwnerEvidence(cwd, sessionId);
+    if (evidence.status === 'absent') return 'absent';
+    if (evidence.status !== 'usable' || !evidence.state) return 'unverified';
+    const state = evidence.state;
+    if (normalizeSessionId(state.session_id) !== sessionId
+      || normalizeSessionId(state.native_session_id) !== sessionId
+      || !isSessionStateAuthoritativeForCwd(state, cwd)) {
+      return 'unverified';
+    }
+    const recordedStateRoot = typeof state.state_root === 'string' && state.state_root.trim() !== ''
+      ? state.state_root.trim()
+      : undefined;
+    if (!recordedStateRoot) return 'unverified';
+    return canonicalizeExistingPath(resolvePath(recordedStateRoot))
+      === canonicalizeExistingPath(join(baseStateDir, 'sessions', sessionId))
+      ? 'verified'
+      : 'unverified';
+  } catch {
+    return 'unverified';
+  }
 }
 
 
@@ -1064,9 +1113,13 @@ export function __setWritableStateScopeTestHooksForTests(hooks: WritableStateSco
 /**
  * Writable scope precedence:
  * - explicit session_id preserves explicit fork writes;
- * - a usable session.json supplies the only implicit session scope;
- * - OMX_SESSION_ID may bind a known alias only when the live tmux pane proves
- *   the canonical session tag;
+ * - a usable session.json supplies the implicit session scope;
+ * - OMX_SESSION_ID binds only the live session or a known canonical alias;
+ * - compatibility selectors (CODEX_SESSION_ID/SESSION_ID) bind the live
+ *   session or a known alias; a differing id with no session-owner record is
+ *   ignored in favor of the live session.json scope, while a present but
+ *   unverified same-root session-owner record fails closed; an environment
+ *   string alone never authorizes a write;
  * - a stale-dead session.json yields to an explicit exact-current
  *   OMX_SESSION_ID binding (the dead owner holds no authority; SessionStart
  *   remains the only pointer writer);
@@ -1159,23 +1212,37 @@ export async function resolveWritableStateScope(
     };
   }
 
-  const envSessionId = normalizeSessionId(process.env[OMX_SESSION_ID_ENV]);
-  if (!envSessionId || envSessionId === metadata.sessionId) {
-    return {
-      source: 'session',
-      sessionId: metadata.sessionId,
-      stateDir: join(baseStateDir, 'sessions', metadata.sessionId),
-    };
-  }
-
-  if (!isKnownSessionAlias(envSessionId, metadata)) {
-    throw new WritableStateScopeError('sessionBindingMismatch', scopeErrorDetails);
-  }
-  return {
+  const canonicalSessionScope = (): ResolvedStateScope => ({
     source: 'session',
     sessionId: metadata.sessionId,
     stateDir: join(baseStateDir, 'sessions', metadata.sessionId),
-  };
+  });
+  const envSessionId = normalizeSessionId(process.env[OMX_SESSION_ID_ENV]);
+  if (envSessionId) {
+    if (envSessionId === metadata.sessionId || isKnownSessionAlias(envSessionId, metadata)) {
+      return canonicalSessionScope();
+    }
+    throw new WritableStateScopeError('sessionBindingMismatch', scopeErrorDetails);
+  }
+
+  const compatibility = readCompatibilitySessionSelectorFromEnvironment();
+  if (!compatibility) return canonicalSessionScope();
+  if (compatibility.sessionId === metadata.sessionId || isKnownSessionAlias(compatibility.sessionId, metadata)) {
+    return canonicalSessionScope();
+  }
+  const ownerVerification = await verifyNativeSessionOwnerForWritableScope(cwd, baseStateDir, compatibility.sessionId);
+  if (ownerVerification === 'verified') {
+    return {
+      source: 'session',
+      sessionId: compatibility.sessionId,
+      stateDir: join(baseStateDir, 'sessions', compatibility.sessionId),
+    };
+  }
+  if (ownerVerification === 'absent') return canonicalSessionScope();
+  throw new WritableStateScopeError('sessionBindingMismatch', {
+    ...scopeErrorDetails,
+    environmentSelector: compatibility.selector,
+  });
 }
 
 /**

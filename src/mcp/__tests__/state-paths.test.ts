@@ -1094,6 +1094,158 @@ describe('state paths', () => {
       }
     });
 
+    it('selects a verified native session-owner scope instead of an unrelated live session.json pointer (#5089)', async () => {
+      const wd = await mkRealTemp('omx-writable-issue-5089-');
+      const identity = { platform: process.platform, birth: '123456789' } as const;
+      __setSessionPointerTransactionDependenciesForTests({
+        probePid: () => 'alive',
+        observeProcess: () => ({ kind: 'identity', identity: { ...identity } }),
+      });
+      try {
+        const stateDir = getBaseStateDir(wd);
+        const ownerDir = join(stateDir, 'sessions', 'chat-a');
+        await mkdir(ownerDir, { recursive: true });
+        await writeFile(join(ownerDir, 'session-owner.json'), JSON.stringify({
+          session_id: 'chat-a', native_session_id: 'chat-a', cwd: wd, pid: process.pid,
+          state_root: ownerDir, platform: process.platform,
+          identity_schema_version: 2, process_identity: identity,
+        }));
+        await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+          session_id: 'chat-b', native_session_id: 'chat-b', cwd: wd, pid: process.pid,
+          state_root: stateDir, platform: process.platform,
+          identity_schema_version: 2, process_identity: identity,
+        }));
+        process.env.CODEX_SESSION_ID = 'chat-a';
+
+        assert.equal(await readCurrentSessionId(wd), 'chat-a');
+        assert.deepEqual(await resolveWritableStateScope(wd), {
+          source: 'session',
+          sessionId: 'chat-a',
+          stateDir: ownerDir,
+        });
+        assert.deepEqual(await resolveWritableStateScope(wd, 'chat-a'), {
+          source: 'explicit',
+          sessionId: 'chat-a',
+          stateDir: ownerDir,
+        });
+        assert.deepEqual(await resolveWritableStateScope(wd, 'chat-b'), {
+          source: 'explicit',
+          sessionId: 'chat-b',
+          stateDir: join(stateDir, 'sessions', 'chat-b'),
+        });
+      } finally {
+        __resetSessionPointerTransactionDependenciesForTests();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
+    it('ignores compatibility selectors with no session-owner record and fails closed for an unverifiable owner record (#5089)', async () => {
+      const wd = await mkRealTemp('omx-writable-issue-5089-owner-verification-');
+      const identity = { platform: process.platform, birth: '123456789' } as const;
+      __setSessionPointerTransactionDependenciesForTests({
+        probePid: () => 'alive',
+        observeProcess: () => ({ kind: 'identity', identity: { ...identity } }),
+      });
+      try {
+        const stateDir = getBaseStateDir(wd);
+        await mkdir(stateDir, { recursive: true });
+        await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+          session_id: 'chat-b', native_session_id: 'chat-b', cwd: wd, pid: process.pid,
+          state_root: stateDir, platform: process.platform,
+          identity_schema_version: 2, process_identity: identity,
+        }));
+        const liveScope = {
+          source: 'session',
+          sessionId: 'chat-b',
+          stateDir: join(stateDir, 'sessions', 'chat-b'),
+        };
+
+        // No owner record exists for chat-a: both compatibility selectors are
+        // ambient noise and the live session.json scope wins, as on dev.
+        for (const selector of ['CODEX_SESSION_ID', 'SESSION_ID'] as const) {
+          delete process.env.CODEX_SESSION_ID;
+          delete process.env.SESSION_ID;
+          process.env[selector] = 'chat-a';
+          assert.deepEqual(await resolveWritableStateScope(wd), liveScope);
+        }
+        assert.equal(existsSync(join(stateDir, 'sessions', 'chat-a')), false);
+        assert.deepEqual(await resolveWritableStateScope(wd, 'chat-b'), {
+          source: 'explicit',
+          sessionId: 'chat-b',
+          stateDir: join(stateDir, 'sessions', 'chat-b'),
+        });
+
+        // A present session-owner sidecar whose recorded state_root is not its
+        // own sessions/<id> directory is not proof of ownership.
+        const ownerDir = join(stateDir, 'sessions', 'chat-a');
+        await mkdir(ownerDir, { recursive: true });
+        await writeFile(join(ownerDir, 'session-owner.json'), JSON.stringify({
+          session_id: 'chat-a', native_session_id: 'chat-a', cwd: wd, pid: process.pid,
+          state_root: stateDir, platform: process.platform,
+          identity_schema_version: 2, process_identity: identity,
+        }));
+        for (const selector of ['CODEX_SESSION_ID', 'SESSION_ID'] as const) {
+          delete process.env.CODEX_SESSION_ID;
+          delete process.env.SESSION_ID;
+          process.env[selector] = 'chat-a';
+          await assert.rejects(
+            () => resolveWritableStateScope(wd),
+            (error: unknown) => {
+              assert.equal(isWritableStateScopeError(error, 'sessionBindingMismatch'), true);
+              assert.match((error as Error).message, new RegExp(selector));
+              return true;
+            },
+          );
+        }
+
+        // A malformed present owner record is also fail-closed.
+        await writeFile(join(ownerDir, 'session-owner.json'), '{');
+        delete process.env.SESSION_ID;
+        process.env.CODEX_SESSION_ID = 'chat-a';
+        await assert.rejects(
+          () => resolveWritableStateScope(wd),
+          (error: unknown) => {
+            assert.equal(isWritableStateScopeError(error, 'sessionBindingMismatch'), true);
+            assert.match((error as Error).message, /CODEX_SESSION_ID/);
+            return true;
+          },
+        );
+      } finally {
+        __resetSessionPointerTransactionDependenciesForTests();
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves canonical CODEX_SESSION_ID alias mapping for implicit writes (#5089)', async () => {
+      const wd = await mkRealTemp('omx-writable-issue-5089-codex-alias-');
+      try {
+        const stateDir = getBaseStateDir(wd);
+        await mkdir(stateDir, { recursive: true });
+        await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+          session_id: 'omx-canonical',
+          native_session_id: 'codex-native',
+          codex_session_id: 'codex-current',
+          previous_native_session_id: 'codex-previous',
+          cwd: wd,
+        }));
+        process.env.CODEX_SESSION_ID = 'codex-current';
+
+        assert.deepEqual(await resolveWritableStateScope(wd), {
+          source: 'session',
+          sessionId: 'omx-canonical',
+          stateDir: join(stateDir, 'sessions', 'omx-canonical'),
+        });
+        process.env.CODEX_SESSION_ID = 'codex-previous';
+        assert.deepEqual(await resolveWritableStateScope(wd), {
+          source: 'session',
+          sessionId: 'omx-canonical',
+          stateDir: join(stateDir, 'sessions', 'omx-canonical'),
+        });
+      } finally {
+        await rm(wd, { recursive: true, force: true });
+      }
+    });
+
     it('reproduces issue #4993: names the selected state root and source when OMX_ROOT is omitted against a different usable worktree pointer', async () => {
       const wd = await mkRealTemp('omx-writable-issue-4993-');
       const isolatedRoot = await mkRealTemp('omx-writable-issue-4993-isolated-');
