@@ -971,6 +971,10 @@ describe('subagents/tracker', () => {
 
   it('counts omission caps from authorized targets and warnings only', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-caps-'));
+    const codexHome = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-codex-home-'));
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    writeFileSync(join(codexHome, 'config.toml'), '[agents]\nmax_threads = 12\n');
     try {
       const path = subagentTrackingPath(cwd);
       mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
@@ -984,6 +988,9 @@ describe('subagents/tracker', () => {
       assert.match(context, /2 more warning\(s\) omitted/);
       assert.doesNotMatch(context, /resume_agent\("legacy"\)/);
     } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+      rmSync(codexHome, { recursive: true, force: true });
       rmSync(cwd, { recursive: true, force: true });
     }
   });

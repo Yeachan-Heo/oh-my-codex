@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { AGENT_DEFINITIONS } from '../agents/definitions.js';
+import { getSavedSubagentDisplayLimit } from '../config/subagents.js';
 import { getBaseStateDir } from '../state/paths.js';
 import {
   isUnsupportedNativeSubagentEvidenceForScope,
@@ -2542,6 +2543,9 @@ export function consumeDirectChildReopenContext(
     }
     const reopenTargets = savedSubagents.filter((entry) => entry.status !== 'unavailable');
     const unavailableTargets = savedSubagents.filter((entry) => entry.status === 'unavailable');
+    const displayLimit = getSavedSubagentDisplayLimit();
+    const displayedTargets = [...reopenTargets.slice(0, displayLimit.limit), ...unavailableTargets];
+    const omittedAvailableTargets = Math.max(0, reopenTargets.length - displayLimit.limit);
     const failedTargets = savedSubagents.filter((entry) => entry.resumeFailedAt || entry.resumeFailureReason);
     const continuation = getChildContinuation(context.availableTools, context.unsupportedNativeSubagentEvidence);
     const lines = [
@@ -2549,8 +2553,7 @@ export function consumeDirectChildReopenContext(
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
     ];
     const conductorGuidance = buildConductorGuidance(cwd);
-    const displayedTargets = [...reopenTargets.slice(0, 12), ...unavailableTargets];
-    const omittedAvailableTargets = Math.max(0, reopenTargets.length - 12);
+    if (displayLimit.warning) lines.push(`- Warning: ${displayLimit.warning}`);
     if (savedSubagents.length) {
       if (continuation === 'resume_agent') {
         if (reopenTargets.length) {
@@ -2560,7 +2563,7 @@ export function consumeDirectChildReopenContext(
           if (!conductorGuidance) {
             lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
           }
-          lines.push(...reopenTargets.slice(0, 12).map((entry) => conductorGuidance
+          lines.push(...reopenTargets.slice(0, displayLimit.limit).map((entry) => conductorGuidance
             ? `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`
             : `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
         } else {
