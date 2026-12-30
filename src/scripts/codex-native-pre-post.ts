@@ -1328,9 +1328,120 @@ function commandHasQuestionReturnPane(command: string): boolean {
   return tokens.some(isQuestionReturnPaneAssignment);
 }
 
-function commandInvokesOmxSubcommand(command: string, subcommand: "team" | "hud"): boolean {
-  const tokens = tokenizeShellCommandWithBoundaries(removeHereDocBodies(command));
-  if (!tokens) return false;
+const OMX_SUBCOMMAND_SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
+const SHELL_RESERVED_COMMAND_PREFIXES = new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "do",
+  "while",
+  "until",
+  "!",
+  "{",
+  "(",
+  ")",
+]);
+const SUDO_OPTIONS_WITH_VALUE = new Set([
+  "-u",
+  "-g",
+  "-h",
+  "-p",
+  "-C",
+  "-T",
+  "-r",
+  "-t",
+  "-U",
+  "-D",
+  "-R",
+  "--user",
+  "--group",
+  "--host",
+  "--prompt",
+  "--close-from",
+  "--command-timeout",
+  "--role",
+  "--type",
+  "--other-user",
+  "--chdir",
+  "--chroot",
+  "--login-class",
+]);
+const TIMEOUT_OPTIONS_WITH_VALUE = new Set(["-s", "--signal", "-k", "--kill-after"]);
+const NPX_OPTIONS_WITH_VALUE = new Set(["-p", "--package", "-c", "--call", "--shell"]);
+const SHELL_OPTIONS_WITH_VALUE = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+const NODE_OPTIONS_WITH_VALUE = new Set([
+  "-r",
+  "--require",
+  "--import",
+  "--loader",
+  "--experimental-loader",
+  "--input-type",
+  "--env-file",
+  "--env-file-if-exists",
+  "-C",
+  "--conditions",
+  "--title",
+  "--disable-warning",
+  "--redirect-warnings",
+  "--openssl-config",
+  "--icu-data-dir",
+  "--diagnostic-dir",
+  "--watch-path",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-concurrency",
+  "--inspect-port",
+]);
+const NODE_CODE_EXECUTION_OPTIONS = new Set(["-e", "--eval", "-p", "--print"]);
+const NO_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set();
+
+function skipCommandOptions(
+  tokens: ShellToken[],
+  startIndex: number,
+  commandEnd: number,
+  optionsWithValue: ReadonlySet<string>,
+): number {
+  let index = startIndex;
+  while (index < commandEnd) {
+    const token = tokens[index]?.value ?? "";
+    if (token === "--") return Math.min(index + 1, commandEnd);
+    if (!token.startsWith("-") || token === "-") break;
+    index = Math.min(index + (optionsWithValue.has(token) ? 2 : 1), commandEnd);
+  }
+  return index;
+}
+
+function skipTimeoutCommandPrefix(tokens: ShellToken[], startIndex: number, commandEnd: number): number {
+  let index = skipCommandOptions(tokens, startIndex, commandEnd, TIMEOUT_OPTIONS_WITH_VALUE);
+  if (index < commandEnd) index += 1;
+  return Math.min(index, commandEnd);
+}
+
+function firstLineStartsOmxSubcommand(command: string, subcommand: "team" | "hud"): boolean {
+  const firstLine = command.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const words = (firstLine.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((word) =>
+    word.replace(/^["']|["']$/g, "").toLowerCase(),
+  );
+  let index = 0;
+  while (index < words.length && isInlineShellEnvAssignment(words[index] ?? "")) index += 1;
+  const executable = shellCommandBasename(words[index] ?? "");
+  if ((executable === "omx" || executable === "omx.js") && words[index + 1] === subcommand) return true;
+  if (
+    (executable === "node" || executable === "node.exe")
+    && /(?:^|\/)omx\.js$/.test(words[index + 1] ?? "")
+    && words[index + 2] === subcommand
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function commandInvokesOmxSubcommand(command: string, subcommand: "team" | "hud", depth = 0): boolean {
+  if (depth > 3) return false;
+  const normalizedCommand = removeHereDocBodies(command).replace(/\\\r?\n/g, "");
+  const tokens = tokenizeShellCommandWithBoundaries(normalizedCommand);
+  if (!tokens) return firstLineStartsOmxSubcommand(normalizedCommand, subcommand);
 
   for (let commandStart = 0; commandStart < tokens.length; commandStart = nextCommandStart(tokens, commandStart)) {
     const commandEnd = nextCommandStart(tokens, commandStart);
@@ -1370,9 +1481,41 @@ function commandInvokesOmxSubcommand(command: string, subcommand: "team" | "hud"
         }
       }
 
-      while (index < commandEnd && SHELL_COMMAND_WRAPPER_TOKENS.has((tokens[index]?.value ?? "").toLowerCase())) {
-        index += 1;
-        advanced = true;
+      while (index < commandEnd) {
+        const token = tokens[index]?.value ?? "";
+        const lowerToken = token.toLowerCase();
+        const wrapper = shellCommandBasename(token);
+        if (SHELL_RESERVED_COMMAND_PREFIXES.has(lowerToken)) {
+          index += 1;
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "sudo") {
+          index = skipCommandOptions(tokens, index + 1, commandEnd, SUDO_OPTIONS_WITH_VALUE);
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "timeout") {
+          index = skipTimeoutCommandPrefix(tokens, index + 1, commandEnd);
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "npx") {
+          index = skipCommandOptions(tokens, index + 1, commandEnd, NPX_OPTIONS_WITH_VALUE);
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "nohup" || wrapper === "time") {
+          index = skipCommandOptions(tokens, index + 1, commandEnd, NO_OPTIONS_WITH_VALUE);
+          advanced = true;
+          continue;
+        }
+        if (SHELL_COMMAND_WRAPPER_TOKENS.has(lowerToken)) {
+          index += 1;
+          advanced = true;
+          continue;
+        }
+        break;
       }
     }
 
@@ -1381,9 +1524,59 @@ function commandInvokesOmxSubcommand(command: string, subcommand: "team" | "hud"
       const nextToken = index + 1 < commandEnd ? (tokens[index + 1]?.value ?? "").toLowerCase() : "";
       if ((executable === "omx" || executable === "omx.js") && nextToken === subcommand) return true;
       if (executable === "node" || executable === "node.exe") {
-        const script = index + 1 < commandEnd ? (tokens[index + 1]?.value ?? "").toLowerCase() : "";
-        const scriptSubcommand = index + 2 < commandEnd ? (tokens[index + 2]?.value ?? "").toLowerCase() : "";
-        if (/(?:^|\/)omx\.js$/.test(script) && scriptSubcommand === subcommand) return true;
+        let nodeIndex = index + 1;
+        let usesEval = false;
+        while (nodeIndex < commandEnd) {
+          const token = tokens[nodeIndex]?.value ?? "";
+          if (token === "--") {
+            nodeIndex += 1;
+            break;
+          }
+          if (!token.startsWith("-") || token === "-") break;
+          if (
+            NODE_CODE_EXECUTION_OPTIONS.has(token)
+            || token.startsWith("--eval=")
+            || token.startsWith("--print=")
+          ) {
+            usesEval = true;
+            break;
+          }
+          nodeIndex = Math.min(nodeIndex + (NODE_OPTIONS_WITH_VALUE.has(token) ? 2 : 1), commandEnd);
+        }
+        if (!usesEval && nodeIndex < commandEnd) {
+          const script = tokens[nodeIndex]?.value.toLowerCase() ?? "";
+          const scriptSubcommand = nodeIndex + 1 < commandEnd ? (tokens[nodeIndex + 1]?.value ?? "").toLowerCase() : "";
+          if (/(?:^|\/)omx\.js$/.test(script) && scriptSubcommand === subcommand) return true;
+        }
+      }
+      if (OMX_SUBCOMMAND_SHELLS.has(executable)) {
+        let shellIndex = index + 1;
+        let commandStringIndex = -1;
+        while (shellIndex < commandEnd) {
+          const token = tokens[shellIndex]?.value ?? "";
+          if (token === "--") {
+            shellIndex += 1;
+            break;
+          }
+          if (token === "-" || !token.startsWith("-")) break;
+          if (SHELL_OPTIONS_WITH_VALUE.has(token)) {
+            shellIndex += 2;
+            continue;
+          }
+          if (token.startsWith("--")) {
+            shellIndex += 1;
+            continue;
+          }
+          if (token.slice(1).includes("c")) {
+            commandStringIndex = shellIndex + 1;
+            break;
+          }
+          shellIndex += 1;
+        }
+        if (commandStringIndex >= 0 && commandStringIndex < commandEnd) {
+          const script = tokens[commandStringIndex]?.value ?? "";
+          if (commandInvokesOmxSubcommand(script, subcommand, depth + 1)) return true;
+        }
       }
     }
 

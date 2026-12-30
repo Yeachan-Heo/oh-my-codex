@@ -89,6 +89,42 @@ describe("issue #5097 native advisory ignores quoted and heredoc command text", 
     }
   });
 
+  it("still warns for line continuations, shell -c wrappers, compound commands, and command wrappers", () => {
+    const commands = [
+      "cd repo && \\\n  omx team status demo",
+      "bash -lc \"omx team status demo\"",
+      "sh -c 'cd x && omx team status demo'",
+      "if true; then omx team status demo; fi",
+      "! omx team status demo",
+      "npx omx team status demo",
+      "timeout 60 omx team status demo",
+      "nohup omx team status demo &",
+      "time omx team status demo",
+      "sudo -u me omx team status demo",
+      "node --no-warnings dist/cli/omx.js team status demo",
+      "omx team 1:executor don't",
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*team.*features require/i, command);
+    }
+  });
+
+  it("does not warn for OMX Team text in plain arguments, commit messages, rg patterns, shell -c echo strings, or comments", () => {
+    const commands = [
+      "echo omx team",
+      "git commit -m \"a; omx team docs\"",
+      "rg \"omx team\" docs",
+      "bash -lc \"echo 'omx team'\"",
+      "# omx team note\nls",
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.equal(output, null, command);
+    }
+  });
+
   it("does not warn for an OMX Hud mention inside quoted text or a heredoc body", () => {
     const commands = [
       "cat <<'EOF'\nOMX Hud fallback\nEOF",
@@ -105,6 +141,9 @@ describe("issue #5097 native advisory ignores quoted and heredoc command text", 
       "omx hud --watch",
       "node omx.js hud --watch",
       "FOO=bar omx hud --watch",
+      "bash -lc \"omx hud --watch\"",
+      "timeout 30 omx hud --watch",
+      "omx hud --watch --session don't",
     ];
     for (const command of commands) {
       const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
