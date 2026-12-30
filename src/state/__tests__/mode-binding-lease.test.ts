@@ -550,7 +550,24 @@ describe('canonical mode binding lease', () => {
       await rename(markerPath, `${markerPath}.old`);
       await writeFile(markerPath, bytes);
     } });
-    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /marker changed/);
+    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /marker changed/);
+      assert.equal(error.message.match(/omx state locks inspect/g)?.length, 1);
+      return true;
+    });
+  });
+
+  it('reports selected root and selector changes from the doctor binding snapshot', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-inspect-root-'));
+    roots.push(cwd);
+    const baseStateDir = join(cwd, '.omx', 'state');
+    const expected = { status: 'absent', rootSource: 'cwd-default', baseStateDir } as const;
+    assert.equal((await inspectStateLocks(cwd, expected)).status, 'absent');
+    assert.equal((await inspectStateLocks(cwd, { ...expected, baseStateDir: join(cwd, 'changed') })).status, 'unstable');
+    assert.equal((await inspectStateLocks(cwd, { ...expected, rootSource: 'omx-root-env' })).status, 'unstable');
+    assert.equal((await inspectStateLocks(cwd, { status: 'resolution-error' })).status, 'unavailable');
+    assert.equal((await inspectStateLocks(cwd, { status: 'read-error' })).status, 'unavailable');
   });
 
   it('accepts a current-boot matching legacy marker and preserves it', { skip: process.platform !== 'darwin' }, async () => {

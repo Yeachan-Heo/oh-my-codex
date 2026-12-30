@@ -5,7 +5,7 @@ import { constants as fsConstants, type BigIntStats } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, realpath, rmdir, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getBaseStateDir, getBaseStateDirWithSource, resolveWorkingDirectoryForState } from '../mcp/state-paths.js';
+import { getBaseStateDir, getBaseStateDirWithSource, resolveWorkingDirectoryForState, type CanonicalSessionBindingSnapshot } from '../mcp/state-paths.js';
 import { JsonChildClient } from './pinned-atomic-file-darwin-client.js';
 import { pinAtomicFile } from './pinned-atomic-file.js';
 import { resolveRuntimeBinaryPath } from '../runtime/bridge.js';
@@ -309,21 +309,25 @@ async function readLockNamespaceIdentity(path: string): Promise<{ dev: number; i
 }
 
 async function assertPinnedLockNamespace(namespace: PinnedLockNamespace): Promise<void> {
-  const opened = await namespace.handle.stat();
-  const visible = await readLockNamespaceIdentity(namespace.path);
-  if (opened.dev !== namespace.identity.dev || opened.ino !== namespace.identity.ino
-    || visible.dev !== namespace.identity.dev || visible.ino !== namespace.identity.ino) {
-    throw new Error('canonical mode binding lease namespace changed');
-  }
-  if (process.platform === 'darwin') {
-    const precise = await namespace.handle.stat({ bigint: true });
-    if (precise.uid !== BigInt(process.getuid!()) || (precise.mode & 0o022n) !== 0n
-        || namespace.birthNs !== undefined && precise.birthtimeNs !== namespace.birthNs) {
-      throw new Error('canonical mode binding lease namespace metadata changed');
+  try {
+    const opened = await namespace.handle.stat();
+    const visible = await readLockNamespaceIdentity(namespace.path);
+    if (opened.dev !== namespace.identity.dev || opened.ino !== namespace.identity.ino
+      || visible.dev !== namespace.identity.dev || visible.ino !== namespace.identity.ino) {
+      throw new Error('canonical mode binding lease namespace changed');
     }
-  }
-  if (namespace.marker) {
-    await assertDarwinMarker(namespace.marker);
+    if (process.platform === 'darwin') {
+      const precise = await namespace.handle.stat({ bigint: true });
+      if (precise.uid !== BigInt(process.getuid!()) || (precise.mode & 0o022n) !== 0n
+          || namespace.birthNs !== undefined && precise.birthtimeNs !== namespace.birthNs) {
+        throw new Error('canonical mode binding lease namespace metadata changed');
+      }
+    }
+    if (namespace.marker) {
+      await assertDarwinMarker(namespace.marker);
+    }
+  } catch (error) {
+    throw process.platform === 'darwin' ? withDarwinInspectHint(error) : error;
   }
 }
 
@@ -340,10 +344,11 @@ function parseNamespaceMarker(bytes: Buffer): { dev: number; ino: number } | nul
 
 // Keep the durable marker independent of mount-local st_dev. Live descriptor
 // and path checks still use st_dev + st_ino throughout the native lease.
-async function darwinEvidence(handle: FileHandle): Promise<{ canonical: Buffer; bootNs: bigint; birthNs: bigint }> {
+async function darwinEvidence(handle: FileHandle, inspection = false): Promise<{ canonical: Buffer; bootNs: bigint; birthNs: bigint }> {
   const stat = await handle.stat({ bigint: true });
-  const result = spawnSync(resolveRuntimeBinaryPath(), ['namespace-identity'], {
+  const result = spawnSync(resolveRuntimeBinaryPath({ inspection }), ['namespace-identity'], {
     stdio: ['ignore', 'pipe', 'pipe', handle.fd], encoding: 'utf8', timeout: 5000,
+    ...(inspection ? { killSignal: 'SIGKILL', maxBuffer: 4096 } : {}),
   });
   if (result.error || result.status !== 0) throw new Error('canonical mode binding lease APFS identity unavailable');
   const { volume, bootNs } = JSON.parse(result.stdout) as { volume: string; bootNs: string };
@@ -557,8 +562,14 @@ function sameObservation(before: BigIntStats | undefined, after: BigIntStats | u
 }
 
 /** Observe existing paths only. The writer owns all lease acquisition and publication. */
-export async function inspectStateLocks(cwd = process.cwd()): Promise<StateLockInspection> {
+export async function inspectStateLocks(
+  cwd = process.cwd(),
+  expectedBinding?: Pick<CanonicalSessionBindingSnapshot, 'baseStateDir' | 'rootSource' | 'status'>,
+): Promise<StateLockInspection> {
   if (process.platform !== 'darwin') return inspectionResult('unsupported');
+  if (expectedBinding?.status === 'resolution-error' || expectedBinding?.status === 'read-error') {
+    return inspectionResult('unavailable');
+  }
   const selectRoot = () => getBaseStateDirWithSource(
     resolveWorkingDirectoryForState(cwd), process.env, { inspection: true },
   );
@@ -566,6 +577,9 @@ export async function inspectStateLocks(cwd = process.cwd()): Promise<StateLockI
   let markerHandle: FileHandle | undefined;
   try {
     const { baseStateDir, rootSource } = selectRoot();
+    if (expectedBinding && (expectedBinding.baseStateDir !== baseStateDir || expectedBinding.rootSource !== rootSource)) {
+      return inspectionResult('unstable');
+    }
     const root = await canonicalizeProspectivePath(baseStateDir, true);
     const namespacePath = stateLockNamespacePath(root);
     const markerPath = `${namespacePath}.identity.json`;
@@ -594,7 +608,7 @@ export async function inspectStateLocks(cwd = process.cwd()): Promise<StateLockI
         const { bytesRead } = await markerHandle.read(buffer, 0, buffer.length, 0);
         if (BigInt(bytesRead) !== marker.size) return inspectionResult('unstable');
         const bytes = buffer.subarray(0, bytesRead);
-        const evidence = await darwinEvidence(namespaceHandle);
+        const evidence = await darwinEvidence(namespaceHandle, true);
         const identity = { dev: Number(namespace.dev), ino: Number(namespace.ino) };
         status = classifyDarwinMarker(bytes, identity, evidence, marker.birthtimeNs);
         await canonicalModeBindingLeaseTestHooks.beforeInspectionRecheck?.();
@@ -620,7 +634,7 @@ export async function inspectStateLocks(cwd = process.cwd()): Promise<StateLockI
 }
 
 function withDarwinInspectHint(error: unknown): unknown {
-  if (error instanceof Error) error.message += `. ${inspectHint}`;
+  if (error instanceof Error && !error.message.endsWith(inspectHint)) error.message += `. ${inspectHint}`;
   return error;
 }
 
