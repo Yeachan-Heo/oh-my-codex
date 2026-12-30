@@ -2096,7 +2096,7 @@ export function recordNativeSubagentAuthorityObservation(
             agentNickname: observation.agentNickname,
             agentPath: observation.agentPath,
             ...(observation.nativeStart ? { nativeStarted: true, turnId: observation.nativeStart.turnId } : {}),
-          } : {}),
+          } : { preserveCompletionEvidence: true }),
           timestamp,
         });
       }
@@ -2252,12 +2252,15 @@ function clearAuthorityFence(cwd: string, childThreadIds: string[]): void {
   }
 }
 
+/** Revoke matching child IDs globally, or only inside partitions correlated with the selected root. */
 export function revokeNativeSubagentAuthorities(
   cwd: string,
   childThreadIds: string[],
   reason = 'identity_untrusted',
+  rootNativeSessionId?: string,
 ): SubagentTrackingState {
   const ids = [...new Set(childThreadIds.map((value) => value.trim()).filter(Boolean))];
+  const rootId = rootNativeSessionId?.trim();
   return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
     const strict = readSubagentTrackingStateStrictSync(cwd);
     if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
@@ -2265,6 +2268,7 @@ export function revokeNativeSubagentAuthorities(
     const timestamp = new Date().toISOString();
     let changed = false;
     for (const session of Object.values(next.sessions)) {
+      if (rootId && !partitionCorrelatesToRoot(session, rootId, rootId)) continue;
       for (const id of ids) {
         const thread = session.threads[id];
         if (!thread?.direct_child_root_id && !thread?.reopen_authority_revoked) continue;
@@ -2280,7 +2284,7 @@ export function revokeNativeSubagentAuthorities(
     }
     // The revocation is now durable for these ids (either just published, or
     // already present on disk), so any prior fence for them can be released.
-    clearAuthorityFence(cwd, ids);
+    if (!rootId) clearAuthorityFence(cwd, ids);
     return next;
   });
 }

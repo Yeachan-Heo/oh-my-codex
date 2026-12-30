@@ -232,6 +232,27 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('scopes ID-based revocation to the selected root when thread IDs collide', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-tracker-scoped-revoke-'));
+    try {
+      for (const [sessionId, rootId] of [['canonical-a', 'root-a'], ['canonical-b', 'root-b']] as const) {
+        recordNativeSubagentAuthorityObservation(cwd, {
+          sessionIds: [sessionId, rootId], childThreadId: 'shared-child',
+          parentThreadId: rootId, rootNativeSessionId: rootId, authorityEvidence: 'valid',
+        });
+      }
+
+      revokeNativeSubagentAuthorities(cwd, ['shared-child'], 'identity_untrusted', 'root-a');
+
+      const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
+      assert.equal(state.sessions['canonical-a'].threads['shared-child'].reopen_authority_revoked, true);
+      assert.equal(state.sessions['canonical-b'].threads['shared-child'].reopen_authority_revoked, undefined);
+      assert.equal(state.sessions['root-b'].threads['shared-child'].reopen_authority_revoked, undefined);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('keeps malformed tracker bytes unchanged across authority reads and writes', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-malformed-'));
     try {
@@ -1299,7 +1320,10 @@ describe('subagents/tracker', () => {
         rootNativeSessionId: 'root',
         authorityEvidence: 'valid',
       });
-      recordSubagentTurnForSession(cwd, { sessionId: 'root', threadId: 'parent', kind: 'leader' });
+      recordSubagentTurnForSession(cwd, {
+        sessionId: 'root', threadId: 'parent', kind: 'leader', completed: true,
+        completionSource: 'native_stop_event', timestamp: '2026-12-30T18:00:00.000Z',
+      });
 
       assert.equal(recordNativeSubagentAuthorityObservation(cwd, {
         sessionIds: ['canonical', 'root', 'parent'],
@@ -1315,6 +1339,8 @@ describe('subagents/tracker', () => {
       assert.equal(state.sessions.root.leader_thread_id, 'root');
       assert.equal(state.sessions.root.threads.root.kind, 'leader');
       assert.equal(state.sessions.root.threads.parent.kind, 'subagent');
+      assert.equal(state.sessions.root.threads.parent.completed_at, '2026-12-30T18:00:00.000Z');
+      assert.equal(state.sessions.root.threads.parent.completion_source, 'native_stop_event');
       assert.equal(state.sessions.root.threads.leaf.kind, 'subagent');
       assert.equal(state.sessions.root.threads.leaf.reopen_authority_revoked, true);
       assert.equal(consumeDirectChildReopenContext(cwd, {

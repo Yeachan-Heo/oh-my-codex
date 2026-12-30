@@ -659,13 +659,14 @@ async function recordNativeSubagentSessionStart(
 async function revokeObservedNativeSubagentAuthority(
   cwd: string,
   canonicalSessionId: string,
+  rootNativeSessionId: string,
   childSessionId: string,
   implicatedChildThreadIds: string[],
   reason: "foreign_parent" | "identity_untrusted",
 ): Promise<void> {
   if (implicatedChildThreadIds.length === 0) return;
   try {
-    revokeNativeSubagentAuthorities(cwd, implicatedChildThreadIds, reason);
+    revokeNativeSubagentAuthorities(cwd, implicatedChildThreadIds, reason, rootNativeSessionId);
   } catch {
     // A negative observation must remain visible to reopen consumption even
     // when the tracker revocation cannot be published.
@@ -23539,7 +23540,7 @@ async function recordNativeSubagentHookStart(
       || payloadHasConflictingSubagentStartIdentityAliases(payload, provenRootId, agentId, metadata.parentThreadId)
       || transcriptChildId !== agentId || metadata.parentThreadId === agentId || !parentMatchesProof
       || (rolloutRootId !== undefined && rolloutRootId !== provenRootId)) {
-      await revokeObservedNativeSubagentAuthority(cwd, provenRootId, agentId, implicatedChildThreadIds, "identity_untrusted");
+      await revokeObservedNativeSubagentAuthority(cwd, provenRootId, provenRootId, agentId, implicatedChildThreadIds, "identity_untrusted");
       return;
     }
     const turnId = readPayloadTurnId(payload) || undefined;
@@ -23560,9 +23561,6 @@ async function recordNativeSubagentHookStart(
   if (!eventCandidates.includes(rootNativeSessionId) && !eventCandidates.includes(agentId)) return;
   const metadata = readNativeSubagentSessionStartMetadata(transcriptPath);
   if (!metadata) return;
-  const proof = await resolveSelectedSubagentOwnershipProof(cwd, state.session_id, agentId, transcriptPath, pointer);
-  if (proof.ownership !== "subagent" || proof.rootThreadId !== rootNativeSessionId) return;
-
   const eventId = readUnambiguousSessionStartNativeId(payload);
   const transcriptChildId = normalizeSessionId(metadata.childSessionId);
   // Old child-shaped events may have synthesized the rollout session_id from
@@ -23574,9 +23572,11 @@ async function recordNativeSubagentHookStart(
       payload, rootNativeSessionId, agentId, metadata.parentThreadId)
     || transcriptChildId !== agentId || metadata.parentThreadId === agentId
     || (rolloutRootId !== undefined && rolloutRootId !== rootNativeSessionId)) {
-    await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, implicatedChildThreadIds, "identity_untrusted");
+    await revokeObservedNativeSubagentAuthority(cwd, state.session_id, rootNativeSessionId, agentId, implicatedChildThreadIds, "identity_untrusted");
     return;
   }
+  const proof = await resolveSelectedSubagentOwnershipProof(cwd, state.session_id, agentId, transcriptPath, pointer);
+  if (proof.ownership !== "subagent" || proof.rootThreadId !== rootNativeSessionId) return;
   const turnId = readPayloadTurnId(payload) || undefined;
   const mode = metadata.agentRole ?? safeString(payload.agent_type).trim();
   if (proof.rootThreadId === rootNativeSessionId && proof.provenSubagentThreadIds.includes(agentId)) {
@@ -23590,7 +23590,7 @@ async function recordNativeSubagentHookStart(
     return;
   }
 
-  await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, [agentId], "foreign_parent");
+  await revokeObservedNativeSubagentAuthority(cwd, state.session_id, rootNativeSessionId, agentId, [agentId], "foreign_parent");
 }
 
 export async function dispatchCodexNativeHook(
@@ -23993,7 +23993,11 @@ export async function dispatchCodexNativeHook(
           );
         } else if (ownershipProof.ownership === "unknown") {
           const selectedRootId = safeString(currentSessionState?.native_session_id).trim();
-          if (selectedRootId
+          if (selectedRootId && subagentSessionStart.childSessionId !== nativeSessionId) {
+            await revokeObservedNativeSubagentAuthority(
+              cwd, canonicalSessionId, selectedRootId, nativeSessionId, implicatedChildThreadIds, "identity_untrusted",
+            );
+          } else if (selectedRootId
             && subagentSessionStart.childSessionId === nativeSessionId
             && subagentSessionStart.parentThreadId.trim()
             && subagentSessionStart.parentThreadId.trim() !== selectedRootId) {
@@ -24008,7 +24012,7 @@ export async function dispatchCodexNativeHook(
               });
             } catch {
               await revokeObservedNativeSubagentAuthority(
-                cwd, canonicalSessionId, nativeSessionId, implicatedChildThreadIds, "foreign_parent",
+                cwd, canonicalSessionId, selectedRootId, nativeSessionId, implicatedChildThreadIds, "foreign_parent",
               );
             }
           }
@@ -24019,7 +24023,10 @@ export async function dispatchCodexNativeHook(
           skipCanonicalSessionStartContext = true;
           resolvedNativeSessionId =
             safeString(currentSessionState?.native_session_id).trim() || nativeSessionId;
-          await revokeObservedNativeSubagentAuthority(cwd, canonicalSessionId, nativeSessionId, implicatedChildThreadIds, "foreign_parent");
+          await revokeObservedNativeSubagentAuthority(
+            cwd, canonicalSessionId, safeString(currentSessionState?.native_session_id).trim(), nativeSessionId,
+            implicatedChildThreadIds, "foreign_parent",
+          );
           await recordIgnoredNativeSubagentSessionStart(
             cwd,
             canonicalSessionId,

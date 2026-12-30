@@ -4525,6 +4525,8 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const stateDir = join(cwd, ".omx", "state");
       const canonicalSessionId = "omx-3284-child-alias-revoke";
       const rootNativeSessionId = "root-3284-child-alias-revoke";
+      const foreignSessionId = "omx-3284-child-alias-foreign-session";
+      const foreignRootId = "root-3284-child-alias-foreign-root";
       const realChildId = "real-child-3284";
       const fakeChildId = "fake-child-3284";
       await writeSessionStart(cwd, canonicalSessionId, { nativeSessionId: rootNativeSessionId, pid: process.pid });
@@ -4532,12 +4534,25 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       await writeJson(join(stateDir, "subagent-tracking.json"), { schemaVersion: 1, sessions: {
         [canonicalSessionId]: { session_id: canonicalSessionId, updated_at: "2026-07-23T00:00:00.000Z", threads: { [realChildId]: cachedThread } },
         [rootNativeSessionId]: { session_id: rootNativeSessionId, updated_at: "2026-07-23T00:00:00.000Z", threads: { [realChildId]: cachedThread } },
+        [foreignSessionId]: { session_id: foreignSessionId, leader_thread_id: foreignRootId, updated_at: "2026-07-23T00:00:00.000Z", threads: {
+          [realChildId]: { ...cachedThread, direct_child_root_id: foreignRootId, direct_child_parent_id: foreignRootId },
+        } },
+        [foreignRootId]: { session_id: foreignRootId, leader_thread_id: foreignRootId, updated_at: "2026-07-23T00:00:00.000Z", threads: {
+          [realChildId]: { ...cachedThread, direct_child_root_id: foreignRootId, direct_child_parent_id: foreignRootId },
+        } },
       } });
       const transcriptPath = join(cwd, "child-alias-revoke.jsonl");
       await writeFile(transcriptPath, `${JSON.stringify({ type: "session_meta", payload: { id: realChildId, source: { subagent: { thread_spawn: { parent_thread_id: rootNativeSessionId } } } } })}\n`);
-      await dispatchCodexNativeHook({ hook_event_name: "SessionStart", cwd, session_id: fakeChildId, sessionId: realChildId, transcript_path: transcriptPath }, { cwd, sessionOwnerPid: process.pid });
+      await dispatchCodexNativeHook({ hook_event_name: "SessionStart", cwd, agent_id: fakeChildId, session_id: fakeChildId, transcript_path: transcriptPath }, {
+        cwd,
+        sessionOwnerPid: process.pid,
+        selectedPointerForTest: { status: "usable", state: { session_id: canonicalSessionId, native_session_id: rootNativeSessionId } } as never,
+      });
       const tracking = JSON.parse(await readFile(join(stateDir, "subagent-tracking.json"), "utf-8"));
       assert.equal(tracking.sessions[canonicalSessionId].threads[realChildId].reopen_authority_revoked, true);
+      assert.equal(tracking.sessions[foreignSessionId].threads[realChildId].reopen_authority_revoked, undefined,
+        "revoking the contradictory selected-root child must preserve the same ID in another root");
+      assert.equal(tracking.sessions[foreignRootId].threads[realChildId].reopen_authority_revoked, undefined);
       const rootResume = await dispatchCodexNativeHook({ hook_event_name: "SessionStart", cwd, session_id: rootNativeSessionId, source: "resume" }, { cwd, sessionOwnerPid: process.pid });
       const context = String((rootResume.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "");
       assert.equal(context.includes(`resume_agent(${JSON.stringify(realChildId)})`), false);
@@ -24704,6 +24719,49 @@ exit 0
       assert.equal(threads?.[rootId]?.kind, "leader");
       assert.equal(threads?.[aliasId]?.kind, "subagent");
       assert.equal(threads?.[leafId]?.kind, "subagent");
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("does not trust a preseeded false Leader on untyped Notify without selected-root proof", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-notify-false-leader-unknown-"));
+    const previousCodexHome = process.env.CODEX_HOME;
+    try {
+      const sessionId = "notify-false-leader-session";
+      const rootId = "notify-false-leader-root";
+      const childId = "notify-false-leader-child";
+      const codexHome = join(cwd, "codex-home");
+      process.env.CODEX_HOME = codexHome;
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      await mkdir(join(codexHome, "sessions"), { recursive: true });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: rootId, kind: "leader" });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: childId, kind: "leader" });
+
+      const notifyHook = join(process.cwd(), "dist", "scripts", "notify-hook.js");
+      const notifyEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        CODEX_HOME: codexHome,
+        OMX_ROOT: "",
+        OMX_STATE_ROOT: "",
+        OMX_TEAM_WORKER: "",
+        OMX_TEAM_INTERNAL_WORKER: "",
+        OMX_TEAM_STATE_ROOT: "",
+        OMX_TEAM_LEADER_CWD: "",
+      };
+      delete notifyEnv.OMX_SESSION_ID;
+      const sendNotify = (turnId: string) => spawnSync(process.execPath, [notifyHook, JSON.stringify({
+        cwd, session_id: sessionId, thread_id: childId, turn_id: turnId,
+      })], { cwd, encoding: "utf-8", env: notifyEnv });
+
+      const unproven = sendNotify("untyped-notify-before-proof");
+      assert.equal(unproven.status, 0, unproven.stderr || unproven.stdout);
+      let child = (await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads[childId];
+      assert.equal(child?.kind, "leader");
+      assert.equal(child?.turn_count, 1, "untyped Notify must not use the stale Leader row as ownership proof");
+      assert.equal(child?.last_turn_id, undefined);
     } finally {
       if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = previousCodexHome;

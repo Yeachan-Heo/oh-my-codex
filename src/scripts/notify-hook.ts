@@ -792,9 +792,11 @@ async function main() {
       const pointerSessionId = normalizeSessionId(pointerState?.session_id);
       if (effectiveSessionId && threadId && rootThreadId && pointerSessionId === normalizeSessionId(effectiveSessionId)) {
         const proof = await resolveSelectedSubagentOwnershipProof(cwd, effectiveSessionId, threadId, undefined, pointer);
-        notifyOwnership = proof.ownership;
-        provenSubagentThreadIds = proof.provenSubagentThreadIds;
-        provenRootAliases = proof.rootAliases;
+        if (proof.rootThreadId === rootThreadId && proof.rootAliases.includes(rootThreadId)) {
+          notifyOwnership = proof.ownership;
+          provenSubagentThreadIds = proof.provenSubagentThreadIds;
+          provenRootAliases = proof.rootAliases;
+        }
       }
       if (effectiveSessionId && threadId && notifyOwnership !== 'unknown') {
         const { readSubagentTrackingState, recordProvenSubagentTurnForSession } = await import('../subagents/tracker.js');
