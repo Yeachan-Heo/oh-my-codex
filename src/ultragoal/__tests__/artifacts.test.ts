@@ -211,6 +211,19 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+async function assertRejectedCheckpoint(cwd: string, options: Parameters<typeof checkpointUltragoal>[1], reason: RegExp) {
+  const files = () => Promise.all(['goals.json', 'ledger.jsonl'].map(
+    name => readFile(join(cwd, '.omx/ultragoal', name), 'utf8'),
+  ));
+  const before = await files();
+  await assert.rejects(checkpointUltragoal(cwd, options), reason);
+  assert.deepEqual(await files(), before);
+  const plan = JSON.parse(before[0]) as UltragoalPlan;
+  assert.equal(plan.aggregateCompletion, undefined);
+  assert.equal(isUltragoalDone(plan), false);
+  assert.equal(summarizeUltragoalPlan(plan).aggregateComplete, false);
+}
+
 function aggregateFixtureGoal(id: string, status: string, extra: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id,
@@ -749,7 +762,7 @@ describe('ultragoal artifacts', () => {
           codexGoal: { goal: { objective: taskObjective, status: 'complete' } },
           qualityGate: cleanQualityGate(),
         }),
-        /Completed task-scoped aggregate reconciliation requires .*active in-progress/,
+        /active in-progress/,
       );
 
       await assert.rejects(
@@ -788,7 +801,7 @@ describe('ultragoal artifacts', () => {
           codexGoal: { goal: { objective: taskObjective, status: 'complete' } },
           qualityGate: cleanQualityGate(),
         }),
-        /Completed task-scoped aggregate reconciliation requires .*active in-progress/,
+        /active in-progress/,
       );
 
       const plan = await readUltragoalPlan(cwd);
@@ -991,6 +1004,12 @@ describe('ultragoal artifacts', () => {
       }), /null/);
       assert.equal(await readFile(join(cwd, plan.goalsPath), 'utf-8'), before);
       assert.equal(await readFile(join(cwd, plan.ledgerPath), 'utf-8'), ledger);
+      const migrated = await checkpointUltragoal(cwd, {
+        goalId: goal!.id, status: 'complete', evidence: 'done',
+        codexGoal: { goal: { objective: ULTRAGOAL_AGGREGATE_CODEX_OBJECTIVE, status: 'complete' } },
+      });
+      assert.equal(migrated.codexObjective, ULTRAGOAL_AGGREGATE_CODEX_OBJECTIVE);
+      assert.equal(migrated.aggregateCompletion?.status, 'complete');
     });
   });
 
@@ -1223,6 +1242,115 @@ describe('ultragoal artifacts', () => {
     });
   });
 
+  it('keeps appended ordinary work intermediate and resolves review last', async () => {
+    await withTempRepo(async cwd => {
+      await createUltragoalPlan(cwd, { brief: 'Synthetic delivery' });
+      const { plan, goal } = await startNextUltragoal(cwd);
+      const codexGoal = { goal: { objective: plan.codexObjective, status: 'active' } };
+      const { addedGoal } = await recordFinalReviewBlockers(cwd, {
+        goalId: goal!.id, title: 'Review fix', objective: 'Fix findings', evidence: 'REQUEST CHANGES', codexGoal,
+      });
+      const extra = await addUltragoalGoal(cwd, { title: 'Extra', objective: 'Additional checks' });
+      const next = await startNextUltragoal(cwd);
+      assert.equal(next.goal?.id, extra.goal.id);
+      assert.equal(isFinalRunCompletionCandidate(next.plan, next.goal!), false);
+      const intermediate = await checkpointUltragoal(cwd, {
+        goalId: extra.goal.id, status: 'complete', codexGoal, evidence: 'Checked',
+      });
+      assert.equal(intermediate.goals[0].status, 'review_blocked');
+      const final = await startNextUltragoal(cwd);
+      assert.equal(final.goal?.id, addedGoal.id);
+      assert.equal(isFinalRunCompletionCandidate(final.plan, final.goal!), true);
+    });
+  });
+
+  it('preserves task-scoped proof and retry without bypassing the review gate', async () => {
+    await withTempRepo(async cwd => {
+      const brief = 'Resolve the synthetic delivery review and verify the completed work.';
+      await createUltragoalPlan(cwd, { brief });
+      const { plan, goal } = await startNextUltragoal(cwd);
+      const { addedGoal } = await recordFinalReviewBlockers(cwd, {
+        goalId: goal!.id, title: 'Review fix', objective: 'Fix findings', evidence: 'REQUEST CHANGES',
+        codexGoal: { goal: { objective: plan.codexObjective, status: 'active' } },
+      });
+      await startNextUltragoal(cwd);
+      await checkpointUltragoal(cwd, { goalId: addedGoal.id, status: 'failed', evidence: 'Build failed' });
+      assert.equal((await startNextUltragoal(cwd)).retryable, true);
+      const retry = await startNextUltragoal(cwd, { retryFailed: true });
+      assert.equal(retry.goal?.id, addedGoal.id);
+      const checkpoint = {
+        goalId: addedGoal.id, status: 'complete' as const,
+        evidence: `${addedGoal.id} planned work complete for .omx/ultragoal/goals.json, tests passed`,
+        codexGoal: { goal: { objective: brief, status: 'complete' } },
+      };
+      await assertRejectedCheckpoint(cwd, checkpoint, /quality-gate-json/);
+      const completed = await checkpointUltragoal(cwd, { ...checkpoint, qualityGate: cleanQualityGate() });
+      assert.equal(completed.goals[0].reviewBlockerResolution?.status, 'complete');
+      assert.equal(summarizeUltragoalPlan(completed).aggregateComplete, true);
+    });
+  });
+
+  it('requires a clean gate and complete matching proof for any depth of review', async () => {
+    await withTempRepo(async cwd => {
+      await createUltragoalPlan(cwd, { brief: 'Synthetic delivery' });
+      let next = await startNextUltragoal(cwd);
+      const objective = next.plan.codexObjective!;
+      const active = { goal: { objective, status: 'active' } };
+      for (let i = 0; i < 3; i++) {
+        await recordFinalReviewBlockers(cwd, {
+          goalId: next.goal!.id, title: 'Review fix', objective: 'Fix findings',
+          evidence: 'REQUEST CHANGES', codexGoal: active,
+        });
+        next = await startNextUltragoal(cwd);
+      }
+      const checkpoint = {
+        goalId: next.goal!.id, status: 'complete' as const, evidence: 'Clean review',
+        codexGoal: { goal: { objective, status: 'complete' } }, qualityGate: cleanQualityGate(),
+      };
+      await assertRejectedCheckpoint(cwd, { ...checkpoint, qualityGate: undefined }, /quality-gate-json/);
+      await assertRejectedCheckpoint(cwd, { ...checkpoint, qualityGate: {
+        ...cleanQualityGate(), codeReview: { recommendation: 'REQUEST CHANGES' },
+      } }, /must be clean/);
+      await assertRejectedCheckpoint(cwd, { ...checkpoint, codexGoal: { goal: null } }, /null/);
+      await assertRejectedCheckpoint(cwd, { ...checkpoint, codexGoal: {
+        goal: { objective: 'Other', status: 'complete' },
+      } }, /objective mismatch/);
+      await assertRejectedCheckpoint(cwd, {
+        ...checkpoint, allowActiveFinalCodexGoal: true, codexGoal: active,
+      }, /resolver chain/);
+      await assertRejectedCheckpoint(cwd, {
+        goalId: next.plan.goals[1].id, status: 'failed', evidence: 'inactive failure',
+      }, /active in-progress/);
+      const result = await checkpointUltragoal(cwd, checkpoint);
+      assert.equal(summarizeUltragoalPlan(result).complete, 4);
+      assert.equal(isUltragoalDone(result), true);
+    });
+  });
+
+  it('rejects a cycle, competing child or unrelated work alongside a nested resolver', async () => {
+    await withTempRepo(async cwd => {
+      const parent = (id: string, child: string, extra = {}) => aggregateFixtureGoal(id, 'review_blocked', {
+        reviewBlockerResolution: { resolverGoalId: child, status: 'pending' }, ...extra,
+      });
+      const middle = parent('B', 'C', { resolvesReviewBlockedGoalId: 'A' });
+      const leaf = aggregateFixtureGoal('C', 'in_progress', { resolvesReviewBlockedGoalId: 'B' });
+      for (const other of [
+        [parent('A', 'B', { resolvesReviewBlockedGoalId: 'B' })],
+        [parent('A', 'B'), aggregateFixtureGoal('D', 'complete', { resolvesReviewBlockedGoalId: 'A' })],
+        [parent('A', 'B'), aggregateFixtureGoal('D', 'pending')],
+        [parent('A', 'B'), parent('D', 'E'), parent('E', 'D', { resolvesReviewBlockedGoalId: 'D' })],
+      ]) {
+        await writeAggregateFixturePlan(cwd, 'C', [...other, middle, leaf]);
+        const plan = await readUltragoalPlan(cwd);
+        assert.equal(isFinalRunCompletionCandidate(plan, plan.goals.at(-1)!), false);
+        await assertRejectedCheckpoint(cwd, {
+          goalId: 'C', status: 'complete', evidence: 'Clean review', qualityGate: cleanQualityGate(),
+          codexGoal: { goal: { objective: plan.codexObjective, status: 'complete' } },
+        }, /resolver chain/);
+      }
+    });
+  });
+
   it('does not terminalize through a one-way designated resolver pointer', async () => {
     await withTempRepo(async (cwd) => {
       await createUltragoalPlan(cwd, {
@@ -1248,30 +1376,16 @@ describe('ultragoal artifacts', () => {
       await writeFile(planPath, `${JSON.stringify(tampered, null, 2)}\n`);
 
       const parentBeforeCheckpoint = tampered.goals.find((goal) => goal.id === blocked.blockedGoal.id);
-      assert.equal(isFinalRunCompletionCandidate(tampered, resolverGoal), true);
+      assert.equal(isFinalRunCompletionCandidate(tampered, resolverGoal), false);
       assert.equal(parentBeforeCheckpoint?.reviewBlockerResolution?.resolverGoalId, resolverGoal.id);
 
-      const completed = await checkpointUltragoal(cwd, {
+      await assertRejectedCheckpoint(cwd, {
         goalId: resolverGoal.id,
         status: 'complete',
         evidence: `${resolverGoal.id} fixed blockers; final gate passed for .omx/ultragoal/goals.json`,
         codexGoal: { goal: { objective, status: 'complete' } },
         qualityGate: cleanQualityGate(),
-      });
-      const parent = completed.goals.find((goal) => goal.id === blocked.blockedGoal.id);
-      const completedResolver = completed.goals.find((goal) => goal.id === resolverGoal.id);
-      const summary = summarizeUltragoalPlan(completed);
-
-      assert.equal(completedResolver?.status, 'complete');
-      assert.equal(parent?.status, 'review_blocked');
-      assert.equal(parent?.reviewBlockerResolution?.resolverGoalId, resolverGoal.id);
-      assert.equal(completed.aggregateCompletion, undefined);
-      assert.equal(summary.reviewBlocked, 1);
-      assert.equal(summary.aggregateComplete, false);
-      assert.equal(summary.artifactComplete, false);
-      assert.equal(isUltragoalDone(completed), false);
-      const ledger = await readFile(join(cwd, '.omx/ultragoal/ledger.jsonl'), 'utf-8');
-      assert.equal((ledger.match(/"event":"aggregate_completed"/g) ?? []).length, 0);
+      }, /resolver chain/);
     });
   });
 
@@ -1312,32 +1426,15 @@ describe('ultragoal artifacts', () => {
       await writeFile(planPath, `${JSON.stringify(tampered, null, 2)}\n`);
 
       assert.equal(tampered.goals.filter((goal) => goal.status === 'review_blocked').length, 2);
-      assert.equal(isFinalRunCompletionCandidate(tampered, resolverGoal), true);
+      assert.equal(isFinalRunCompletionCandidate(tampered, resolverGoal), false);
 
-      const completed = await checkpointUltragoal(cwd, {
+      await assertRejectedCheckpoint(cwd, {
         goalId: resolverGoal.id,
         status: 'complete',
         evidence: `${resolverGoal.id} fixed blockers; final gate passed for .omx/ultragoal/goals.json`,
         codexGoal: { goal: { objective, status: 'complete' } },
         qualityGate: cleanQualityGate(),
-      });
-      const originalParentAfter = completed.goals.find((goal) => goal.id === originalParent.id);
-      const secondParentAfter = completed.goals.find((goal) => goal.id === 'G999-forged-second-parent');
-      const completedResolver = completed.goals.find((goal) => goal.id === resolverGoal.id);
-      const summary = summarizeUltragoalPlan(completed);
-
-      assert.equal(completedResolver?.status, 'complete');
-      assert.equal(originalParentAfter?.status, 'complete');
-      assert.equal(originalParentAfter?.reviewBlockerResolution?.status, 'complete');
-      assert.equal(secondParentAfter?.status, 'review_blocked');
-      assert.equal(secondParentAfter?.reviewBlockerResolution?.status, 'pending');
-      assert.equal(completed.aggregateCompletion, undefined);
-      assert.equal(summary.reviewBlocked, 1);
-      assert.equal(summary.aggregateComplete, false);
-      assert.equal(summary.artifactComplete, false);
-      assert.equal(isUltragoalDone(completed), false);
-      const ledger = await readFile(join(cwd, '.omx/ultragoal/ledger.jsonl'), 'utf-8');
-      assert.equal((ledger.match(/"event":"aggregate_completed"/g) ?? []).length, 0);
+      }, /resolver chain/);
     });
   });
 
@@ -1373,7 +1470,7 @@ describe('ultragoal artifacts', () => {
           codexGoal: { goal: { objective, status: 'complete' } },
           qualityGate: cleanQualityGate(),
         }),
-        /not complete|objective mismatch|Completed task-scoped aggregate reconciliation/,
+        /resolver chain/,
       );
 
       const plan = await readUltragoalPlan(cwd);
@@ -1424,7 +1521,7 @@ describe('ultragoal artifacts', () => {
           codexGoal: { goal: { objective, status: 'complete' } },
           qualityGate: cleanQualityGate(),
         }),
-        /not complete|objective mismatch|Completed task-scoped aggregate reconciliation/,
+        /resolver chain/,
       );
 
       const plan = await readUltragoalPlan(cwd);
@@ -1451,18 +1548,13 @@ describe('ultragoal artifacts', () => {
         }),
       ]);
 
-      const completed = await checkpointUltragoal(cwd, {
+      await assertRejectedCheckpoint(cwd, {
         goalId: 'G001-self',
         status: 'complete',
         evidence: 'G001-self completed planned work for .omx/ultragoal/goals.json; validation complete; reviews clean.',
         codexGoal: { goal: { objective, status: 'complete' } },
         qualityGate: cleanQualityGate(),
-      });
-
-      assert.equal(completed.aggregateCompletion, undefined);
-      assert.equal(summarizeUltragoalPlan(completed).aggregateComplete, false);
-      const ledger = await readFile(join(cwd, '.omx/ultragoal/ledger.jsonl'), 'utf-8');
-      assert.equal((ledger.match(/"event":"aggregate_completed"/g) ?? []).length, 0);
+      }, /active in-progress/);
     });
   });
 
@@ -1475,22 +1567,15 @@ describe('ultragoal artifacts', () => {
       ]);
 
       const tampered = await readUltragoalPlan(cwd);
-      assert.equal(isFinalRunCompletionCandidate(tampered, tampered.goals.find((goal) => goal.id === 'G002-target')!), true);
+      assert.equal(isFinalRunCompletionCandidate(tampered, tampered.goals.find((goal) => goal.id === 'G002-target')!), false);
 
-      const completed = await checkpointUltragoal(cwd, {
+      await assertRejectedCheckpoint(cwd, {
         goalId: 'G002-target',
         status: 'complete',
         evidence: 'G002-target completed planned work for .omx/ultragoal/goals.json; validation complete; reviews clean.',
         codexGoal: { goal: { objective, status: 'complete' } },
         qualityGate: cleanQualityGate(),
-      });
-
-      assert.equal(completed.goals.find((goal) => goal.id === 'G002-target')?.steeringStatus, 'blocked');
-      assert.equal(completed.aggregateCompletion, undefined);
-      assert.equal(summarizeUltragoalPlan(completed).aggregateComplete, false);
-      assert.equal(isUltragoalDone(completed), false);
-      const ledger = await readFile(join(cwd, '.omx/ultragoal/ledger.jsonl'), 'utf-8');
-      assert.equal((ledger.match(/"event":"aggregate_completed"/g) ?? []).length, 0);
+      }, /active in-progress/);
     });
   });
 
@@ -1504,22 +1589,15 @@ describe('ultragoal artifacts', () => {
       ]);
 
       const tampered = await readUltragoalPlan(cwd);
-      assert.equal(isFinalRunCompletionCandidate(tampered, tampered.goals.find((goal) => goal.id === 'G002-dup')!), true);
+      assert.equal(isFinalRunCompletionCandidate(tampered, tampered.goals.find((goal) => goal.id === 'G002-dup')!), false);
 
-      const completed = await checkpointUltragoal(cwd, {
+      await assertRejectedCheckpoint(cwd, {
         goalId: 'G002-dup',
         status: 'complete',
         evidence: 'G002-dup completed planned work for .omx/ultragoal/goals.json; validation complete; reviews clean.',
         codexGoal: { goal: { objective, status: 'complete' } },
         qualityGate: cleanQualityGate(),
-      });
-
-      assert.equal(completed.goals.filter((goal) => goal.id === 'G002-dup' && goal.status === 'pending').length, 1);
-      assert.equal(completed.aggregateCompletion, undefined);
-      assert.equal(summarizeUltragoalPlan(completed).aggregateComplete, false);
-      assert.equal(isUltragoalDone(completed), false);
-      const ledger = await readFile(join(cwd, '.omx/ultragoal/ledger.jsonl'), 'utf-8');
-      assert.equal((ledger.match(/"event":"aggregate_completed"/g) ?? []).length, 0);
+      }, /resolver chain/);
     });
   });
 
@@ -1533,20 +1611,15 @@ describe('ultragoal artifacts', () => {
         ]);
 
         const tampered = await readUltragoalPlan(cwd);
-        assert.equal(isFinalRunCompletionCandidate(tampered, tampered.goals.find((goal) => goal.id === 'G002-target')!), true);
+        assert.equal(isFinalRunCompletionCandidate(tampered, tampered.goals.find((goal) => goal.id === 'G002-target')!), false);
 
-        const completed = await checkpointUltragoal(cwd, {
+        await assertRejectedCheckpoint(cwd, {
           goalId: 'G002-target',
           status: 'complete',
           evidence: 'G002-target completed planned work for .omx/ultragoal/goals.json; validation complete; reviews clean.',
           codexGoal: { goal: { objective, status: 'complete' } },
           qualityGate: cleanQualityGate(),
-        });
-
-        assert.equal(completed.aggregateCompletion, undefined, unowned);
-        assert.equal(summarizeUltragoalPlan(completed).aggregateComplete, false, unowned);
-        const ledger = await readFile(join(cwd, '.omx/ultragoal/ledger.jsonl'), 'utf-8');
-        assert.equal((ledger.match(/"event":"aggregate_completed"/g) ?? []).length, 0, unowned);
+        }, /active in-progress/);
       });
     }
   });
@@ -1655,20 +1728,15 @@ describe('ultragoal artifacts', () => {
         const tampered = await readUltragoalPlan(cwd);
         const target = tampered.goals.find((goal) => goal.id === 'G002-target')!;
         assert.equal(target.status, 'in_progress');
-        assert.equal(isFinalRunCompletionCandidate(tampered, target), true);
+        assert.equal(isFinalRunCompletionCandidate(tampered, target), false);
 
-        const completed = await checkpointUltragoal(cwd, {
+        await assertRejectedCheckpoint(cwd, {
           goalId: 'G002-target',
           status: 'complete',
           evidence: 'G002-target completed planned work for .omx/ultragoal/goals.json; validation complete; reviews clean.',
           codexGoal: { goal: { objective, status: 'complete' } },
           qualityGate: cleanQualityGate(),
-        });
-
-        assert.equal(completed.aggregateCompletion, undefined, String(activePointer));
-        assert.equal(summarizeUltragoalPlan(completed).aggregateComplete, false, String(activePointer));
-        const ledger = await readFile(join(cwd, '.omx/ultragoal/ledger.jsonl'), 'utf-8');
-        assert.equal((ledger.match(/"event":"aggregate_completed"/g) ?? []).length, 0, String(activePointer));
+        }, /active in-progress/);
       });
     }
   });
@@ -1746,20 +1814,12 @@ describe('ultragoal artifacts', () => {
       tampered.activeGoalId = 'G999-forged-resolver';
       await writeFile(planPath, `${JSON.stringify(tampered, null, 2)}\n`);
 
-      const completed = await checkpointUltragoal(cwd, {
+      await assertRejectedCheckpoint(cwd, {
         goalId: 'G999-forged-resolver',
         status: 'complete',
         evidence: 'forged resolver completed with tests but is not the designated review blocker resolver',
         codexGoal: { goal: { objective, status: 'active' } },
-      });
-      const parent = completed.goals.find((goal) => goal.id === blocked.blockedGoal.id);
-      const summary = summarizeUltragoalPlan(completed);
-
-      assert.equal(parent?.status, 'review_blocked');
-      assert.equal(parent?.reviewBlockerResolution?.resolverGoalId, blocked.addedGoal.id);
-      assert.equal(summary.reviewBlocked, 1);
-      assert.equal(summary.aggregateComplete, false);
-      assert.equal(summary.artifactComplete, false);
+      }, /resolver chain/);
     });
   });
 
@@ -1804,7 +1864,7 @@ describe('ultragoal artifacts', () => {
           codexGoal: { goal: { objective: taskObjective, status: 'complete' } },
           qualityGate: cleanQualityGate(),
         }),
-        /Completed task-scoped aggregate reconciliation (?:requires|is not allowed)|objective mismatch/,
+        /resolver chain/,
       );
 
       const plan = await readUltragoalPlan(cwd);

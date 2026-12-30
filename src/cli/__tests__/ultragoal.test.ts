@@ -1201,6 +1201,7 @@ describe('cli/ultragoal', () => {
       }
       assert.match(next.instruction, /This is the final pending story/);
       assert.match(next.instruction, /whose status is complete/);
+      assert.match(next.instruction, /--quality-gate-json .* --strict/);
       const checkpoint = (id: string, status: string) => [
         'checkpoint', '--goal-id', id, '--status', 'complete', '--evidence', 'Verified fixes',
         '--codex-goal-json', snapshot(status), '--strict', '--quality-gate-json', cleanQualityGate(),
@@ -1238,6 +1239,37 @@ describe('cli/ultragoal', () => {
         const done = await run('complete-goals', ...flags);
         assert.equal(done.done, true);
         assert.equal(done.blocked, false);
+      }
+    });
+  });
+
+  it('reports stranded review work instead of completion even when all row statuses say complete', async () => {
+    await withCwd(async cwd => {
+      await capture(() => ultragoalCommand(['create-goals', '--brief', '- First\n- Fix']));
+      const path = join(cwd, '.omx/ultragoal/goals.json');
+      const plan = JSON.parse(await readFile(path, 'utf8'));
+      const [parent, child] = plan.goals;
+      parent.reviewBlockerResolution = { resolverGoalId: child.id, status: 'pending' };
+      child.resolvesReviewBlockedGoalId = parent.id;
+      child.status = 'complete';
+      for (const status of ['review_blocked', 'complete']) {
+        parent.status = status;
+        if (status === 'complete') plan.aggregateCompletion = { status: 'complete' };
+        await writeFile(path, JSON.stringify(plan));
+        for (const flags of [[], ['--retry-failed']]) {
+          const result = await capture(() => ultragoalCommand(['complete-goals', ...flags, '--json']));
+          const output = JSON.parse(result.stdout.join('\n'));
+          assert.equal(output.done, false);
+          assert.equal(output.blocked, true);
+          assert.match(output.handoff, /review/);
+          assert.equal(output.blockedGoals[0].id, parent.id);
+          assert.equal(output.summary.artifactComplete, false);
+          assert.equal(output.summary.aggregateComplete, false);
+          assert.equal(output.summary.reviewBlocked, 1);
+        }
+        const text = await capture(() => ultragoalCommand(['complete-goals']));
+        assert.match(text.stdout.join('\n'), /blocked/);
+        assert.doesNotMatch(text.stdout.join('\n'), /all goals complete|goal clear/);
       }
     });
   });
