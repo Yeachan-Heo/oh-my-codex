@@ -9501,6 +9501,9 @@ standardMaxRounds = 15
         for (const reply of [
           "Ultragoal is not complete. The tests finished before get_goal returned null.",
           "Ultragoal is not complete because get_goal returned null.",
+          "Ultragoal is not complete. `get_goal` returned null. I’m leaving the plan unchanged.",
+          "Ultragoal is not complete. I did not complete the goal because get_goal returned null.",
+          "Ultragoal is not complete. I have not completed the goal because get_goal returned null.",
           "**Ultragoal is not complete.** I did not mark the goal complete because get_goal returned null.",
           "The Ultragoal is incomplete. I could not mark the goal complete because get_goal returned null.",
           "Ultragoal is not complete. I finished the implementation before get_goal returned null.",
@@ -9528,6 +9531,7 @@ standardMaxRounds = 15
           "Goal complete.", nullReport + " Goal complete.", nullReport + " It is now done.",
           "It is false that Ultragoal is not complete.",
           "Ultragoal is not complete? Yes, it is.",
+          "Ultragoal is not complete. That statement is false.",
           "Ultragoal is not complete. Verification completed the goal.",
         ]) {
           const result = await dispatchCodexNativeHook({ ...replay, last_assistant_message: claim }, { cwd });
@@ -9537,6 +9541,22 @@ standardMaxRounds = 15
       });
       assert.equal(await readFile(plan, "utf8"), before);
       assert.equal(existsSync(join(cwd, ".omx", "ultragoal", "ledger.jsonl")), false);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("#5065 accepts overlapping reads when both uniquely paired results are null", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-pair-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const transcript = await writeStopTranscript(cwd, "read.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        goalCall("a"), goalCall("b"),
+        stopCallOutputLine("b", '{"goal":null}'), stopCallOutputLine("a", '{"goal":null}'),
+      ]);
+      const result = await dispatchUltragoalStopTranscriptCase(cwd, transcript, { last_assistant_message: nullReport });
+      assert.equal(result.outputJson?.stopReason, "ultragoal_missing_readback");
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

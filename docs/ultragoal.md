@@ -76,7 +76,7 @@ For the final story, ordinary mode requires targeted verification only (evidence
 
 If `get_goal` returns `{"goal":null}` after `update_goal` reports completion, stop and report the missing readback. This applies to the final aggregate story and each per-story completion. Preserve the plan, ledger and verification evidence. Do not create or clear a goal, repeat the work, substitute the update response or treat null as a native `blocked` status.
 
-You can report that the goal is not complete and stop without attempting a checkpoint. The [Stop hook](./codex-native-hooks.md) uses the paired null readback to avoid repeating the recovery prompt. It still blocks an unsupported completion claim.
+You can stop without attempting a checkpoint. Start the report with an explicit status, for example, “Ultragoal is not complete. `get_goal` returned null. I’m leaving the plan unchanged.” The [Stop hook](./codex-native-hooks.md) uses the paired null readback to avoid repeating the recovery prompt. It still blocks an unsupported completion claim.
 
 Retry the checkpoint only with a fresh `get_goal` result showing the original goal as `complete`. Keep the same quality requirements, including `--strict` and the final gate evidence when required. If the original goal cannot be verified, leave the story open.
 

@@ -3777,15 +3777,16 @@ function reportsUnfinishedGoal(message: string): boolean {
   const text = message.replace(/\*\*|__|`/g, "").trim();
   const status = /^(?:the\s+)?(?:ultra)?goal\s+(?:is\s+)?(?:incomplete|not\s+(?:yet\s+)?complete(?:\s+yet)?)(?=\s*(?:[.:;,!—-]|because\b|since\b|$))/i.exec(text);
   if (!status) return false;
-  // Only discount bounded references to tool results, recovery steps and unrelated work.
-  // A second completion claim, even after an explicit denial, still needs proof.
+  // Discount references to tool results, negative actions and conditional recovery.
+  // Treat a retraction or a second completion claim as ambiguous and require proof.
   const rest = text.slice(status[0].length)
     .replace(/\bupdate_goal\s+(?:reported|returned|acknowledged)\s+complete\b/gi, "")
-    .replace(/\b(?:not|never)\s+mark\s+(?:the\s+)?(?:ultra)?goal\s+(?:as\s+)?complete\b/gi, "")
+    .replace(/\b(?:not|never)\s+(?:mark\s+(?:the\s+)?(?:ultra)?goal\s+(?:as\s+)?complete|completed?\s+(?:the\s+)?(?:ultra)?goal)\b/gi, "")
     .replace(/\bretry only with a fresh get_goal snapshot showing the original goal as complete\b/gi, "")
     .replace(/\b(?:tests?|checks?|verification|build)\s+(?:(?:is|are|have|has)\s+)?(?:completed?|finished|done)(?=\s*(?:[.!;,]|$|before\b|after\b))/gi, "")
     .replace(/\b(?:finished|completed)\s+(?:the\s+)?(?:implementation|tests?|checks?|build|verification)(?=\s*(?:[.!;,]|$|before\b|after\b))/gi, "");
-  return !looksLikeGoalCompletionPrompt(rest) && !/\b(?:completed?|finished|closed|done)\b/i.test(rest);
+  return !looksLikeGoalCompletionPrompt(rest)
+    && !/\b(?:completed?|finished|closed|done|false|untrue|incorrect|wrong|retract(?:ed)?)\b/i.test(rest);
 }
 
 function isSuccessfulNullGoalOutput(value: unknown): boolean {
@@ -3880,7 +3881,7 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
 
     let latestCheckpoint: StopEvidenceToolInvocation | null = null;
     let latestRead: StopEvidenceToolInvocation | null = null;
-    const goalOperations: (StopEvidenceToolInvocation | null)[] = [];
+    const goalOperations: { call: StopEvidenceToolInvocation | null; read: boolean }[] = [];
     const invocationCounts = new Map<string, number>();
     const outputsById = new Map<string, StopEvidenceToolOutput[]>();
     for (const { line, record } of records) {
@@ -3901,8 +3902,9 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
           }
         } else if (NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name) || NATIVE_CODEX_GOAL_LIFECYCLE_TOOL_NAMES.has(name)) {
           const operation = itemType === "function_call" ? call : null;
-          goalOperations.push(operation);
-          latestRead = NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name) ? operation : null;
+          const read = NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name);
+          goalOperations.push({ call: operation, read });
+          latestRead = read ? operation : null;
         }
         if (callId) invocationCounts.set(callId, (invocationCounts.get(callId) ?? 0) + 1);
       } else if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
@@ -3940,8 +3942,9 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
       if (!reportsUnfinishedGoal(safeString(payload.last_assistant_message ?? payload.lastAssistantMessage))) return null;
       // A late result from an overlapping read or mutation can contradict the null.
       for (const earlier of goalOperations.slice(0, -1)) {
-        const prior = pairedOutput(earlier);
-        if (!prior || prior.line >= call.line) return null;
+        const prior = pairedOutput(earlier.call);
+        if (!prior) return null;
+        if (prior.line >= call.line && (!earlier.read || !isSuccessfulNullGoalOutput(prior.value))) return null;
       }
       if (!isSuccessfulNullGoalOutput(output.value)) return null;
     }
@@ -21798,8 +21801,13 @@ async function persistNativeStopSignature(
   const state = await readJsonIfExists(statePath) ?? {};
   const sessions = safeObject(state.sessions);
   const sessionKey = readNativeStopSessionKey(payload, canonicalSessionId);
+  const previous = safeObject(sessions[sessionKey]);
+  // Carry forward an old hook's recovery marker before a different Stop overwrites it.
+  if (!previous.last_readback_signature && safeString(previous.last_signature).startsWith("ultragoal_missing_readback|")) {
+    previous.last_readback_signature = previous.last_signature;
+  }
   sessions[sessionKey] = {
-    ...safeObject(sessions[sessionKey]),
+    ...previous,
     [field]: signature,
     updated_at: new Date().toISOString(),
   };
