@@ -53,62 +53,35 @@ function runtimeBinaryStatIdentity(binaryPath: string): string | null {
     : null;
 }
 
-// A FIFO cannot stall runtime discovery. Check the descriptor and its visible
-// name before accepting bytes read from the cache.
-function readRegularRuntimeFile<T>(
-  path: string, limit: number, read: (fd: number, before: BigIntStats) => T,
-): T {
+// During inspection, use bounded nonblocking reads and verify that the opened
+// regular file still matches its visible name.
+function readBoundedRuntimeFile(path: string, limit: number): Buffer {
   const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
   try {
     const before = fstatSync(descriptor, { bigint: true });
     if (!before.isFile() || before.size > limit) throw new Error('Invalid runtime file');
-    const result = read(descriptor, before);
+    const buffer = Buffer.alloc(Number(before.size) + 1);
+    const count = readSync(descriptor, buffer, 0, buffer.length, 0);
     const matches = (current: BigIntStats) => current.isFile()
       && current.dev === before.dev && current.ino === before.ino && current.size === before.size
       && current.ctimeNs === before.ctimeNs && current.mtimeNs === before.mtimeNs;
-    if (!matches(fstatSync(descriptor, { bigint: true })) || !matches(statSync(path, { bigint: true }))) {
-      throw new Error('Runtime file changed');
-    }
-    return result;
+    if (BigInt(count) !== before.size || !matches(fstatSync(descriptor, { bigint: true }))
+        || !matches(statSync(path, { bigint: true }))) throw new Error('Runtime file changed');
+    return buffer.subarray(0, count);
   } finally { closeSync(descriptor); }
 }
 
-function readBoundedRuntimeText(path: string, limit: number): string {
-  return readRegularRuntimeFile(path, limit, (fd, stat) => {
-    const buffer = Buffer.alloc(Number(stat.size) + 1);
-    const count = readSync(fd, buffer, 0, buffer.length, 0);
-    if (BigInt(count) !== stat.size) throw new Error('Runtime file changed');
-    return buffer.subarray(0, count).toString('utf8');
-  });
-}
-
-function isVerifiedDarwinRuntimeBinary(candidatePath: string, inspection: boolean): boolean {
+function isVerifiedInspectionRuntimeBinary(candidatePath: string): boolean {
   try {
-    const expected = readBoundedRuntimeText(`${candidatePath}${SHA256_SIDECAR_SUFFIX}`, 65);
+    const expected = readBoundedRuntimeFile(`${candidatePath}${SHA256_SIDECAR_SUFFIX}`, 65).toString('utf8');
     if (!SHA256_LINE.test(expected)) return false;
-    const digest = expected.slice(0, 64);
-    const key = readRegularRuntimeFile(candidatePath, Infinity, (fd, stat) => {
-      const currentKey = `${stat.dev}:${stat.ino}:${stat.size}:${stat.ctimeNs}:${stat.mtimeNs}:${digest}`;
-      if (verifiedBinaryKeys.get(candidatePath) === currentKey) return currentKey;
-      const hash = createHash('sha256');
-      const chunk = Buffer.alloc(64 * 1024);
-      let remaining = stat.size;
-      while (remaining > 0n) {
-        const count = readSync(fd, chunk, 0, remaining < chunk.length ? Number(remaining) : chunk.length, null);
-        if (!count) throw new Error('Runtime binary changed');
-        remaining -= BigInt(count);
-        hash.update(chunk.subarray(0, count));
-      }
-      return hash.digest('hex') === digest ? currentKey : null;
-    });
-    if (!key) return false;
-    if (!inspection) verifiedBinaryKeys.set(candidatePath, key);
-    return true;
+    const digest = createHash('sha256')
+      .update(readBoundedRuntimeFile(candidatePath, 64 * 1024 * 1024)).digest('hex');
+    return digest === expected.slice(0, 64);
   } catch { return false; }
 }
 
 export function isVerifiedCachedRuntimeBinarySync(candidatePath: string): boolean {
-  if (process.platform === 'darwin') return isVerifiedDarwinRuntimeBinary(candidatePath, false);
   try {
     const sidecarPath = `${candidatePath}${SHA256_SIDECAR_SUFFIX}`;
     if (!existsSync(candidatePath) || !existsSync(sidecarPath)) return false;
@@ -275,7 +248,7 @@ export function resolveRuntimeBinaryPath(options: RuntimeBinaryDiscoveryOptions 
       let version: string | undefined;
       try {
         const packagePath = join(getPackageRoot(), 'package.json');
-        const raw = options.inspection ? readBoundedRuntimeText(packagePath, 1024 * 1024)
+        const raw = options.inspection ? readBoundedRuntimeFile(packagePath, 1024 * 1024).toString('utf8')
           : readFileSync(packagePath, 'utf-8');
         version = (JSON.parse(raw) as { version?: string }).version?.trim();
       } catch { /* no version — skip cache check */ }
@@ -289,7 +262,7 @@ export function resolveRuntimeBinaryPath(options: RuntimeBinaryDiscoveryOptions 
         const { resolveCachedNativeBinaryCandidatePaths } = nodeRequire('../cli/native-assets.js') as typeof import('../cli/native-assets.js');
         const cands = resolveCachedNativeBinaryCandidatePaths('omx-runtime' as never, version, platform as NodeJS.Platform, process.arch, process.env as unknown as Record<string, string>);
         const verifyCandidate = options.inspection
-          ? (p: string) => isVerifiedDarwinRuntimeBinary(p, true) : isVerifiedCachedRuntimeBinarySync;
+          ? isVerifiedInspectionRuntimeBinary : isVerifiedCachedRuntimeBinarySync;
         for (const p of cands) if (verifyCandidate(p)) return p;
       }
     } catch { /* best-effort */ }
