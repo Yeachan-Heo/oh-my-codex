@@ -110,7 +110,8 @@ async function readJsonIfExists(path: string): Promise<JsonRecord | null> {
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync('git', args, { cwd, encoding: 'utf-8', maxBuffer: 1024 * 1024 });
-  return stdout.trim();
+  // Leading whitespace is data: an unstaged change starts with a space in porcelain status.
+  return stdout.trimEnd();
 }
 
 async function gitMaybe(cwd: string, args: string[]): Promise<{ ok: true; stdout: string } | { ok: false; stderr: string }> {
@@ -145,17 +146,19 @@ async function hasGitOperationInProgress(cwd: string): Promise<string | null> {
   return null;
 }
 
+/** Parse `git status --porcelain=v1 -z`: `XY path` records, unquoted, each ending in NUL. */
 function parsePorcelainPaths(status: string): string[] {
-  return status
-    .split('\n')
-    .map((line) => line.trimEnd())
-    .filter(Boolean)
-    .map((line) => {
-      const raw = line.slice(3).trim();
-      const renameTarget = raw.includes(' -> ') ? raw.split(' -> ').at(-1)! : raw;
-      return renameTarget.replace(/^"|"$/g, '');
-    })
-    .filter(Boolean);
+  const records = status.split('\0');
+  const paths: string[] = [];
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index]!;
+    const path = record.slice(3);
+    if (!path) continue;
+    paths.push(path);
+    // A rename or copy is followed by a record that holds only the source path.
+    if (/[RC]/.test(record.slice(0, 2))) index += 1;
+  }
+  return paths;
 }
 
 function isProtectedCheckpointPath(path: string): boolean {
@@ -358,7 +361,7 @@ async function checkpointIfEligible(cwd: string, workerName: string): Promise<{
     return { status: 'skipped', reason: 'index_not_clean', checkpointCommit: null, workerHeadAfter: await gitHead(cwd) };
   }
 
-  const status = await git(cwd, ['status', '--porcelain=v1', '-uall']);
+  const status = await git(cwd, ['status', '--porcelain=v1', '-z', '-uall']);
   const paths = parsePorcelainPaths(status);
   if (paths.length === 0) {
     return { status: 'noop', checkpointCommit: null, workerHeadAfter: await gitHead(cwd) };
