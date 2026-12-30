@@ -51,6 +51,20 @@ describe("native hook protocol compatibility", () => {
 
   async function start(): Promise<void> {
     await writeSessionStart(cwd, sessionId, { nativeSessionId: parentId, pid: process.pid });
+    const sessionsPath = join(process.env.CODEX_HOME!, "sessions");
+    await mkdir(sessionsPath, { recursive: true });
+    await writeFile(join(sessionsPath, `rollout-${parentId}.jsonl`), `${JSON.stringify({
+      type: "session_meta", payload: { id: parentId, source: "cli" },
+    })}\n`);
+    await writeChildMetadata(agentId);
+  }
+
+  async function writeChildMetadata(threadId: string): Promise<void> {
+    const sessionsPath = join(process.env.CODEX_HOME!, "sessions");
+    await mkdir(sessionsPath, { recursive: true });
+    await writeFile(join(sessionsPath, `rollout-${threadId}.jsonl`), `${JSON.stringify({
+      type: "session_meta", payload: { id: threadId, source: { subagent_spawn: { parent_thread_id: parentId } } },
+    })}\n`);
   }
 
   function runNativeHookCli(input = JSON.stringify(stop())) {
@@ -106,6 +120,7 @@ describe("native hook protocol compatibility", () => {
   it("deduplicates interleaved child and turn replays independently", async () => {
     await start();
     const eventsPath = await captureLifecycle({ includeChildAgents: true });
+    await writeChildMetadata("other-child");
     await dispatchCodexNativeHook(stop());
     await dispatchCodexNativeHook(stop({ agent_id: "other-child" }));
     await dispatchCodexNativeHook(stop());
@@ -123,6 +138,7 @@ describe("native hook protocol compatibility", () => {
     const legacyFirstChild = "legacy-first-child";
     const nativeFirstChild = "native-first-child";
     for (const childThreadId of [legacyFirstChild, nativeFirstChild]) {
+      await writeChildMetadata(childThreadId);
       recordNativeSubagentAuthorityObservation(cwd, {
         sessionIds: [sessionId], childThreadId, parentThreadId: parentId,
         rootNativeSessionId: parentId, authorityEvidence: "valid",
@@ -142,7 +158,7 @@ describe("native hook protocol compatibility", () => {
 
     const events = (await readFile(eventsPath, "utf8")).trim().split("\n").map(line => JSON.parse(line));
     assert.deepEqual(events.map(event => [event.event, event.thread_id, event.turn_id]), [
-      ["stop", legacyFirstChild, "turn-legacy-first"],
+      ["subagent-stop", legacyFirstChild, "turn-legacy-first"],
       ["subagent-stop", nativeFirstChild, "turn-native-first"],
     ]);
   });
@@ -260,7 +276,7 @@ describe("native hook protocol compatibility", () => {
     assert.equal(thread.last_completed_turn_id, "child-turn-1");
     assert.ok(thread.completed_at);
     assert.equal(thread.direct_child_root_id, undefined);
-    assert.equal(state.sessions[sessionId]!.threads[parentId], undefined);
+    assert.equal(state.sessions[sessionId]!.threads[parentId]?.kind, "leader");
     assert.equal(state.sessions[parentId], undefined);
   });
 
@@ -280,7 +296,7 @@ describe("native hook protocol compatibility", () => {
     for (const partitionId of [sessionId, parentId, "previous-canonical-session"]) {
       const thread = state.sessions[partitionId]?.threads[agentId];
       assert.equal(thread?.kind, "subagent");
-      assert.equal(thread?.completion_source, "native_stop_event");
+      assert.equal(thread?.completion_source, "native_stop_event", `partition ${partitionId}`);
       assert.equal(thread?.last_completed_turn_id, "child-turn-1");
       assert.ok(thread?.completed_at);
       assert.equal(thread?.status, "closed");

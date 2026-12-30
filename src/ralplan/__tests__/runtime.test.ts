@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { readModeState, startMode } from '../../modes/base.js';
 import { getBaseStateDir, getStatePath } from '../../state/paths.js';
 import { writeRoleRoutingMarker } from '../../subagents/role-routing-marker.js';
-import { readSubagentTrackingState, subagentTrackingPath } from '../../subagents/tracker.js';
+import { readSubagentTrackingState, recordSubagentTurnForSession, subagentTrackingPath } from '../../subagents/tracker.js';
 import { cancelRalplanConsensus, isCompletedAdvisoryCatchRecovery, runRalplanConsensus, __buildRalplanConsensusGateForTests, __recordRalplanSubagentTurnForTests, type RalplanReviewResult } from '../runtime.js';
 import { readCurrentRalplanAdvisory } from '../advisory.js';
 import {
@@ -42,6 +42,22 @@ async function readScopedRalplanState(cwd: string, sessionId: string): Promise<R
 }
 
 async function writeNativeSubagentTracking(cwd: string, sessionId: string, postActivation = false): Promise<void> {
+  const codexHome = join(cwd, '.test-codex-home');
+  process.env.CODEX_HOME = codexHome;
+  const transcriptsPath = join(codexHome, 'sessions');
+  await mkdir(transcriptsPath, { recursive: true });
+  for (const metadata of [
+    { id: 'thread-leader', source: 'cli' },
+    { id: 'thread-architect', source: { subagent_spawn: { parent_thread_id: 'thread-leader' } } },
+    { id: 'thread-critic', source: { subagent_spawn: { parent_thread_id: 'thread-leader' } } },
+  ]) {
+    await writeFile(join(transcriptsPath, `rollout-${metadata.id}.jsonl`), `${JSON.stringify({
+      type: 'session_meta', payload: metadata,
+    })}\n`);
+  }
+  const pointerPath = join(cwd, '.omx', 'state', 'session.json');
+  const pointer = JSON.parse(await readFile(pointerPath, 'utf-8')) as Record<string, unknown>;
+  await writeFile(pointerPath, JSON.stringify({ ...pointer, native_session_id: 'thread-leader' }, null, 2));
   const architectCompletedAt = postActivation ? new Date(Date.now() + 1_000).toISOString() : '2026-05-28T00:00:00.000Z';
   const criticStartedAt = postActivation ? new Date(Date.now() + 2_000).toISOString() : '2026-05-28T00:05:00.000Z';
   const criticCompletedAt = postActivation ? new Date(Date.now() + 3_000).toISOString() : '2026-05-28T00:10:00.000Z';
@@ -169,10 +185,11 @@ async function runApprovedAdvisoryFixture(
 }
 
 describe('ralplan runtime', () => {
-  let savedOmxEnv: Pick<NodeJS.ProcessEnv, 'OMX_ROOT' | 'OMX_STATE_ROOT' | 'OMX_TEAM_STATE_ROOT' | 'OMX_SESSION_ID'>;
+  let savedOmxEnv: Pick<NodeJS.ProcessEnv, 'CODEX_HOME' | 'OMX_ROOT' | 'OMX_STATE_ROOT' | 'OMX_TEAM_STATE_ROOT' | 'OMX_SESSION_ID'>;
 
   beforeEach(() => {
     savedOmxEnv = {
+      CODEX_HOME: process.env.CODEX_HOME,
       OMX_ROOT: process.env.OMX_ROOT,
       OMX_STATE_ROOT: process.env.OMX_STATE_ROOT,
       OMX_TEAM_STATE_ROOT: process.env.OMX_TEAM_STATE_ROOT,
@@ -186,7 +203,7 @@ describe('ralplan runtime', () => {
 
   afterEach(() => {
     __setRalplanAdvisoryLifecycleHooksForTests({});
-    for (const key of ['OMX_ROOT', 'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT', 'OMX_SESSION_ID'] as const) {
+    for (const key of ['CODEX_HOME', 'OMX_ROOT', 'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT', 'OMX_SESSION_ID'] as const) {
       const value = savedOmxEnv[key];
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
@@ -216,6 +233,54 @@ describe('ralplan runtime', () => {
       assert.equal(recorded?.role, 'architect');
       assert.ok(recorded?.completed_at);
     } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('does not promote a child-shaped pointer alias during Ralplan reviewer repair', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-review-child-shaped-alias-'));
+    const previousCodexHome = process.env.CODEX_HOME;
+    const sessionId = `ralplan-review-alias-${Date.now()}`;
+    const codexHome = join(cwd, 'codex-home');
+    const sessionsPath = join(codexHome, 'sessions');
+    const rootThreadId = 'ralplan-alias-root';
+    const aliasThreadId = 'ralplan-alias-child-shaped';
+    const childThreadId = 'ralplan-alias-reviewer-child';
+    try {
+      process.env.CODEX_HOME = codexHome;
+      await writeSessionPointer(cwd, sessionId);
+      const pointerPath = join(cwd, '.omx', 'state', 'session.json');
+      const pointer = JSON.parse(await readFile(pointerPath, 'utf-8')) as Record<string, unknown>;
+      await writeFile(pointerPath, JSON.stringify({
+        ...pointer,
+        native_session_id: rootThreadId,
+        owner_codex_session_id: aliasThreadId,
+      }));
+      await mkdir(sessionsPath, { recursive: true });
+      for (const [threadId, payload] of [
+        [rootThreadId, { id: rootThreadId, source: 'cli' }],
+        [aliasThreadId, { id: aliasThreadId, source: { subagent_spawn: { parent_thread_id: rootThreadId } } }],
+        [childThreadId, { id: childThreadId, source: { subagent_spawn: { parent_thread_id: rootThreadId } } }],
+      ] as const) {
+        await writeFile(join(sessionsPath, `rollout-${threadId}.jsonl`), `${JSON.stringify({
+          type: 'session_meta', payload,
+        })}\n`);
+      }
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: rootThreadId, kind: 'leader' });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: aliasThreadId, kind: 'subagent', leaderThreadId: rootThreadId });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: childThreadId, kind: 'leader' });
+
+      await __recordRalplanSubagentTurnForTests(cwd, sessionId, {
+        threadId: childThreadId, role: 'architect', completed: true,
+      });
+
+      const threads = (await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads;
+      assert.equal(threads?.[rootThreadId]?.kind, 'leader');
+      assert.equal(threads?.[aliasThreadId]?.kind, 'subagent');
+      assert.equal(threads?.[childThreadId]?.kind, 'subagent');
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
       await rm(cwd, { recursive: true, force: true });
     }
   });
@@ -696,6 +761,17 @@ describe('ralplan runtime', () => {
 });
 
 describe('ralplan advisory runtime', () => {
+  let savedCodexHome: string | undefined;
+
+  beforeEach(() => {
+    savedCodexHome = process.env.CODEX_HOME;
+  });
+
+  afterEach(() => {
+    if (savedCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = savedCodexHome;
+  });
+
   it('rejects the restricted Advisory start profile without its matching durable intent', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-advisory-profile-'));
     const sessionId = 'sess-advisory-profile';

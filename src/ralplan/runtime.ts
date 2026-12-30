@@ -8,10 +8,10 @@ import {
   updateModeState,
 } from '../modes/base.js';
 import { resolveWritableStateScope } from '../mcp/state-paths.js';
-import { normalizeSessionId, readSessionPointer, resolveSessionPointerContext } from '../hooks/session.js';
+import { readSessionPointer, resolveSessionPointerContext } from '../hooks/session.js';
 import { requirePersistedHandoffCarrier } from '../state/handoff-carrier.js';
 import { readSubagentTrackingState, recordProvenSubagentTurnForSession } from '../subagents/tracker.js';
-import { readLocalSessionMeta, resolveSubagentOwnershipProof } from '../subagents/ancestry.js';
+import { resolveSelectedSubagentOwnershipProof } from '../subagents/ancestry.js';
 import { getGatesForStage } from '../quality-gates/index.js';
 import {
   administrativelyAbandonRalplanAdvisory,
@@ -114,19 +114,7 @@ async function recordRalplanSubagentTurn(
     proof = await ownershipResolver(normalizedSessionId, normalizedThreadId);
   } else {
     const pointer = await readSessionPointer(resolveSessionPointerContext(cwd)).catch(() => null);
-    const pointerState = pointer?.status === 'usable' ? pointer.state : undefined;
-    const rootThreadId = normalizeSessionId(pointerState?.native_session_id);
-    if (!rootThreadId || normalizeSessionId(pointerState?.session_id) !== normalizeSessionId(normalizedSessionId)) return;
-    const rootAliases = [pointerState?.session_id, pointerState?.native_session_id, pointerState?.owner_omx_session_id,
-      pointerState?.owner_codex_session_id, pointerState?.codex_session_id]
-      .map(normalizeSessionId).filter((value): value is string => Boolean(value));
-    const resolved = await resolveSubagentOwnershipProof({
-      threadId: normalizedThreadId,
-      rootThreadId,
-      rootAliases,
-      readSessionMeta: (id) => readLocalSessionMeta(id, cwd),
-    });
-    proof = { ...resolved, rootThreadId, rootAliases };
+    proof = await resolveSelectedSubagentOwnershipProof(cwd, normalizedSessionId, normalizedThreadId, undefined, pointer ?? undefined);
   }
   if (proof.ownership !== 'subagent' || !proof.rootThreadId) {
     if (proof.ownership === 'unknown') {
@@ -153,7 +141,7 @@ export function __recordRalplanSubagentTurnForTests(
   cwd: string,
   sessionId: string,
   input: RalplanSubagentTurnInput,
-  ownershipResolver: (sessionId: string, threadId: string) => Promise<RalplanOwnershipProof>,
+  ownershipResolver?: (sessionId: string, threadId: string) => Promise<RalplanOwnershipProof>,
 ): Promise<void> {
   return recordRalplanSubagentTurn(cwd, sessionId, input, ownershipResolver);
 }

@@ -30,7 +30,18 @@ async function writeAgentTranscript(
   filename: string,
   role: 'architect' | 'critic',
 ): Promise<string> {
-  const transcriptPath = join(cwd, filename);
+  const codexHomePath = process.env.CODEX_HOME;
+  assert.ok(codexHomePath);
+  const now = new Date();
+  const transcriptDir = join(
+    codexHomePath,
+    'sessions',
+    String(now.getUTCFullYear()),
+    String(now.getUTCMonth() + 1).padStart(2, '0'),
+    String(now.getUTCDate()).padStart(2, '0'),
+  );
+  await mkdir(transcriptDir, { recursive: true });
+  const transcriptPath = join(transcriptDir, `rollout-${filename}`);
   await writeFile(
     transcriptPath,
     `${JSON.stringify({

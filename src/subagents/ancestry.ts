@@ -52,15 +52,27 @@ export async function resolveSelectedSubagentOwnershipProof(
   if (!rootThreadId || normalizeSessionId(state?.session_id) !== normalizeSessionId(sessionId)) {
     return { ownership: 'unknown', provenSubagentThreadIds: [], rootAliases: [] };
   }
-  const rootAliases = [state?.session_id, state?.native_session_id, state?.owner_omx_session_id,
+  const candidateRootAliases = [...new Set([state?.session_id, state?.native_session_id, state?.owner_omx_session_id,
     state?.owner_codex_session_id, state?.codex_session_id]
-    .map(normalizeSessionId).filter((value): value is string => Boolean(value));
+    .map(normalizeSessionId).filter((value): value is string => Boolean(value)))];
+  const readMetadata = (id: string) => readLocalSessionMeta(id, cwd, id === threadId ? exactInitialTranscriptPath : undefined);
+  const rootAliases = [rootThreadId];
+  for (const alias of candidateRootAliases) {
+    if (alias === rootThreadId) continue;
+    const aliasProof = await resolveSubagentOwnershipProof({
+      threadId: alias,
+      rootThreadId: alias,
+      requireRootMetadata: true,
+      readSessionMeta: readMetadata,
+    });
+    if (aliasProof.ownership === 'leader') rootAliases.push(alias);
+  }
   return {
     ...await resolveSubagentOwnershipProof({
       threadId,
       rootThreadId,
       rootAliases,
-      readSessionMeta: (id) => readLocalSessionMeta(id, cwd, id === threadId ? exactInitialTranscriptPath : undefined),
+      readSessionMeta: readMetadata,
     }),
     rootThreadId,
     rootAliases,
@@ -73,6 +85,7 @@ export interface SubagentOwnershipProof {
   ownership: SubagentOwnership;
   /** Exact, fully verified child-to-root IDs. Empty unless ownership is proven. */
   provenSubagentThreadIds: string[];
+  rootThreadId?: string;
 }
 
 export interface SessionMetadata {
@@ -84,7 +97,46 @@ export interface ResolveSubagentOwnershipOptions {
   threadId: string;
   rootThreadId: string;
   rootAliases?: readonly string[];
+  /** Require the selected root itself to have exact, root-shaped session metadata. */
+  requireRootMetadata?: boolean;
   readSessionMeta: (threadId: string) => Promise<SessionMetadata | null>;
+}
+
+/** Prove a child chain up to the exact root-shaped session_meta record. */
+export async function resolveSubagentOwnershipToRootProof(
+  options: Pick<ResolveSubagentOwnershipOptions, 'threadId' | 'readSessionMeta'>,
+): Promise<SubagentOwnershipProof> {
+  const threadId = nonEmptyString(options.threadId);
+  if (!threadId) return { ownership: 'unknown', provenSubagentThreadIds: [] };
+  const seen = new Set([threadId]);
+  const provenSubagentThreadIds: string[] = [];
+  let current = threadId;
+  while (true) {
+    let metadata: SessionMetadata | null;
+    try {
+      metadata = await options.readSessionMeta(current);
+    } catch {
+      return { ownership: 'unknown', provenSubagentThreadIds: [] };
+    }
+    const payload = object(metadata?.payload);
+    if (metadata?.type !== 'session_meta' || !payload || nonEmptyString(payload.id) !== current) {
+      return { ownership: 'unknown', provenSubagentThreadIds: [] };
+    }
+    const parent = parentIds(payload);
+    if (parent.conflicting) return { ownership: 'unknown', provenSubagentThreadIds: [] };
+    if (!parent.parentId) {
+      if (!isProvenRootSessionMetadata(payload, current)) {
+        return { ownership: 'unknown', provenSubagentThreadIds: [] };
+      }
+      return provenSubagentThreadIds.length > 0
+        ? { ownership: 'subagent', rootThreadId: current, provenSubagentThreadIds }
+        : { ownership: 'leader', rootThreadId: current, provenSubagentThreadIds: [] };
+    }
+    if (seen.has(parent.parentId)) return { ownership: 'unknown', provenSubagentThreadIds: [] };
+    provenSubagentThreadIds.push(current);
+    seen.add(parent.parentId);
+    current = parent.parentId;
+  }
 }
 
 function object(value: unknown): JsonObject | null {
@@ -99,9 +151,9 @@ function nonEmptyString(value: unknown): string | undefined {
   return result || undefined;
 }
 
-function parentIds(payloadValue: unknown): { parentId?: string; conflicting: boolean } {
+function parentIds(payloadValue: unknown): { parentId?: string; conflicting: boolean; declared: boolean } {
   const payload = object(payloadValue);
-  if (!payload) return { conflicting: false };
+  if (!payload) return { conflicting: false, declared: false };
   const source = object(payload.source);
   const subagent = object(source?.subagent);
   const threadSpawn = object(subagent?.thread_spawn);
@@ -113,10 +165,28 @@ function parentIds(payloadValue: unknown): { parentId?: string; conflicting: boo
   add(object(source?.subagent_spawn), 'parent_thread_id');
   add(threadSpawn, 'parent_thread_id');
   add(subagent, 'parent_thread_id');
-  if (declarations.some((value) => !nonEmptyString(value))) return { conflicting: true };
+  if (declarations.some((value) => !nonEmptyString(value))) return { conflicting: true, declared: true };
   const values = declarations.map((value) => nonEmptyString(value) as string);
   const distinct = new Set(values);
-  return { parentId: values[0], conflicting: distinct.size > 1 };
+  return { parentId: values[0], conflicting: distinct.size > 1, declared: declarations.length > 0 };
+}
+
+function isProvenRootSessionMetadata(payload: JsonObject, threadId: string): boolean {
+  const sourceValue = payload.source;
+  const source = object(sourceValue);
+  const sourceName = nonEmptyString(sourceValue)?.toLowerCase();
+  const knownRootSource = sourceName !== undefined
+    && ['cli', 'vscode', 'exec', 'mcp', 'appserver'].includes(sourceName);
+  const hasRootSource = knownRootSource || Boolean(nonEmptyString(source?.custom));
+  const hasChildShape = Object.hasOwn(source ?? {}, 'subagent_spawn')
+    || Object.hasOwn(source ?? {}, 'subagent')
+    || nonEmptyString(payload.thread_source)?.toLowerCase() === 'subagent';
+  const parent = parentIds(payload);
+  return nonEmptyString(payload.id) === threadId
+    && hasRootSource
+    && !hasChildShape
+    && !parent.declared
+    && !parent.conflicting;
 }
 
 /** Prove ownership by following exact, self-identified metadata to the selected root. */
@@ -128,7 +198,18 @@ export async function resolveSubagentOwnershipProof(
   const rootId = nonEmptyString(options.rootThreadId);
   if (!threadId || !rootId) return unknown;
   const roots = new Set([rootId, ...(options.rootAliases ?? []).map(nonEmptyString).filter((id): id is string => Boolean(id))]);
-  if (roots.has(threadId)) return { ownership: 'leader', provenSubagentThreadIds: [] };
+  if (roots.has(threadId)) {
+    let metadata: SessionMetadata | null;
+    try {
+      metadata = await options.readSessionMeta(threadId);
+    } catch {
+      return unknown;
+    }
+    const payload = object(metadata?.payload);
+    return metadata?.type === 'session_meta' && payload && isProvenRootSessionMetadata(payload, threadId)
+      ? { ownership: 'leader', provenSubagentThreadIds: [] }
+      : unknown;
+  }
 
   const seen = new Set<string>([threadId]);
   const provenSubagentThreadIds: string[] = [];
@@ -146,6 +227,18 @@ export async function resolveSubagentOwnershipProof(
     const parent = parentIds(payload);
     if (parent.conflicting || !parent.parentId) return unknown;
     if (roots.has(parent.parentId)) {
+      if (options.requireRootMetadata) {
+        let rootMetadata: SessionMetadata | null;
+        try {
+          rootMetadata = await options.readSessionMeta(parent.parentId);
+        } catch {
+          return unknown;
+        }
+        const rootPayload = object(rootMetadata?.payload);
+        if (rootMetadata?.type !== 'session_meta' || !rootPayload || !isProvenRootSessionMetadata(rootPayload, parent.parentId)) {
+          return unknown;
+        }
+      }
       return { ownership: 'subagent', provenSubagentThreadIds: [...provenSubagentThreadIds, current] };
     }
     if (seen.has(parent.parentId)) return unknown;

@@ -89,7 +89,7 @@ import {
 } from './notify-hook/team-worker.js';
 import { DEFAULT_MARKER } from './tmux-hook-engine.js';
 import { sameFilePath } from '../utils/paths.js';
-import { resolveSubagentOwnershipProof, readLocalSessionMeta } from '../subagents/ancestry.js';
+import { resolveSelectedSubagentOwnershipProof } from '../subagents/ancestry.js';
 import {
   MAX_NOTIFY_ARGV_JSON_BYTES,
   extractRawJsonStringField,
@@ -780,6 +780,7 @@ async function main() {
   // 0.5. Track leader + native subagent thread activity (lead session only)
   let notifyOwnership: 'leader' | 'subagent' | 'unknown' = 'unknown';
   let provenSubagentThreadIds: string[] = [];
+  let provenRootAliases: string[] = [];
   if (!isTeamWorker && canWriteLeaderScopedState) {
     try {
       const threadId = safeString(payload['thread-id'] || payload.thread_id || '');
@@ -789,22 +790,11 @@ async function main() {
       const pointerState = pointer?.status === 'usable' ? pointer.state : undefined;
       const rootThreadId = normalizeSessionId(pointerState?.native_session_id);
       const pointerSessionId = normalizeSessionId(pointerState?.session_id);
-      const rootAliases = [
-        pointerState?.session_id,
-        pointerState?.native_session_id,
-        pointerState?.owner_omx_session_id,
-        pointerState?.owner_codex_session_id,
-        pointerState?.codex_session_id,
-      ].map(normalizeSessionId).filter((value): value is string => Boolean(value));
       if (effectiveSessionId && threadId && rootThreadId && pointerSessionId === normalizeSessionId(effectiveSessionId)) {
-        const proof = await resolveSubagentOwnershipProof({
-          threadId,
-          rootThreadId,
-          rootAliases,
-          readSessionMeta: (id) => readLocalSessionMeta(id, cwd),
-        });
+        const proof = await resolveSelectedSubagentOwnershipProof(cwd, effectiveSessionId, threadId, undefined, pointer);
         notifyOwnership = proof.ownership;
         provenSubagentThreadIds = proof.provenSubagentThreadIds;
+        provenRootAliases = proof.rootAliases;
       }
       if (effectiveSessionId && threadId && notifyOwnership !== 'unknown') {
         const { readSubagentTrackingState, recordProvenSubagentTurnForSession } = await import('../subagents/tracker.js');
@@ -848,7 +838,7 @@ async function main() {
                   ...(resolvedOutputRef?.ok ? { finalOutputRef: resolvedOutputRef.reference } : {}),
                 }
               : {}),
-          }, rootThreadId, rootAliases, provenSubagentThreadIds);
+          }, rootThreadId, provenRootAliases, provenSubagentThreadIds);
         }
       }
     } catch {

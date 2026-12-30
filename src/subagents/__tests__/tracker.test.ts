@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { __setCrossProcessPublishBarrierForTest, __setCrossProcessQuarantineBarrierForTest, consumeDirectChildReopenContext, CrossProcessLockLostError, SILVER_RULE_GUIDANCE, buildSubagentResumeLedger, CROSS_PROCESS_LOCK_ARTIFACT_SWEEP_CAP, CROSS_PROCESS_LOCK_LEASE_MS, createSubagentTrackingState, crossProcessLockPath, DESCRIPTIVE_ADAPTED_PROVENANCE, fenceNativeSubagentAuthorities, forceGlobalAuthorityDenial, recordNativeSubagentAuthorityObservation, recordSubagentTurn, recordSubagentTurnForSession, NATIVE_SUBAGENT_PROVENANCE, readProcessStartIdentity, readSubagentTrackingState, readSubagentTrackingStateStrict, repairPersistedRootIdentity, revokeNativeSubagentAuthorities, selectReusableSubagentEntry, subagentTrackingPath, summarizeSubagentSession, withCrossProcessFileLockSync, writeSubagentTrackingState } from '../tracker.js';
+import { __setCrossProcessPublishBarrierForTest, __setCrossProcessQuarantineBarrierForTest, consumeDirectChildReopenContext, CrossProcessLockLostError, SILVER_RULE_GUIDANCE, buildSubagentResumeLedger, CROSS_PROCESS_LOCK_ARTIFACT_SWEEP_CAP, CROSS_PROCESS_LOCK_LEASE_MS, createSubagentTrackingState, crossProcessLockPath, DESCRIPTIVE_ADAPTED_PROVENANCE, fenceNativeSubagentAuthorities, forceGlobalAuthorityDenial, recordNativeSubagentAuthorityObservation, recordProvenSubagentTurnForSession, recordSubagentTurn, recordSubagentTurnForSession, NATIVE_SUBAGENT_PROVENANCE, readProcessStartIdentity, readSubagentTrackingState, readSubagentTrackingStateStrict, repairPersistedRootIdentity, revokeNativeSubagentAuthorities, selectReusableSubagentEntry, subagentTrackingPath, summarizeSubagentSession, withCrossProcessFileLockSync, writeSubagentTrackingState } from '../tracker.js';
 import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, LEADER_CONDUCTOR_SILVER_RULE } from '../../leader/contract.js';
 import { NATIVE_SUBAGENT_ROLE_ROUTING_MARKER_FILE, readRoleRoutingMarker, writeRoleRoutingMarker } from '../role-routing-marker.js';
 
@@ -211,15 +211,16 @@ describe('subagents/tracker', () => {
     }
   });
 
-  it('atomically revokes conflicting direct-child authority across correlation records', () => {
+  it('limits conflicting direct-child revocation to the selected root scope', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-conflict-'));
     try {
       recordNativeSubagentAuthorityObservation(cwd, { sessionIds: ['canonical', 'root-a'], childThreadId: 'child', parentThreadId: 'root-a', rootNativeSessionId: 'root-a' });
       recordNativeSubagentAuthorityObservation(cwd, { sessionIds: ['canonical', 'root-b'], childThreadId: 'child', parentThreadId: 'root-b', rootNativeSessionId: 'root-b' });
       const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
       assert.equal(state.sessions.canonical.threads.child.reopen_authority_revoked, true);
-      assert.equal(state.sessions['root-a'].threads.child.reopen_authority_revoked, true);
-      assert.equal(state.sessions['root-b'].threads.child.reopen_authority_revoked, true);
+      assert.equal(state.sessions['root-a'].threads.child.reopen_authority_revoked, undefined,
+        'the prior root partition is outside the newly selected root scope');
+      assert.equal(state.sessions['root-b'], undefined, 'conflicting root evidence must not create a positive child row');
       assert.equal(state.sessions.canonical.threads.child.reopen_authority_conflict_reason, 'root_or_parent_mismatch');
       recordNativeSubagentAuthorityObservation(cwd, { sessionIds: ['canonical', 'root-a'], childThreadId: 'child', parentThreadId: 'root-a', rootNativeSessionId: 'root-a' });
       const repaired = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
@@ -1281,8 +1282,87 @@ describe('subagents/tracker', () => {
       const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
       assert.equal(state.sessions.canonical.threads.child.reopen_authority_revoked, true);
       assert.equal(state.sessions.root.threads.child.reopen_authority_revoked, true);
-      assert.equal(state.sessions['nested-parent'].threads.child.reopen_authority_revoked, true);
+      assert.equal(state.sessions['nested-parent'], undefined, 'incomplete nested proof must not create a child row');
       assert.equal(consumeDirectChildReopenContext(cwd, { sessionId: 'canonical', rootNativeSessionId: 'root', source: 'resume' }), null);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('repairs a complete nested chain while revoking a stale direct-child binding', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-tracker-direct-to-proven-nested-'));
+    try {
+      recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['canonical', 'root'],
+        childThreadId: 'leaf',
+        parentThreadId: 'root',
+        rootNativeSessionId: 'root',
+        authorityEvidence: 'valid',
+      });
+      recordSubagentTurnForSession(cwd, { sessionId: 'root', threadId: 'parent', kind: 'leader' });
+
+      assert.equal(recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['canonical', 'root', 'parent'],
+        childThreadId: 'leaf',
+        parentThreadId: 'parent',
+        rootNativeSessionId: 'root',
+        authorityEvidence: 'valid',
+        provenSubagentThreadIds: ['leaf', 'parent'],
+        nativeStart: { turnId: 'nested-start' },
+      }), true);
+
+      const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
+      assert.equal(state.sessions.root.leader_thread_id, 'root');
+      assert.equal(state.sessions.root.threads.root.kind, 'leader');
+      assert.equal(state.sessions.root.threads.parent.kind, 'subagent');
+      assert.equal(state.sessions.root.threads.leaf.kind, 'subagent');
+      assert.equal(state.sessions.root.threads.leaf.reopen_authority_revoked, true);
+      assert.equal(consumeDirectChildReopenContext(cwd, {
+        sessionId: 'canonical', rootNativeSessionId: 'root', source: 'resume',
+      }), null);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps same-ID bindings in a foreign root partition when repairing a proven nested chain', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-tracker-foreign-scope-repair-'));
+    try {
+      recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['canonical-a', 'root-a'], childThreadId: 'shared-child',
+        parentThreadId: 'root-a', rootNativeSessionId: 'root-a', authorityEvidence: 'valid',
+      });
+      recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['canonical-b', 'root-b'], childThreadId: 'foreign-child',
+        parentThreadId: 'root-b', rootNativeSessionId: 'root-b', authorityEvidence: 'valid',
+      });
+      type TestState = { sessions: Record<string, { threads: Record<string, Record<string, unknown>> }> };
+      const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8')) as TestState;
+      state.sessions['canonical-a'].threads['shared-child'].direct_child_root_id = 'root-b';
+      state.sessions['canonical-a'].threads['shared-child'].direct_child_parent_id = 'root-b';
+      const foreignThread = state.sessions['canonical-b'].threads['foreign-child'];
+      delete state.sessions['canonical-b'].threads['foreign-child'];
+      state.sessions['canonical-b'].threads['shared-child'] = { ...foreignThread, thread_id: 'shared-child' };
+      const foreignRootThread = state.sessions['root-b'].threads['foreign-child'];
+      delete state.sessions['root-b'].threads['foreign-child'];
+      state.sessions['root-b'].threads['shared-child'] = { ...foreignRootThread, thread_id: 'shared-child' };
+      writeFileSync(subagentTrackingPath(cwd), JSON.stringify(state));
+
+      assert.equal(recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['canonical-a', 'root-a', 'parent-a'],
+        childThreadId: 'shared-child',
+        parentThreadId: 'parent-a',
+        rootNativeSessionId: 'root-a',
+        authorityEvidence: 'valid',
+        provenSubagentThreadIds: ['shared-child', 'parent-a'],
+      }), true);
+
+      const repaired = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8')) as TestState;
+      assert.equal(repaired.sessions['canonical-a'].threads['shared-child'].reopen_authority_revoked, true);
+      assert.equal(repaired.sessions['root-b'].threads['shared-child'].direct_child_root_id, 'root-b');
+      assert.equal(repaired.sessions['root-b'].threads['shared-child'].reopen_authority_revoked, undefined);
+      assert.equal(repaired.sessions['canonical-b'].threads['shared-child'].direct_child_root_id, 'root-b');
+      assert.equal(repaired.sessions['canonical-b'].threads['shared-child'].reopen_authority_revoked, undefined);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -1351,14 +1431,11 @@ describe('subagents/tracker', () => {
     for (const authorityEvidence of ['absent', 'untrusted'] as const) {
       const cwd = mkdtempSync(join(tmpdir(), `omx-3284-tracker-${authorityEvidence}-fresh-`));
       try {
-        recordNativeSubagentAuthorityObservation(cwd, { sessionIds: ['canonical', 'root'], childThreadId: 'child', parentThreadId: 'root', rootNativeSessionId: 'root', authorityEvidence });
-        const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
-        assert.equal(state.sessions.canonical.threads.child.direct_child_root_id, undefined);
-        const context = consumeDirectChildReopenContext(cwd, { sessionId: 'canonical', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
-        // Fail-closed denial: no authority, no bookkeeping, no resume output. An
-        // explicit exclusion notice is allowed in place of a bare null.
-        assert.doesNotMatch(context, /resume_agent\(/);
-        assert.equal(JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8')).sessions.canonical.threads.child.resume_requested_at, undefined);
+        assert.equal(recordNativeSubagentAuthorityObservation(cwd, {
+          sessionIds: ['canonical', 'root'], childThreadId: 'child', parentThreadId: 'root',
+          rootNativeSessionId: 'root', authorityEvidence,
+        }), false);
+        assert.equal(existsSync(subagentTrackingPath(cwd)), false);
       } finally {
         rmSync(cwd, { recursive: true, force: true });
       }
@@ -1368,19 +1445,71 @@ describe('subagents/tracker', () => {
   it('does not infer parent or child ownership when the selected root is absent', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-tracker-no-root-'));
     try {
-      recordNativeSubagentAuthorityObservation(cwd, {
+      assert.equal(recordNativeSubagentAuthorityObservation(cwd, {
         sessionIds: ['canonical'],
         childThreadId: 'child',
         parentThreadId: 'unproven-parent',
         rootNativeSessionId: '',
         authorityEvidence: 'absent',
-      });
+      }), false);
+      assert.equal(existsSync(subagentTrackingPath(cwd)), false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('records the proven root Leader when the first exact native event is nested', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-tracker-nested-first-'));
+    try {
+      assert.equal(recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['root', 'parent'],
+        childThreadId: 'leaf',
+        parentThreadId: 'parent',
+        rootNativeSessionId: 'root',
+        authorityEvidence: 'valid',
+        provenSubagentThreadIds: ['leaf', 'parent'],
+        nativeStart: { turnId: 'leaf-start' },
+      }), true);
       const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
-      const threads = state.sessions.canonical.threads;
-      assert.equal(threads['unproven-parent'], undefined);
-      assert.equal(threads.child.kind, 'subagent');
-      assert.equal(threads.child.leader_thread_id, undefined);
-      assert.equal(state.sessions.canonical.leader_thread_id, undefined);
+      assert.equal(state.sessions.root.leader_thread_id, 'root');
+      assert.equal(state.sessions.root.threads.root.kind, 'leader');
+      assert.equal(state.sessions.root.threads.parent.kind, 'subagent');
+      assert.equal(state.sessions.root.threads.leaf.kind, 'subagent');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('revokes a stale direct-child grant when a Stop proves nested ancestry', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-tracker-nested-stop-first-'));
+    try {
+      recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['root'],
+        childThreadId: 'leaf',
+        parentThreadId: 'root',
+        rootNativeSessionId: 'root',
+        authorityEvidence: 'valid',
+      });
+      await recordProvenSubagentTurnForSession(cwd, {
+        sessionId: 'root',
+        threadId: 'leaf',
+        turnId: 'leaf-stop',
+        kind: 'subagent',
+        ownershipProven: true,
+        leaderThreadId: 'root',
+        completed: true,
+        completionSource: 'native_stop_event',
+      }, 'root', [], ['leaf', 'parent']);
+      const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
+      assert.equal(state.sessions.root.leader_thread_id, 'root');
+      assert.equal(state.sessions.root.threads.root.kind, 'leader');
+      assert.equal(state.sessions.root.threads.parent.kind, 'subagent');
+      assert.equal(state.sessions.root.threads.leaf.kind, 'subagent');
+      assert.equal(state.sessions.root.threads.leaf.reopen_authority_revoked, true);
+      assert.equal(consumeDirectChildReopenContext(cwd, {
+        sessionId: 'root', rootNativeSessionId: 'root', source: 'resume',
+      }), null);
+      assert.equal(state.sessions.root.threads.leaf.completion_source, 'native_stop_event');
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

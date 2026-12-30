@@ -4433,6 +4433,29 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
     }
   });
 
+  it("does not record a child SessionStart when native identity aliases conflict", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-session-start-conflicting-child-aliases-"));
+    try {
+      const sessionId = "conflicting-child-alias-session";
+      const rootId = "conflicting-child-alias-root";
+      const childId = "conflicting-child-alias-child";
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      const transcriptPath = join(cwd, "child-session-meta.jsonl");
+      await writeFile(transcriptPath, `${JSON.stringify({
+        type: "session_meta",
+        payload: { id: childId, source: { subagent_spawn: { parent_thread_id: rootId } } },
+      })}\n`);
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SessionStart", cwd, session_id: childId, sessionId: rootId, transcript_path: transcriptPath,
+      }, { cwd });
+
+      assert.equal((await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads[childId], undefined);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("issue #3284 enforces the native alias truth table and root-context failure precedence", () => {
     assert.deepEqual(readUnambiguousSessionStartNativeId(undefined), { ok: false, reason: "missing" });
     assert.deepEqual(readUnambiguousSessionStartNativeId({ session_id: "root", sessionId: "root" }), { ok: true, value: "root" });
@@ -5994,7 +6017,11 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
 
   it("repairs a stale child Leader classification from exact SubagentStop and Stop proof", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-stop-repair-leader-"));
+    const originalCodexHome = process.env.CODEX_HOME;
     try {
+      const codexHome = join(cwd, "codex-home");
+      process.env.CODEX_HOME = codexHome;
+      await mkdir(join(codexHome, "sessions"), { recursive: true });
       const sessionId = "stop-repair-session";
       const rootId = "stop-repair-root";
       await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
@@ -6005,11 +6032,19 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         ["subagent-stop-child", "SubagentStop"],
         ["generic-stop-child", "Stop"],
       ] as const) {
+        const parentId = hookEventName === "Stop" ? "generic-stop-parent" : rootId;
         const transcript = join(cwd, `${childId}.jsonl`);
         await writeFile(transcript, `${JSON.stringify({
           type: "session_meta",
-          payload: { id: childId, source: { subagent_spawn: { parent_thread_id: rootId } } },
+          payload: { id: childId, source: { subagent_spawn: { parent_thread_id: parentId } } },
         })}\n`);
+        if (parentId !== rootId) {
+          await writeFile(join(codexHome, "sessions", `rollout-${parentId}.jsonl`), `${JSON.stringify({
+            type: "session_meta",
+            payload: { id: parentId, source: { subagent_spawn: { parent_thread_id: rootId } } },
+          })}\n`);
+          await recordSubagentTurnForSession(cwd, { sessionId, threadId: parentId, kind: "leader" });
+        }
         await recordSubagentTurnForSession(cwd, { sessionId, threadId: childId, kind: "leader" });
 
         await dispatchCodexNativeHook({
@@ -6027,8 +6062,145 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         assert.equal(session?.leader_thread_id, rootId);
         assert.equal(session?.threads[rootId]?.kind, "leader");
         assert.equal(session?.threads[childId]?.kind, "subagent", `${hookEventName} proof should demote the stale Leader row`);
+        if (parentId !== rootId) {
+          assert.equal(session?.threads[parentId]?.kind, "subagent", "generic Stop must repair the complete proven ancestor chain");
+        }
       }
     } finally {
+      if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = originalCodexHome;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("suppresses root Stop effects when the child thread has no exact ownership proof", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-unknown-child-stop-"));
+    try {
+      const sessionId = "unknown-child-stop-root-session";
+      const rootId = "unknown-child-stop-root-thread";
+      const childId = "unknown-child-stop-child-thread";
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      await mkdir(join(cwd, ".omx", "state", "sessions", sessionId, "ralplan-advisory"), { recursive: true });
+      const transcriptPath = join(cwd, "unknown-child-stop.jsonl");
+      await writeFile(transcriptPath, `${JSON.stringify({
+        type: "session_meta", payload: { id: childId, source: { subagent_spawn: {} } },
+      })}\n`);
+      let reconciliations = 0;
+
+      const result = await dispatchCodexNativeHook({
+        hook_event_name: "Stop", cwd, session_id: sessionId, thread_id: childId,
+        transcript_path: transcriptPath,
+      }, {
+        cwd,
+        selectedPointerForTest: { status: "usable", state: { session_id: sessionId, native_session_id: rootId } } as never,
+        reconcileRalplanAdvisoryFn: async () => {
+          reconciliations += 1;
+          return null;
+        },
+      });
+
+      assert.equal(result.outputJson, null);
+      assert.equal(reconciliations, 0, "unknown child Stop must not reach root lifecycle handling");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps an unknown child Stop out of root handling when the selected pointer is absent", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-unknown-child-stop-no-pointer-"));
+    try {
+      const sessionId = "unknown-child-no-pointer-session";
+      const childId = "unknown-child-no-pointer-thread";
+      await mkdir(join(cwd, ".omx", "state", "sessions", sessionId, "ralplan-advisory"), { recursive: true });
+      const transcriptPath = join(cwd, "unknown-child-stop.jsonl");
+      await writeFile(transcriptPath, `${JSON.stringify({
+        type: "session_meta", payload: { id: childId, source: { subagent_spawn: {} } },
+      })}\n`);
+      let reconciliations = 0;
+
+      const result = await dispatchCodexNativeHook({
+        hook_event_name: "Stop", cwd, session_id: sessionId, thread_id: childId, transcript_path: transcriptPath,
+      }, {
+        cwd,
+        reconcileRalplanAdvisoryFn: async () => {
+          reconciliations += 1;
+          return null;
+        },
+      });
+
+      assert.equal(result.outputJson, null);
+      assert.equal(reconciliations, 0);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("allows a selected root Stop with a non-native correlation thread_id", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-root-stop-correlation-id-"));
+    try {
+      const sessionId = "root-stop-correlation-session";
+      const rootId = "root-stop-correlation-native-root";
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      await mkdir(join(cwd, ".omx", "state", "sessions", sessionId, "ralplan-advisory"), { recursive: true });
+      let reconciliations = 0;
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "Stop", cwd, session_id: rootId, thread_id: "event-correlation-id",
+      }, {
+        cwd,
+        reconcileRalplanAdvisoryFn: async () => {
+          reconciliations += 1;
+          return null;
+        },
+      });
+
+      assert.equal(reconciliations, 1, "selected pointer plus matching Stop session proves the root event");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("does not promote a child-shaped pointer alias during exact-chain Stop repair", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-unproven-root-alias-"));
+    const originalCodexHome = process.env.CODEX_HOME;
+    try {
+      const codexHome = join(cwd, "codex-home");
+      process.env.CODEX_HOME = codexHome;
+      await mkdir(join(codexHome, "sessions"), { recursive: true });
+      const sessionId = "alias-proof-session";
+      const rootId = "alias-proof-root-thread";
+      const aliasId = "alias-proof-child-shaped-thread";
+      const childId = "alias-proof-leaf-thread";
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      await writeFile(join(codexHome, "sessions", `rollout-${rootId}.jsonl`), `${JSON.stringify({
+        type: "session_meta", payload: { id: rootId, source: "cli" },
+      })}\n`);
+      await writeFile(join(codexHome, "sessions", `rollout-${aliasId}.jsonl`), `${JSON.stringify({
+        type: "session_meta", payload: { id: aliasId, source: { subagent_spawn: { parent_thread_id: rootId } } },
+      })}\n`);
+      const leafTranscript = join(cwd, "alias-proof-leaf.jsonl");
+      await writeFile(leafTranscript, `${JSON.stringify({
+        type: "session_meta", payload: { id: childId, source: { subagent_spawn: { parent_thread_id: rootId } } },
+      })}\n`);
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: rootId, kind: "leader" });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: aliasId, kind: "subagent", leaderThreadId: rootId });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: childId, kind: "leader" });
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "Stop", cwd, session_id: sessionId, thread_id: childId,
+        transcript_path: leafTranscript,
+      }, {
+        cwd,
+        selectedPointerForTest: { status: "usable", state: { session_id: sessionId, native_session_id: rootId, owner_codex_session_id: aliasId } } as never,
+      });
+
+      const threads = (await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads;
+      assert.equal(threads?.[rootId]?.kind, "leader");
+      assert.equal(threads?.[aliasId]?.kind, "subagent");
+      assert.equal(threads?.[childId]?.kind, "subagent");
+    } finally {
+      if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = originalCodexHome;
       await rm(cwd, { recursive: true, force: true });
     }
   });
@@ -6380,14 +6552,30 @@ export function onHookEvent(event) {
       const parentSessionId = "team-worker-native-session";
       const childThreadId = "team-worker-native-child";
       const turnId = "team-worker-child-turn";
-      await dispatchCodexNativeHook({
+      const stopPayload = {
         hook_event_name: "SubagentStop",
         cwd: workerCwd,
         session_id: parentSessionId,
         agent_id: childThreadId,
         agent_type: "executor",
         turn_id: turnId,
-      }, { cwd: workerCwd });
+      };
+      await dispatchCodexNativeHook(stopPayload, { cwd: workerCwd });
+
+      assert.equal((await readSubagentTrackingState(workerCwd)).sessions[parentSessionId]?.threads[childThreadId], undefined,
+        "Team worker Stop without exact child Parent metadata must remain unknown");
+      assert.equal(existsSync(eventsPath), false, "unproven Team Stop must not dispatch completion");
+
+      const childTranscriptPath = join(codexHome, "sessions", "rollout-team-worker-child.jsonl");
+      await mkdir(join(codexHome, "sessions"), { recursive: true });
+      await writeFile(join(codexHome, "sessions", "rollout-team-worker-root.jsonl"), `${JSON.stringify({
+        type: "session_meta", payload: { id: parentSessionId, source: "cli" },
+      })}\n`);
+      await writeFile(childTranscriptPath, `${JSON.stringify({
+        type: "session_meta",
+        payload: { id: childThreadId, source: { subagent_spawn: { parent_thread_id: parentSessionId } } },
+      })}\n`);
+      await dispatchCodexNativeHook({ ...stopPayload, agent_transcript_path: childTranscriptPath }, { cwd: workerCwd });
 
       const tracking = await readSubagentTrackingState(workerCwd);
       const child = tracking.sessions[parentSessionId]?.threads[childThreadId];
@@ -6430,7 +6618,7 @@ export function onHookEvent(event) {
     }
   });
 
-  it("tracks native child SessionStart events under verified Team worker parents", async () => {
+  it("proves Team child SessionStart descendants through exact root metadata", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-team-worker-child-start-"));
     const workerCwd = realpathSync(await mkdtemp(join(tmpdir(), "omx-native-hook-team-worker-child-worktree-")));
     const originalCodexHome = process.env.CODEX_HOME;
@@ -6459,12 +6647,24 @@ export function onHookEvent(event) {
       const workerSessionId = "team-worker-native-session";
       const childSessionId = "team-worker-child-session";
       const grandchildSessionId = "team-worker-grandchild-session";
+      const sessionTranscripts = join(codexHome, "sessions");
+      await mkdir(sessionTranscripts, { recursive: true });
+      await writeFile(join(sessionTranscripts, `rollout-${workerSessionId}.jsonl`), `${JSON.stringify({
+        type: "session_meta", payload: { id: workerSessionId, source: "cli" },
+      })}\n`);
       for (const [sessionId, parentThreadId] of [
         [childSessionId, workerSessionId],
         [grandchildSessionId, childSessionId],
       ]) {
         const transcriptPath = join(workerCwd, `${sessionId}.jsonl`);
         await writeFile(transcriptPath, `${JSON.stringify({
+          type: "session_meta",
+          payload: {
+            id: sessionId,
+            source: { subagent: { thread_spawn: { parent_thread_id: parentThreadId } } },
+          },
+        })}\n`);
+        await writeFile(join(sessionTranscripts, `rollout-${sessionId}.jsonl`), `${JSON.stringify({
           type: "session_meta",
           payload: {
             id: sessionId,
@@ -6481,23 +6681,46 @@ export function onHookEvent(event) {
 
       assert.equal(existsSync(eventsPath), false, "Team worker child starts must not dispatch in the leader session scope");
       const trackingAfterStarts = await readSubagentTrackingState(workerCwd);
+      assert.equal(trackingAfterStarts.sessions[workerSessionId]?.threads[workerSessionId]?.kind, "leader");
       assert.equal(trackingAfterStarts.sessions[workerSessionId]?.threads[childSessionId]?.kind, "subagent");
-      assert.equal(trackingAfterStarts.sessions[childSessionId]?.threads[grandchildSessionId]?.kind, "subagent");
+      assert.equal(trackingAfterStarts.sessions[workerSessionId]?.threads[grandchildSessionId]?.kind, "subagent");
 
       const leafSessionId = "team-worker-leaf-session";
       const turnId = "team-worker-leaf-turn";
+      const leafTranscript = join(workerCwd, `${leafSessionId}.jsonl`);
+      await writeFile(leafTranscript, `${JSON.stringify({
+        type: "session_meta",
+        payload: { id: leafSessionId, source: { subagent_spawn: { parent_thread_id: grandchildSessionId } } },
+      })}\n`);
+      const beforeUnprovenStop = await readSubagentTrackingState(workerCwd);
       await dispatchCodexNativeHook({
         hook_event_name: "SubagentStop",
         cwd: workerCwd,
         session_id: grandchildSessionId,
         agent_id: leafSessionId,
+        agent_transcript_path: leafTranscript,
+        turn_id: turnId,
+      }, { cwd: workerCwd });
+      assert.deepEqual(await readSubagentTrackingState(workerCwd), beforeUnprovenStop,
+        "an event naming a proven intermediate parent must not make it the worker root");
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStop",
+        cwd: workerCwd,
+        session_id: workerSessionId,
+        agent_id: leafSessionId,
+        agent_transcript_path: leafTranscript,
         turn_id: turnId,
       }, { cwd: workerCwd });
       const trackingAfterStop = await readSubagentTrackingState(workerCwd);
-      const leaf = trackingAfterStop.sessions[grandchildSessionId]?.threads[leafSessionId];
+      const leaf = trackingAfterStop.sessions[workerSessionId]?.threads[leafSessionId];
       assert.equal(leaf?.completion_source, "native_stop_event");
       assert.equal(leaf?.last_completed_turn_id, turnId);
       assert.equal(leaf?.status, "closed");
+      assert.equal(trackingAfterStop.sessions[workerSessionId]?.leader_thread_id, workerSessionId);
+      assert.equal(trackingAfterStop.sessions[workerSessionId]?.threads[workerSessionId]?.kind, "leader");
+      assert.equal(trackingAfterStop.sessions[workerSessionId]?.threads[childSessionId]?.kind, "subagent");
+      assert.equal(trackingAfterStop.sessions[workerSessionId]?.threads[grandchildSessionId]?.kind, "subagent");
       assert.equal(await readFile(pointerPath, "utf-8"), pointerBefore);
     } finally {
       if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
@@ -7192,16 +7415,7 @@ export function onHookEvent(event) {
         "child SessionStart must not be promoted into a root/leader session",
       );
 
-      const tracking = JSON.parse(
-        await readFile(join(stateDir, "subagent-tracking.json"), "utf-8"),
-      ) as {
-        sessions?: Record<string, {
-          leader_thread_id?: string;
-          threads?: Record<string, { kind?: string; mode?: string }>;
-        }>;
-      };
-      assert.equal(tracking.sessions?.[leaderNativeSessionId]?.leader_thread_id, leaderNativeSessionId);
-      assert.equal(tracking.sessions?.[leaderNativeSessionId]?.threads?.[childNativeSessionId]?.kind, "subagent");
+      assert.equal(existsSync(join(stateDir, "subagent-tracking.json")), false);
 
       await dispatchCodexNativeHook(
         {
@@ -7251,12 +7465,17 @@ export function onHookEvent(event) {
           "}",
         ].join("\n"),
       );
+      const rootTranscript = join(cwd, "root.jsonl");
+      await writeFile(rootTranscript, `${JSON.stringify({
+        type: "session_meta", payload: { id: "codex-root-thread-preserved", source: "cli" },
+      })}\n`);
 
       await dispatchCodexNativeHook(
         {
           hook_event_name: "SessionStart",
           cwd,
           session_id: "codex-root-thread-preserved",
+          transcript_path: rootTranscript,
         },
         { cwd, sessionOwnerPid: process.pid },
       );
@@ -7369,6 +7588,37 @@ export function onHookEvent(event) {
     }
   });
 
+  it("does not reconcile root Advisory closeout for an unproven child SessionStart", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-unknown-child-advisory-"));
+    try {
+      const sessionId = "unknown-child-advisory-root-session";
+      const rootId = "unknown-child-advisory-root-thread";
+      const childId = "unknown-child-advisory-child-thread";
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      await mkdir(join(cwd, ".omx", "state", "sessions", sessionId, "ralplan-advisory"), { recursive: true });
+      const transcriptPath = join(cwd, "unknown-child.jsonl");
+      await writeFile(transcriptPath, `${JSON.stringify({
+        type: "session_meta", payload: { id: childId, source: { subagent_spawn: {} } },
+      })}\n`);
+      let reconciliations = 0;
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SessionStart", cwd, session_id: childId, transcript_path: transcriptPath,
+      }, {
+        cwd,
+        selectedPointerForTest: { status: "usable", state: { session_id: sessionId, native_session_id: rootId } } as never,
+        reconcileRalplanAdvisoryFn: async () => {
+          reconciliations += 1;
+          return { fence: { state: "pending_closeout" } } as never;
+        },
+      });
+
+      assert.equal(reconciliations, 0, "unknown child metadata must not replay root closeout");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("proves nested native child SessionStart through its exact Parent chain", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-child-start-nested-proof-"));
     const originalCodexHome = process.env.CODEX_HOME;
@@ -7390,6 +7640,7 @@ export function onHookEvent(event) {
         cwd,
         selectedPointerForTest: { status: "usable", state: { session_id: sessionId, native_session_id: rootId } } as never,
       });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: parentId, kind: "leader" });
       const childTranscript = join(cwd, "child.jsonl");
       await writeFile(childTranscript, `${JSON.stringify({
         type: "session_meta", payload: { id: childId, source: { subagent_spawn: { parent_thread_id: parentId } } },
@@ -7411,6 +7662,135 @@ export function onHookEvent(event) {
       if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = originalCodexHome;
       await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("records a root-shaped child SessionStart chain when the selected pointer is absent", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-child-start-no-pointer-proof-"));
+    const originalCodexHome = process.env.CODEX_HOME;
+    try {
+      const codexHome = join(cwd, "codex-home");
+      process.env.CODEX_HOME = codexHome;
+      const rootId = "no-pointer-start-root";
+      const parentId = "no-pointer-start-parent";
+      const childId = "no-pointer-start-child";
+      const sessionsPath = join(codexHome, "sessions");
+      await mkdir(sessionsPath, { recursive: true });
+      await writeFile(join(sessionsPath, `rollout-${rootId}.jsonl`), `${JSON.stringify({
+        type: "session_meta", payload: { id: rootId, source: "cli" },
+      })}\n`);
+      await writeFile(join(sessionsPath, `rollout-${parentId}.jsonl`), `${JSON.stringify({
+        type: "session_meta", payload: { id: parentId, source: { subagent_spawn: { parent_thread_id: rootId } } },
+      })}\n`);
+      const childTranscript = join(cwd, "child.jsonl");
+      await writeFile(childTranscript, `${JSON.stringify({
+        type: "session_meta", payload: { id: childId, source: { subagent_spawn: { parent_thread_id: parentId } } },
+      })}\n`);
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SessionStart", cwd, session_id: childId, transcript_path: childTranscript,
+      }, { cwd, sessionOwnerPid: process.pid });
+
+      const state = await readSubagentTrackingState(cwd);
+      assert.equal(state.sessions[rootId]?.leader_thread_id, rootId);
+      assert.equal(state.sessions[rootId]?.threads[rootId]?.kind, "leader");
+      assert.equal(state.sessions[rootId]?.threads[parentId]?.kind, "subagent");
+      assert.equal(state.sessions[rootId]?.threads[childId]?.kind, "subagent");
+      assert.equal(existsSync(join(cwd, ".omx", "state", "session.json")), false);
+    } finally {
+      if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = originalCodexHome;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("records a root-shaped SubagentStart chain when the selected pointer is absent", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-subagent-start-no-pointer-proof-"));
+    const originalCodexHome = process.env.CODEX_HOME;
+    try {
+      const codexHome = join(cwd, "codex-home");
+      process.env.CODEX_HOME = codexHome;
+      const rootId = "no-pointer-subagent-root";
+      const parentId = "no-pointer-subagent-parent";
+      const childId = "no-pointer-subagent-child";
+      const sessionsPath = join(codexHome, "sessions");
+      await mkdir(sessionsPath, { recursive: true });
+      await writeFile(join(sessionsPath, `rollout-${rootId}.jsonl`), `${JSON.stringify({
+        type: "session_meta", payload: { id: rootId, source: "cli" },
+      })}\n`);
+      await writeFile(join(sessionsPath, `rollout-${parentId}.jsonl`), `${JSON.stringify({
+        type: "session_meta", payload: { id: parentId, source: { subagent_spawn: { parent_thread_id: rootId } } },
+      })}\n`);
+      const childTranscript = join(cwd, "child.jsonl");
+      await writeFile(childTranscript, `${JSON.stringify({
+        type: "session_meta", payload: { id: childId, source: { subagent_spawn: { parent_thread_id: parentId } } },
+      })}\n`);
+
+      await dispatchCodexNativeHook({
+        hook_event_name: "SubagentStart", cwd, session_id: rootId, thread_id: rootId,
+        agent_id: childId, transcript_path: childTranscript, turn_id: "no-pointer-child-start",
+      }, { cwd });
+
+      const state = await readSubagentTrackingState(cwd);
+      assert.equal(state.sessions[rootId]?.leader_thread_id, rootId);
+      assert.equal(state.sessions[rootId]?.threads[rootId]?.kind, "leader");
+      assert.equal(state.sessions[rootId]?.threads[parentId]?.kind, "subagent");
+      assert.equal(state.sessions[rootId]?.threads[childId]?.kind, "subagent");
+      assert.ok(state.sessions[rootId]?.threads[childId]?.native_started_at);
+      assert.equal(existsSync(join(cwd, ".omx", "state", "session.json")), false);
+    } finally {
+      if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = originalCodexHome;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps incomplete native SessionStart evidence unknown until an exact root record arrives", async () => {
+    const cases: Array<[string, string | undefined, (childId: string) => unknown]> = [
+      ["absent", undefined, () => undefined],
+      ["malformed", "malformed.jsonl", () => "{"],
+      ["id-mismatch", "mismatch.jsonl", (childId) => ({
+        type: "session_meta", payload: { id: `${childId}-other`, source: "cli" },
+      })],
+      ["incomplete-root", "incomplete.jsonl", (childId) => ({
+        type: "session_meta", payload: { id: childId, source: "unknown" },
+      })],
+      ["child-without-parent", "child.jsonl", (childId) => ({
+        type: "session_meta", payload: { id: childId, source: { subagent_spawn: {} } },
+      })],
+    ];
+    for (const [label, transcriptName, makeRecord] of cases) {
+      const cwd = await mkdtemp(join(tmpdir(), `omx-native-root-proof-${label}-`));
+      try {
+        const childId = `arrived-first-${label}`;
+        const stateDir = join(cwd, ".omx", "state");
+        let transcriptPath: string | undefined;
+        if (transcriptName) {
+          transcriptPath = join(cwd, transcriptName);
+          const record = makeRecord(childId);
+          await writeFile(transcriptPath, `${typeof record === "string" ? record : JSON.stringify(record)}\n`);
+        }
+        await dispatchCodexNativeHook({
+          hook_event_name: "SessionStart", cwd, session_id: childId, transcript_path: transcriptPath,
+        }, { cwd, sessionOwnerPid: process.pid });
+        assert.equal(existsSync(join(stateDir, "session.json")), false, `${label} child must not become root`);
+        assert.equal(existsSync(join(stateDir, "subagent-tracking.json")), false, `${label} child must remain unclassified`);
+
+        const rootId = `later-proven-root-${label}`;
+        const rootTranscript = join(cwd, "root.jsonl");
+        await writeFile(rootTranscript, `${JSON.stringify({
+          type: "session_meta", payload: { id: rootId, source: "cli" },
+        })}\n`);
+        await dispatchCodexNativeHook({
+          hook_event_name: "SessionStart", cwd, session_id: rootId, transcript_path: rootTranscript,
+        }, { cwd, sessionOwnerPid: process.pid });
+        const sessionState = JSON.parse(await readFile(join(stateDir, "session.json"), "utf-8")) as {
+          native_session_id?: string;
+        };
+        assert.equal(sessionState.native_session_id, rootId);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
     }
   });
 
@@ -24273,6 +24653,64 @@ exit 0
     }
   });
 
+  it("notify ownership validates pointer aliases before repairing the tracker", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-notify-validated-root-alias-"));
+    const previousCodexHome = process.env.CODEX_HOME;
+    try {
+      const sessionId = "notify-alias-session";
+      const rootId = "notify-alias-root";
+      const aliasId = "notify-alias-child-shaped";
+      const leafId = "notify-alias-leaf";
+      const codexHome = join(cwd, "codex-home");
+      const sessionsPath = join(codexHome, "sessions");
+      process.env.CODEX_HOME = codexHome;
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      const pointerPath = join(cwd, ".omx", "state", "session.json");
+      const pointer = JSON.parse(await readFile(pointerPath, "utf-8")) as Record<string, unknown>;
+      await writeJson(pointerPath, { ...pointer, owner_codex_session_id: aliasId });
+      await mkdir(sessionsPath, { recursive: true });
+      for (const [threadId, meta] of [
+        [rootId, { id: rootId, source: "cli" }],
+        [aliasId, { id: aliasId, source: { subagent_spawn: { parent_thread_id: rootId } } }],
+        [leafId, { id: leafId, source: { subagent_spawn: { parent_thread_id: aliasId } } }],
+      ] as const) {
+        await writeFile(join(sessionsPath, `rollout-${threadId}.jsonl`), `${JSON.stringify({ type: "session_meta", payload: meta })}\n`);
+      }
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: rootId, kind: "leader" });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: aliasId, kind: "subagent", leaderThreadId: rootId });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: leafId, kind: "leader" });
+
+      const notifyHook = join(process.cwd(), "dist", "scripts", "notify-hook.js");
+      const notifyEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        CODEX_HOME: codexHome,
+        OMX_ROOT: "",
+        OMX_STATE_ROOT: "",
+        OMX_TEAM_WORKER: "",
+        OMX_TEAM_INTERNAL_WORKER: "",
+        OMX_TEAM_STATE_ROOT: "",
+        OMX_TEAM_LEADER_CWD: "",
+      };
+      delete notifyEnv.OMX_SESSION_ID;
+      const run = spawnSync(process.execPath, [notifyHook, JSON.stringify({
+        type: "agent-turn-complete", cwd, session_id: sessionId, thread_id: leafId, turn_id: "alias-proof-turn",
+      })], {
+        cwd,
+        encoding: "utf-8",
+        env: notifyEnv,
+      });
+      assert.equal(run.status, 0, run.stderr || run.stdout);
+      const threads = (await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads;
+      assert.equal(threads?.[rootId]?.kind, "leader");
+      assert.equal(threads?.[aliasId]?.kind, "subagent");
+      assert.equal(threads?.[leafId]?.kind, "subagent");
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("blocks same-session Ralph Stop continuation when ownership identifiers match", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-stop-ralph-owned-session-"));
     const previousTmuxPane = process.env.TMUX_PANE;
@@ -29374,6 +29812,7 @@ describe("issue #3550: fresh --madmax detached-pointer root identity", () => {
     cwd: string;
     stateDir: string;
     pointerPath: string;
+    rootTranscriptPath: string;
   }> {
     const cwd = await mkdtemp(join(tmpdir(), `omx-3550-${suffix}-`));
     const stateDir = join(cwd, ".omx", "state");
@@ -29394,14 +29833,18 @@ describe("issue #3550: fresh --madmax detached-pointer root identity", () => {
       ...ownedPointer,
       owner_omx_session_id: "omx-3550-launch",
     }), "utf-8");
-    return { cwd, stateDir, pointerPath };
+    const rootTranscriptPath = join(cwd, "root.jsonl");
+    await writeFile(rootTranscriptPath, `${JSON.stringify({
+      type: "session_meta", payload: { id: "codex-root-3550", source: "cli" },
+    })}\n`);
+    return { cwd, stateDir, pointerPath, rootTranscriptPath };
   }
 
   it("rebinds the detached omx-launch pointer to the native root SessionStart and keeps the first root grounding PreToolUse unblocked", async () => {
-    const { cwd, stateDir, pointerPath } = await establishDetached3550Fixture("root-grounding");
+    const { cwd, stateDir, pointerPath, rootTranscriptPath } = await establishDetached3550Fixture("root-grounding");
     try {
       await dispatchCodexNativeHook(
-        { hook_event_name: "SessionStart", cwd, session_id: "codex-root-3550" },
+        { hook_event_name: "SessionStart", cwd, session_id: "codex-root-3550", transcript_path: rootTranscriptPath },
         { cwd, sessionOwnerPid: process.pid },
       );
 
@@ -29460,10 +29903,10 @@ describe("issue #3550: fresh --madmax detached-pointer root identity", () => {
   });
 
   it("classifies the rebound root as main-root for hook-owned omx cancel while true-child provenance stays denied", async () => {
-    const { cwd, stateDir, pointerPath } = await establishDetached3550Fixture("cancel-authority");
+    const { cwd, stateDir, pointerPath, rootTranscriptPath } = await establishDetached3550Fixture("cancel-authority");
     try {
       await dispatchCodexNativeHook(
-        { hook_event_name: "SessionStart", cwd, session_id: "codex-root-3550" },
+        { hook_event_name: "SessionStart", cwd, session_id: "codex-root-3550", transcript_path: rootTranscriptPath },
         { cwd, sessionOwnerPid: process.pid },
       );
       await mkdir(join(stateDir, "sessions", "omx-3550-launch"), { recursive: true });
@@ -29588,15 +30031,15 @@ describe("issue #3550: fresh --madmax detached-pointer root identity", () => {
   });
 
   it("keeps repeated native-root SessionStart reconciliation idempotent on the detached pointer", async () => {
-    const { cwd, pointerPath } = await establishDetached3550Fixture("idempotent");
+    const { cwd, pointerPath, rootTranscriptPath } = await establishDetached3550Fixture("idempotent");
     try {
       await dispatchCodexNativeHook(
-        { hook_event_name: "SessionStart", cwd, session_id: "codex-root-3550" },
+        { hook_event_name: "SessionStart", cwd, session_id: "codex-root-3550", transcript_path: rootTranscriptPath },
         { cwd, sessionOwnerPid: process.pid },
       );
       const first = await readFile(pointerPath, "utf-8");
       await dispatchCodexNativeHook(
-        { hook_event_name: "SessionStart", cwd, session_id: "codex-root-3550" },
+        { hook_event_name: "SessionStart", cwd, session_id: "codex-root-3550", transcript_path: rootTranscriptPath },
         { cwd, sessionOwnerPid: process.pid },
       );
       const second = JSON.parse(await readFile(pointerPath, "utf-8")) as {

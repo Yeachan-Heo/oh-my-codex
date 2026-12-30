@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { resolveSubagentOwnership, resolveSubagentOwnershipProof, type SessionMetadata } from '../ancestry.js';
+import {
+  resolveSubagentOwnership,
+  resolveSubagentOwnershipProof,
+  resolveSubagentOwnershipToRootProof,
+  type SessionMetadata,
+} from '../ancestry.js';
 
 const ROOT = 'root';
 function meta(id: string, parent?: string, extra: Record<string, unknown> = {}): SessionMetadata {
@@ -25,10 +30,35 @@ function resolver(records: Map<string, SessionMetadata | null>, rootThreadId = R
 
 describe('recursive subagent ownership proof', () => {
   it('recognizes only selected root and explicit aliases as leader', async () => {
-    const r = resolver(new Map(), ROOT, ['root-alias']);
+    const r = resolver(new Map([
+      [ROOT, meta(ROOT, undefined, { source: 'cli' })],
+      ['root-alias', meta('root-alias', undefined, { source: 'cli' })],
+    ]), ROOT, ['root-alias']);
     assert.equal(await r.resolve(ROOT), 'leader');
     assert.equal(await r.resolve('root-alias'), 'leader');
     assert.equal(await r.resolve('child'), 'unknown');
+  });
+
+  it('requires exact root-shaped metadata for the selected root and aliases', async () => {
+    const cases: Array<[string, SessionMetadata | null]> = [
+      ['missing', null],
+      ['child-shaped', meta('root-alias', undefined, { source: { subagent_spawn: {} } })],
+      ['parented', meta('root-alias', 'parent', { source: 'cli' })],
+      ['cyclic', meta('root-alias', 'root-alias', { source: 'cli' })],
+      ['conflicting', {
+        type: 'session_meta',
+        payload: {
+          id: 'root-alias',
+          source: { subagent_spawn: { parent_thread_id: 'parent-b' } },
+          parent_thread_id: 'parent-a',
+        },
+      }],
+    ];
+    for (const [label, rootMetadata] of cases) {
+      const records = new Map<string, SessionMetadata | null>([['root-alias', rootMetadata]]);
+      const r = resolver(records, ROOT, ['root-alias']);
+      assert.equal(await r.resolve('root-alias'), 'unknown', label);
+    }
   });
 
   it('proves root to first child from exact metadata', async () => {
@@ -51,6 +81,57 @@ describe('recursive subagent ownership proof', () => {
     });
     assert.equal(proof.ownership, 'subagent');
     assert.deepEqual(proof.provenSubagentThreadIds, ['leaf', 'parent']);
+  });
+
+  it('requires exact root metadata when the root ID comes from an event', async () => {
+    const records = new Map<string, SessionMetadata>([
+      ['leaf', meta('leaf', 'intermediate')],
+      ['intermediate', meta('intermediate', ROOT, { source: { subagent_spawn: { parent_thread_id: ROOT } } })],
+      [ROOT, meta(ROOT, undefined, { source: 'cli' })],
+    ]);
+    const base = {
+      threadId: 'leaf', rootThreadId: 'intermediate',
+      readSessionMeta: async (id: string) => records.get(id) ?? null,
+    };
+    assert.equal((await resolveSubagentOwnershipProof({ ...base, requireRootMetadata: true })).ownership, 'unknown',
+      'an event naming an intermediate parent must not make it the worker root');
+    const proof = await resolveSubagentOwnershipProof({ ...base, rootThreadId: ROOT, requireRootMetadata: true });
+    assert.equal(proof.ownership, 'subagent');
+    assert.deepEqual(proof.provenSubagentThreadIds, ['leaf', 'intermediate']);
+  });
+
+  it('does not accept absent or child-shaped metadata as proof of the root', async () => {
+    for (const rootMetadata of [null, meta(ROOT), meta(ROOT, undefined, { source: { subagent: {} } })]) {
+      const records = new Map<string, SessionMetadata | null>([
+        ['leaf', meta('leaf', ROOT)],
+        [ROOT, rootMetadata],
+      ]);
+      const proof = await resolveSubagentOwnershipProof({
+        threadId: 'leaf', rootThreadId: ROOT, requireRootMetadata: true,
+        readSessionMeta: async (id) => records.get(id) ?? null,
+      });
+      assert.equal(proof.ownership, 'unknown');
+    }
+  });
+
+  it('discovers a proven root only by following exact Parent links to root metadata', async () => {
+    const records = new Map<string, SessionMetadata>([
+      ['leaf', meta('leaf', 'parent')],
+      ['parent', meta('parent', ROOT)],
+      [ROOT, meta(ROOT, undefined, { source: 'cli' })],
+    ]);
+    const proof = await resolveSubagentOwnershipToRootProof({
+      threadId: 'leaf',
+      readSessionMeta: async (id) => records.get(id) ?? null,
+    });
+    assert.equal(proof.ownership, 'subagent');
+    assert.equal(proof.rootThreadId, ROOT);
+    assert.deepEqual(proof.provenSubagentThreadIds, ['leaf', 'parent']);
+    records.delete(ROOT);
+    assert.equal((await resolveSubagentOwnershipToRootProof({
+      threadId: 'leaf',
+      readSessionMeta: async (id) => records.get(id) ?? null,
+    })).ownership, 'unknown');
   });
 
   it('retries late metadata without retaining unknown state', async () => {

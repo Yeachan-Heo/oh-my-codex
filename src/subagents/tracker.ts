@@ -163,6 +163,8 @@ export interface NativeSubagentAuthorityObservation {
   rootNativeSessionId?: string;
   authorityEvidence?: 'valid' | 'untrusted' | 'absent';
   implicatedChildThreadIds?: string[];
+  /** Transient exact child-to-root chain, leaf first; never persisted. */
+  provenSubagentThreadIds?: string[];
   mode?: string;
   agentNickname?: string;
   agentPath?: string;
@@ -1428,6 +1430,59 @@ export async function recordSubagentTurnForSession(cwd: string, input: RecordSub
   });
 }
 
+function repairProvenSubagentOwnership(
+  state: SubagentTrackingState,
+  sessionId: string,
+  roots: ReadonlySet<string>,
+  provenChildren: ReadonlySet<string>,
+  timestamp: string,
+): void {
+  const rootThreadId = [...roots][0];
+  if (!rootThreadId) return;
+  for (const [partitionId, session] of Object.entries(state.sessions)) {
+    const correlated = partitionId === sessionId
+      || session.session_id === sessionId
+      || provenChildren.has(partitionId)
+      || provenChildren.has(session.session_id)
+      || [...roots].some((root) => root === partitionId || root === session.session_id || root === session.leader_thread_id)
+      || Object.values(session.threads).some((thread) => [...roots].includes(thread.direct_child_root_id ?? ''));
+    if (!correlated) continue;
+    let repairedState = recordSubagentTurn(state, {
+      sessionId: partitionId,
+      threadId: rootThreadId,
+      kind: 'leader',
+      ownershipProven: true,
+      timestamp,
+    });
+    for (const childThreadId of provenChildren) {
+      if (repairedState.sessions[partitionId]?.threads[childThreadId]) continue;
+      repairedState = recordSubagentTurn(repairedState, {
+        sessionId: partitionId,
+        threadId: childThreadId,
+        kind: 'subagent',
+        leaderThreadId: rootThreadId,
+        ownershipProven: true,
+        timestamp,
+      });
+    }
+    const repairedSession = repairedState.sessions[partitionId] ?? session;
+    const threads = { ...repairedSession.threads };
+    for (const [id, thread] of Object.entries(threads)) {
+      if (roots.has(id)) {
+        if (thread.kind !== 'leader') threads[id] = { ...thread, kind: 'leader' };
+      } else if (provenChildren.has(id) && thread.kind !== 'subagent') {
+        threads[id] = { ...thread, kind: 'subagent' };
+      }
+    }
+    state.sessions[partitionId] = {
+      ...repairedSession,
+      leader_thread_id: rootThreadId,
+      updated_at: timestamp,
+      threads,
+    };
+  }
+}
+
 /** Record an exact-proof notify event and reconcile every partition correlated with its selected root. */
 export async function recordProvenSubagentTurnForSession(
   cwd: string,
@@ -1441,43 +1496,46 @@ export async function recordProvenSubagentTurnForSession(
   const rootId = rootThreadId.trim();
   if (!sessionId || !threadId || !rootId) return readSubagentTrackingState(cwd);
   const roots = new Set([rootId, ...rootAliases.map((id) => id.trim()).filter(Boolean)]);
-  const provenChildren = new Set([threadId, ...provenSubagentThreadIds.map((id) => id.trim()).filter(Boolean)]);
+  const provenChain = provenSubagentThreadIds.map((id) => id.trim()).filter(Boolean);
+  const provenChildren = new Set([threadId, ...provenChain]);
+  const repairsNestedDirectGrant = provenChain[0] === threadId
+    && provenChain.length > 1
+    && provenChain[1] !== rootId;
   const timestamp = input.timestamp ?? new Date().toISOString();
   return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
     const strict = readSubagentTrackingStateStrictSync(cwd);
     if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
-    let next = recordSubagentTurn(strict.state, {
+    const provenTurn: RecordSubagentTurnInput = {
       ...input,
       timestamp,
       kind: input.kind ?? 'subagent',
       ownershipProven: true,
       leaderThreadId: input.kind === 'leader' ? threadId : rootId,
-    });
-    for (const [partitionId, session] of Object.entries(next.sessions)) {
-      const correlated = partitionId === sessionId
-        || session.session_id === sessionId
-        || provenChildren.has(partitionId)
-        || provenChildren.has(session.session_id)
-        || roots.has(partitionId)
-        || roots.has(session.session_id)
-        || roots.has(session.leader_thread_id ?? '')
-        || Object.values(session.threads).some((thread) => roots.has(thread.direct_child_root_id ?? ''));
-      if (!correlated) continue;
-      const threads = { ...session.threads };
-      for (const [id, thread] of Object.entries(threads)) {
-        if (roots.has(id)) {
-          if (thread.kind !== 'leader') threads[id] = { ...thread, kind: 'leader' };
-        } else if (provenChildren.has(id) && thread.kind !== 'subagent') {
-          threads[id] = { ...thread, kind: 'subagent' };
-        }
-      }
-      next.sessions[partitionId] = {
-        ...session,
-        leader_thread_id: rootId,
-        updated_at: timestamp,
-        threads,
-      };
+    };
+    let next = recordSubagentTurn(strict.state, provenTurn);
+    for (const [partitionId, partition] of Object.entries(strict.state.sessions)) {
+      if (partitionId === sessionId || !partition.threads[threadId]) continue;
+      const correlated = roots.has(partitionId)
+        || roots.has(partition.session_id)
+        || roots.has(partition.leader_thread_id ?? '')
+        || roots.has(partition.threads[threadId]?.direct_child_root_id ?? '');
+      if (correlated) next = recordSubagentTurn(next, { ...provenTurn, sessionId: partitionId });
     }
+    if (repairsNestedDirectGrant) {
+      for (const [partitionId, partition] of Object.entries(next.sessions)) {
+        if (partitionId !== sessionId
+          && !roots.has(partitionId)
+          && !roots.has(partition.session_id)
+          && !roots.has(partition.leader_thread_id ?? '')
+          && !roots.has(partition.threads[threadId]?.direct_child_root_id ?? '')) continue;
+        const thread = partition.threads[threadId];
+        if (thread?.direct_child_root_id !== rootId || thread.direct_child_parent_id !== rootId) continue;
+        thread.reopen_authority_revoked = true;
+        thread.reopen_authority_conflict_reason = 'root_or_parent_mismatch';
+        thread.reopen_authority_conflict_at = timestamp;
+      }
+    }
+    repairProvenSubagentOwnership(next, sessionId, roots, provenChildren, timestamp);
     context.assertOwnership();
     writeSubagentTrackingStateSync(cwd, next, context.publish);
     return next;
@@ -1936,6 +1994,21 @@ export function recordNativeSubagentAuthorityObservation(
   const childThreadId = observation.childThreadId.trim();
   const parentThreadId = observation.parentThreadId.trim();
   const rootNativeSessionId = observation.rootNativeSessionId?.trim() ?? '';
+  const authorityEvidence = observation.authorityEvidence ?? (rootNativeSessionId ? 'valid' : 'absent');
+  const rawChain = (observation.provenSubagentThreadIds ?? []).map((value) => value.trim()).filter(Boolean);
+  const suppliedChain = [...new Set(rawChain)];
+  const provenChain = suppliedChain.length > 0
+    ? suppliedChain
+    : parentThreadId === rootNativeSessionId && childThreadId ? [childThreadId] : [];
+  const completeChain = authorityEvidence === 'valid'
+    && rawChain.length === suppliedChain.length
+    && Boolean(rootNativeSessionId && parentThreadId && childThreadId)
+    && parentThreadId !== childThreadId
+    && !provenChain.includes(rootNativeSessionId)
+    && provenChain[0] === childThreadId
+    && (parentThreadId === rootNativeSessionId
+      ? provenChain.length === 1
+      : provenChain.length > 1 && provenChain[1] === parentThreadId);
   const implicatedChildThreadIds = [...new Set([
     childThreadId,
     ...(observation.implicatedChildThreadIds ?? []).map((value) => value.trim()),
@@ -1944,22 +2017,34 @@ export function recordNativeSubagentAuthorityObservation(
     const strict = readSubagentTrackingStateStrictSync(cwd);
     if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
     let next = strict.state;
-    const existingSessionIds = Object.entries(next.sessions)
+    const correlatedRootIds = new Set([rootNativeSessionId].filter(Boolean));
+    const correlatedSessions = Object.entries(next.sessions).filter(([partitionId, session]) => (
+      requestedSessionIds.includes(partitionId)
+      || requestedSessionIds.includes(session.session_id)
+      || correlatedRootIds.has(session.leader_thread_id ?? '')
+      || Object.values(session.threads).some((thread) => correlatedRootIds.has(thread.direct_child_root_id ?? ''))
+    ));
+    const existingSessionIds = correlatedSessions
       .filter(([, session]) => implicatedChildThreadIds.some((id) => Boolean(session.threads[id]?.direct_child_root_id || session.threads[id]?.reopen_authority_revoked)))
       .map(([sessionId]) => sessionId);
     const sessionIds = [...new Set([...requestedSessionIds, ...existingSessionIds])];
-    const existingBindings = Object.values(next.sessions)
+    const existingBindings = correlatedSessions.map(([, session]) => session)
       .map((session) => session.threads[childThreadId])
       .filter((thread): thread is TrackedSubagentThread => Boolean(thread?.direct_child_root_id));
-    const authorityEvidence = observation.authorityEvidence ?? (rootNativeSessionId ? 'valid' : 'absent');
+    const rootConflict = existingBindings.some((thread) => thread.direct_child_root_id !== rootNativeSessionId);
+    const parentConflict = existingBindings.some((thread) => thread.direct_child_parent_id !== parentThreadId);
+    const repairsNestedBinding = completeChain
+      && parentThreadId !== rootNativeSessionId
+      && existingBindings.length > 0
+      && !rootConflict
+      && parentConflict;
     const globalConflict = authorityEvidence === 'untrusted' && existingBindings.length > 0
-      || authorityEvidence === 'valid' && existingBindings.some((thread) =>
-        thread.direct_child_root_id !== rootNativeSessionId || thread.direct_child_parent_id !== parentThreadId,
-      );
-    if (observation.nativeStart && authorityEvidence === 'valid' && !globalConflict) {
+      || authorityEvidence === 'valid' && (rootConflict || parentConflict && !repairsNestedBinding);
+    const mayRecordPositive = completeChain && !globalConflict;
+    if (observation.nativeStart && mayRecordPositive) {
       // The same startup/fork is not fresh evidence after a revocation. Keep
       // this check under the lock so concurrent hook registrations agree.
-      if (existingBindings.some((thread) => thread.reopen_authority_revoked)) return false;
+      if (existingBindings.some((thread) => thread.reopen_authority_revoked) && !repairsNestedBinding) return false;
       const alreadyRecorded = requestedSessionIds.every((sessionId) => {
         const thread = next.sessions[sessionId]?.threads[childThreadId];
         return thread?.direct_child_root_id === rootNativeSessionId
@@ -1969,54 +2054,55 @@ export function recordNativeSubagentAuthorityObservation(
       if (alreadyRecorded) return false;
     }
     const timestamp = observation.timestamp ?? new Date().toISOString();
+    let revokedExisting = false;
     if (authorityEvidence === 'untrusted') {
-      for (const session of Object.values(next.sessions)) {
+      for (const [, session] of correlatedSessions) {
         for (const implicatedId of implicatedChildThreadIds) {
           const implicatedThread = session.threads[implicatedId];
           if (!implicatedThread?.direct_child_root_id && !implicatedThread?.reopen_authority_revoked) continue;
           implicatedThread.reopen_authority_revoked = true;
           implicatedThread.reopen_authority_conflict_reason = 'identity_untrusted';
           implicatedThread.reopen_authority_conflict_at = timestamp;
+          revokedExisting = true;
         }
       }
     }
-    for (const sessionId of sessionIds) {
-      if (rootNativeSessionId && parentThreadId && parentThreadId !== childThreadId) {
-        const parentIsSelectedRoot = parentThreadId === rootNativeSessionId;
-        next = recordSubagentTurn(next, {
-          sessionId,
-          threadId: parentThreadId,
-          kind: parentIsSelectedRoot ? 'leader' : 'subagent',
-          ...(!parentIsSelectedRoot ? { leaderThreadId: rootNativeSessionId } : {}),
-          ownershipProven: authorityEvidence === 'valid' && Boolean(rootNativeSessionId),
-          timestamp,
-        });
-      }
-      next = recordSubagentTurn(next, {
-        sessionId,
-        threadId: childThreadId,
-        kind: 'subagent',
-        ...(authorityEvidence === 'valid' && rootNativeSessionId && parentThreadId && parentThreadId !== childThreadId
-          ? { leaderThreadId: rootNativeSessionId }
-          : {}),
-        ownershipProven: authorityEvidence === 'valid' && Boolean(rootNativeSessionId),
-        mode: observation.mode,
-        agentNickname: observation.agentNickname,
-        agentPath: observation.agentPath,
-        ...(observation.nativeStart ? { nativeStarted: true, turnId: observation.nativeStart.turnId } : {}),
-        timestamp,
-      });
-      const thread = next.sessions[sessionId]?.threads[childThreadId];
-      if (!thread) continue;
-      const mayAttest = authorityEvidence === 'valid'
-        && Boolean(rootNativeSessionId)
-        && childThreadId !== rootNativeSessionId
-        && parentThreadId === rootNativeSessionId;
-      if (globalConflict) {
+    if ((globalConflict || repairsNestedBinding) && authorityEvidence !== 'untrusted') {
+      for (const [, session] of correlatedSessions) {
+        const thread = session.threads[childThreadId];
+        if (!thread?.direct_child_root_id && !thread?.reopen_authority_revoked) continue;
         thread.reopen_authority_revoked = true;
         thread.reopen_authority_conflict_reason = 'root_or_parent_mismatch';
         thread.reopen_authority_conflict_at = timestamp;
-      } else if (mayAttest) {
+        revokedExisting = true;
+      }
+    }
+    if (!mayRecordPositive) {
+      if (!revokedExisting) return false;
+      context.assertOwnership();
+      writeSubagentTrackingStateSync(cwd, next, context.publish);
+      return true;
+    }
+    for (const sessionId of sessionIds) {
+      for (const provenThreadId of provenChain) {
+        next = recordSubagentTurn(next, {
+          sessionId,
+          threadId: provenThreadId,
+          kind: 'subagent',
+          leaderThreadId: rootNativeSessionId,
+          ownershipProven: true,
+          ...(provenThreadId === childThreadId ? {
+            mode: observation.mode,
+            agentNickname: observation.agentNickname,
+            agentPath: observation.agentPath,
+            ...(observation.nativeStart ? { nativeStarted: true, turnId: observation.nativeStart.turnId } : {}),
+          } : {}),
+          timestamp,
+        });
+      }
+      const thread = next.sessions[sessionId]?.threads[childThreadId];
+      if (!thread) continue;
+      if (parentThreadId === rootNativeSessionId) {
         thread.direct_child_root_id = rootNativeSessionId;
         thread.direct_child_parent_id = parentThreadId;
         thread.provenance_kind = NATIVE_SUBAGENT_PROVENANCE;
@@ -2024,6 +2110,11 @@ export function recordNativeSubagentAuthorityObservation(
         delete thread.reopen_authority_conflict_reason;
         delete thread.reopen_authority_conflict_at;
       }
+    }
+    const roots = new Set([rootNativeSessionId]);
+    const provenChildren = new Set(provenChain);
+    for (const sessionId of sessionIds) {
+      repairProvenSubagentOwnership(next, sessionId, roots, provenChildren, timestamp);
     }
     context.assertOwnership();
     writeSubagentTrackingStateSync(cwd, next, context.publish);
