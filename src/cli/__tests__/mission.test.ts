@@ -523,6 +523,26 @@ describe("omx mission", () => {
     assert.equal(tasks[1]?.prompt, "Do second");
   });
 
+  it("keeps missions with non-ASCII file names in separate directories", async () => {
+    await withTempDir(async (cwd) => {
+      const names = ["결제-개선", "로그인-개선", "支付优化", "ログイン改善"];
+      for (const name of names) {
+        await writeFile(join(cwd, `${name}.md`), `Task for ${name}\n`, "utf-8");
+        await missionCommand(["plan", `${name}.md`], { cwd, stdout: () => undefined });
+      }
+
+      for (const name of names) {
+        const summary = JSON.parse(await readFile(join(cwd, ".omx", "missions", name, "summary.json"), "utf-8"));
+        assert.equal(summary.slug, name);
+        assert.deepEqual(summary.tasks.map((task: { prompt: string }) => task.prompt), [`Task for ${name}`]);
+
+        const output: string[] = [];
+        await missionCommand(["status", name], { cwd, stdout: (line) => output.push(line) });
+        assert.match(output.join("\n"), new RegExp(`Task for ${name}`));
+      }
+    });
+  });
+
   it("documents mission in top-level help", () => {
     assert.match(HELP, /omx mission <file>/);
     assert.match(HELP, /prompt\/checklist file sequentially through omx exec/);

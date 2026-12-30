@@ -686,4 +686,71 @@ describe("readUrl", () => {
 		assert.ok(result.signals.includes("unsafe-redirect-url"));
 		assert.equal(result.input_url, "http://example.test/start");
 	});
+
+	it("honors maxRedirects: 0 without following or resolving the redirect target", async () => {
+		const resolvedHosts: string[] = [];
+		const fetched: string[] = [];
+		const result = await readUrl("http://example.test/start", {
+			maxRedirects: 0,
+			resolveHostname: async (hostname) => {
+				resolvedHosts.push(hostname);
+				return ["93.184.216.34"];
+			},
+			fetch: async (url) => {
+				fetched.push(url);
+				return response({
+					status: 302,
+					statusText: "Found",
+					url,
+					headers: {
+						get: (name: string) =>
+							name.toLowerCase() === "location"
+								? "http://next.example.test/target"
+								: null,
+					},
+				});
+			},
+		});
+
+		assert.equal(result.verdict, "blocked");
+		assert.ok(result.signals.includes("too-many-redirects"));
+		assert.deepEqual(resolvedHosts, ["example.test"]);
+		assert.deepEqual(fetched, ["http://93.184.216.34/start"]);
+	});
+
+	it("decodes response bodies when Content-Type charset parameter is quoted or follows quoted params", async () => {
+		const latin1Bytes = Uint8Array.from(
+			Buffer.from("<title>Caf\u00e9</title><body>Cr\u00e8me</body>", "latin1"),
+		);
+		for (const contentType of [
+			'text/html; charset="iso-8859-1"',
+			'text/html; foo="x; charset=utf-8"; charset=iso-8859-1',
+			'text/html; foo="a\\"b; charset=utf-8"; charset="iso-8859-1"',
+		]) {
+			const result = await readUrl("http://example.test/latin1", {
+				resolveHostname: publicResolver,
+				fetch: async (url) => ({
+					ok: true,
+					status: 200,
+					statusText: "OK",
+					url,
+					redirected: false,
+					headers: {
+						get: (name: string) =>
+							name.toLowerCase() === "content-type" ? contentType : null,
+					},
+					body: new ReadableStream<Uint8Array>({
+						start(controller) {
+							controller.enqueue(latin1Bytes);
+							controller.close();
+						},
+					}),
+				}),
+			});
+
+			assert.equal(result.verdict, "ok", contentType);
+			assert.equal(result.title, "Caf\u00e9", contentType);
+			assert.equal(result.snippet, "Caf\u00e9 Cr\u00e8me", contentType);
+		}
+	});
 });

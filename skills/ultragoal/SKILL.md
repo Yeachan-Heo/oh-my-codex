@@ -24,6 +24,15 @@ omx ultragoal create-goals --brief-file <path>
 cat <brief> | omx ultragoal create-goals --from-stdin
 omx ultragoal create-goals --codex-goal-mode per-story --brief "<brief>"
 ```
+
+For an explicit Codex goal token budget, pass a positive safe integer with `--token-budget <N>`:
+```bash
+omx ultragoal create-goals --brief "<brief>" --token-budget 6400
+omx ultragoal create-goals --codex-goal-mode per-story --brief "<brief>" --goal "Build::<objective>" --token-budget 6400
+omx ultragoal add-goal --title "<title>" --objective "<objective>" --token-budget 3200
+```
+In default aggregate mode, `create-goals --token-budget` stores one plan-level budget emitted once in the aggregate `create_goal` payload; `add-goal --token-budget` is rejected because a story append cannot change the run budget. In per-story mode, `create-goals --token-budget` requires a single resolved story (otherwise reject and add budgeted stories individually with `add-goal`), and `add-goal --token-budget` stores the limit on the new story. Omit the option to keep objective-only payloads.
+
 If refinement is needed, use explicit supported steering rather than editing durable artifacts by hand.
 
 ## Operational steps: execute
@@ -31,7 +40,7 @@ If refinement is needed, use explicit supported steering rather than editing dur
 Repeat until `omx ultragoal status` reports all goals complete:
 
 1. Run `omx ultragoal complete-goals` and read its handoff.
-2. Call `get_goal`. Call `create_goal` with the printed payload only when no active Codex goal exists; otherwise continue the matching aggregate objective.
+2. Call `get_goal`. Use `create_goal` only at initial setup when no goal exists and this run (or current per-story objective) has never had one. Continue a matching active goal.
 3. Complete one OMX story and audit its objective against real artifacts and verification evidence.
 4. For intermediate aggregate stories, keep the Codex goal active and checkpoint:
    ```bash
@@ -39,6 +48,8 @@ Repeat until `omx ultragoal status` reports all goals complete:
    ```
 5. For a blocked/failed story, use `--status blocked|failed` with evidence; resume failed work with `omx ultragoal complete-goals --retry-failed`.
 6. On the final story, complete the final gate below before `update_goal({status: "complete"})`; then call `get_goal` again and checkpoint the fresh complete snapshot.
+
+If `get_goal` returns `{"goal":null}` after `update_goal`, preserve the plan, ledger and evidence. Report the missing readback and stop. Do not create or clear a goal, repeat the work or substitute the update response. Retry only with a fresh complete readback of the original goal. This also applies to each per-story completion.
 
 ## Explicit steering
 

@@ -31,7 +31,7 @@ export function tokenize(text: string): string[] {
   const tokens: string[] = [];
 
   // Latin/numeric tokens (including accented Latin: café, naïve, etc.)
-  const latinMatches = lower.match(/[a-z0-9\u00C0-\u024F]+/g);
+  const latinMatches = lower.match(/[a-z0-9\u00C0-\u024F\u1E00-\u1EFF]+/g);
   if (latinMatches) tokens.push(...latinMatches);
 
   // CJK segments (Hiragana + Katakana + CJK Unified Ideographs + Hangul)
@@ -52,7 +52,7 @@ export function tokenize(text: string): string[] {
   // Remove already-matched Latin and CJK, then whitespace-split the remainder
   // Filter out pure-punctuation tokens to avoid false-positive matches.
   const remaining = lower
-    .replace(/[a-z0-9\u00C0-\u024F]+/g, ' ')
+    .replace(/[a-z0-9\u00C0-\u024F\u1E00-\u1EFF]+/g, ' ')
     .replace(cjkPattern, ' ')
     .split(/\s+/)
     .filter(t => t.length > 0 && /\p{L}/u.test(t));
@@ -84,7 +84,7 @@ export function queryWiki(
   const { tags: filterTags, category, limit = 20, logQuery = true } = options;
   const legacyFallbackActive = isLegacyWikiFallbackActive(root);
   const pages = readAllPages(root);
-  const queryLower = queryText.toLowerCase();
+  const queryLower = queryText.trim().toLowerCase();
   const queryTerms = tokenize(queryText);
 
   const matches: WikiQueryMatch[] = [];
@@ -113,7 +113,7 @@ export function queryWiki(
 
     // Title matching (weight: 5)
     const titleLower = page.frontmatter.title.toLowerCase();
-    if (titleLower.includes(queryLower)) {
+    if (queryLower.length > 0 && titleLower.includes(queryLower)) {
       score += 5;
     } else {
       for (const term of queryTerms) {

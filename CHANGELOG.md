@@ -2,6 +2,168 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.32.4] - 2026-12-30
+
+Patch release with three fixes since v0.32.3.
+
+### Fixed
+
+- **Leader reuses saved subagents for follow-up work:** under the Silver Rule, a follow-up on the same verified assignment (at minimum the same agent type and scope) reuses or resumes the assigned saved subagent whenever the host can continue that exact agent, before spawning a replacement. After a restart or network error (HTTP 4XX), each verified saved agent marked Unavailable is retried once before replacement; if the subagent capacity limit is full, confirmed stale or completed subagents are closed before retrying creation. Required first-round reviewers still start on a clean context (V1 `fork_context=false`, V2 `fork_turns="none"`). SessionStart reopen guidance lists and retries Unavailable saved subagents and applies the same replacement fallback (#5040).
+- **Leader delegates research and reviews:** the Conductor Golden Rule now states that the Main agent performs no broad searches across repository code or issue/PR/commit history and no reviews itself, delegating bounded research to `explore` and reviews to independent reviewer lanes; Conductor is the Leader's delegation contract rather than a separate workflow phase. Canonical `AGENTS.md` templates and specialist-routing guidance direct broad research across GitHub issues/PRs/reviews/commits, local issue trackers, or local VCS history into one bounded `explore` pass requesting concise verbatim evidence excerpts, permalinks or exact IDs, commit hashes, and repo-relative path:line refs (#5040).
+- **Wiki search keeps Vietnamese words whole:** the wiki query tokenizer now treats Latin Extended Additional (`U+1E00`-`U+1EFF`) as Latin letters, so Vietnamese words with stacked diacritics such as `cấu hình bảo mật` remain single tokens and no longer split into fragments that false-match unrelated pages (#5070).
+- **Saved-subagent display cap follows Codex config:** the session-start saved-subagent reopen list now uses the subagent limit from Codex `config.toml` instead of a fixed 12. The V2 `[features.multi_agent_v2].max_concurrent_threads_per_session` setting takes precedence and excludes the root thread; otherwise `[agents].max_concurrent_threads_per_session` or `[agents].max_threads` is used. An absent or invalid setting falls back to 12, with a warning in the session-start context when the config cannot be read or parsed. Agents marked Unavailable are always listed, even beyond the cap, and zero capacity is preserved (#5071).
+
+### Compatibility
+
+- No action is needed. The saved-subagent list now follows the subagent limit already set in Codex `config.toml` (the default remains 12 when the setting is absent or invalid); there are no other changes to OMX configuration, hooks or command syntax.
+
+### Tests and chores
+
+- Brought the v0.32.3 release back into `dev` and set the version to 0.32.4 (#5069).
+- Added tests for Vietnamese wiki tokenization, the Codex subagent display limit, and reopened saved-subagent session guidance (#5040, #5070, #5071).
+
+### Contributors
+
+Thanks to Bellman, @ahad-hossin, and @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.3...v0.32.4
+
+## [0.32.3] - 2026-12-29
+
+Patch release with one Ultragoal fix and an AGENTS template clarification since v0.32.2.
+
+### Fixed
+
+- **Completion stays pending after an empty goal readback:** an Ultragoal completion checkpoint now rejects an explicit `get_goal` null readback before migrating a legacy plan, and reports `Completion unverified: get_goal returned null.` instead of suggesting a new goal. Goal creation is reserved for initial setup, and the Stop hook gives the null-readback recovery guidance once per paired checkpoint (#5064).
+
+### Documentation
+
+- Clarified setup authorization and scope in the canonical `AGENTS.md` templates: run `omx setup --scope project` or `omx setup --scope user` when the task authorizes setup, and run `omx doctor` from the environment where OMX will launch (#5063).
+
+### Compatibility
+
+- No action is needed. There are no other changes to configuration, hooks or command syntax.
+
+### Tests and chores
+
+- Brought the v0.32.2 release back into `dev` and set the version to 0.32.3 (#5061).
+
+### Contributors
+
+Thanks to Bellman and @ev78394.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.2...v0.32.3
+
+## [0.32.2] - 2026-12-29
+
+Patch release with one OpenClaw config fix since v0.32.1.
+
+### Fixed
+
+- **Spaces around `OMX_OPENCLAW_CONFIG` no longer break OpenClaw:** a config path with leading or trailing spaces now loads. A value that is only spaces counts as unset, so OpenClaw uses `.omx-config.json` (#5056).
+
+### Compatibility
+
+- No action is needed. There are no other changes to configuration, hooks or command syntax.
+
+### Tests and chores
+
+- Brought the v0.32.1 release back into `dev` and set the version to 0.32.2 (#5059).
+
+### Contributors
+
+Thanks to Bellman and @xqnode.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.1...v0.32.2
+
+## [0.32.1] - 2026-12-29
+
+Patch release with three fixes since v0.32.0.
+
+### Fixed
+
+- **Autoresearch commands keep their closing quote:** An evaluator command in `sandbox.md` that ends in a quoted argument, such as `node -e "..."`, no longer loses its last quote. Outer quotes are removed only when the value starts and ends with the same quote character (#5053).
+- **Quality gates report a bad `mode`:** A gate whose `mode` is empty or not a string is now reported as invalid instead of being treated as `blocking`. Leaving `mode` out still means `blocking` (#5057).
+- **No false warning for `askuserQuestion`:** A run that ends by asking the user a question no longer logs a warning that `askuserQuestion` is a legacy value (#5054).
+
+### Compatibility
+
+- **Check quality gates that set `mode`:** a gate with an empty or non-string `mode`, such as `""` or `null`, used to run as `blocking`. It is now invalid and left out of the active gates. Set `mode` to `blocking` or `advisory`, or remove it to keep `blocking` (#5057).
+- There are no other changes to configuration, hooks or command syntax.
+
+### Tests and chores
+
+- Brought the v0.32.0 release back into `dev` and set the version to 0.32.1 (#5052).
+- Fixed an Ultragoal test that could fail intermittently and break the tests after it (#5055).
+
+### Contributors
+
+Thanks to Bellman and @xqnode.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.0...v0.32.1
+
+## [0.32.0] - 2026-12-29
+
+Minor release: adds `--token-budget` to `omx ultragoal create-goals` and `omx ultragoal add-goal` (#5046), with Ultragoal steering and status fixes (#5036, #5037, #5045), Ralplan `send_input` review continuation (#5028), plugin setup repair (#5030, #5023), Unicode workflow slugs (#5024), other fixes, documentation and dependency updates, and the dev sync/version bump since v0.31.7.
+
+### Added
+
+- `omx ultragoal create-goals` and `omx ultragoal add-goal` now accept `--token-budget <N>` (or `--token-budget=<N>`) to set a positive integer token budget for the Codex goal. In aggregate mode, `create-goals` stores one plan-level budget and emits it once in the aggregate `create_goal` payload, while `add-goal --token-budget` is rejected because adding a story cannot change the run budget; in per-story mode, `create-goals` accepts a budget only when it resolves to one story, and `add-goal` stores the budget on the added story. Leaving the option out keeps the existing objective-only payloads. `docs/ultragoal.md`, the Ultragoal skill, and `omx-capabilities.lock.json` were updated (#5046).
+
+### Fixed
+
+- Splitting or replacing an Ultragoal goal now keeps each new child goal's token budget in the plan, the audit trail, and the per-story handoff. If any child budget is not a positive integer, the whole change is rejected before the plan is modified (#5036).
+- Ultragoal commands now reject missing or empty values before writing anything, including a flag followed immediately by another flag, an empty `=` value, or an empty `--goal`; a following `--json` can no longer be saved as a goal or objective (#5037).
+- `omx ultragoal status` no longer reports a reconciliation error for a completed aggregate plan when an older replaced goal is still marked in progress; replaced goals are ignored when selecting the active goal (#5045).
+- Ralplan now treats a V1 `send_input` message as reviewer continuation only when it directly assigns a review or verification to the same tracked Architect or Critic from the current run, with a correlation ID, matching role, and the required review-continuation marker; generic, interrupted, ambiguous, unrelated, retracted, and cross-session sends are ignored. Sending a message does not count as a completed review or verdict, and a failed `send_input` is recorded as a failed continuation. Ralplan skill and contract docs were updated (#5028).
+- `omx update` now runs a plugin setup refresh when the package is already current but plugin setup is stale or incomplete: the setup-completion record is missing or old, the active package location changed, the local marketplace entry points elsewhere, the expected plugin cache for the chosen scope is missing or invalid, or the OMX plugin is missing or disabled in `config.toml`. Setup records the active package location it configured, and the install stamp follows the selected `CODEX_HOME`. `omx doctor` now reports the active package, installed plugin cache versions, expected plugin version, live marketplace registration, and setup-completion record as separate facts. README and getting-started docs updated (#5030).
+- `omx setup` no longer leaves ownership records behind for native agent files it removed, including four retired roles, while preserving custom or unknown agent files and existing entries such as dangling links (#5023).
+- Mission, autoresearch, and performance-goal folder names now keep letters, marks, and digits from any script, normalize Unicode, drop invisible variation selectors, trim trailing separators, and stay within 255 UTF-8 bytes, so names such as `결제-개선` and `로그인-개선` stay distinct instead of sharing the fallback name (#5024).
+- `omx session --limit` and `--context` now reject partly numeric values such as `1e3` instead of silently using the leading digits (#5026).
+- When an `omx` launch in a worktree exits without a captured Codex session ID, the resume hint now prints the worktree path on its own line and shows `cd <worktree-path> && omx resume --last`; Codex and OMX session IDs are labeled separately (#5019).
+- On Windows, repeated plugin hook registrations now work instead of failing after the first hook; the plugin cache live-pin record is opened read-write on Windows so its timestamp can be refreshed, with the same identity, link, content, and lock checks. POSIX still opens read-only (#5021; reported in #5020 by @grimmjoww).
+- Blank or whitespace-only `OMX_DISPATCH_COOLDOWN_SECONDS` and `OMX_IDLE_COOLDOWN_SECONDS` values are now ignored instead of being treated as zero seconds (#5041).
+- Per-event notification settings now respect `enabled: false` for a platform even when that platform is enabled globally; enabling a platform for a specific event still overrides a global disable, and OpenClaw or custom transports still work as fallbacks (#5048).
+- Empty or whitespace-only wiki searches no longer score every page by title (#5042).
+- URL reads now honor `maxRedirects: 0` instead of using the default, and parse quoted or semicolon-separated `charset` parameters in `Content-Type` correctly (#5047).
+- A turn-complete notification with no session ID is accepted when `OMX_SESSION_ID` matches the selected session, which is true for sessions launched through `omx`; without that variable, its thread ID must match one of the selected session's known IDs. Otherwise the notification is skipped and no session state is written, so one chat can no longer wake Ralplan or workflow state in another chat sharing the working directory (#5049; reported in #5044 by @maoxiao0314).
+
+### Changed
+
+- Dev base version synced to `0.31.8` across `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, and `plugins/oh-my-codex/.codex-plugin/plugin.json` after merging `main` v0.31.7 into `dev` (#5022); this release then bumps the same metadata to `0.32.0`.
+- Dependency updates: `libc` from `0.2.191` to `0.2.192` (#5038) and `@biomejs/biome` from `2.6.11` to `2.6.12` (#5039).
+
+### Documentation and tests
+
+- `CONTRIBUTING.md` now documents KISS contribution rules, replacing safeguards before deleting them, and links epic #3491 (#5029).
+- Progressive guidance measured-source baseline snapshots were refreshed for the Ralplan (#5028) and setup cleanup (#5023) changes.
+- Ultragoal test expectation updated for the missing-value error from a bare `--token-budget` (#5050).
+
+### Contributors
+
+Thanks to Bellman, @ahad-hossin, @dependabot[bot], @ev78394, @grimmjoww, @gtparkk, @iqdoctor, @maoxiao0314, @xqnode, and @zhusha483611-glitch.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.7...v0.32.0
+
+## [0.31.7] - 2026-12-28
+
+Patch release per owner directives 2026-12-16: defaults update setup refresh to user-scope plugin skills when no saved setup choice exists while preserving saved and legacy user delivery on top of the v0.31.6 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.
+
+### Fixed
+
+- Update setup refresh now defaults to `--scope user --plugin` when no saved setup preference exists instead of invoking setup without a scope or install mode; saved `scope` and `installMode` preferences are preserved, cross-folder refresh keeps `--legacy` user delivery when existing prompts, `[OMX]`-badged skills, or an installation receipt show an OMX-managed legacy user install, and a valid installed plugin cache takes precedence over retained legacy `[OMX]` leftovers (#5016).
+- Deferred global update and installed setup refresh now resolve refresh arguments asynchronously against the effective `CODEX_HOME` (`ownership.environment.CODEX_HOME` or `CODEX_HOME`, falling back to `~/.codex`) and await the result before writing the deferred payload or spawning the setup child (#5016).
+
+### Changed
+
+- Dev base version synced to `0.31.7` across `package.json`, `package-lock.json`, `Cargo.toml`, `Cargo.lock`, and `plugins/oh-my-codex/.codex-plugin/plugin.json` after merging `main` v0.31.6 into `dev` (#5014).
+
+### Contributors
+
+Thanks to Bellman and @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.31.6...v0.31.7
+
 ## [0.31.6] - 2026-12-27
 
 Patch release per owner directives 2026-12-16: keeps Autopilot cancellation and restart state consistent, rejects unexplained Ralplan reviewer replacement handoffs, and surfaces Ultragoal writable-state-scope diagnostics and Stop-hook recovery on top of the v0.31.5 baseline without adding a new user-facing capability, configuration source, CLI surface, file/section, data source, or workflow capability.

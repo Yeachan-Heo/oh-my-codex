@@ -4,8 +4,15 @@ import { readFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { AGENT_DEFINITIONS } from '../agents/definitions.js';
+import { getSavedSubagentDisplayLimit } from '../config/subagents.js';
 import { getBaseStateDir } from '../state/paths.js';
-import { isUnsupportedNativeSubagentEvidenceForScope, LEADER_CONDUCTOR_SILVER_RULE } from '../leader/contract.js';
+import {
+  isUnsupportedNativeSubagentEvidenceForScope,
+  LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
+  LEADER_CONDUCTOR_SILVER_RULE,
+} from '../leader/contract.js';
+import { readConductorConfig } from '../config/conductor.js';
+import { resolveCodexHomeForLaunch } from '../cli/codex-home.js';
 
 
 import { codexAgentsDir, projectCodexAgentsDir } from '../utils/paths.js';
@@ -2135,20 +2142,20 @@ function formatReopenMetadata(entry: SubagentLedgerEntry): string {
   return values.length ? ` (${values.join('; ')})` : '';
 }
 
-function persistedReopenAuthorityWarning(reason: string): string {
+function persistedReopenAuthorityWarning(reason: string, cwd: string): string {
   return [
     '[Persisted subagent reopen]',
     `- Warning: persisted subagent authority was excluded (${reason}); no resume authority or bookkeeping was granted.`,
-    SILVER_RULE_GUIDANCE,
+    buildConductorGuidance(cwd),
   ].join('\n');
 }
 
-function persistedReopenLegacyNotice(excludedCount: number, source: string): string {
+function persistedReopenLegacyNotice(excludedCount: number, source: string, cwd: string): string {
   return [
     '[Persisted subagent reopen]',
     `- SessionStart source: ${source}; saved subagent ids found: 0.`,
     `- Notice: ${excludedCount} persisted subagent record(s) were excluded as non-authoritative or legacy; no resume authority or bookkeeping was granted.`,
-    SILVER_RULE_GUIDANCE,
+    buildConductorGuidance(cwd),
   ].join('\n');
 }
 
@@ -2371,7 +2378,17 @@ export function quarantinePersistedRootAuthority(
   });
 }
 
-export const SILVER_RULE_GUIDANCE = `- ${LEADER_CONDUCTOR_SILVER_RULE}`;
+export function buildSilverRuleGuidance(cwd = process.cwd()): string {
+  const codexHomeOverride = resolveCodexHomeForLaunch(cwd, process.env);
+  return readConductorConfig(codexHomeOverride).enabled ? `- ${LEADER_CONDUCTOR_SILVER_RULE}` : '';
+}
+export function buildConductorGuidance(cwd = process.cwd()): string {
+  const codexHomeOverride = resolveCodexHomeForLaunch(cwd, process.env);
+  return readConductorConfig(codexHomeOverride).enabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : '';
+}
+// Preserve the historical default-scope export for existing callers; render paths
+// use buildSilverRuleGuidance(cwd) so project-scoped launches resolve dynamically.
+export const SILVER_RULE_GUIDANCE = buildSilverRuleGuidance();
 
 /** Copy a verified child with its latest lifecycle and any denial or retry evidence from its attested views. */
 function copyDirectChildForResume(thread: TrackedSubagentThread, partitions: TrackedSubagentSession[]): TrackedSubagentThread {
@@ -2422,15 +2439,15 @@ export function consumeDirectChildReopenContext(
       raw = readFileSync(path, 'utf-8');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      return persistedReopenAuthorityWarning('tracker_read_failed');
+      return persistedReopenAuthorityWarning('tracker_read_failed', cwd);
     }
     const state = parseStrictSubagentTrackingState(raw);
-    if (!state) return persistedReopenAuthorityWarning('malformed_tracker_state');
+    if (!state) return persistedReopenAuthorityWarning('malformed_tracker_state', cwd);
     // A revocation that could not be published leaves a durable fence. Fenced
     // ids stay denied here even though the on-disk record still looks valid,
     // so a failed negative observation can never leave old authority usable.
     const fence = readAuthorityFence(cwd);
-    if (!fence.ok) return persistedReopenAuthorityWarning('unreadable_authority_fence');
+    if (!fence.ok) return persistedReopenAuthorityWarning('unreadable_authority_fence', cwd);
     const nowMs = Date.now();
     const repairTimestamp = new Date(nowMs).toISOString();
     // Root identity repair runs before candidate eligibility so a missing
@@ -2520,49 +2537,76 @@ export function consumeDirectChildReopenContext(
           });
         });
       if (everyRelevantViewIsLegacy) {
-        return persistedReopenLegacyNotice(excludedIds.size, context.source);
+        return persistedReopenLegacyNotice(excludedIds.size, context.source, cwd);
       }
       return null;
     }
     const reopenTargets = savedSubagents.filter((entry) => entry.status !== 'unavailable');
     const unavailableTargets = savedSubagents.filter((entry) => entry.status === 'unavailable');
+    const displayLimit = getSavedSubagentDisplayLimit();
+    const displayedTargets = [...reopenTargets.slice(0, displayLimit.limit), ...unavailableTargets];
+    const omittedAvailableTargets = Math.max(0, reopenTargets.length - displayLimit.limit);
     const failedTargets = savedSubagents.filter((entry) => entry.resumeFailedAt || entry.resumeFailureReason);
     const continuation = getChildContinuation(context.availableTools, context.unsupportedNativeSubagentEvidence);
     const lines = [
       '[Persisted subagent reopen]',
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
     ];
-    if (reopenTargets.length) {
+    const conductorGuidance = buildConductorGuidance(cwd);
+    if (displayLimit.warning) lines.push(`- Warning: ${displayLimit.warning}`);
+    if (savedSubagents.length) {
       if (continuation === 'resume_agent') {
-        lines.push('- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:');
-        lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`));
-        if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json before spawning replacements.`);
+        if (reopenTargets.length) {
+          lines.push(conductorGuidance
+            ? '- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:'
+            : '- Native resume_agent is callable; saved persisted subagent ids and metadata:');
+          if (!conductorGuidance) {
+            lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
+          }
+          lines.push(...reopenTargets.slice(0, displayLimit.limit).map((entry) => conductorGuidance
+            ? `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`
+            : `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        } else {
+          lines.push('- No saved agent is currently reopenable.');
+          lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
+        }
+        if (unavailableTargets.length) {
+          lines.push('- Saved agents marked Unavailable:');
+          lines.push(...unavailableTargets.map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        }
+        if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json${conductorGuidance ? ' before spawning replacements' : ''}.`);
       } else if (continuation === 'unavailable') {
         lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
-        lines.push('- Do not spawn a same-role/same-lane replacement solely because persisted reopen was unavailable; continue in the root or another compatible existing lane.');
+        lines.push('- Saved persisted subagent ids and metadata:');
+        lines.push(...displayedTargets.map((entry) => `  - ${entry.status === 'unavailable' ? 'Unavailable: ' : ''}${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
+        lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
       } else {
         if (continuation === 'followup_task') {
-          lines.push('- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.');
+          lines.push(conductorGuidance
+            ? '- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.'
+            : '- Native followup_task is callable; saved persisted subagent ids and metadata:');
         } else {
           lines.push('- Unknown: native child continuation tool availability could not be determined from this hook.');
         }
         lines.push('- Saved persisted subagent ids available for reopen:');
-        lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
-        if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
-        if (continuation !== 'followup_task') {
+        lines.push(...displayedTargets.map((entry) => `  - ${entry.status === 'unavailable' ? 'Unavailable: ' : ''}${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
+        if (continuation !== 'followup_task' && conductorGuidance) {
           lines.push('- If the native resume_agent tool is callable, use it to reopen the exact saved ID.');
           lines.push('- On newer collaboration surfaces, use followup_task with target set to the exact saved child ID and message set to its next task. Use send_message for that purpose only if its tool description says it starts a turn for an idle or restored agent, as in V3.');
           lines.push('- Send a follow-up only when there is work for that child. A queue-only send_message cannot reopen it.');
         }
-        lines.push('- If no native continuation tool is callable, continue in the root or another compatible existing lane. Do not spawn a same-role/same-lane replacement solely because reopen was unavailable.');
+        lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
       }
     } else {
-      lines.push('- No compatible saved subagent id is currently marked reopenable; do not spawn a replacement merely because reopen was unavailable.');
+      lines.push('- No saved agent is currently reopenable.');
+      lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
     }
-    lines.push(SILVER_RULE_GUIDANCE);
-    if (reopenTargets.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
-      lines.push('- If native continuation fails, report the ID and reason, then continue in the root or another compatible existing lane. Do not spawn a replacement solely because continuation failed.');
+    lines.push(conductorGuidance);
+    if (conductorGuidance && savedSubagents.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
+      lines.push('- If native continuation fails, report the ID and reason.');
     }
     const warnings = [...new Map([...unavailableTargets, ...failedTargets].map((entry) => [entry.agentId, entry])).values()];
     if (warnings.length) {

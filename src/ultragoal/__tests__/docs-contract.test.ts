@@ -24,6 +24,8 @@ function assertSlimUltragoalCard(doc: string): void {
   assert.match(doc, /--codex-goal-json/);
   assert.match(doc, /For intermediate aggregate stories, keep the Codex goal active and checkpoint/i);
   assert.match(doc, /final story[\s\S]{0,220}fresh complete snapshot/i);
+  assert.match(doc, /initial setup.*never had one/i);
+  assert.match(doc, /get_goal.*null.*update_goal.*do not create or clear.*original goal/i);
   assert.match(doc, /omx ultragoal steer/);
   for (const kind of [
     'add_subgoal',

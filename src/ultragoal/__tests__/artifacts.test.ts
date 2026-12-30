@@ -12,6 +12,7 @@ import {
   addUltragoalGoal,
   assertUltragoalWritableLifecycleAuthority,
   buildCodexGoalInstruction,
+  codexGoalConductorGuidance,
   checkpointUltragoal,
   createUltragoalPlan,
   isFinalRunCompletionCandidate,
@@ -28,7 +29,7 @@ import {
   type UltragoalPlan,
   type UltragoalSteeringProposal,
 } from '../artifacts.js';
-import { LEADER_CONDUCTOR_BLOCK, buildUnsupportedNativeSubagentGuidance } from '../../leader/contract.js';
+import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, buildAutopilotUnsupportedNativeCapabilityGuidance, buildRoleRoutingUnavailableCapabilityGuidance, buildRoleRoutingUnavailableGuidance, buildUnsupportedNativeCapabilityGuidance, buildUnsupportedNativeSubagentGuidance } from '../../leader/contract.js';
 import { steeringFixtures, type SteeringFixtureProposal } from './steering-fixtures.js';
 
 const tmpdir = (): string => realpathSync(osTmpdir());
@@ -40,6 +41,147 @@ async function withTempRepo<T>(run: (cwd: string) => Promise<T>): Promise<T> {
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
+}
+
+describe('Ultragoal Conductor opt-out capability guidance', () => {
+  it('keeps native capability warnings when Conductor is explicitly disabled', async () => {
+    await withTempRepo(async (cwd) => {
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(join(cwd, '.codex'), { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'project' }));
+      await writeFile(join(cwd, '.codex', '.omx-config.json'), JSON.stringify({ conductor: { enabled: false } }));
+
+      const unsupported = {
+        status: 'unsupported' as const,
+        reason: 'native_subagents_unsupported' as const,
+        source: 'persisted_support_blocker' as const,
+        evidenceSummary: 'native delegation unavailable',
+      };
+      const unsupportedGuidance = codexGoalConductorGuidance({ cwd, nativeSubagentSupport: unsupported });
+      assert.doesNotMatch(unsupportedGuidance, /Conductor Philosophy/);
+      assert.ok(unsupportedGuidance.includes(buildUnsupportedNativeCapabilityGuidance(unsupported)));
+      assert.match(unsupportedGuidance, /Do not call multi_agent_v1\.close_agent/);
+      assert.match(unsupportedGuidance, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
+      assert.doesNotMatch(unsupportedGuidance, /Strict Conductor remains active: Main must not perform product edits/);
+      assert.match(unsupportedGuidance, /Native independent review unavailable/);
+
+      await createUltragoalPlan(cwd, {
+        brief: 'disabled Conductor prompt coverage',
+        goals: [{ title: 'Review gate', objective: 'Complete and independently review this goal.' }],
+      });
+      const started = await startNextUltragoal(cwd);
+      assert.ok(started.goal);
+      const standalonePrompt = buildCodexGoalInstruction(started.goal, started.plan, {
+        cwd,
+        nativeSubagentSupport: unsupported,
+      });
+      assert.ok(standalonePrompt.includes(buildUnsupportedNativeCapabilityGuidance(unsupported)));
+      assert.match(standalonePrompt, /Do not call multi_agent_v1\.close_agent/);
+      assert.match(standalonePrompt, /Native independent review unavailable/);
+      assert.match(standalonePrompt, /independent delegation is unavailable\/skipped\/failed, do not call update_goal/);
+      assert.ok(!standalonePrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.doesNotMatch(standalonePrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits/);
+
+      const autopilotPrompt = buildCodexGoalInstruction(started.goal, started.plan, {
+        cwd,
+        autopilotSupervised: true,
+        nativeSubagentSupport: unsupported,
+      });
+      assert.ok(autopilotPrompt.includes(buildAutopilotUnsupportedNativeCapabilityGuidance(unsupported)));
+      assert.match(autopilotPrompt, /Native independent review unavailable/);
+      assert.match(autopilotPrompt, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
+      assert.match(autopilotPrompt, /do not treat final review as clean or call update_goal for clean completion/);
+      assert.match(autopilotPrompt, /Do not call multi_agent_v1\.close_agent/);
+      assert.ok(!autopilotPrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.doesNotMatch(autopilotPrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Do not implement in Main/);
+
+      const capacityPrompt = buildCodexGoalInstruction(started.goal, started.plan, {
+        cwd,
+        autopilotSupervised: true,
+        capacityBlocked: true,
+        nativeSubagentSupport: { status: 'supported', source: 'hook_payload_available_tools', evidenceSummary: 'native agent available but at capacity' },
+      });
+      assert.match(capacityPrompt, /native agent capacity is currently exhausted/i);
+      assert.match(capacityPrompt, /Do not call multi_agent_v1\.close_agent after native subagent capacity\/support failures/);
+      assert.match(capacityPrompt, /wait for capacity to return or resume on a supported surface/i);
+      assert.ok(!capacityPrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.doesNotMatch(capacityPrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Autopilot executor handoff: native agent capacity is currently exhausted/);
+
+      const roleRouting = {
+        status: 'role_routing_unavailable' as const,
+        source: 'persisted_role_routing_marker' as const,
+        evidenceSummary: 'typed role routing unavailable',
+      };
+      const roleRoutingGuidance = codexGoalConductorGuidance({ cwd, nativeSubagentSupport: roleRouting });
+      assert.doesNotMatch(roleRoutingGuidance, /Conductor Philosophy/);
+      assert.ok(roleRoutingGuidance.includes(buildRoleRoutingUnavailableCapabilityGuidance(roleRouting)));
+      assert.match(roleRoutingGuidance, /Continue ordinary workflow execution within actual sandbox/);
+      assert.match(roleRoutingGuidance, /Do not fabricate agent_type/);
+      assert.match(roleRoutingGuidance, /When adapted Ralplan authority is requested, run `omx ralplan preflight --json`/);
+      assert.match(roleRoutingGuidance, /Do not claim independent review passed without review evidence/);
+
+      const roleRoutingAutopilotPrompt = buildCodexGoalInstruction(started.goal, started.plan, {
+        cwd,
+        autopilotSupervised: true,
+        nativeSubagentSupport: roleRouting,
+      });
+      assert.ok(roleRoutingAutopilotPrompt.includes(buildRoleRoutingUnavailableCapabilityGuidance(roleRouting)));
+      assert.match(roleRoutingAutopilotPrompt, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
+      assert.match(roleRoutingAutopilotPrompt, /Do not fabricate agent_type/);
+      assert.match(roleRoutingAutopilotPrompt, /When adapted Ralplan authority is requested, run `omx ralplan preflight --json`/);
+      assert.match(roleRoutingAutopilotPrompt, /Do not claim independent review passed without review evidence/);
+      assert.match(roleRoutingAutopilotPrompt, /independent delegation is unavailable\/skipped\/failed, do not call update_goal/);
+      assert.ok(!roleRoutingAutopilotPrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.doesNotMatch(roleRoutingAutopilotPrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Do not implement in Main/);
+      assert.doesNotMatch(codexGoalConductorGuidance({ cwd }), /Conductor Philosophy|Native capability:/);
+    });
+  });
+});
+
+type ScheduledTask = { promise: Promise<void>; cancel: () => void };
+
+function scheduleDelayedAction(delayMs: number, action: () => void | Promise<void>): ScheduledTask {
+  let timer: NodeJS.Timeout | undefined;
+  let settled = false;
+  let resolveTask!: () => void;
+  let rejectTask!: (error: unknown) => void;
+  const promise = new Promise<void>((resolve, reject) => {
+    resolveTask = resolve;
+    rejectTask = reject;
+  });
+  // Callers always await the task before restoring test state; mark rejections
+  // handled so a failure before that await cannot surface as an unhandled rejection.
+  void promise.catch(() => undefined);
+  const succeed = (): void => {
+    if (settled) return;
+    settled = true;
+    resolveTask();
+  };
+  const fail = (error: unknown): void => {
+    if (settled) return;
+    settled = true;
+    rejectTask(error);
+  };
+  timer = setTimeout(() => {
+    timer = undefined;
+    void Promise.resolve().then(action).then(succeed, fail);
+  }, delayMs);
+  return {
+    promise,
+    cancel: () => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      timer = undefined;
+      succeed();
+    },
+  };
+}
+
+async function awaitScheduledTasks(tasks: ScheduledTask[]): Promise<void> {
+  for (const task of tasks) task.cancel();
+  const results = await Promise.allSettled(tasks.map((task) => task.promise));
+  const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failure) throw failure.reason;
 }
 
 function cleanQualityGate(): object {
@@ -452,7 +594,7 @@ describe('ultragoal artifacts', () => {
         evidenceSummary: 'native subagents are disabled in this runtime',
       };
       const unsupportedInstruction = buildCodexGoalInstruction(perStory.goal!, perStory.plan, { nativeSubagentSupport });
-      assert.doesNotMatch(unsupportedInstruction, /Conductor mode contract:/);
+      assert.match(unsupportedInstruction, new RegExp(escapeRegExp(LEADER_CONDUCTOR_BLOCK)));
       assert.match(unsupportedInstruction, new RegExp(escapeRegExp(buildUnsupportedNativeSubagentGuidance(nativeSubagentSupport))));
       assert.match(unsupportedInstruction, /record-review-blockers/);
       assert.match(unsupportedInstruction, /non-clean blocker/);
@@ -763,6 +905,112 @@ describe('ultragoal artifacts', () => {
       assert.match(ledger, /"event":"goal_added"/);
     });
   });
+
+  it('threads tokenBudget through createUltragoalPlan and per-story addUltragoalGoal', async () => {
+    await withTempRepo(async (cwd) => {
+      const created = await createUltragoalPlan(cwd, {
+        brief: 'budgeted per-story plan',
+        codexGoalMode: 'per_story',
+        goals: [{ title: 'Build', objective: 'Build the package.' }],
+        tokenBudget: 6400,
+      });
+      assert.equal(created.goals[0]?.tokenBudget, 6400);
+
+      const added = await addUltragoalGoal(cwd, {
+        title: 'Test',
+        objective: 'Run the tests.',
+        tokenBudget: 3200,
+      });
+      assert.equal(added.plan.goals[0]?.tokenBudget, 6400);
+      assert.equal(added.goal.tokenBudget, 3200);
+
+      const reloaded = await readUltragoalPlan(cwd);
+      assert.deepEqual(reloaded.goals.map((goal) => goal.tokenBudget), [6400, 3200]);
+      const next = await startNextUltragoal(cwd);
+      const instruction = buildCodexGoalInstruction(next.goal!, next.plan);
+      assert.match(instruction, /"token_budget": 6400/);
+    });
+  });
+
+  it('stores one aggregate plan tokenBudget and rejects add-goal budgets or ambiguous per-story plans', async () => {
+    await withTempRepo(async (cwd) => {
+      const created = await createUltragoalPlan(cwd, {
+        brief: '- First milestone\n- Second milestone',
+        tokenBudget: 9000,
+      });
+      assert.equal(created.tokenBudget, 9000);
+      assert.equal(created.goals.length, 2);
+      assert.equal(created.goals.every((goal) => goal.tokenBudget === undefined), true);
+
+      const next = await startNextUltragoal(cwd);
+      const instruction = buildCodexGoalInstruction(next.goal!, next.plan);
+      assert.equal((instruction.match(/token_budget/g) ?? []).length, 1);
+      assert.match(instruction, /"token_budget": 9000/);
+
+      const before = await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8');
+      await assert.rejects(
+        () => addUltragoalGoal(cwd, { title: 'Later', objective: 'Later work.', tokenBudget: 100 }),
+        /aggregate ultragoal plan/,
+      );
+      assert.equal(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8'), before);
+    });
+
+    await withTempRepo(async (cwd) => {
+      await assert.rejects(
+        () => createUltragoalPlan(cwd, {
+          brief: '- First milestone\n- Second milestone',
+          codexGoalMode: 'per_story',
+          tokenBudget: 100,
+        }),
+        /per-story plan with 2 stories.*individually/,
+      );
+      assert.equal(existsSync(join(cwd, '.omx/ultragoal/goals.json')), false);
+    });
+
+    await withTempRepo(async (cwd) => {
+      for (const tokenBudget of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+        await assert.rejects(
+          () => createUltragoalPlan(cwd, { brief: '- First milestone', tokenBudget }),
+          /tokenBudget must be a positive safe integer/,
+        );
+      }
+      assert.equal(existsSync(join(cwd, '.omx/ultragoal/goals.json')), false);
+    });
+  });
+
+  it('rejects a null final readback before migrating a legacy aggregate plan', async () => {
+    await withTempRepo(async (cwd) => {
+      await createUltragoalPlan(cwd, { brief: '- Demo' });
+      const { plan, goal } = await startNextUltragoal(cwd);
+      plan.codexObjective = 'Complete all ultragoal stories in .omx/ultragoal/goals.json: G001-demo Demo';
+      const before = JSON.stringify(plan);
+      await writeFile(join(cwd, plan.goalsPath), before);
+      const ledger = await readFile(join(cwd, plan.ledgerPath), 'utf-8');
+      await assert.rejects(checkpointUltragoal(cwd, {
+        goalId: goal!.id, status: 'complete', codexGoal: { goal: null }, evidence: 'done',
+      }), /null/);
+      assert.equal(await readFile(join(cwd, plan.goalsPath), 'utf-8'), before);
+      assert.equal(await readFile(join(cwd, plan.ledgerPath), 'utf-8'), ledger);
+    });
+  });
+
+  for (const mode of ['aggregate', 'per_story'] as const) {
+    it('limits creation to initial setup when resuming ' + mode + ' after a null readback', async () => {
+      await withTempRepo(async (cwd) => {
+        await createUltragoalPlan(cwd, { brief: mode === 'aggregate' ? '- Last' : '- First\n- Last', codexGoalMode: mode });
+        const { goal } = await startNextUltragoal(cwd);
+        await assert.rejects(checkpointUltragoal(cwd, {
+          goalId: goal!.id, status: 'complete', codexGoal: { goal: null }, evidence: 'done',
+        }), /null/);
+        const resumed = await startNextUltragoal(cwd);
+        assert.equal(resumed.resumed, true);
+        assert.equal(resumed.goal?.id, goal!.id);
+        const handoff = buildCodexGoalInstruction(resumed.goal!, resumed.plan);
+        assert.match(handoff, /initial setup only.*create_goal/i);
+        assert.match(handoff, /get_goal.*null.*do not create or clear/i);
+      });
+    });
+  }
 
   it('migrates legacy enumerated aggregate objectives to the pointer contract', async () => {
     await withTempRepo(async (cwd) => {
@@ -2132,6 +2380,28 @@ describe('ultragoal artifacts', () => {
     });
   });
 
+  for (const kind of ['split_subgoal', 'mark_blocked_superseded'] as const) {
+    it(`${kind} keeps child budgets out of the aggregate create_goal payload`, async () => {
+      await withTempRepo(async (cwd) => {
+        const plan = await createUltragoalPlan(cwd, { brief: '- Parent' });
+        const result = await steerUltragoal(cwd, {
+          kind, source: 'finding', targetGoalId: plan.goals[0].id,
+          evidence: 'Two independent steps.', rationale: 'Track their budgets separately.',
+          childGoals: [
+            { title: 'Build', objective: 'Build the package.', tokenBudget: 1 },
+            { title: 'Test', objective: 'Run the tests.', tokenBudget: Number.MAX_SAFE_INTEGER },
+          ],
+        });
+        assert.equal(result.accepted, true);
+        const next = await startNextUltragoal(cwd);
+        assert.deepEqual(next.plan.goals.slice(1).map(goal => goal.tokenBudget), [1, Number.MAX_SAFE_INTEGER]);
+        const instruction = buildCodexGoalInstruction(next.goal!, next.plan);
+        const payload = instruction.split('create_goal payload:\n')[1].split('\n\n')[0];
+        assert.deepEqual(JSON.parse(payload), { objective: plan.codexObjective });
+      });
+    });
+  }
+
   it('rejects weakening steering and records rejected audit evidence', async () => {
     await withTempRepo(async (cwd) => {
       const plan = await createUltragoalPlan(cwd, {
@@ -3170,8 +3440,12 @@ describe('ultragoal artifacts', () => {
 
         process.env.OMX_SESSION_ID = 'sess-compat';
         await writeFile(lockPath, 'held');
-        setTimeout(() => { void rm(lockPath, { force: true }); }, 25);
-        await addUltragoalGoal(cwd, { title: 'Stable compatibility authority', objective: 'Mutation proceeds.' });
+        const stableCompatRelease = scheduleDelayedAction(25, () => rm(lockPath, { force: true }));
+        try {
+          await addUltragoalGoal(cwd, { title: 'Stable compatibility authority', objective: 'Mutation proceeds.' });
+        } finally {
+          await awaitScheduledTasks([stableCompatRelease]);
+        }
 
         await writeFile(pointerPath, pointer('sess-compat'));
         await addUltragoalGoal(cwd, { title: 'Stable resolved authority', objective: 'Mutation proceeds.' });
@@ -3186,14 +3460,27 @@ describe('ultragoal artifacts', () => {
           const beforeGoals = await readFile(goalsPath, 'utf-8');
           const beforeLedger = await readFile(ledgerPath, 'utf-8');
           await writeFile(lockPath, 'held');
-          setTimeout(() => { void change(); }, 20);
-          setTimeout(() => { void rm(lockPath, { force: true }); }, 45);
-          await assert.rejects(
-            () => addUltragoalGoal(cwd, { title: kind, objective: 'Must not persist.' }),
-            UltragoalError,
+          const mutation = addUltragoalGoal(cwd, { title: kind, objective: 'Must not persist.' });
+          const rejection = assert.rejects(
+            mutation,
+            (error: unknown) => {
+              assert.ok(error instanceof UltragoalError);
+              assert.match(String(error), /drift while waiting for the mutation lock/);
+              return true;
+            },
           );
-          assert.equal(await readFile(goalsPath, 'utf-8'), beforeGoals);
-          assert.equal(await readFile(ledgerPath, 'utf-8'), beforeLedger);
+          // The mutation has already entered its pre-lock authority check; give
+          // it time to block on the held lock before changing authority, and keep
+          // every scheduled callback tracked so env changes cannot outlive it.
+          const authorityChange = scheduleDelayedAction(50, change);
+          const lockRelease = scheduleDelayedAction(100, () => rm(lockPath, { force: true }));
+          try {
+            await rejection;
+            assert.equal(await readFile(goalsPath, 'utf-8'), beforeGoals);
+            assert.equal(await readFile(ledgerPath, 'utf-8'), beforeLedger);
+          } finally {
+            await awaitScheduledTasks([authorityChange, lockRelease]);
+          }
         }
       } finally {
         await rm(lockPath, { force: true });
@@ -3511,7 +3798,7 @@ describe('ultragoal artifacts', () => {
         evidenceSummary: 'native subagents are disabled in this runtime',
       };
       const unsupportedInstruction = buildCodexGoalInstruction(started.goal!, started.plan, { nativeSubagentSupport: unsupported });
-      assert.doesNotMatch(unsupportedInstruction, new RegExp(escapeRegExp(LEADER_CONDUCTOR_BLOCK)));
+      assert.match(unsupportedInstruction, new RegExp(escapeRegExp(LEADER_CONDUCTOR_BLOCK)));
       assert.match(unsupportedInstruction, new RegExp(escapeRegExp(buildUnsupportedNativeSubagentGuidance(unsupported))));
       assert.match(unsupportedInstruction, /record-review-blockers/);
     });
