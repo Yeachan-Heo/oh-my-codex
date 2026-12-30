@@ -9504,6 +9504,7 @@ standardMaxRounds = 15
           "Ultragoal is not complete. get_goal returned null, so the earlier update was incorrect.",
           "Ultragoal is not complete. `get_goal` returned null. I’m leaving the plan unchanged.",
           "Ultragoal is not complete. I did not complete the goal because get_goal returned null.",
+          "Ultragoal is not complete. I did not complete the goal, because get_goal returned null.",
           "Ultragoal is not complete. I have not completed the goal because get_goal returned null.",
           "**Ultragoal is not complete.** I did not mark the goal complete because get_goal returned null.",
           "The Ultragoal is incomplete. I could not mark the goal complete because get_goal returned null.",
@@ -9533,6 +9534,8 @@ standardMaxRounds = 15
           "It is false that Ultragoal is not complete.",
           "Ultragoal is not complete? Yes, it is.",
           "Ultragoal is not complete. That statement is false.",
+          "Ultragoal is not complete. That's false.",
+          "Ultragoal is not complete. That statement is plainly false.",
           "Ultragoal is not complete. Verification completed the goal.",
           "Ultragoal is not complete. I did not complete the goal until now.",
         ]) {
