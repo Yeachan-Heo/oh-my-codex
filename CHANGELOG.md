@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.32.4] - 2026-12-30
+
+Patch release with three fixes since v0.32.3.
+
+### Fixed
+
+- **Leader reuses saved subagents for follow-up work:** under the Silver Rule, a follow-up on the same verified assignment (at minimum the same agent type and scope) reuses or resumes the assigned saved subagent whenever the host can continue that exact agent, before spawning a replacement. After a restart or network error (HTTP 4XX), each verified saved agent marked Unavailable is retried once before replacement; if the subagent capacity limit is full, confirmed stale or completed subagents are closed before retrying creation. Required first-round reviewers still start on a clean context (V1 `fork_context=false`, V2 `fork_turns="none"`). SessionStart reopen guidance lists and retries Unavailable saved subagents and applies the same replacement fallback (#5040).
+- **Leader delegates research and reviews:** the Conductor Golden Rule now states that the Main agent performs no broad searches across repository code or issue/PR/commit history and no reviews itself, delegating bounded research to `explore` and reviews to independent reviewer lanes; Conductor is the Leader's delegation contract rather than a separate workflow phase. Canonical `AGENTS.md` templates and specialist-routing guidance direct broad research across GitHub issues/PRs/reviews/commits, local issue trackers, or local VCS history into one bounded `explore` pass requesting concise verbatim evidence excerpts, permalinks or exact IDs, commit hashes, and repo-relative path:line refs (#5040).
+- **Wiki search keeps Vietnamese words whole:** the wiki query tokenizer now treats Latin Extended Additional (`U+1E00`-`U+1EFF`) as Latin letters, so Vietnamese words with stacked diacritics such as `cấu hình bảo mật` remain single tokens and no longer split into fragments that false-match unrelated pages (#5070).
+- **Saved-subagent display cap follows Codex config:** the session-start saved-subagent reopen list now uses the subagent limit from Codex `config.toml` instead of a fixed 12. The V2 `[features.multi_agent_v2].max_concurrent_threads_per_session` setting takes precedence and excludes the root thread; otherwise `[agents].max_concurrent_threads_per_session` or `[agents].max_threads` is used. An absent or invalid setting falls back to 12, with a warning in the session-start context when the config cannot be read or parsed. Agents marked Unavailable are always listed, even beyond the cap, and zero capacity is preserved (#5071).
+
+### Compatibility
+
+- No action is needed. The saved-subagent list now follows the subagent limit already set in Codex `config.toml` (the default remains 12 when the setting is absent or invalid); there are no other changes to OMX configuration, hooks or command syntax.
+
+### Tests and chores
+
+- Brought the v0.32.3 release back into `dev` and set the version to 0.32.4 (#5069).
+- Added tests for Vietnamese wiki tokenization, the Codex subagent display limit, and reopened saved-subagent session guidance (#5040, #5070, #5071).
+
+### Contributors
+
+Thanks to Bellman, @ahad-hossin, and @iqdoctor.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.3...v0.32.4
+
 ## [0.32.3] - 2026-12-29
 
 Patch release with one Ultragoal fix and an AGENTS template clarification since v0.32.2.
