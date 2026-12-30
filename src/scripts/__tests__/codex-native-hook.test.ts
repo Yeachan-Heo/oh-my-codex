@@ -9500,6 +9500,10 @@ standardMaxRounds = 15
         assert.equal(second.outputJson, null);
         for (const reply of [
           "Ultragoal is not complete. The tests finished before get_goal returned null.",
+          "Ultragoal is not complete because get_goal returned null.",
+          "**Ultragoal is not complete.** I did not mark the goal complete because get_goal returned null.",
+          "The Ultragoal is incomplete. I could not mark the goal complete because get_goal returned null.",
+          "Ultragoal is not complete. I finished the implementation before get_goal returned null.",
           "Ultragoal is not complete. I did not mark the goal complete because get_goal returned null.",
           nullReport + " Retry only with a fresh get_goal snapshot showing the original goal as complete.",
           "Ultragoal is not complete. update_goal reported complete but get_goal returned null.",
@@ -9523,6 +9527,8 @@ standardMaxRounds = 15
         for (const claim of [
           "Goal complete.", nullReport + " Goal complete.", nullReport + " It is now done.",
           "It is false that Ultragoal is not complete.",
+          "Ultragoal is not complete? Yes, it is.",
+          "Ultragoal is not complete. Verification completed the goal.",
         ]) {
           const result = await dispatchCodexNativeHook({ ...replay, last_assistant_message: claim }, { cwd });
           assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", claim);
@@ -9552,6 +9558,9 @@ standardMaxRounds = 15
         [start, read, read, empty], [start, read, stopCallOutputLine("another", '{"goal":null}')],
         [start, read, empty, goalCall("later"), stopCallOutputLine("later", '{"goal":{"status":"active"}}')],
         [start, read, empty, goalCall("later", "update_goal")],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ structuredContent: { isError: true }, content: '{"goal":null}' }))],
+        [start, goalCall("m", "update_goal"), goalCall("m", "update_goal"), stopCallOutputLine("m", "{}"), read, empty],
+        [start, goalCall("older"), read, empty, stopCallOutputLine("older", '{"goal":{"status":"active"}}')],
         [start, goalCall("create", "create_goal"), read, empty, stopCallOutputLine("create", '{"goal":{"status":"active"}}')],
         [start, read, stopCallOutputLine("read", JSON.stringify({ content: '{"success":false,"goal":null}' }))],
         [start, read, stopCallOutputLine("read", JSON.stringify({ content: [

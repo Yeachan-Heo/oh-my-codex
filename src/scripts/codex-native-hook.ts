@@ -3774,14 +3774,17 @@ type StopEvidenceCheckpointFailure =
 
 // A null read can explain a negative status report, never a claim of completion.
 function reportsUnfinishedGoal(message: string): boolean {
-  const status = /^\s*(?:the\s+)?(?:ultra)?goal\s+(?:is\s+)?not\s+(?:yet\s+)?complete\b/i.exec(message);
+  const text = message.replace(/\*\*|__|`/g, "").trim();
+  const status = /^(?:the\s+)?(?:ultra)?goal\s+(?:is\s+)?(?:incomplete|not\s+(?:yet\s+)?complete(?:\s+yet)?)(?=\s*(?:[.:;,!—-]|because\b|since\b|$))/i.exec(text);
   if (!status) return false;
-  // Exclude reported tool state, negative actions and conditional instructions from the claim check.
-  const rest = message.slice(status[0].length)
+  // Only discount bounded references to tool results, recovery steps and unrelated work.
+  // A second completion claim, even after an explicit denial, still needs proof.
+  const rest = text.slice(status[0].length)
     .replace(/\bupdate_goal\s+(?:reported|returned|acknowledged)\s+complete\b/gi, "")
-    .replace(/\b(?:did|do|will)\s+not\s+mark\s+(?:the\s+)?(?:ultra)?goal\s+(?:as\s+)?complete\b/gi, "")
+    .replace(/\b(?:not|never)\s+mark\s+(?:the\s+)?(?:ultra)?goal\s+(?:as\s+)?complete\b/gi, "")
     .replace(/\bretry only with a fresh get_goal snapshot showing the original goal as complete\b/gi, "")
-    .replace(/\b(?:tests?|checks?|verification|build)\s+(?:(?:is|are|have|has)\s+)?(?:completed?|finished|done)\b/gi, "");
+    .replace(/\b(?:tests?|checks?|verification|build)\s+(?:(?:is|are|have|has)\s+)?(?:completed?|finished|done)(?=\s*(?:[.!;,]|$|before\b|after\b))/gi, "")
+    .replace(/\b(?:finished|completed)\s+(?:the\s+)?(?:implementation|tests?|checks?|build|verification)(?=\s*(?:[.!;,]|$|before\b|after\b))/gi, "");
   return !looksLikeGoalCompletionPrompt(rest) && !/\b(?:completed?|finished|closed|done)\b/i.test(rest);
 }
 
@@ -3791,7 +3794,9 @@ function isSuccessfulNullGoalOutput(value: unknown): boolean {
   const selected = unwrapNativeGoalResponse(result);
   // Without authoritative structured data, multiple text parts are ambiguous.
   if (Array.isArray(envelope.content) && envelope.content.length > 1 && selected !== envelope.structuredContent) return false;
-  return !readNativeToolResponseExplicitFailure(result) && !readNativeToolResponseExplicitFailure(selected)
+  return !readNativeToolResponseExplicitFailure(result)
+    && !readNativeToolResponseExplicitFailure(envelope.structuredContent)
+    && !readNativeToolResponseExplicitFailure(selected)
     && safeObject(selected).goal === null && isExplicitNullGoalReadback(selected);
 }
 
@@ -3875,7 +3880,7 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
 
     let latestCheckpoint: StopEvidenceToolInvocation | null = null;
     let latestRead: StopEvidenceToolInvocation | null = null;
-    const pendingGoalMutations = new Set<string | null>();
+    const goalOperations: (StopEvidenceToolInvocation | null)[] = [];
     const invocationCounts = new Map<string, number>();
     const outputsById = new Map<string, StopEvidenceToolOutput[]>();
     for (const { line, record } of records) {
@@ -3894,30 +3899,33 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
             if (!call) return null;
             latestCheckpoint = call;
           }
-        } else if (NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name)) {
-          // A concurrent goal change can make a null result stale before Stop runs.
-          latestRead = itemType === "function_call" && pendingGoalMutations.size === 0 ? call : null;
-        } else if (NATIVE_CODEX_GOAL_LIFECYCLE_TOOL_NAMES.has(name)) {
-          latestRead = null;
-          pendingGoalMutations.add(callId);
+        } else if (NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name) || NATIVE_CODEX_GOAL_LIFECYCLE_TOOL_NAMES.has(name)) {
+          const operation = itemType === "function_call" ? call : null;
+          goalOperations.push(operation);
+          latestRead = NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name) ? operation : null;
         }
         if (callId) invocationCounts.set(callId, (invocationCounts.get(callId) ?? 0) + 1);
       } else if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
         const callId = readStrictTranscriptRecordString(itemPayload.call_id);
         if (!callId) continue;
-        if (itemType === "function_call_output") pendingGoalMutations.delete(callId);
         const existing = outputsById.get(callId) ?? [];
         existing.push({ line, kind: itemType, value: itemPayload.output });
         outputsById.set(callId, existing);
       }
     }
 
+    function pairedOutput(call: StopEvidenceToolInvocation | null): StopEvidenceToolOutput | null {
+      if (!call || invocationCounts.get(call.callId) !== 1) return null;
+      const outputs = outputsById.get(call.callId);
+      if (outputs?.length !== 1) return null;
+      const output = outputs[0]!;
+      return output.line > call.line && output.kind === "function_call_output" ? output : null;
+    }
+
     const call = latestCheckpoint ?? latestRead;
-    if (!call || invocationCounts.get(call.callId) !== 1) return null;
-    const matchingOutputs = outputsById.get(call.callId) ?? [];
-    if (matchingOutputs.length !== 1) return null;
-    const output = matchingOutputs[0]!;
-    if (output.line <= call.line || output.kind !== "function_call_output") return null;
+    if (!call) return null;
+    const output = pairedOutput(call);
+    if (!output) return null;
 
     if (latestCheckpoint) {
       const fragments: string[] = [];
@@ -3930,6 +3938,11 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
       if (!text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) return null;
     } else {
       if (!reportsUnfinishedGoal(safeString(payload.last_assistant_message ?? payload.lastAssistantMessage))) return null;
+      // A late result from an overlapping read or mutation can contradict the null.
+      for (const earlier of goalOperations.slice(0, -1)) {
+        const prior = pairedOutput(earlier);
+        if (!prior || prior.line >= call.line) return null;
+      }
       if (!isSuccessfulNullGoalOutput(output.value)) return null;
     }
 
@@ -21664,7 +21677,8 @@ function readPreviousNativeStopSignature(
 ): string {
   const sessions = safeObject(state.sessions);
   const sessionState = safeObject(sessions[sessionKey]);
-  return safeString(sessionState[field]).trim();
+  // Older hooks stored the readback digest in the shared slot.
+  return safeString(sessionState[field] ?? sessionState.last_signature).trim();
 }
 
 function parseBoundedPositiveInteger(value: unknown, fallback: number): number {
