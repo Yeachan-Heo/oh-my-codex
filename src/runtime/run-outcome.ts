@@ -187,8 +187,12 @@ export function normalizeTerminalLifecycleOutcome(
   value: unknown,
   options: TerminalLifecycleOutcomeNormalizationOptions = {},
 ): TerminalLifecycleOutcomeNormalizationResult {
-  const normalized = normalizeRunOutcomeValue(value);
-  if (!normalized) return {};
+  const trimmed = safeString(value);
+  if (!trimmed) return {};
+  if (TERMINAL_LIFECYCLE_OUTCOME_SET.has(trimmed)) {
+    return { outcome: trimmed as TerminalLifecycleOutcome };
+  }
+  const normalized = trimmed.toLowerCase();
   if (TERMINAL_LIFECYCLE_OUTCOME_SET.has(normalized)) {
     return { outcome: normalized as TerminalLifecycleOutcome };
   }

@@ -142,6 +142,23 @@ reason in the commit message or final handoff:
 Document-refresh: not-needed | <reason>
 ```
 
+## KISS rules
+
+Smallest diff that meets the linked issue's acceptance; prefer
+deletion; no new hard gates, locks, state surfaces, ledgers, or retry
+machinery unless the issue requires them (keep the one authoritative workflow
+state; do not add a second); fail with a clear warning instead of an
+unverifiable gate; no new config; no speculative edge-case hardening beyond
+the issue; no release/tag/publish mixed into a fix. User-facing renames still
+carry #3491's bounded migration/deprecation message. Over-engineered open PRs
+may be rewritten from scratch to this standard.
+
+Do not delete an existing safeguard until its replacement is in place. Name the
+invariant it protects, extract its intent and guarantees, and re-implement them
+in a simple, robust form.
+
+See epic #3491 "simplify OMX into a lightweight Gajae-Code-style workflow"
+
 ## Workflow
 
 1. Create a branch from `dev` for normal contributions.

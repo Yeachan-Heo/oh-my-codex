@@ -106,6 +106,10 @@ describe('tokenize', () => {
     expect(tokens).toContain('résumé');
   });
 
+  it('should keep Vietnamese words with stacked diacritics as single tokens', () => {
+    expect(tokenize('cấu hình bảo mật')).toEqual(['cấu', 'hình', 'bảo', 'mật']);
+  });
+
   it('should not emit punctuation-only tokens', () => {
     const tokens = tokenize('jwt-based foo.bar C++');
     expect(tokens).toContain('jwt');
@@ -161,5 +165,19 @@ describe('queryWiki with CJK content', () => {
     const results = queryWiki(tempDir, 'Auth 인증');
     expect(results.length).toBe(1);
     expect(results[0].score).toBeGreaterThan(0);
+  });
+
+  it('should not match unrelated pages for a Vietnamese query', () => {
+    writePage(tempDir, makePage('config.md', {
+      title: 'Máy chủ',
+      content: '\n# Máy chủ\n\nHướng dẫn cấu hình máy chủ.\n',
+    }));
+    writePage(tempDir, makePage('release.md', {
+      title: 'Release checklist',
+      content: '\n# Release checklist\n\nBump the version, then publish.\n',
+    }));
+
+    const results = queryWiki(tempDir, 'cấu hình');
+    expect(results.map((match) => match.page.filename)).toEqual(['config.md']);
   });
 });

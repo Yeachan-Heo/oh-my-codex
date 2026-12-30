@@ -120,6 +120,19 @@ describe('quality gates config', () => {
       assert.strictEqual(result, null);
     });
 
+    it('rejects empty string and non-string mode values while preserving omitted mode default', () => {
+      assert.deepStrictEqual(normalizeGateEntry({ skill: 'my-gate', mode: undefined }), {
+        skill: 'my-gate',
+        mode: 'blocking',
+      });
+      assert.strictEqual(normalizeGateEntry({ skill: 'my-gate', mode: '' as any }), null);
+      assert.strictEqual(normalizeGateEntry({ skill: 'my-gate', mode: null as any }), null);
+      assert.strictEqual(normalizeGateEntry({ skill: 'my-gate', mode: false as any }), null);
+      assert.strictEqual(normalizeGateEntry({ skill: 'my-gate', mode: 0 as any }), null);
+      assert.strictEqual(normalizeGateEntry({ skill: 'my-gate', mode: 123 as any }), null);
+      assert.strictEqual(normalizeGateEntry({ skill: 'my-gate', mode: {} as any }), null);
+    });
+
     it('rejects invalid skill names', () => {
       const result = normalizeGateEntry('MyInvalidGate');
       assert.strictEqual(result, null);
@@ -285,6 +298,25 @@ describe('quality gates config', () => {
       assert.deepStrictEqual(gates[0], { skill: 'valid-gate', mode: 'blocking' });
       assert.deepStrictEqual(gates[1], { skill: 'valid-advisory', mode: 'advisory' });
     });
+
+    it('filters out object entries with empty or non-string mode', () => {
+      const config = {
+        'ralplan': [
+          'valid-gate',
+          { skill: 'empty-mode', mode: '' },
+          { skill: 'false-mode', mode: false },
+          { skill: 'null-mode', mode: null },
+          { skill: 'num-mode', mode: 123 },
+        ],
+      };
+      writeFileSync(
+        join(testDir, '.omx-config.json'),
+        JSON.stringify({ qualityGates: config }, null, 2),
+      );
+
+      const gates = getGatesForStage('ralplan', testDir);
+      assert.deepStrictEqual(gates, [{ skill: 'valid-gate', mode: 'blocking' }]);
+    });
   });
 
   describe('validateAllQualityGates', () => {
@@ -345,6 +377,29 @@ describe('quality gates config', () => {
       assert.strictEqual(result.gates.length, 1);
       assert.strictEqual(result.errors.length, 1);
       assert.match(result.errors[0].error, /Invalid mode/);
+    });
+
+    it('reports invalid mode errors for empty string and non-string mode values', () => {
+      const config = {
+        'ralplan': [
+          { skill: 'valid-gate', mode: 'blocking' },
+          { skill: 'empty-mode', mode: '' },
+          { skill: 'false-mode', mode: false },
+          { skill: 'null-mode', mode: null },
+          { skill: 'num-mode', mode: 123 },
+        ],
+      };
+      writeFileSync(
+        join(testDir, '.omx-config.json'),
+        JSON.stringify({ qualityGates: config }, null, 2),
+      );
+
+      const result = validateAllQualityGates(testDir);
+      assert.strictEqual(result.gates.length, 1);
+      assert.strictEqual(result.errors.length, 4);
+      for (const err of result.errors) {
+        assert.match(err.error, /Invalid mode/);
+      }
     });
 
     it('handles non-string and non-object gate entries', () => {

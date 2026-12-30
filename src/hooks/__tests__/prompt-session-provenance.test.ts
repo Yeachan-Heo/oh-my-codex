@@ -88,4 +88,91 @@ describe('prompt-session provenance', () => {
     assert.equal(preflightSelectedTargetOwner(context, extractSelectedTargetOwnerEvidence(null)).status, 'rejected');
     assert.equal(preflightSelectedTargetOwner(context, extractSelectedTargetOwnerEvidence('target')).status, 'rejected');
   });
+
+  it('binds session-less notify turns by selected alias or trusted thread evidence', () => {
+    const rejected = evaluate({ producer: 'notify', payloadThreadId: 'foreign-thread' });
+    assert.equal(rejected.status, 'rejected');
+    if (rejected.status === 'rejected') {
+      assert.equal(rejected.reason, 'notify_thread_unbound');
+      assert.equal(rejected.diagnostic.relation, 'pointer-fallback');
+    }
+    const missingThread = evaluate({ producer: 'notify' });
+    assert.equal(missingThread.status, 'rejected');
+    if (missingThread.status === 'rejected') assert.equal(missingThread.reason, 'notify_thread_unbound');
+
+    const aliasBound = evaluate({ producer: 'notify', payloadThreadId: 'native-root' });
+    assert.equal(aliasBound.status, 'authorized');
+    if (aliasBound.status === 'authorized') {
+      assert.equal(aliasBound.authorization.targetRelation, 'pointer-fallback');
+      assert.equal(aliasBound.authorization.targetSessionId, 'selected-root');
+    }
+
+    const trackedChild = evaluate({
+      producer: 'notify',
+      payloadThreadId: 'child-thread',
+      threadFacts: { trackerRootOwnerSessionIds: ['selected-root'] },
+    });
+    assert.equal(trackedChild.status, 'suppressed-target-child');
+  });
+
+  it('treats alias-bound ownerEnv as sufficient notify binding while preserving thread facts', () => {
+    const noNativePointer = {
+      status: 'usable' as const,
+      state: {
+        session_id: 'selected-root',
+        started_at: '2026-07-14T00:00:00.000Z',
+        cwd: '/selected',
+        pid: 1,
+      },
+    };
+    const noNative = evaluate({
+      producer: 'notify',
+      ownerEnvSessionId: 'selected-root',
+      payloadThreadId: 'other-thread',
+      selectedPointer: noNativePointer,
+    });
+    assert.equal(noNative.status, 'authorized');
+    if (noNative.status === 'authorized') {
+      assert.equal(noNative.authorization.targetRelation, 'pointer-fallback');
+      assert.equal(noNative.authorization.targetSessionId, 'selected-root');
+    }
+
+    const oldNative = evaluate({
+      producer: 'notify',
+      ownerEnvSessionId: 'selected-root',
+      payloadThreadId: 'new-thread',
+      selectedPointer: {
+        status: 'usable',
+        state: {
+          session_id: 'selected-root',
+          native_session_id: 'old-native',
+          started_at: '2026-07-14T00:00:00.000Z',
+          cwd: '/selected',
+          pid: 1,
+        },
+      },
+    });
+    assert.equal(oldNative.status, 'authorized');
+    if (oldNative.status === 'authorized') {
+      assert.equal(oldNative.authorization.targetRelation, 'pointer-fallback');
+      assert.equal(oldNative.authorization.targetSessionId, 'selected-root');
+    }
+
+    const boundChild = evaluate({
+      producer: 'notify',
+      ownerEnvSessionId: 'selected-root',
+      payloadThreadId: 'child-thread',
+      threadFacts: { trackerRootOwnerSessionIds: ['selected-root'] },
+    });
+    assert.equal(boundChild.status, 'suppressed-target-child');
+
+    const boundForeignChild = evaluate({
+      producer: 'notify',
+      ownerEnvSessionId: 'selected-root',
+      payloadThreadId: 'child-thread',
+      threadFacts: { trackerRootOwnerSessionIds: ['foreign-root'] },
+    });
+    assert.equal(boundForeignChild.status, 'rejected');
+    if (boundForeignChild.status === 'rejected') assert.equal(boundForeignChild.reason, 'foreign_child');
+  });
 });

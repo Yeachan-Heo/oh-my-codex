@@ -542,35 +542,9 @@ export function isEventEnabled(
 
   if (eventConfig && eventConfig.enabled === false) return false;
 
-  if (!eventConfig) {
-    return !!(
-      config.discord?.enabled ||
-      config["discord-bot"]?.enabled ||
-      config.telegram?.enabled ||
-      config.slack?.enabled ||
-      config.webhook?.enabled ||
-      config.openclaw?.enabled ||
-      hasCustomTransportAlias(config)
-    );
-  }
-
-  if (
-    eventConfig.discord?.enabled ||
-    eventConfig["discord-bot"]?.enabled ||
-    eventConfig.telegram?.enabled ||
-    eventConfig.slack?.enabled ||
-    eventConfig.webhook?.enabled
-  ) {
-    return true;
-  }
-
-  return !!(
-    config.discord?.enabled ||
-    config["discord-bot"]?.enabled ||
-    config.telegram?.enabled ||
-    config.slack?.enabled ||
-    config.webhook?.enabled ||
-    config.openclaw?.enabled ||
+  return (
+    getEnabledPlatforms(config, event).length > 0 ||
+    !!config.openclaw?.enabled ||
     hasCustomTransportAlias(config)
   );
 }

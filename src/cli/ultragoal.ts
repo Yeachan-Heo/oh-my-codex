@@ -40,9 +40,9 @@ import {
 export const ULTRAGOAL_HELP = `omx ultragoal - Durable repo-native multi-goal workflow over Codex goal mode
 
 Usage:
-  omx ultragoal create-goals [--brief <text> | --brief-file <path> | --from-stdin] [--goal <title::objective>] [--codex-goal-mode <aggregate|per-story>] [--force] [--json]
+  omx ultragoal create-goals [--brief <text> | --brief-file <path> | --from-stdin] [--goal <title::objective>] [--token-budget <N>] [--codex-goal-mode <aggregate|per-story>] [--force] [--json]
   omx ultragoal complete-goals [--retry-failed] [--json]
-  omx ultragoal add-goal --title <title> --objective <text> [--evidence <text>] [--json]
+  omx ultragoal add-goal --title <title> --objective <text> [--evidence <text>] [--token-budget <N>] [--json]
   omx ultragoal steer --kind <mutation-kind> --evidence <text> --rationale <text> [--target-goal-id <id> | --target-goal-ids <id1,id2,...>] [--title <title>] [--objective <text>] [--json]
   omx ultragoal record-review-blockers --goal-id <id> --title <title> --objective <text> --evidence <review-findings> --codex-goal-json <active-json-or-path> [--json]
   omx ultragoal steer --kind <add_subgoal|split_subgoal|reorder_pending|revise_pending_wording|annotate_ledger|mark_blocked_superseded> --evidence <text> --rationale <text> [--target-goal-id <id>] [--title <text>] [--objective <text>] [--after-json <json-or-path>] [--idempotency-key <key>] [--json]
@@ -57,6 +57,14 @@ Artifacts:
   .omx/ultragoal/brief.md
   .omx/ultragoal/goals.json
   .omx/ultragoal/ledger.jsonl
+
+Token budgets:
+  --token-budget <N> accepts a positive safe integer and maps to the create_goal token_budget field.
+  In default aggregate mode, create-goals stores one plan-level budget emitted once in the
+  aggregate create_goal payload; add-goal rejects --token-budget because appending a story
+  cannot change the run budget. In per-story mode, create-goals accepts --token-budget only
+  when it resolves to one story, while add-goal stores the budget on the appended story.
+  Omitting --token-budget keeps objective-only create_goal payloads.
 
 Codex goal integration:
   This command cannot directly invoke the interactive /goal tool from a shell.
@@ -87,10 +95,7 @@ function hasFlag(args: readonly string[], flag: string): boolean {
 }
 
 function readValue(args: readonly string[], flag: string): string | undefined {
-  const index = args.indexOf(flag);
-  if (index >= 0) return args[index + 1];
-  const prefix = `${flag}=`;
-  return args.find((arg) => arg.startsWith(prefix))?.slice(prefix.length);
+  return readRepeated(args, flag)[0];
 }
 
 function readRepeated(args: readonly string[], flag: string): string[] {
@@ -98,20 +103,37 @@ function readRepeated(args: readonly string[], flag: string): string[] {
   const prefix = `${flag}=`;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
-    if (arg === flag && args[index + 1]) {
-      values.push(args[index + 1]);
-      index += 1;
-    } else if (arg.startsWith(prefix)) {
-      values.push(arg.slice(prefix.length));
+    const inline = arg.startsWith(prefix);
+    if (arg !== flag && !inline) continue;
+    const value = inline ? arg.slice(prefix.length) : args[++index];
+    if (!value?.trim() || (!inline && value.startsWith('--'))) {
+      throw new UltragoalError(`Missing value for ${flag}.`);
     }
+    values.push(value);
   }
   return values;
 }
 
 function parseGoalArg(raw: string): { title?: string; objective: string; tokenBudget?: number } {
   const [title, ...rest] = raw.split('::');
-  if (rest.length === 0) return { objective: raw.trim() };
-  return { title: title.trim(), objective: rest.join('::').trim() };
+  const objective = (rest.length ? rest.join('::') : raw).trim();
+  if (!objective) throw new UltragoalError('Missing value for --goal.');
+  return rest.length ? { title: title.trim(), objective } : { objective };
+}
+
+function parseTokenBudget(args: readonly string[]): number | undefined {
+  const flag = '--token-budget';
+  const provided = args.some((arg) => arg === flag || arg.startsWith(`${flag}=`));
+  if (!provided) return undefined;
+  const raw = readValue(args, flag);
+  if (raw === undefined || !/^[1-9]\d*$/.test(raw)) {
+    throw new UltragoalError('--token-budget must be a positive safe integer.');
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value)) {
+    throw new UltragoalError('--token-budget must be a positive safe integer.');
+  }
+  return value;
 }
 
 async function readStdin(): Promise<string> {
@@ -121,7 +143,7 @@ async function readStdin(): Promise<string> {
 }
 
 function positionalText(args: readonly string[]): string {
-  const valueTaking = new Set(['--brief', '--brief-file', '--goal', '--goal-id', '--target-goal-id', '--target-goal-ids', '--status', '--evidence', '--codex-goal-json', '--codex-goal-mode', '--title', '--objective', '--rationale', '--kind', '--source', '--after-json', '--directive-json', '--directive-file', '--idempotency-key', '--quality-gate-json']);
+  const valueTaking = new Set(['--brief', '--brief-file', '--goal', '--goal-id', '--target-goal-id', '--target-goal-ids', '--status', '--evidence', '--codex-goal-json', '--codex-goal-mode', '--token-budget', '--title', '--objective', '--rationale', '--kind', '--source', '--after-json', '--directive-json', '--directive-file', '--idempotency-key', '--quality-gate-json']);
   const words: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
@@ -409,11 +431,13 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
         ?? (hasFlag(rest, '--from-stdin') ? await readStdin() : undefined)
         ?? positionalText(rest);
       if (!brief.trim()) throw new UltragoalError('Missing brief text. Pass --brief, --brief-file, --from-stdin, or positional text.');
+      const tokenBudget = parseTokenBudget(rest);
       const goals = readRepeated(rest, '--goal').map(parseGoalArg);
       const plan = await createUltragoalPlan(cwd, {
         brief,
         goals,
         codexGoalMode: normalizeCodexGoalMode(readValue(rest, '--codex-goal-mode')),
+        tokenBudget,
         force: hasFlag(rest, '--force'),
       });
       if (json) printJson({ ok: true, plan, summary: summarizeUltragoalPlan(plan) });
@@ -429,7 +453,7 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
     if (command === 'status') {
       const plan = await readUltragoalPlanSnapshot(cwd);
       const snapshot = await readCodexGoalSnapshotInput(readValue(rest, '--codex-goal-json'), cwd);
-      const activeGoal = plan.goals.find((goal) => goal.id === plan.activeGoalId || goal.status === 'in_progress');
+      const activeGoal = plan.goals.find((goal) => goal.steeringStatus !== 'superseded' && (goal.id === plan.activeGoalId || goal.status === 'in_progress'));
       const expectedObjective = plan.codexGoalMode === 'aggregate'
         ? plan.codexObjective
         : activeGoal?.objective;
@@ -466,7 +490,8 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
       const objective = readValue(rest, '--objective');
       if (!title?.trim()) throw new UltragoalError('Missing --title.');
       if (!objective?.trim()) throw new UltragoalError('Missing --objective.');
-      const result = await addUltragoalGoal(cwd, { title, objective, evidence: readValue(rest, '--evidence') });
+      const tokenBudget = parseTokenBudget(rest);
+      const result = await addUltragoalGoal(cwd, { title, objective, evidence: readValue(rest, '--evidence'), tokenBudget });
       if (json) printJson({ ok: true, plan: result.plan, addedGoal: result.goal, summary: summarizeUltragoalPlan(result.plan) });
       else {
         console.log(`ultragoal added goal: ${result.goal.id}`);

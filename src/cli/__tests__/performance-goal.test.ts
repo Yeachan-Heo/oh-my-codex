@@ -43,6 +43,24 @@ describe('cli/performance-goal', () => {
     assert.match(HELP, /omx performance-goal[\s\S]*evaluator-backed performance goals/);
   });
 
+  it('creates separate goals for different non-ASCII objectives', async () => {
+    await withCwd(async () => {
+      for (const [objective, slug] of [['검색 속도 개선', '검색-속도-개선'], ['빌드 시간 단축', '빌드-시간-단축']]) {
+        const created = await capture(() => performanceGoalCommand([
+          'create',
+          '--objective', objective,
+          '--evaluator-command', 'npm run perf',
+          '--evaluator-contract', 'PASS when faster.',
+        ]));
+        assert.equal(created.exitCode, undefined, created.stderr.join('\n'));
+        assert.match(created.stdout.join('\n'), new RegExp(`performance goal created: ${slug}`));
+
+        const started = await capture(() => performanceGoalCommand(['start', '--slug', slug]));
+        assert.match(started.stdout.join('\n'), new RegExp(objective));
+      }
+    });
+  });
+
   it('creates artifacts and emits a truthful Codex goal handoff', async () => {
     await withCwd(async (cwd) => {
       const created = await capture(() => performanceGoalCommand([
