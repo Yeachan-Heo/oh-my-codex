@@ -1,8 +1,9 @@
 import { delimiter, isAbsolute, join, relative, resolve as resolvePath } from 'path';
-import { existsSync, realpathSync, readFileSync } from 'fs';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, readFileSync } from 'fs';
 import { readFile, readdir } from 'fs/promises';
 import {
   classifySessionStateLiveness,
+  isSessionStateAuthoritativeForCwd,
   isSessionStateUsable,
   type SessionState,
 } from '../hooks/session.js';
@@ -382,10 +383,39 @@ interface SessionAuthorityObservation {
   recordedCwd: string;
 }
 
+// The diagnostic must not block on a FIFO or read an unbounded pointer.
+function readInspectionSessionPointer(path: string): string | undefined {
+  const stat = () => lstatSync(path, { bigint: true });
+  let before: ReturnType<typeof stat>;
+  try { before = stat(); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  const bytes = Buffer.alloc(65537);
+  if (!before.isFile() || before.size >= bytes.length) {
+    throw new Error('Session authority pointer is unsafe or exceeds the inspection limit');
+  }
+  const matches = (current: typeof before) => current.isFile()
+    && current.dev === before.dev && current.ino === before.ino
+    && current.birthtimeNs === before.birthtimeNs && current.ctimeNs === before.ctimeNs
+    && current.mtimeNs === before.mtimeNs && current.size === before.size;
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!matches(fstatSync(fd, { bigint: true }))) throw new Error('Session authority pointer changed');
+    const count = readSync(fd, bytes, 0, bytes.length, 0);
+    if (BigInt(count) !== before.size || !matches(fstatSync(fd, { bigint: true })) || !matches(stat())) {
+      throw new Error('Session authority pointer changed');
+    }
+    return bytes.subarray(0, count).toString('utf8');
+  } finally { closeSync(fd); }
+}
+
 function discoverSessionAuthorityBaseStateDir(
   workingDirectory?: string,
   env: NodeJS.ProcessEnv = process.env,
   onMatch?: (observation: SessionAuthorityObservation) => void,
+  inspection = false,
 ): string | undefined {
   const sessionId = normalizeSessionId(env[OMX_SESSION_ID_ENV]);
   if (!sessionId) return undefined;
@@ -407,10 +437,14 @@ function discoverSessionAuthorityBaseStateDir(
       continue;
     }
     const pointerPath = join(canonicalCandidate, 'session.json');
-    if (existsSync(pointerPath)) {
+    const inspectedRaw = inspection ? readInspectionSessionPointer(pointerPath) : undefined;
+    if (inspection ? inspectedRaw !== undefined : existsSync(pointerPath)) {
       try {
-        const raw = readFileSync(pointerPath, 'utf8');
+        const raw = inspectedRaw ?? readFileSync(pointerPath, 'utf8');
         const parsed = JSON.parse(raw) as unknown;
+        if (inspection && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) {
+          throw new Error('Malformed session authority pointer');
+        }
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const state = parsed as SessionState;
           const recordedCwd = typeof state.cwd === 'string'
@@ -424,13 +458,22 @@ function discoverSessionAuthorityBaseStateDir(
           if (sessionPointerMatchesId(state as unknown as Record<string, unknown>, sessionId)
             && recordedCwd
             && recordedStateRoot === canonicalCandidate
-            && isWithinRoot(observedCwd, recordedCwd)
-            && isSessionStateUsable(state, recordedCwd)) {
-            matches.push(canonicalCandidate);
-            onMatch?.({ baseStateDir: canonicalCandidate, raw, state, recordedCwd });
+            && isWithinRoot(observedCwd, recordedCwd)) {
+            const liveness = inspection ? classifySessionStateLiveness(state, true) : undefined;
+            if (liveness === 'identity-indeterminate') {
+              throw new Error('Session authority pointer lacks verifiable process identity');
+            }
+            const usable = inspection
+              ? liveness === 'usable' && isSessionStateAuthoritativeForCwd(state, recordedCwd)
+              : isSessionStateUsable(state, recordedCwd);
+            if (usable) {
+              matches.push(canonicalCandidate);
+              onMatch?.({ baseStateDir: canonicalCandidate, raw, state, recordedCwd });
+            }
           }
         }
       } catch {
+        if (inspection) throw new Error('Session authority pointer could not be classified');
         // Malformed pointers are classified by the normal state-scope resolver.
       }
     }
@@ -466,6 +509,7 @@ function validateResolvedBaseStateDir(
 export function getBaseStateDirWithSource(
   workingDirectory?: string,
   env: NodeJS.ProcessEnv = process.env,
+  options: { inspection?: boolean } = {},
 ): { baseStateDir: string; rootSource: StateRootSource } {
   const teamStateRootOverride = env[OMX_TEAM_STATE_ROOT_ENV]?.trim();
   if (typeof teamStateRootOverride === 'string' && teamStateRootOverride !== '') {
@@ -482,7 +526,7 @@ export function getBaseStateDirWithSource(
     return validateResolvedBaseStateDir(join(resolveWorkingDirectoryForState(omxStateRootOverride, env), '.omx', 'state'), 'omx-state-root-env', env);
   }
 
-  const sessionAuthority = discoverSessionAuthorityBaseStateDir(workingDirectory, env);
+  const sessionAuthority = discoverSessionAuthorityBaseStateDir(workingDirectory, env, undefined, options.inspection);
   if (sessionAuthority) {
     return validateResolvedBaseStateDir(sessionAuthority, 'session-authority', env);
   }
@@ -518,6 +562,7 @@ function bindingRootSelector(env: NodeJS.ProcessEnv): { source: StateRootSource;
 export async function readCanonicalSessionBindingSnapshot(
   workingDirectory?: string,
   env: NodeJS.ProcessEnv = process.env,
+  options: { inspection?: boolean } = {},
 ): Promise<CanonicalSessionBindingSnapshot> {
   let cwd: string;
   try {
@@ -552,7 +597,7 @@ export async function readCanonicalSessionBindingSnapshot(
     } else {
       const sessionAuthority = discoverSessionAuthorityBaseStateDir(cwd, env, (observation) => {
         selectedObservation = observation;
-      });
+      }, options.inspection);
       if (sessionAuthority) {
         resolved = validateResolvedBaseStateDir(sessionAuthority, 'session-authority', env);
       } else {
@@ -577,28 +622,34 @@ export async function readCanonicalSessionBindingSnapshot(
     raw = selectedObservation.raw;
     parsed = selectedObservation.state;
   } else {
+    let observedRaw: string | undefined;
     try {
-      raw = await readFile(selectedSessionJson, 'utf-8');
+      observedRaw = options.inspection
+        ? readInspectionSessionPointer(selectedSessionJson)
+        : await readFile(selectedSessionJson, 'utf-8');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         return {
           cwd,
           baseStateDir,
           rootSource: resolved.rootSource,
           selectedSessionJson,
-          status: 'absent',
+          status: 'read-error',
           verifiedAliases: {},
         };
       }
+    }
+    if (observedRaw === undefined) {
       return {
         cwd,
         baseStateDir,
         rootSource: resolved.rootSource,
         selectedSessionJson,
-        status: 'read-error',
+        status: 'absent',
         verifiedAliases: {},
       };
     }
+    raw = observedRaw;
     try {
       parsed = JSON.parse(raw);
     } catch {
@@ -736,7 +787,7 @@ export async function readCanonicalSessionBindingSnapshot(
 
   let liveness: 'usable' | 'non-runtime-owner' | 'stale-dead' | 'identity-indeterminate';
   try {
-    liveness = classifySessionStateLiveness(state);
+    liveness = classifySessionStateLiveness(state, options.inspection);
   } catch {
     liveness = 'identity-indeterminate';
   }

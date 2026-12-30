@@ -6,8 +6,9 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, u
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startMode } from '../../modes/base.js';
+import { resolveRuntimeBinaryPath } from '../../runtime/bridge.js';
 import { __setStateOperationTestHooksForTests, executeStateOperation, withStateFileWriteTransaction, writeStateFile } from '../operations.js';
-import { __setCanonicalModeBindingLeaseTestHooksForTests, resolveValidatedCanonicalModeBinding } from '../mode-binding-lease.js';
+import { __setCanonicalModeBindingLeaseTestHooksForTests, inspectStateLocks, resolveValidatedCanonicalModeBinding } from '../mode-binding-lease.js';
 import { JsonChildClient } from '../pinned-atomic-file-darwin-client.js';
 import {
   formatProcessOwnerToken,
@@ -550,7 +551,56 @@ describe('canonical mode binding lease', () => {
       await rename(markerPath, `${markerPath}.old`);
       await writeFile(markerPath, bytes);
     } });
-    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /marker changed/);
+    await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), error => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /marker changed/);
+      assert.equal(error.message.match(/omx state locks inspect/g)?.length, 1);
+      return true;
+    });
+  });
+
+  it('guides inspection when the native mutex detects replacement before acquisition', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-mutex-swap-'));
+    roots.push(cwd);
+    const path = join(cwd, '.omx', 'state', 'ralplan-state.json');
+    await withStateFileWriteTransaction(path, async () => undefined);
+    const wrapper = join(cwd, 'runtime-wrapper');
+    const originalRuntime = process.env.OMX_RUNTIME_BINARY;
+    const runtime = resolveRuntimeBinaryPath().replaceAll("'", "'\\''");
+    await writeFile(wrapper, [
+      '#!/bin/sh',
+      'set -eu',
+      'if [ "$1" = lease-mutex ]; then',
+      '  mv "$2" "$2.displaced"',
+      '  mkdir -m 700 "$2"',
+      'fi',
+      `exec '${runtime}' "$@"`,
+      '',
+    ].join('\n'), { mode: 0o700 });
+    try {
+      process.env.OMX_RUNTIME_BINARY = wrapper;
+      await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), error => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /^lease-mutex directory identity mismatch: expected dev=/);
+        assert.equal(error.message.match(/omx state locks inspect/g)?.length, 1);
+        return true;
+      });
+    } finally {
+      if (originalRuntime === undefined) delete process.env.OMX_RUNTIME_BINARY;
+      else process.env.OMX_RUNTIME_BINARY = originalRuntime;
+    }
+  });
+
+  it('reports selected root and selector changes from the doctor binding snapshot', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-inspect-root-'));
+    roots.push(cwd);
+    const baseStateDir = join(cwd, '.omx', 'state');
+    const expected = { status: 'absent', rootSource: 'cwd-default', baseStateDir } as const;
+    assert.equal((await inspectStateLocks(cwd, expected)).status, 'absent');
+    assert.equal((await inspectStateLocks(cwd, { ...expected, baseStateDir: join(cwd, 'changed') })).status, 'unstable');
+    assert.equal((await inspectStateLocks(cwd, { ...expected, rootSource: 'omx-root-env' })).status, 'unstable');
+    assert.equal((await inspectStateLocks(cwd, { status: 'resolution-error' })).status, 'unavailable');
+    assert.equal((await inspectStateLocks(cwd, { ...expected, status: 'read-error' })).status, 'absent');
   });
 
   it('accepts a current-boot matching legacy marker and preserves it', { skip: process.platform !== 'darwin' }, async () => {
@@ -583,6 +633,77 @@ describe('canonical mode binding lease', () => {
     const { dev, ino } = await stat(binding.namespacePath);
     await writeFile(markerPath, `${JSON.stringify({ dev, ino })}\n`);
     await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /identity mismatch/);
+  });
+
+  it('requires both births to be strictly after the observed boot for a matching legacy marker', { skip: process.platform !== 'darwin' }, async () => {
+    for (const first of ['namespace', 'marker']) {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-inspect-birth-'));
+      roots.push(cwd);
+      const path = join(cwd, '.omx', 'state', 'ralplan-state.json');
+      const { namespacePath } = await resolveValidatedCanonicalModeBinding(path);
+      const markerPath = `${namespacePath}.identity.json`;
+      if (first === 'namespace') await mkdir(namespacePath, { mode: 0o700 });
+      else await writeFile(markerPath, '', { mode: 0o600 });
+      const firstBirth = (await stat(first === 'namespace' ? namespacePath : markerPath, { bigint: true })).birthtimeNs;
+      await new Promise(resolve => setTimeout(resolve, 20));
+      if (first === 'marker') await mkdir(namespacePath, { mode: 0o700 });
+      const { dev, ino } = await stat(namespacePath);
+      await writeFile(markerPath, `${JSON.stringify({ dev, ino })}\n`, { mode: 0o600 });
+      const secondBirth = (await stat(first === 'namespace' ? markerPath : namespacePath, { bigint: true })).birthtimeNs;
+      assert.ok(secondBirth > firstBirth);
+      __setCanonicalModeBindingLeaseTestHooksForTests({});
+      assert.equal((await inspectStateLocks(cwd)).status, 'legacy-at-risk');
+      __setCanonicalModeBindingLeaseTestHooksForTests({ bootNs: firstBirth });
+      assert.equal((await inspectStateLocks(cwd)).status, 'legacy-boot-insufficient');
+      await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), /identity mismatch/);
+    }
+  });
+
+  it('reports an incomplete pair while publication is in progress or has stopped early', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-inspect-publication-'));
+    const interrupted = await mkdtemp(join(tmpdir(), 'omx-mode-lease-inspect-interrupted-'));
+    roots.push(cwd, interrupted);
+    let observations = 0;
+    // The prospective root is canonicalized, so pass canonical workspace names
+    // to the callback even on macOS where the temp prefix can be a symlink.
+    const canonicalInterrupted = (await resolveValidatedCanonicalModeBinding(join(interrupted, '.omx', 'state', 'ralplan-state.json'))).namespacePath;
+    __setCanonicalModeBindingLeaseTestHooksForTests({ beforeNamespacePublication: async namespacePath => {
+      const root = namespacePath === canonicalInterrupted ? interrupted : cwd;
+      const before = await readdir(root);
+      assert.equal((await inspectStateLocks(root)).status, 'incomplete');
+      assert.deepEqual(await readdir(root), before);
+      observations++;
+      if (root === interrupted) throw new Error('interrupted publication');
+    } });
+    await withStateFileWriteTransaction(join(cwd, '.omx', 'state', 'ralplan-state.json'), async () => undefined);
+    assert.equal((await inspectStateLocks(cwd)).status, 'valid-v2');
+    await assert.rejects(withStateFileWriteTransaction(join(interrupted, '.omx', 'state', 'ralplan-state.json'),
+      async () => assert.fail('unexpected write')), /interrupted publication/);
+    assert.equal(observations, 2);
+    assert.equal((await inspectStateLocks(interrupted)).status, 'incomplete');
+  });
+
+  it('reports byte-identical replacements of either path during inspection', { skip: process.platform !== 'darwin' }, async () => {
+    for (const target of ['namespace', 'marker']) {
+      const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-inspect-replacement-'));
+      roots.push(cwd);
+      const path = join(cwd, '.omx', 'state', 'ralplan-state.json');
+      const { namespacePath } = await resolveValidatedCanonicalModeBinding(path);
+      await withStateFileWriteTransaction(path, async () => undefined);
+      const markerPath = `${namespacePath}.identity.json`;
+      const original = await readFile(markerPath);
+      __setCanonicalModeBindingLeaseTestHooksForTests({ beforeInspectionRecheck: async () => {
+        if (target === 'marker') {
+          await rename(markerPath, `${markerPath}.old`);
+          await writeFile(markerPath, original, { mode: 0o600 });
+        } else {
+          await rename(namespacePath, `${namespacePath}.old`);
+          await mkdir(namespacePath, { mode: 0o700 });
+        }
+      } });
+      assert.equal((await inspectStateLocks(cwd)).status, 'unstable');
+      assert.deepEqual(await readFile(markerPath), original);
+    }
   });
 
   it('rejects directory replacement before marker publication', { skip: process.platform !== 'darwin' }, async () => {

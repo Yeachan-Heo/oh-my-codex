@@ -366,7 +366,7 @@ Usage:
   omx hooks     Manage hook plugins (init|status|validate|test)
   omx hud       Show HUD statusline (--watch, --json, --preset=NAME)
   omx sidecar   Show read-only team/multi-agent visualization (--watch, --json, --tmux)
-  omx state     Read/write/list OMX mode state via CLI parity surface
+  omx state     Read/write/list OMX mode state and inspect the lock namespace
   omx notepad   JSON CLI surface for OMX notepad operations
   omx project-memory
                 JSON CLI surface for OMX project-memory operations
@@ -5255,6 +5255,9 @@ export async function main(args: string[]): Promise<void> {
   if (args[0] === "guidance") {
     const { guidanceCommand } = await import("./guidance.js");
     return guidanceCommand(args.slice(1));
+  }
+  if (args[0] === "state" && args[1] === "locks") {
+    return stateCommand(args.slice(1));
   }
   const knownCommands = new Set([
     "launch",
