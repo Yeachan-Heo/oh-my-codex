@@ -24279,6 +24279,10 @@ export async function dispatchCodexNativeHook(
     canonicalSessionId = unmatchedChildStopRootSessionId
       ?? normalizeSessionId(readPayloadSessionId(payload))
       ?? "";
+    if (unmatchedChildStopRootSessionId) {
+      resolvedNativeSessionId = safeString(currentSessionState?.native_session_id).trim() || resolvedNativeSessionId;
+      allowGlobalSideEffects = false;
+    }
     allowImplicitSessionSideEffects = true;
     stopAuthorizationFailure = null;
     eventSessionId = canonicalSessionId || nativeSessionId || undefined;
