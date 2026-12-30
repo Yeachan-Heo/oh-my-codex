@@ -73,7 +73,7 @@ success, verification, retrieval, latency or token values have been recorded.
 - `templates/AGENTS.md`: **19,882 bytes** (19.882 KB), 205 lines, sha256
   `190851f59569c087ae827541c7cec5d3b3f9ce48df44aeb48c9b2ee811937fc7`.
 - Plugin mirror: byte-identical.
-- Measured sources: sha256 `3d89649f7bd8f88134599cf45c3cf6e5999af44ecab10d7f4d1a9c2bb0cfd93e`.
+- Measured sources: sha256 `ece773a9f0e849ce2eb6146c8d3db9cdcbddb997ee0d21414bed7c4bbb71b3c4`.
   Refresh this fingerprint from `measuredSources.sha256` in the measurement
   JSON when measured sources change. The baseline commit records provenance.
   The test also checks its source bytes and date when that commit is available.
