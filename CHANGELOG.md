@@ -2,6 +2,32 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.32.3] - 2026-12-29
+
+Patch release with one Ultragoal fix and an AGENTS template clarification since v0.32.2.
+
+### Fixed
+
+- **Completion stays pending after an empty goal readback:** an Ultragoal completion checkpoint now rejects an explicit `get_goal` null readback before migrating a legacy plan, and reports `Completion unverified: get_goal returned null.` instead of suggesting a new goal. Goal creation is reserved for initial setup, and the Stop hook gives the null-readback recovery guidance once per paired checkpoint (#5064).
+
+### Documentation
+
+- Clarified setup authorization and scope in the canonical `AGENTS.md` templates: run `omx setup --scope project` or `omx setup --scope user` when the task authorizes setup, and run `omx doctor` from the environment where OMX will launch (#5063).
+
+### Compatibility
+
+- No action is needed. There are no other changes to configuration, hooks or command syntax.
+
+### Tests and chores
+
+- Brought the v0.32.2 release back into `dev` and set the version to 0.32.3 (#5061).
+
+### Contributors
+
+Thanks to Bellman and @ev78394.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.32.2...v0.32.3
+
 ## [0.32.2] - 2026-12-29
 
 Patch release with one OpenClaw config fix since v0.32.1.
