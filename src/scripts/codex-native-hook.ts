@@ -23,7 +23,7 @@ import {
   fenceNativeSubagentAuthorities,
   forceGlobalAuthorityDenial,
   consumeDirectChildReopenContext,
-  SILVER_RULE_GUIDANCE,
+  buildConductorGuidance,
   isRalplanLaneReasonCode,
   isTrustedSubagentThread,
   readSubagentSessionSummary,
@@ -190,12 +190,13 @@ import { readAutoresearchCompletionStatus, readAutoresearchModeStateForActiveDec
 import { deriveAutopilotChildPhase, normalizeAutopilotPhase } from "../autopilot/fsm.js";
 import {
   CONDUCTOR_ORCHESTRATION_METADATA_PREFIXES,
-  LEADER_CONDUCTOR_BLOCK,
-  LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE,
+  LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
   NATIVE_SUBAGENT_SUPPORT_BLOCKER_FILE,
   actionKindForConductorArtifact,
   authorizeConductorAction,
+  buildAutopilotUnsupportedNativeCapabilityGuidance,
   buildAutopilotUnsupportedNativeGuidance,
+  buildRoleRoutingUnavailableCapabilityGuidance,
   buildRoleRoutingUnavailableGuidance,
   canonicalizeNativeCollaborationToolName,
   classifyConductorArtifactKind,
@@ -204,6 +205,8 @@ import {
   resolveNativeSubagentSupportStatus,
   type NativeSubagentUnsupportedReason
 } from "../leader/contract.js";
+import { readConductorConfig } from "../config/conductor.js";
+import { resolveCodexHomeForLaunch } from "../cli/codex-home.js";
 import { readRunState } from "../runtime/run-state.js";
 import { evaluateRalphCompletionAuditEvidence, isRalphCompletePhase } from "../ralph/completion-audit.js";
 import {
@@ -2471,7 +2474,7 @@ async function buildPersistedSubagentReopenContext(
     return [
       "[Persisted subagent reopen]",
       "- Warning: persisted subagent authority could not be evaluated; no resume authority or bookkeeping was granted.",
-      SILVER_RULE_GUIDANCE,
+      buildConductorGuidance(cwd),
     ].join("\n");
   }
 }
@@ -2868,11 +2871,20 @@ function buildAutopilotPromptActivationNote(
     cwd: options.cwd,
     sessionId: options.sessionId,
   });
-  const conductorGuidance = nativeSubagentSupport.status === "unsupported"
-    ? buildAutopilotUnsupportedNativeGuidance(nativeSubagentSupport)
-    : nativeSubagentSupport.status === "role_routing_unavailable"
-      ? buildRoleRoutingUnavailableGuidance(nativeSubagentSupport)
-      : `${LEADER_CONDUCTOR_BLOCK} ${LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE}`;
+  const codexHomeOverride = resolveCodexHomeForLaunch(options.cwd ?? process.cwd(), process.env);
+  const conductorEnabled = readConductorConfig(codexHomeOverride).enabled;
+  const conductorGuidance = [
+    conductorEnabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : null,
+    nativeSubagentSupport.status === "unsupported"
+      ? conductorEnabled
+        ? buildAutopilotUnsupportedNativeGuidance(nativeSubagentSupport)
+        : buildAutopilotUnsupportedNativeCapabilityGuidance(nativeSubagentSupport)
+      : nativeSubagentSupport.status === "role_routing_unavailable"
+        ? conductorEnabled
+          ? buildRoleRoutingUnavailableGuidance(nativeSubagentSupport)
+          : buildRoleRoutingUnavailableCapabilityGuidance(nativeSubagentSupport)
+        : null,
+  ].filter(Boolean).join("\n\n");
   return [
     `Autopilot protocol: the durable default chain is $deep-interview -> $ralplan -> $ultragoal${teamHandoff} -> $code-review -> $ultraqa (deep-interview -> ralplan -> ultragoal -> code-review -> ultraqa).`,
     "Start/resume at current_phase=deep-interview unless the task is clear and bounded; if deep-interview is intentionally skipped, persist and state an explicit deep_interview_gate.skip_reason before moving to ralplan.",

@@ -69,8 +69,10 @@ import {
 } from "../../ultragoal/artifacts.js";
 import { getBaseStateDir } from "../../state/paths.js";
 import { readSubagentTrackingState, recordNativeSubagentAuthorityObservation } from "../../subagents/tracker.js";
+import { writeRoleRoutingMarker } from "../../subagents/role-routing-marker.js";
 import { maybeNudgeLeaderForAllowedWorkerStop } from "../notify-hook/team-worker-stop.js";
 import { MAX_NATIVE_STDIN_JSON_BYTES } from "../hook-payload-guard.js";
+import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT } from "../../leader/contract.js";
 import {
 	injectExecFollowup,
 	markExecFollowupsDelivered,
@@ -4684,18 +4686,20 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
       assert.match(additionalContext, /resume_agent\("thread-critic-reuse"\)/);
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.ok(additionalContext.includes('Main delegates product edits and coordinates independent reviews; it never reviews or self-reviews.'));
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT));
       assert.ok(additionalContext.includes('Silver Rule (subagent re-use): For follow-up on the same verified assignment'));
       assert.ok(additionalContext.includes('Required first-round reviewers start clean'));
+      assert.ok(additionalContext.includes('re-review only an authorized repair with ownership and scope confirmed'));
+      assert.ok(additionalContext.includes('otherwise run a fresh full review'));
+      assert.ok(additionalContext.includes('With unchanged inputs and no verified handle, report "independent review unavailable"; create a replacement only under the Silver Rule retry/replacement conditions.'));
       assert.ok(additionalContext.includes('After restart or network error (HTTP 4XX)'));
       assert.ok(additionalContext.includes('If the subagent capacity limit is full'));
       assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagents still cannot be created.'));
       assert.ok(additionalContext.includes('If native continuation fails, report the ID and reason.'));
-      assert.ok(additionalContext.includes('attempt one replacement spawn'));
-      assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagent creation still fails.'));
-      assert.ok(
-        additionalContext.indexOf('Silver Rule (subagent re-use): For follow-up on the same verified assignment')
-          < additionalContext.indexOf('attempt one replacement spawn'),
-      );
+      assert.equal(additionalContext.split('retry each verified saved agent marked Unavailable once').length - 1, 1);
+      assert.equal(additionalContext.split('Use the Leader for delegated work only if subagents still cannot be created.').length - 1, 1);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -4758,8 +4762,11 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(additionalContext, /Reopen warnings:/);
       assert.match(additionalContext, /thread-executor-unavailable/);
       assert.match(additionalContext, /last failure: Codex reported missing thread id/);
-      assert.match(additionalContext, /If a native continuation tool is callable, retry each verified saved agent marked Unavailable once before creating a replacement/);
-      assert.match(additionalContext, /attempt one replacement spawn/);
+      assert.match(additionalContext, /After restart or network error \(HTTP 4XX\), retry each verified saved agent marked Unavailable once/);
+      assert.match(additionalContext, /creating a replacement/);
+      assert.match(additionalContext, /Use the Leader for delegated work only if subagents still cannot be created/);
+      assert.match(additionalContext, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -6060,8 +6067,11 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(contextWithoutTools, /If the native resume_agent tool is callable, use it/);
       assert.match(contextWithoutTools, /followup_task with target set to the exact saved child ID/);
       assert.match(contextWithoutTools, /send_message.*starts a turn for an idle or restored agent/);
-      assert.match(contextWithoutTools, /If no native continuation tool is callable:/);
-      assert.match(contextWithoutTools, /attempt one replacement spawn/);
+      const retryIndex = contextWithoutTools.indexOf('After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once');
+      const replacementIndex = contextWithoutTools.indexOf('creating a replacement');
+      const leaderIndex = contextWithoutTools.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
+      assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
+      assert.match(contextWithoutTools, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
 
       // SessionStart with partial available_tools (not including resume_agent) also yields Unknown guidance
       const resultWithPartialTools = await dispatchCodexNativeHook(
@@ -6096,7 +6106,13 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         const context = String((resumed.outputJson as { hookSpecificOutput?: { additionalContext?: string } })
           ?.hookSpecificOutput?.additionalContext ?? "");
         assert.match(context, /Warning: native subagent continuation is unavailable/);
-        assert.doesNotMatch(context, /followup_task|send_message|resume_agent/);
+        assert.match(context, /Saved persisted subagent ids and metadata:/);
+        assert.match(context, /"thread-executor-unknown-tools"/);
+        assert.match(context, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
+        const persistedGuidance = context.split('Conductor Philosophy')[0];
+        assert.doesNotMatch(persistedGuidance, /followup_task|send_message|resume_agent/);
+        assert.doesNotMatch(persistedGuidance, /retry each verified saved agent marked Unavailable once|creating a replacement|Use the Leader for delegated work only if subagents still cannot be created/);
+        assert.ok(context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -11158,6 +11174,9 @@ standardMaxRounds = 15
 		);
 		try {
 			await mkdir(join(cwd, ".omx", "state"), { recursive: true });
+			await mkdir(join(cwd, ".codex"), { recursive: true });
+			await writeJson(join(cwd, ".omx", "setup-scope.json"), { scope: "project" });
+			await writeJson(join(cwd, ".codex", ".omx-config.json"), { conductor: { enabled: false } });
 			const result = await dispatchCodexNativeHook(
 				{
 					hook_event_name: "UserPromptSubmit",
@@ -11188,10 +11207,57 @@ standardMaxRounds = 15
 			assert.match(message, /native subagent support is unavailable/i);
 			assert.match(message, /already assigned to an active Team.*Team protocol/i);
 			assert.doesNotMatch(message, /terminalize the workflow as blocked/i);
-			assert.match(message, /native independent (?:final )?review/i);
+			assert.match(message, /Native independent final review remains unavailable; do not claim it passed/i);
 			assert.match(message, /Reason: native_subagents_unsupported/);
+			assert.ok(!message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+			assert.doesNotMatch(message, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Main-root source\/package\/git edits/);
 			// #3463: deep-interview state may now exist
 			// #3463: ultragoal state not created yet
+		} finally {
+			await rm(cwd, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps role-routing capability guidance in disabled-Conductor Autopilot prompt", async () => {
+		const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-autopilot-disabled-role-routing-"));
+		try {
+			const stateDir = join(cwd, ".omx", "state");
+			const sessionId = "sess-autopilot-disabled-role-routing";
+			await mkdir(stateDir, { recursive: true });
+			await mkdir(join(cwd, ".codex"), { recursive: true });
+			await writeJson(join(cwd, ".omx", "setup-scope.json"), { scope: "project" });
+			await writeJson(join(cwd, ".codex", ".omx-config.json"), { conductor: { enabled: false } });
+			writeRoleRoutingMarker(stateDir, {
+				schema_version: 1,
+				cwd,
+				session_id: sessionId,
+				parent_thread_id: "thread-autopilot-disabled-role-routing",
+				observed_at: new Date(Date.now() - 1_000).toISOString(),
+				expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+				evidence: "spawn surface does not expose agent_type",
+			});
+
+			const result = await dispatchCodexNativeHook({
+				hook_event_name: "UserPromptSubmit",
+				cwd,
+				session_id: sessionId,
+				thread_id: "thread-autopilot-disabled-role-routing",
+				turn_id: "turn-autopilot-disabled-role-routing",
+				prompt: "$autopilot implement bounded role-routing capability coverage",
+			}, { cwd });
+
+			assert.equal(result.skillState?.skill, "autopilot");
+			const message = String(
+				(result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })
+					?.hookSpecificOutput?.additionalContext ?? "",
+			);
+			assert.match(message, /Native role routing is unavailable in this environment/);
+			assert.match(message, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
+			assert.match(message, /Do not fabricate agent_type/);
+			assert.match(message, /When adapted Ralplan authority is requested, run `omx ralplan preflight --json`/);
+			assert.match(message, /Do not claim independent review passed without review evidence/);
+			assert.doesNotMatch(message, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits/);
+			assert.ok(!message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
 		} finally {
 			await rm(cwd, { recursive: true, force: true });
 		}
@@ -11740,6 +11806,8 @@ ${JSON.stringify({
 			// continuation still stays on the active skill.
 			assert.doesNotMatch(message, /"keep going" -> ralph/);
 			assert.match(message, /Autopilot protocol:/);
+			assert.ok(message.includes(LEADER_CONDUCTOR_BLOCK), "Autopilot prompt includes all three exact canonical contract blocks");
+			assert.ok(message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), "Autopilot prompt includes the complete supplemental guidance");
 			assert.match(
 				message,
 				/structured question chain, not a one-question gate/,
