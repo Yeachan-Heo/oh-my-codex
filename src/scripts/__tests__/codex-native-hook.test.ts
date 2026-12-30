@@ -9675,6 +9675,10 @@ standardMaxRounds = 15
         [start, read, stopCallOutputLine("read", JSON.stringify({ content: [
           { type: "text", text: '{"goal":null}' }, { type: "text", text: '{"goal":{"status":"active"}}' },
         ] }))],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ content: [
+          { type: "text", text: '{"goal":null}' },
+          { type: "resource", resource: { uri: "file:///example", mimeType: "application/json", text: '{"goal":{"status":"active"}}' } },
+        ] }))],
         [start, read, stopCallOutputLine("read", JSON.stringify({ content: [{ type: "text", text: '{"goal":null,"isError":true}' }] }))],
         [start, read, empty, stopCheckpointCallLine("later")],
         [stopTranscriptLine("event_msg", { type: "task_started", turn_id: "previous" }), read, empty, start],

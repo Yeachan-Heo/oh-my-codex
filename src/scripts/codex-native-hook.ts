@@ -3803,10 +3803,10 @@ function isSuccessfulNullGoalOutput(value: unknown): boolean {
   const result = typeof value === "string" ? JSON.parse(value) : value;
   const envelope = safeObject(result);
   const selected = unwrapNativeGoalResponse(result);
-  // Without authoritative structured data, multiple text parts are ambiguous.
+  // A resource link carries no inline result. Embedded resources can contradict the text.
   if (Array.isArray(envelope.content) && selected !== envelope.structuredContent) {
-    const textParts = envelope.content.filter(part => safeObject(part).type === "text");
-    if (textParts.length > 1) return false;
+    const payloads = envelope.content.filter(part => safeObject(part).type !== "resource_link");
+    if (payloads.length > 1) return false;
   }
   return !readNativeToolResponseExplicitFailure(result)
     && !readNativeToolResponseExplicitFailure(envelope.structuredContent)
