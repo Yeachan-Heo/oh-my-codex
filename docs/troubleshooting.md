@@ -217,6 +217,19 @@ The only supported way to retire it is to remove the whole disposable workspace,
 
 Never delete, rewrite, or recreate `.omx-state-locks.identity.json` or the lock directories inside a workspace you keep using. There is no partial retirement command.
 
+On macOS, run `omx state locks inspect` from the directory where the write was
+refused, with the same state-root selectors. Add `--json` for structured output.
+Inspection reads the existing namespace and marker without taking a lease or
+initializing either path. Use it when you need only the namespace check.
+Ordinary `omx doctor` also reports the result and may recover unrelated native-hook
+journals.
+
+An accepted legacy marker can become unusable after reboot. The inspector reports
+insufficient boot evidence separately from an identity mismatch. An incomplete
+pair can appear during publication. If the result is incomplete or unstable,
+inspect again later and preserve both paths. No inspection result establishes
+that a reboot occurred, that writers are inactive, or that recovery is safe.
+
 ## Paseo starts Codex without a native session binding
 
 In plugin mode, the hook launcher recognizes a direct Codex app-server child of `Paseo Daemon` on macOS and Linux. It checks the Paseo agent ID against the app-server launch arguments and validates the transcript and workspace. The native handler still decides who may own the session. A different process layout or unavailable process information leaves the route inactive.
