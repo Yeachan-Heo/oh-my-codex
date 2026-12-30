@@ -567,7 +567,7 @@ describe('canonical mode binding lease', () => {
     assert.equal((await inspectStateLocks(cwd, { ...expected, baseStateDir: join(cwd, 'changed') })).status, 'unstable');
     assert.equal((await inspectStateLocks(cwd, { ...expected, rootSource: 'omx-root-env' })).status, 'unstable');
     assert.equal((await inspectStateLocks(cwd, { status: 'resolution-error' })).status, 'unavailable');
-    assert.equal((await inspectStateLocks(cwd, { status: 'read-error' })).status, 'unavailable');
+    assert.equal((await inspectStateLocks(cwd, { ...expected, status: 'read-error' })).status, 'absent');
   });
 
   it('accepts a current-boot matching legacy marker and preserves it', { skip: process.platform !== 'darwin' }, async () => {

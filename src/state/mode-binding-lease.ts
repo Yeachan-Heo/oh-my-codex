@@ -567,9 +567,7 @@ export async function inspectStateLocks(
   expectedBinding?: Pick<CanonicalSessionBindingSnapshot, 'baseStateDir' | 'rootSource' | 'status'>,
 ): Promise<StateLockInspection> {
   if (process.platform !== 'darwin') return inspectionResult('unsupported');
-  if (expectedBinding?.status === 'resolution-error' || expectedBinding?.status === 'read-error') {
-    return inspectionResult('unavailable');
-  }
+  if (expectedBinding?.status === 'resolution-error') return inspectionResult('unavailable');
   const selectRoot = () => getBaseStateDirWithSource(
     resolveWorkingDirectoryForState(cwd), process.env, { inspection: true },
   );
