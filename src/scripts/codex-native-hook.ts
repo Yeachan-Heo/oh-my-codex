@@ -100,10 +100,12 @@ import {
   appendTeamEvent,
   readTeamLeaderAttention,
   readTeamManifestV2,
+  teamEventLogPath,
   readTeamPhase,
   writeTeamLeaderAttention,
   writeTeamPhase,
 } from "../team/state.js";
+import { readTeamEvents } from "../team/state/events.js";
 import { TEAM_TASK_STATUSES } from "../team/contracts.js";
 import { parseTeamNoticeLedgerPrompt, reconcileTeamNoticeLedger } from "../team/notice-ledger.js";
 import {
@@ -211,6 +213,8 @@ import { readRunState } from "../runtime/run-state.js";
 import { evaluateRalphCompletionAuditEvidence, isRalphCompletePhase } from "../ralph/completion-audit.js";
 import {
   buildCodexGoalTerminalCleanupNotice,
+  isExplicitNullGoalReadback,
+  unwrapNativeGoalResponse,
 } from "../goal-workflows/codex-goal-snapshot.js";
 import { getRunContinuationSnapshot, shouldContinueRun } from "../runtime/run-loop.js";
 import {
@@ -3111,6 +3115,53 @@ type TeamWorkerStopDecision =
       reason: string;
     };
 
+// A retained owner is audit history, not a new assignment. Only consult the
+// event log on the exceptional path, and never count a failure as a success.
+async function hasVerifiedWorkerRecovery(
+  stateDir: string,
+  teamName: string,
+  workerName: string,
+  tasks: Map<string, Record<string, unknown>>,
+  idleAt: number,
+): Promise<boolean> {
+  const teamDir = join(stateDir, "team", teamName);
+  const manifest = await readJsonIfExists(join(teamDir, "manifest.v2.json"));
+  const instance = safeString(manifest?.team_instance_id);
+  const leader = safeString(manifest?.leader_cwd);
+  if (!instance || manifest?.name !== teamName || !leader || !Number.isFinite(idleAt) ||
+      !Array.isArray(manifest.workers) || !manifest.workers.some(w => w?.name === workerName)) return false;
+  const log = teamEventLogPath(teamName, leader);
+  if (log !== join(teamDir, "events", "events.ndjson") || !(await lstat(log).catch(() => null))?.isFile()) return false;
+
+  const events = await readTeamEvents(teamName, leader, { worker: workerName });
+  // Both the terminal versions and publication order must match this team instance.
+  const failures = new Set<string>();
+  for (const [id, task] of tasks) {
+    if (task.status === "failed") failures.add(id);
+  }
+  let laterCompletion = -Infinity;
+  for (const event of events.reverse()) {
+    const id = event.task_id;
+    if (!id || event.team !== teamName || event.metadata?.team_instance_id !== instance) continue;
+    const task = tasks.get(id);
+    if (!task || task.id !== id || task.owner !== workerName || task.claim != null ||
+        typeof task.version !== "number" || !Number.isSafeInteger(task.version) || task.version < 1 ||
+        typeof task.terminal_version !== "number" || !Number.isSafeInteger(task.terminal_version) || task.terminal_version < 1 ||
+        task.terminal_version > task.version ||
+        event.metadata.terminal_task_version !== task.terminal_version) continue;
+    const ended = Date.parse(safeString(task.completed_at));
+    if (!Number.isFinite(ended) || ended > idleAt) continue;
+    if (event.type === "task_completed" && task.status === "completed" &&
+        safeString(task.result).trim() && (task.requires_code_change !== true || /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(safeString(task.verified_head)))) {
+      laterCompletion = Math.max(laterCompletion, ended);
+    }
+    if (event.type === "task_failed" && task.status === "failed" && ended <= laterCompletion &&
+        safeString(task.error).trim() && event.reason === task.error) failures.delete(id);
+  }
+  return failures.size === 0;
+}
+
+
 async function resolveTeamWorkerStopDecision(
   cwd: string,
 ): Promise<TeamWorkerStopDecision> {
@@ -3209,7 +3260,8 @@ async function resolveTeamWorkerStopDecision(
     return blockWorkerStop("missing_task_assignment", "no current_task_id or assigned_tasks are recorded", workerRoot);
   }
 
-  let completedTaskCount = 0;
+  const terminal = new Map<string, Record<string, unknown>>();
+  let historicalFailure: string | undefined;
   for (const taskId of candidateTaskIds) {
     const task = await readJsonIfExists(
       join(stateDir, "team", workerContext.teamName, "tasks", `task-${taskId}.json`),
@@ -3218,8 +3270,16 @@ async function resolveTeamWorkerStopDecision(
     if (!statusValue) {
       return blockWorkerStop(`missing_task_state_${taskId}`, `task ${taskId} has no readable status`, workerRoot);
     }
-    if (statusValue === "completed") {
-      completedTaskCount += 1;
+    if (task && statusValue === "completed") {
+      terminal.set(taskId, task);
+      continue;
+    }
+    if (task?.status === "failed" && workerRunState === "idle" &&
+        identity?.name === workerContext.workerName && Array.isArray(identity.assigned_tasks) &&
+        !status?.current_task_id && !status?.current_claim_token &&
+        !assignedTasks.some(id => String(id).trim() === taskId)) {
+      historicalFailure ??= taskId;
+      terminal.set(taskId, task);
       continue;
     }
     if (!TEAM_STOP_BLOCKING_TASK_STATUSES.has(statusValue)) {
@@ -3248,11 +3308,13 @@ async function resolveTeamWorkerStopDecision(
     };
   }
 
-  if (completedTaskCount === candidateTaskIds.size) {
-    return { kind: "allowed", stateDir, workerContext };
+  if (historicalFailure && !await hasVerifiedWorkerRecovery(
+    stateDir, workerContext.teamName, workerContext.workerName, terminal, Date.parse(safeString(status?.updated_at)),
+  )) {
+    return blockWorkerStop(`non_completed_task_${historicalFailure}_failed`,
+      `task ${historicalFailure} is failed, not completed`, workerRoot);
   }
-
-  return blockWorkerStop("missing_completed_task_evidence", "no referenced worker task is completed", workerRoot);
+  return { kind: "allowed", stateDir, workerContext };
 }
 
 function isStopExempt(payload: CodexHookPayload): boolean {
@@ -3435,7 +3497,7 @@ export function looksLikeGoalCompletionPrompt(text: string): boolean {
     || /\bomx\s+(?:ultragoal|performance-goal|autoresearch-goal)\s+(?:checkpoint|complete)\b/i.test(text)
     || /\b(?:complete|checkpoint|finish|close|mark)\b.{0,80}\b(?:goal|ultragoal|performance[-\s]goal|autoresearch[-\s]goal)\b/i.test(text)
     || /\b(?:ultragoal|performance[-\s]goal|autoresearch[-\s]goal)\b.{0,80}\b(?:complete|checkpoint|finish|close|mark)\b/i.test(text)
-    || /(?:^|[.!?]\s+)(?:the\s+)?goal\s+(?:is\s+|now\s+|has\s+been\s+)?(?:complete|completed|finished|closed)(?:\s*(?:[.!?]|$)|\s*[:;]\s*\S|\s*[—–-]\s*\S)/i.test(text);
+    || /(?:^|[.!?]\s+)(?:now\s+)?(?:the\s+)?goal\s+(?:(?:is|now|already|has\s+(?:(?:now|already)\s+)?been)\s+)*(?:complete|completed|finished|closed)(?:\s*(?:[.!?]|$)|\s*[:;]\s*\S|\s*[—–-]\s*\S)/i.test(text);
 }
 
 function reportsAutoresearchGoalObjectiveMismatch(text: string): boolean {
@@ -3615,6 +3677,7 @@ async function findActiveGoalWorkflowReconciliationRequirement(cwd: string): Pro
       command: `omx ultragoal checkpoint --goal-id ${goalId} --status complete --codex-goal-json '<get_goal JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<evidence>' --json`,
       remediation: [
         GOAL_READBACK_RECOVERY,
+        "After a goal change, call get_goal again. If the latest goal operation was a paired get_goal returning null and no checkpoint was attempted, report only: \"Ultragoal is not complete. get_goal returned null.\"",
         `If get_goal returns a completed task-scoped objective for the same aggregate ultragoal plan, checkpoint ${goalId} with evidence naming ${goalId} plus .omx/ultragoal/goals.json or ledger.jsonl and pass final quality-gate JSON; OMX will reconcile the completed planned scope without mutating Codex goal state.`,
         `If get_goal instead returns a different completed legacy objective and complete checkpointing fails, do not repeat --status complete in this thread.`,
         `Record the non-terminal blocker with: omx ultragoal checkpoint --goal-id ${goalId} --status blocked --codex-goal-json '<different completed get_goal JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<completed legacy Codex goal blocks create_goal in this thread>' --json.`,
@@ -3758,30 +3821,69 @@ interface StopEvidenceBoundary {
 interface StopEvidenceToolInvocation {
   line: number;
   callId: string;
-  kind: "function_call" | "custom_tool_call";
-  isUltragoalCheckpoint: boolean;
 }
 
 interface StopEvidenceToolOutput {
   line: number;
-  callId: string;
   kind: "function_call_output" | "custom_tool_call_output";
-  text: string;
+  value: unknown;
 }
 
 type StopEvidenceCheckpointFailure =
   | { code: WritableStateScopeErrorCode; message: string }
   | { code: "missing_readback"; message: string; checkpointSignature: string };
 
+// Only suppress a replay when every clause fits a nonterminal report. An unknown
+// clause could reverse the opening status, so keep the ordinary proof requirement.
+const UNFINISHED_GOAL_DETAILS = [
+  /^get_goal (?:returned|returns|reported) null$/,
+  /^update_goal (?:reported|returned|acknowledged) complete$/,
+  /^(?:the )?(?:earlier|previous) update was incorrect$/,
+  /^(?:i )?(?:(?:did|do|have|could|will) not|didn't|don't|haven't|couldn't|won't|never) (?:mark (?:the )?(?:ultra)?goal (?:as )?complete|completed? (?:the )?(?:ultra)?goal)$/,
+  /^(?:the )?(?:tests?|checks?|verification|build) (?:(?:is|are|have|has) )?(?:completed?|finished|done)$/,
+  /^(?:i )?(?:finished|completed) (?:the )?(?:implementation|tests?|checks?|build|verification)$/,
+  /^(?:i(?:'m| am)? )?(?:preserving|preserved|keeping|leaving) (?:the )?(?:plan|ledger|evidence)(?: unchanged| open)?$/,
+  /^(?:i(?:'m| am)? )?stopping(?: now)?$/,
+  /^retry only with a fresh get_goal snapshot showing the original goal as complete$/,
+];
+
+function reportsUnfinishedGoal(message: string): boolean {
+  const text = message.toLowerCase()
+    .replace(/\*\*|__|`/g, "").replace(/’/g, "'")
+    .replace(/\{\s*"goal"\s*:\s*null\s*\}/g, "null")
+    .replace(/\s+/g, " ").trim();
+  // Keep temporal qualifiers attached to the status. A past state says nothing about this read.
+  const [status, ...details] = text.split(/\s*(?:[.:;,!—]|\b(?:because|since|and|but|so)\b)\s*/);
+  if (!/^(?:the )?(?:ultra)?goal (?:is )?(?:incomplete|not (?:yet )?complete(?: yet)?)$/.test(status)) return false;
+  return details.every(detail => !detail || detail.split(/ (?:before|after) /)
+    .every(clause => UNFINISHED_GOAL_DETAILS.some(pattern => pattern.test(clause))));
+}
+
+function isSuccessfulNullGoalOutput(value: unknown): boolean {
+  const result = typeof value === "string" ? JSON.parse(value) : value;
+  const envelope = safeObject(result);
+  const selected = unwrapNativeGoalResponse(result);
+  // A resource link carries no inline result. Embedded resources can contradict the text.
+  if (Array.isArray(envelope.content) && selected !== envelope.structuredContent) {
+    const payloads = envelope.content.filter(part => safeObject(part).type !== "resource_link");
+    if (payloads.length > 1) return false;
+  }
+  return !readNativeToolResponseExplicitFailure(result)
+    && !readNativeToolResponseExplicitFailure(envelope.structuredContent)
+    && !readNativeToolResponseExplicitFailure(selected)
+    && safeObject(selected).goal === null && isExplicitNullGoalReadback(selected);
+}
+
 /**
- * Read only paired, current-turn Ultragoal checkpoint tool evidence from the
+ * Read only paired, current-turn Ultragoal checkpoint or native goal evidence from the
  * Stop payload transcript. Turn identity requires exactly one matching
  * `event_msg`/`task_started` boundary for the Stop payload `turn_id`; malformed,
  * duplicate, or conflicting boundary records fail closed. A checkpoint
  * invocation is a `response_item` `function_call` named `exec_command` whose
  * JSON `arguments.cmd` shell command directly invokes `omx`/`gjc ultragoal
  * checkpoint`; its output must be the unique later `function_call_output` with
- * the same non-empty `call_id`. Missing or conflicting correlation fails closed.
+ * the same non-empty `call_id`. Without a checkpoint, only the latest native
+ * goal operation can supply a null read. Missing or conflicting pairs fail closed.
  */
 async function detectCurrentTurnUltragoalCheckpointFailure(
   payload: CodexHookPayload,
@@ -3850,7 +3952,9 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
     if (currentTurnEnd && currentTurnEnd.line < currentTurnStart.line) return null;
     const currentTurnEndLine = currentTurnEnd?.line ?? Number.POSITIVE_INFINITY;
 
-    const invocationsById = new Map<string, StopEvidenceToolInvocation[]>();
+    let latestCheckpoint: StopEvidenceToolInvocation | null = null;
+    const goalOperations: { call: StopEvidenceToolInvocation | null; read: boolean }[] = [];
+    const invocationCounts = new Map<string, number>();
     const outputsById = new Map<string, StopEvidenceToolOutput[]>();
     for (const { line, record } of records) {
       if (line <= currentTurnStart.line || line >= currentTurnEndLine || record.type !== "response_item") continue;
@@ -3860,66 +3964,67 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
       const itemType = itemPayload.type;
       if (itemType === "function_call" || itemType === "custom_tool_call") {
         const callId = readStrictTranscriptRecordString(itemPayload.call_id);
-        let isUltragoalCheckpoint = false;
-        if (itemType === "function_call" && itemPayload.name === "exec_command") {
+        const call = callId ? { line, callId } : null;
+        const name = safeString(itemPayload.name);
+        const read = NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name);
+        if (itemType === "function_call" && name === "exec_command") {
           const command = parseExecCommandTranscriptArguments(itemPayload.arguments);
-          isUltragoalCheckpoint = command !== null && commandInvokesUltragoalCheckpoint(command);
+          if (command !== null && commandInvokesUltragoalCheckpoint(command)) {
+            if (!call) return null;
+            latestCheckpoint = call;
+          }
+        } else if (read || NATIVE_CODEX_GOAL_LIFECYCLE_TOOL_NAMES.has(name)) {
+          goalOperations.push({ call: itemType === "function_call" ? call : null, read });
         }
-        if (!callId) {
-          if (isUltragoalCheckpoint) return null;
-          continue;
-        }
-        const existing = invocationsById.get(callId) ?? [];
-        existing.push({ line, callId, kind: itemType, isUltragoalCheckpoint });
-        invocationsById.set(callId, existing);
+        if (callId) invocationCounts.set(callId, (invocationCounts.get(callId) ?? 0) + 1);
       } else if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
         const callId = readStrictTranscriptRecordString(itemPayload.call_id);
         if (!callId) continue;
-        const fragments: string[] = [];
-        collectTranscriptOutputText(itemPayload.output, fragments);
         const existing = outputsById.get(callId) ?? [];
-        existing.push({ line, callId, kind: itemType, text: fragments.join("\n") });
+        existing.push({ line, kind: itemType, value: itemPayload.output });
         outputsById.set(callId, existing);
       }
     }
 
-    let latestCheckpoint: StopEvidenceToolInvocation | null = null;
-    for (const invocations of invocationsById.values()) {
-      for (const invocation of invocations) {
-        if (!invocation.isUltragoalCheckpoint) continue;
-        if (!latestCheckpoint || invocation.line > latestCheckpoint.line) latestCheckpoint = invocation;
+    function pairedOutput(call: StopEvidenceToolInvocation | null): StopEvidenceToolOutput | null {
+      if (!call || invocationCounts.get(call.callId) !== 1) return null;
+      const outputs = outputsById.get(call.callId);
+      if (outputs?.length !== 1) return null;
+      const output = outputs[0]!;
+      return output.line > call.line && output.kind === "function_call_output" ? output : null;
+    }
+
+    const latest = goalOperations.at(-1);
+    const call = latestCheckpoint ?? (latest?.read ? latest.call : null);
+    if (!call) return null;
+    const output = pairedOutput(call);
+    if (!output) return null;
+
+    if (latestCheckpoint) {
+      const fragments: string[] = [];
+      collectTranscriptOutputText(output.value, fragments);
+      const text = fragments.join("\n");
+      for (const code of STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES) {
+        const message = WRITABLE_STATE_SCOPE_ERRORS[code];
+        if (text.includes(message)) return { code, message };
       }
+      if (!text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) return null;
+    } else {
+      if (!reportsUnfinishedGoal(safeString(payload.last_assistant_message ?? payload.lastAssistantMessage))) return null;
+      // A late result from an overlapping read or mutation can contradict the null.
+      for (const earlier of goalOperations.slice(0, -1)) {
+        const prior = pairedOutput(earlier.call);
+        if (!prior) return null;
+        if (prior.line >= call.line && (!earlier.read || !isSuccessfulNullGoalOutput(prior.value))) return null;
+      }
+      if (!isSuccessfulNullGoalOutput(output.value)) return null;
     }
-    if (!latestCheckpoint) return null;
 
-    const matchingInvocations = invocationsById.get(latestCheckpoint.callId) ?? [];
-    if (
-      matchingInvocations.length !== 1
-      || matchingInvocations[0] !== latestCheckpoint
-      || !latestCheckpoint.isUltragoalCheckpoint
-    ) return null;
-
-    const matchingOutputs = outputsById.get(latestCheckpoint.callId) ?? [];
-    if (matchingOutputs.length !== 1) return null;
-    const output = matchingOutputs[0]!;
-    if (output.line <= latestCheckpoint.line) return null;
-    const expectedOutputKind = latestCheckpoint.kind === "function_call"
-      ? "function_call_output"
-      : "custom_tool_call_output";
-    if (output.kind !== expectedOutputKind) return null;
-
-    for (const code of STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES) {
-      const message = WRITABLE_STATE_SCOPE_ERRORS[code];
-      if (output.text.includes(message)) return { code, message };
-    }
-    if (output.text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) {
-      // The paired call identifies this failure even if the assistant rephrases its acknowledgment.
-      const digest = createHash("sha256")
-        .update(JSON.stringify([readPayloadThreadId(payload), turnId, latestCheckpoint.callId]))
-        .digest("hex");
-      return { code: "missing_readback", message: GOAL_READBACK_RECOVERY, checkpointSignature: `ultragoal_missing_readback|${digest}` };
-    }
-    return null;
+    // The paired call identifies this failure even if the assistant rephrases its acknowledgment.
+    const digest = createHash("sha256")
+      .update(JSON.stringify([readPayloadThreadId(payload), turnId, call.callId]))
+      .digest("hex");
+    return { code: "missing_readback", message: GOAL_READBACK_RECOVERY, checkpointSignature: `ultragoal_missing_readback|${digest}` };
   } catch {
     return null;
   }
@@ -21636,13 +21741,18 @@ function readNativeStopSessionKey(
   return resolveRepeatableStopSessionId(payload, canonicalSessionId) || readPayloadThreadId(payload) || "global";
 }
 
+// An intervening unverified claim must not erase the last recovery prompt for a readback.
+type StopSignatureField = "last_signature" | "last_readback_signature";
+
 function readPreviousNativeStopSignature(
   state: Record<string, unknown>,
   sessionKey: string,
+  field: StopSignatureField,
 ): string {
   const sessions = safeObject(state.sessions);
   const sessionState = safeObject(sessions[sessionKey]);
-  return safeString(sessionState.last_signature).trim();
+  // Older hooks stored the readback digest in the shared slot.
+  return safeString(sessionState[field] ?? sessionState.last_signature).trim();
 }
 
 function parseBoundedPositiveInteger(value: unknown, fallback: number): number {
@@ -21754,6 +21864,7 @@ async function persistNativeStopSignature(
   stateDir: string,
   payload: CodexHookPayload,
   signature: string,
+  field: StopSignatureField,
   canonicalSessionId?: string,
 ): Promise<void> {
   if (!signature) return;
@@ -21761,9 +21872,17 @@ async function persistNativeStopSignature(
   const state = await readJsonIfExists(statePath) ?? {};
   const sessions = safeObject(state.sessions);
   const sessionKey = readNativeStopSessionKey(payload, canonicalSessionId);
+  const previous = safeObject(sessions[sessionKey]);
+  if (field === "last_readback_signature") {
+    // Ordinary guards deduplicate consecutive prompts only. A readback breaks that sequence.
+    delete previous.last_signature;
+  } else if (!previous.last_readback_signature && safeString(previous.last_signature).startsWith("ultragoal_missing_readback|")) {
+    // Carry forward an older hook's recovery marker before overwriting it.
+    previous.last_readback_signature = previous.last_signature;
+  }
   sessions[sessionKey] = {
-    ...safeObject(sessions[sessionKey]),
-    last_signature: signature,
+    ...previous,
+    [field]: signature,
     updated_at: new Date().toISOString(),
   };
   await mkdir(stateDir, { recursive: true });
@@ -21779,21 +21898,23 @@ async function maybeReturnRepeatableStopOutput(
   signature: string,
   output: Record<string, unknown> | null,
   canonicalSessionId?: string,
-  options: { allowRepeatDuringStopHook?: boolean } = {},
+  options: { allowRepeatDuringStopHook?: boolean; signatureField?: StopSignatureField } = {},
 ): Promise<Record<string, unknown> | null> {
   if (!output) return null;
+  const field = options.signatureField ?? "last_signature";
   const stopHookActive = payload.stop_hook_active === true || payload.stopHookActive === true;
   if (stopHookActive && options.allowRepeatDuringStopHook !== true) {
     const state = await readJsonIfExists(join(stateDir, NATIVE_STOP_STATE_FILE)) ?? {};
     const previousSignature = readPreviousNativeStopSignature(
       state,
       readNativeStopSessionKey(payload, canonicalSessionId),
+      field,
     );
     if (!signature || previousSignature === signature) {
       return null;
     }
   }
-  await persistNativeStopSignature(stateDir, payload, signature, canonicalSessionId);
+  await persistNativeStopSignature(stateDir, payload, signature, field, canonicalSessionId);
   return output;
 }
 
@@ -22433,6 +22554,7 @@ async function buildStopHookOutput(
       if (typeof checkpointSignature === "string") {
         return await maybeReturnRepeatableStopOutput(
           payload, stateDir, checkpointSignature, goalWorkflowStopOutput, canonicalSessionId,
+          { signatureField: "last_readback_signature" },
         );
       }
       const goalWorkflowStopReason = safeString(goalWorkflowStopOutput.stopReason);

@@ -38,6 +38,10 @@ async function initWorkerFixture(): Promise<{ cwd: string; stateRoot: string; en
   };
 }
 
+function committedPaths(cwd: string): string[] {
+  return execFileSync('git', ['show', '--pretty=', '--name-only', '-z', 'HEAD'], { cwd, encoding: 'utf-8' }).split('\0').filter(Boolean);
+}
+
 const successPayload = {
   hook_event_name: 'PostToolUse',
   tool_name: 'Bash',
@@ -79,6 +83,48 @@ describe('handleTeamWorkerPostToolUseSuccess', () => {
     assert.equal(ledger.entries.some((entry) => entry.operation === 'auto_checkpoint' && entry.status === 'applied'), true);
     assert.equal(ledger.entries.some((entry) => entry.operation === 'worker_clean_rebase' && entry.status === 'noop'), true);
     assert.equal(ledger.entries.some((entry) => entry.operation === 'leader_integration_attempt' && entry.status === 'applied'), true);
+  });
+
+  it('checkpoints an edit to an already tracked file', async () => {
+    const fixture = await initWorkerFixture();
+    await writeFile(join(fixture.cwd, 'README.md'), 'hello again\n', 'utf-8');
+
+    const result = await handleTeamWorkerPostToolUseSuccess(successPayload, fixture.cwd, fixture.env);
+
+    assert.equal(result.status, 'applied', result.reason);
+    assert.deepEqual(committedPaths(fixture.cwd), ['README.md']);
+  });
+
+  it('checkpoints paths that git quotes in its default status output', async () => {
+    const fixture = await initWorkerFixture();
+    await writeFile(join(fixture.cwd, 'größe.txt'), 'non-ascii\n', 'utf-8');
+    await writeFile(join(fixture.cwd, 'with space.txt'), 'space\n', 'utf-8');
+
+    const result = await handleTeamWorkerPostToolUseSuccess(successPayload, fixture.cwd, fixture.env);
+
+    assert.equal(result.status, 'applied', result.reason);
+    assert.deepEqual(committedPaths(fixture.cwd), ['größe.txt', 'with space.txt']);
+  });
+
+  it('protects a tracked AGENTS.md when it is the only modified file', async () => {
+    const fixture = await initWorkerFixture();
+    await writeFile(join(fixture.cwd, 'AGENTS.md'), 'project instructions\n', 'utf-8');
+    execFileSync('git', ['add', 'AGENTS.md'], { cwd: fixture.cwd, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'add instructions'], { cwd: fixture.cwd, stdio: 'ignore' });
+    await writeFile(join(fixture.cwd, 'AGENTS.md'), 'generated worker instructions\n', 'utf-8');
+
+    const result = await handleTeamWorkerPostToolUseSuccess(successPayload, fixture.cwd, fixture.env);
+
+    assert.equal(result.status, 'skipped');
+    assert.equal(result.reason, 'only_protected_paths_changed');
+  });
+
+  it('reads rename targets and literal arrows from NUL-separated status records', () => {
+    assert.deepEqual(
+      teamWorkerPostToolUseInternals.parsePorcelainPaths(' M a.ts\0R  new name.ts\0old.ts\0?? left -> right.ts\0'),
+      ['a.ts', 'new name.ts', 'left -> right.ts'],
+    );
+    assert.deepEqual(teamWorkerPostToolUseInternals.parsePorcelainPaths(''), []);
   });
 
   it('records noop without creating a checkpoint commit', async () => {
