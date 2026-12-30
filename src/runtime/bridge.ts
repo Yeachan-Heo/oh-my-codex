@@ -8,7 +8,8 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, existsSync, mkdtempSync, openSync, closeSync, rmSync, statSync } from 'node:fs';
+import { constants, readFileSync, existsSync, fstatSync, mkdtempSync, openSync, closeSync, readSync, rmSync, statSync } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -50,6 +51,34 @@ function runtimeBinaryStatIdentity(binaryPath: string): string | null {
   return resolved
     ? `${resolved.path}\0${resolved.stat.size}\0${resolved.stat.mtimeMs}\0${resolved.stat.ino}`
     : null;
+}
+
+// During inspection, use bounded nonblocking reads and verify that the opened
+// regular file still matches its visible name.
+function readBoundedRuntimeFile(path: string, limit: number): Buffer {
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const before = fstatSync(descriptor, { bigint: true });
+    if (!before.isFile() || before.size > limit) throw new Error('Invalid runtime file');
+    const buffer = Buffer.alloc(Number(before.size) + 1);
+    const count = readSync(descriptor, buffer, 0, buffer.length, 0);
+    const matches = (current: BigIntStats) => current.isFile()
+      && current.dev === before.dev && current.ino === before.ino && current.size === before.size
+      && current.ctimeNs === before.ctimeNs && current.mtimeNs === before.mtimeNs;
+    if (BigInt(count) !== before.size || !matches(fstatSync(descriptor, { bigint: true }))
+        || !matches(statSync(path, { bigint: true }))) throw new Error('Runtime file changed');
+    return buffer.subarray(0, count);
+  } finally { closeSync(descriptor); }
+}
+
+function isVerifiedInspectionRuntimeBinary(candidatePath: string): boolean {
+  try {
+    const expected = readBoundedRuntimeFile(`${candidatePath}${SHA256_SIDECAR_SUFFIX}`, 65).toString('utf8');
+    if (!SHA256_LINE.test(expected)) return false;
+    const digest = createHash('sha256')
+      .update(readBoundedRuntimeFile(candidatePath, 64 * 1024 * 1024)).digest('hex');
+    return digest === expected.slice(0, 64);
+  } catch { return false; }
 }
 
 export function isVerifiedCachedRuntimeBinarySync(candidatePath: string): boolean {
@@ -194,6 +223,7 @@ export interface RuntimeBinaryDiscoveryOptions {
   fallbackBinary?: string;
   exists?: (path: string) => boolean;
   platform?: NodeJS.Platform;
+  inspection?: boolean;
 }
 
 function binaryNameForPlatform(platform: NodeJS.Platform): string {
@@ -217,7 +247,9 @@ export function resolveRuntimeBinaryPath(options: RuntimeBinaryDiscoveryOptions 
     try {
       let version: string | undefined;
       try {
-        const raw = readFileSync(join(getPackageRoot(), 'package.json'), 'utf-8');
+        const packagePath = join(getPackageRoot(), 'package.json');
+        const raw = options.inspection ? readBoundedRuntimeFile(packagePath, 1024 * 1024).toString('utf8')
+          : readFileSync(packagePath, 'utf-8');
         version = (JSON.parse(raw) as { version?: string }).version?.trim();
       } catch { /* no version — skip cache check */ }
       if (version) {
@@ -229,7 +261,9 @@ export function resolveRuntimeBinaryPath(options: RuntimeBinaryDiscoveryOptions 
         const nodeRequire = createRequire(import.meta.url);
         const { resolveCachedNativeBinaryCandidatePaths } = nodeRequire('../cli/native-assets.js') as typeof import('../cli/native-assets.js');
         const cands = resolveCachedNativeBinaryCandidatePaths('omx-runtime' as never, version, platform as NodeJS.Platform, process.arch, process.env as unknown as Record<string, string>);
-        for (const p of cands) if (isVerifiedCachedRuntimeBinarySync(p)) return p;
+        const verifyCandidate = options.inspection
+          ? isVerifiedInspectionRuntimeBinary : isVerifiedCachedRuntimeBinarySync;
+        for (const p of cands) if (verifyCandidate(p)) return p;
       }
     } catch { /* best-effort */ }
   }

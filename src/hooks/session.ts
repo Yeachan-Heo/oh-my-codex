@@ -625,7 +625,7 @@ function defaultProbePid(pid: number): PidProbeResult {
   })(pid);
 }
 
-function defaultObserveProcess(pid: number, platform: NodeJS.Platform): ProcessObservation {
+function defaultObserveProcess(pid: number, platform: NodeJS.Platform, inspection = false): ProcessObservation {
   if (platform === 'linux') {
     return observeLinuxProcess(pid);
   }
@@ -633,9 +633,11 @@ function defaultObserveProcess(pid: number, platform: NodeJS.Platform): ProcessO
     return { kind: 'unsupported' };
   }
   try {
-    const stdout = nodeExecFileSync(resolveRuntimeBinaryPath(), ['process-identity', String(pid)], {
+    const boundedInspection = inspection && platform === 'darwin';
+    const stdout = nodeExecFileSync(resolveRuntimeBinaryPath(boundedInspection ? { inspection: true } : undefined), ['process-identity', String(pid)], {
       encoding: 'utf8',
       timeout: 3000,
+      ...(boundedInspection ? { killSignal: 'SIGKILL' } : {}),
       maxBuffer: 64 * 1024,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1305,8 +1307,13 @@ function classifySessionProcess(
  */
 export function classifySessionStateLiveness(
   state: SessionState,
+  inspection = false,
 ): 'usable' | 'non-runtime-owner' | 'stale-dead' | 'identity-indeterminate' {
-  return classifySessionProcess(state, transactionDependencies);
+  const dependencies = inspection && transactionDependencies.observeProcess === defaultObserveProcess
+    ? { ...transactionDependencies, observeProcess: (pid: number, platform: NodeJS.Platform) =>
+        defaultObserveProcess(pid, platform, true) }
+    : transactionDependencies;
+  return classifySessionProcess(state, dependencies);
 }
 
 function classifyParsedSessionPointer(

@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -35,6 +36,44 @@ async function writeReadyLegacyHooks(codexHomeDir: string): Promise<void> {
   await writeFile(
     join(codexHomeDir, "config.toml"),
     `${buildManagedCodexHookTrustToml(hooksPath, packageRoot, { hooksContent })}\n`,
+  );
+}
+
+function runResumeProbe(
+  cwd: string,
+  homeDir: string,
+  fakeBin: string,
+  codexHomeArg: string,
+) {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (
+      key.startsWith("OMX_")
+      || key.startsWith("CODEX_")
+      || key === "TMUX"
+      || key === "TMUX_PANE"
+      || key === "NODE_OPTIONS"
+      || key === "NODE_TEST_CONTEXT"
+    ) delete env[key];
+  }
+  return spawnSync(
+    process.execPath,
+    [join(packageRoot, "dist", "cli", "omx.js"), "--direct", "resume", "--codex-home", codexHomeArg],
+    {
+      cwd,
+      encoding: "utf-8",
+      timeout: 30_000,
+      env: {
+        ...env,
+        HOME: homeDir,
+        PATH: `${fakeBin}:/usr/bin:/bin`,
+        OMX_AUTO_UPDATE: "0",
+        OMX_NOTIFY_FALLBACK: "0",
+        OMX_HOOK_DERIVED_SIGNALS: "0",
+        TMUX: "",
+        TMUX_PANE: "",
+      },
+    },
   );
 }
 
@@ -154,6 +193,39 @@ describe("native SessionStart hook readiness warning", () => {
       });
       assert.equal(inspection.ready, true);
     });
+  });
+
+  it("checks the resume --codex-home selected home for SessionStart hook readiness", async () => {
+    const wd = await mkdtemp(join(tmpdir(), "omx-native-context-resume-"));
+    try {
+      const homeDir = join(wd, "home");
+      const projectDir = join(wd, "project");
+      const fakeBin = join(wd, "bin");
+      await mkdir(homeDir, { recursive: true });
+      await mkdir(projectDir, { recursive: true });
+      await mkdir(fakeBin, { recursive: true });
+      await writeFile(join(fakeBin, "codex"), "#!/bin/sh\nexit 0\n");
+      await chmod(join(fakeBin, "codex"), 0o755);
+      await writeFile(join(fakeBin, "ps"), "#!/bin/sh\nexit 0\n");
+      await chmod(join(fakeBin, "ps"), 0o755);
+
+      const readyHome = join(wd, "ready-codex-home");
+      await mkdir(readyHome);
+      await writeReadyLegacyHooks(readyHome);
+      const ready = runResumeProbe(projectDir, homeDir, fakeBin, readyHome);
+      assert.equal(ready.status, 0, ready.stderr);
+      assert.doesNotMatch(ready.stderr, /native Codex SessionStart hooks are missing/);
+
+      await mkdir(join(homeDir, ".codex"), { recursive: true });
+      await writeReadyLegacyHooks(join(homeDir, ".codex"));
+      const missingHome = join(wd, "missing-codex-home");
+      await mkdir(missingHome);
+      const missing = runResumeProbe(projectDir, homeDir, fakeBin, missingHome);
+      assert.equal(missing.status, 0, missing.stderr);
+      assert.match(missing.stderr, /native Codex SessionStart hooks are missing/);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
   });
 
   it("warns when an enabled plugin-scoped hook cache is missing or untrusted", async () => {

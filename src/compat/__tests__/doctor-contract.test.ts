@@ -116,9 +116,15 @@ describe('compat doctor contract', () => {
       assert.equal(result.status, Number.parseInt(readFixture('install-onboarding.exitcode.txt').trim(), 10), result.stderr || result.stdout);
       assert.equal(result.stderr, '');
       const expected = readFixture('install-onboarding.stdout.txt');
-      const platformExpected = process.platform === 'darwin' || process.platform === 'win32'
+      const expectedWithIdentity = process.platform === 'darwin' || process.platform === 'win32'
         ? expected.replace('  [OK] Node.js: <NODE_VERSION>\n', '  [OK] Node.js: <NODE_VERSION>\n  [PROCESS_IDENTITY_STATUS]\n')
         : expected;
+      const platformExpected = process.platform === 'darwin'
+        ? expectedWithIdentity.replace(
+            '  [OK] Repo artifact ownership:',
+            '  [OK] State lock namespace: absent — No APFS lease namespace or marker observed.\n  [OK] Repo artifact ownership:',
+          )
+        : expectedWithIdentity;
       assert.equal(normalizeInstallDoctorOutput(result.stdout, home, wd), platformExpected);
       assert.doesNotMatch(result.stdout, /^Review (?:warnings|failed checks) above\.[^\n]*--force/m);
     } finally {

@@ -1,8 +1,11 @@
 import { readFile } from 'node:fs/promises';
 
 import { executeStateOperation, type StateOperationName } from '../state/operations.js';
+import { inspectStateLocks } from '../state/mode-binding-lease.js';
 
+const LOCKS_HELP = 'Usage: omx state locks inspect [--json]';
 const STATE_HELP = `Usage: omx state <read|write|clear|list-active|get-status> [--input <json> | --input-file <path>] [--mode <mode>] [--json]
+       omx state locks inspect [--json]
 
 Examples:
   omx state read --input '{"mode":"ralph"}' --json
@@ -73,6 +76,21 @@ export async function stateCommand(
   const execute = deps.execute ?? executeStateOperation;
 
   const subcommand = args[0];
+  if (subcommand === 'locks') {
+    if (args.length === 1 || isHelpArg(args[1]) || (args[1] === 'inspect' && isHelpArg(args[2]))) {
+      stdout(LOCKS_HELP);
+      return;
+    }
+    if (args[1] !== 'inspect' || (args.length > 2 && !(args.length === 3 && args[2] === '--json'))) {
+      stderr(LOCKS_HELP);
+      process.exitCode = 1;
+      return;
+    }
+    const result = await inspectStateLocks();
+    stdout(args[2] === '--json' ? JSON.stringify(result) : `${result.status} — ${result.message}`);
+    if (result.severity === 'fail') process.exitCode = 1;
+    return;
+  }
   if (!subcommand || isHelpArg(subcommand)) {
     stdout(STATE_HELP);
     return;
