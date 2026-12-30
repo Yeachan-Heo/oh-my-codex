@@ -123,7 +123,7 @@ function recognizableTextDiagnostic(text: string): Record<string, unknown> | nul
   return hasRecognizableGoalResponseShape(diagnostic) ? diagnostic : null;
 }
 
-function unwrapNativeGoalResponse(value: unknown): unknown {
+export function unwrapNativeGoalResponse(value: unknown): unknown {
   const root = safeObject(value);
   if (Object.hasOwn(root, 'structuredContent') && hasRecognizableGoalResponseShape(root.structuredContent)) {
     return root.structuredContent;

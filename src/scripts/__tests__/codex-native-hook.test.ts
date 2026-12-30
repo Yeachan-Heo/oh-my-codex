@@ -9498,10 +9498,20 @@ standardMaxRounds = 15
         const second = await dispatchCodexNativeHook(replay, { cwd });
         assert.deepEqual([first.outputJson?.stopReason, second.outputJson?.stopReason], ["ultragoal_missing_readback", undefined]);
         assert.equal(second.outputJson, null);
-        const changed = await dispatchCodexNativeHook({ ...replay, last_assistant_message: "The goal is not complete. get_goal returned null." }, { cwd });
-        assert.equal(changed.outputJson, null);
+        for (const reply of [
+          "Ultragoal is not complete. The tests finished before get_goal returned null.",
+          "Ultragoal is not complete. I did not mark the goal complete because get_goal returned null.",
+          nullReport + " Retry only with a fresh get_goal snapshot showing the original goal as complete.",
+          "Ultragoal is not complete. update_goal reported complete but get_goal returned null.",
+        ]) {
+          assert.ok(looksLikeGoalCompletionPrompt(reply));
+          const changed = await dispatchCodexNativeHook({ ...replay, last_assistant_message: reply }, { cwd });
+          assert.equal(changed.outputJson, null, reply);
+        }
 
         await appendFile(transcript, [
+          goalCall("update", "update_goal"),
+          stopCallOutputLine("update", '{"goal":{"status":"complete"}}'),
           goalCall("read-2", "functions.get_goal"),
           stopCallOutputLine("read-2", '{"structuredContent":{"goal":null},"content":"private detail"}'),
           "",
@@ -9510,10 +9520,14 @@ standardMaxRounds = 15
         assert.equal(next.outputJson?.stopReason, "ultragoal_missing_readback");
         assert.doesNotMatch(JSON.stringify(next.outputJson), /read-2|private detail|checkpointSignature/);
         assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
-        for (const claim of ["Goal complete.", nullReport + " Goal complete."]) {
+        for (const claim of [
+          "Goal complete.", nullReport + " Goal complete.", nullReport + " It is now done.",
+          "It is false that Ultragoal is not complete.",
+        ]) {
           const result = await dispatchCodexNativeHook({ ...replay, last_assistant_message: claim }, { cwd });
-          assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+          assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", claim);
         }
+        assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
       });
       assert.equal(await readFile(plan, "utf8"), before);
       assert.equal(existsSync(join(cwd, ".omx", "ultragoal", "ledger.jsonl")), false);
@@ -9538,6 +9552,12 @@ standardMaxRounds = 15
         [start, read, read, empty], [start, read, stopCallOutputLine("another", '{"goal":null}')],
         [start, read, empty, goalCall("later"), stopCallOutputLine("later", '{"goal":{"status":"active"}}')],
         [start, read, empty, goalCall("later", "update_goal")],
+        [start, goalCall("create", "create_goal"), read, empty, stopCallOutputLine("create", '{"goal":{"status":"active"}}')],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ content: '{"success":false,"goal":null}' }))],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ content: [
+          { type: "text", text: '{"goal":null}' }, { type: "text", text: '{"goal":{"status":"active"}}' },
+        ] }))],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ content: [{ type: "text", text: '{"goal":null,"isError":true}' }] }))],
         [start, read, empty, stopCheckpointCallLine("later")],
         [stopTranscriptLine("event_msg", { type: "task_started", turn_id: "previous" }), read, empty, start],
       ];
@@ -9550,7 +9570,6 @@ standardMaxRounds = 15
       await rm(cwd, { recursive: true, force: true });
     }
   });
-
 
   it("stops retry guidance after a paired null completion readback without accepting completion", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-stop-"));
