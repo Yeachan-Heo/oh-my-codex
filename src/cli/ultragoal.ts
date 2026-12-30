@@ -554,8 +554,9 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
             done: result.done,
             blocked: Boolean(handoff),
             handoff,
-            blockedGoals: result.plan.goals.filter(goal => goal.status === 'needs_user_decision'
-              || goal.status === 'review_blocked' || goal.reviewBlockerResolution?.status === 'pending'),
+            blockedGoals: result.done ? [] : result.plan.goals.filter(goal => goal.status === 'needs_user_decision'
+              || goal.reviewBlockerResolution?.status === 'pending'
+              || (goal.status === 'review_blocked' && goal.reviewBlockerResolution?.status !== 'complete')),
             summary,
           });
         } else console.log(handoff ?? (result.done ? 'ultragoal: all goals complete' : 'ultragoal: no pending goals (use --retry-failed to retry failed goals)'));

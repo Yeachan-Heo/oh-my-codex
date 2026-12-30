@@ -1240,6 +1240,13 @@ describe('cli/ultragoal', () => {
         assert.equal(done.done, true);
         assert.equal(done.blocked, false);
       }
+
+      // Older plans can retain the original review_blocked status after resolution.
+      result.plan.goals[0].status = 'review_blocked';
+      await writeFile(join(cwd, plan.goalsPath), JSON.stringify(result.plan));
+      const historical = await run('complete-goals');
+      assert.equal(historical.done, true);
+      assert.deepEqual(historical.blockedGoals, []);
     });
   });
 

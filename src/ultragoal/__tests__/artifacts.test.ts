@@ -1242,6 +1242,55 @@ describe('ultragoal artifacts', () => {
     });
   });
 
+  it('rejects additions or steering that would strand a designated resolver', async () => {
+    await withTempRepo(async cwd => {
+      await createUltragoalPlan(cwd, { brief: 'Synthetic delivery' });
+      const { plan, goal } = await startNextUltragoal(cwd);
+      const { addedGoal } = await recordFinalReviewBlockers(cwd, {
+        goalId: goal!.id, title: 'Review fix', objective: 'Fix findings', evidence: 'REQUEST CHANGES',
+        codexGoal: { goal: { objective: plan.codexObjective, status: 'active' } },
+      });
+      const extra = { title: 'Extra', objective: 'Additional checks' };
+      const proposal = { source: 'finding' as const, evidence: 'New finding', rationale: 'More work' };
+      for (const kind of ['split_subgoal', 'mark_blocked_superseded'] as const) {
+        const result = await steerUltragoal(cwd, {
+          ...proposal, kind, targetGoalId: addedGoal.id, childGoals: [extra],
+        });
+        assert.equal(result.accepted, false);
+        assert.match(result.rejectedReasons.join(' '), /review/);
+      }
+      const resolver = await startNextUltragoal(cwd);
+      assert.equal(resolver.goal?.id, addedGoal.id);
+      const before = await readUltragoalPlan(cwd);
+      await assert.rejects(addUltragoalGoal(cwd, extra), /active review resolver/);
+      const steered = await steerUltragoal(cwd, { ...proposal, ...extra, kind: 'add_subgoal' });
+      assert.equal(steered.accepted, false);
+      assert.deepEqual(await readUltragoalPlan(cwd), before);
+      assert.equal((await startNextUltragoal(cwd)).goal?.id, addedGoal.id);
+    });
+  });
+
+  it('does not publish review completion with an unreadable audit trail', async () => {
+    await withTempRepo(async cwd => {
+      await createUltragoalPlan(cwd, { brief: 'Synthetic delivery' });
+      const { plan, goal } = await startNextUltragoal(cwd);
+      const { addedGoal } = await recordFinalReviewBlockers(cwd, {
+        goalId: goal!.id, title: 'Review fix', objective: 'Fix findings', evidence: 'REQUEST CHANGES',
+        codexGoal: { goal: { objective: plan.codexObjective, status: 'active' } },
+      });
+      await startNextUltragoal(cwd);
+      const path = join(cwd, plan.ledgerPath);
+      const audit = await readFile(path, 'utf8');
+      for (const suffix of ['{', JSON.stringify({ event: 'aggregate_completed', goalId: addedGoal.id })]) {
+        await writeFile(path, audit + suffix + '\n');
+        await assertRejectedCheckpoint(cwd, {
+          goalId: addedGoal.id, status: 'complete', evidence: 'Verified fixes', qualityGate: cleanQualityGate(),
+          codexGoal: { goal: { objective: plan.codexObjective, status: 'complete' } },
+        }, /ledger/);
+      }
+    });
+  });
+
   it('keeps appended ordinary work intermediate and resolves review last', async () => {
     await withTempRepo(async cwd => {
       await createUltragoalPlan(cwd, { brief: 'Synthetic delivery' });
@@ -1904,6 +1953,23 @@ describe('ultragoal artifacts', () => {
       assert.equal(result.blockedGoal.status, 'review_blocked');
       assert.equal(result.addedGoal.status, 'pending');
       assert.equal(isUltragoalDone(result.plan), false);
+
+      const resolver = await startNextUltragoal(cwd);
+      const completed = await checkpointUltragoal(cwd, {
+        goalId: resolver.goal!.id, status: 'complete', evidence: 'Verified fixes', qualityGate: cleanQualityGate(),
+        codexGoal: { goal: { objective: resolver.goal!.objective, status: 'complete' } },
+      });
+      assert.equal(isUltragoalDone(completed), true);
+      const extra = await addUltragoalGoal(cwd, { title: 'Extra', objective: 'Additional checks' });
+      const next = await startNextUltragoal(cwd);
+      assert.equal(next.goal?.id, extra.goal.id);
+      assert.equal(summarizeUltragoalPlan(next.plan).reviewBlocked, 0);
+      assert.equal(summarizeUltragoalPlan(next.plan).historicalReviewBlocked, 1);
+      const done = await checkpointUltragoal(cwd, {
+        goalId: extra.goal.id, status: 'complete', evidence: 'Checked',
+        codexGoal: { goal: { objective: extra.goal.objective, status: 'complete' } },
+      });
+      assert.equal(isUltragoalDone(done), true);
     });
   });
 
