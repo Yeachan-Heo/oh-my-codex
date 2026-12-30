@@ -35,9 +35,9 @@ describe('ralph sunset stub and goal mode runtime', () => {
     assert.ok(instructions.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), 'generated Ralph prompt includes the complete block and supplemental guidance');
     assert.match(instructions, new RegExp(escapeRegExp(LEADER_CONDUCTOR_GOLDEN_RULE)));
     assert.match(instructions, new RegExp(escapeRegExp(LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE)));
-    const retryIndex = instructions.indexOf('retry each verified saved agent marked Unavailable once');
-    const replacementIndex = instructions.indexOf('attempt one replacement for the same verified assignment');
-    const leaderIndex = instructions.indexOf('Use the Leader for delegated work only if subagent creation still fails');
+    const retryIndex = instructions.indexOf('After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once');
+    const replacementIndex = instructions.indexOf('If the verified saved agent remains unavailable after its required one-time retry, attempt one replacement for the same verified assignment');
+    const leaderIndex = instructions.indexOf('use the Leader only if creating that replacement still fails.');
     assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
     assert.match(instructions, /get_goal/i);
     assert.match(instructions, /create_goal/i);

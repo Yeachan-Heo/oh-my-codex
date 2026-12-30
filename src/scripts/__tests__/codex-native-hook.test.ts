@@ -11172,6 +11172,9 @@ standardMaxRounds = 15
 		);
 		try {
 			await mkdir(join(cwd, ".omx", "state"), { recursive: true });
+			await mkdir(join(cwd, ".codex"), { recursive: true });
+			await writeJson(join(cwd, ".omx", "setup-scope.json"), { scope: "project" });
+			await writeJson(join(cwd, ".codex", ".omx-config.json"), { conductor: { enabled: false } });
 			const result = await dispatchCodexNativeHook(
 				{
 					hook_event_name: "UserPromptSubmit",
@@ -11202,8 +11205,10 @@ standardMaxRounds = 15
 			assert.match(message, /native subagent support is unavailable/i);
 			assert.match(message, /already assigned to an active Team.*Team protocol/i);
 			assert.doesNotMatch(message, /terminalize the workflow as blocked/i);
-			assert.match(message, /native independent (?:final )?review/i);
+			assert.match(message, /Native independent final review remains unavailable; do not claim it passed/i);
 			assert.match(message, /Reason: native_subagents_unsupported/);
+			assert.ok(!message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+			assert.doesNotMatch(message, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Main-root source\/package\/git edits/);
 			// #3463: deep-interview state may now exist
 			// #3463: ultragoal state not created yet
 		} finally {

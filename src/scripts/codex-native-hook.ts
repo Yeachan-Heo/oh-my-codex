@@ -194,6 +194,7 @@ import {
   NATIVE_SUBAGENT_SUPPORT_BLOCKER_FILE,
   actionKindForConductorArtifact,
   authorizeConductorAction,
+  buildAutopilotUnsupportedNativeCapabilityGuidance,
   buildAutopilotUnsupportedNativeGuidance,
   buildRoleRoutingUnavailableGuidance,
   canonicalizeNativeCollaborationToolName,
@@ -2874,7 +2875,9 @@ function buildAutopilotPromptActivationNote(
   const conductorGuidance = [
     conductorEnabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : null,
     nativeSubagentSupport.status === "unsupported"
-      ? buildAutopilotUnsupportedNativeGuidance(nativeSubagentSupport)
+      ? conductorEnabled
+        ? buildAutopilotUnsupportedNativeGuidance(nativeSubagentSupport)
+        : buildAutopilotUnsupportedNativeCapabilityGuidance(nativeSubagentSupport)
       : nativeSubagentSupport.status === "role_routing_unavailable"
         ? buildRoleRoutingUnavailableGuidance(nativeSubagentSupport)
         : null,

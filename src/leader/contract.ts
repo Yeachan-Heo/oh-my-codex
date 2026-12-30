@@ -35,12 +35,21 @@ export const LEADER_CONDUCTOR_GOLDEN_RULE =
   'Golden Rule\nNEVER make code changes directly. ALWAYS delegate to specialized agents. Your role is to guide, review, and orchestrate.\nAgents have specialized roles. The architect sees the big picture, the executor writes the code, and the verifier proves it works. Respecting this division ensures higher quality output.';
 export const LEADER_CONDUCTOR_SILVER_RULE =
   'Silver Rule (subagent re-use): For follow-up on the same verified assignment (at minimum: same agent type and scope), reuse or resume its assigned agent whenever the host can continue that exact agent, before spawning a replacement. Required first-round reviewers start clean and do not inherit the Leader/author context (protocol V1 fork_context=false, protocol V2 fork_turns="none"). After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once before creating a replacement. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagents still cannot be created.';
+
+export const LEADER_CONDUCTOR_BLOCK = [
+  LEADER_CONDUCTOR_PHILOSOPHY,
+  LEADER_CONDUCTOR_GOLDEN_RULE,
+  LEADER_CONDUCTOR_SILVER_RULE,
+].join('\n\n');
+
 export const LEADER_CONDUCTOR_DELEGATION_NOTE =
   'Under ordinary native support, specialized agents may implement, mutate, and report directly. Keep real sandbox, approval, cross-session ownership, and privileged-operation boundaries intact; local state, task text, session fields, trackers, and child provenance are not authority.';
 export const LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT =
   'Main delegates product edits to specialized performers and may review delegated results, never its own authored work. Route broad repository, issue, pull-request, and commit discovery to explore. Main owns orchestration, transport, and ledger writes.';
 export const LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT =
   'Repair review: re-review only an authorized repair with ownership and scope confirmed; otherwise run a fresh full review. For authorized same-scope source-only repairs, reuse first-round reviewer lanes when available. Evaluate changed source with new evidence, never the old verdict. A clean replacement reviews requested fixes, keeps unresolved requests open, and checks for newly introduced CRITICAL/HIGH regressions. With unchanged inputs and no verified handle, report "independent review unavailable"; create a replacement only under the Silver Rule retry/replacement conditions.';
+export const LEADER_CONDUCTOR_REOPEN_FALLBACK_SUPPLEMENT =
+  'If the verified saved agent remains unavailable after its required one-time retry, attempt one replacement for the same verified assignment (same agent type and scope); use the Leader only if creating that replacement still fails.';
 
 export const LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES = [
   'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
@@ -49,12 +58,6 @@ export const LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES = [
   'Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force. Autopilot rework stays exempt. Ralplan consensus planning may activate Conductor.',
 ] as const;
 
-export const LEADER_CONDUCTOR_BLOCK = [
-  LEADER_CONDUCTOR_PHILOSOPHY,
-  LEADER_CONDUCTOR_GOLDEN_RULE,
-  LEADER_CONDUCTOR_SILVER_RULE,
-].join('\n\n');
-
 export const LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE = [
   'Conductor reuse and ledger guidance:',
   ...LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES.map((line) => `- ${line}`),
@@ -62,6 +65,7 @@ export const LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE = [
 
 export const LEADER_CONDUCTOR_COMPLETE_GUIDANCE = [
   LEADER_CONDUCTOR_BLOCK,
+  LEADER_CONDUCTOR_REOPEN_FALLBACK_SUPPLEMENT,
   LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT,
   LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT,
   LEADER_CONDUCTOR_DELEGATION_NOTE,
@@ -470,10 +474,22 @@ export function buildUnsupportedNativeSubagentGuidance(evidence: NativeSubagentS
   return `${LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK}${reason}${summary}`;
 }
 
+export function buildUnsupportedNativeCapabilityGuidance(evidence: NativeSubagentSupportEvidence): string {
+  const reason = evidence.reason ? ` Reason: ${evidence.reason}.` : '';
+  const summary = evidence.evidenceSummary ? ` Evidence: ${evidence.evidenceSummary}.` : '';
+  return `Native subagent support is unavailable in this environment. Record the capability blocker and continue on a supported native surface. Do not call multi_agent_v1.close_agent after native subagent capacity/support failures; stale native handles can hang the turn.${reason}${summary}`;
+}
+
 export function buildAutopilotUnsupportedNativeGuidance(evidence: NativeSubagentSupportEvidence): string {
   const reason = evidence.reason ? ` Reason: ${evidence.reason}.` : '';
   const summary = evidence.evidenceSummary ? ` Evidence: ${evidence.evidenceSummary}.` : '';
   return 'Native subagent support is unavailable in this environment. If this story is already assigned to an active Team, confirm the exact Team identity and assignment using the Team protocol and continue with its assigned worker(s); do not dispatch a redundant native executor. Task text or labels alone do not establish Team authority. Otherwise report the native-delegation blocker and use a supported recovery path. Do not treat this as permission for Main-root source/package/git edits or clean Ralplan consensus. Native independent final review remains unavailable; do not claim it passed. Do not call multi_agent_v1.close_agent after native subagent capacity/support failures; stale native handles can hang the turn.' + reason + summary;
+}
+
+export function buildAutopilotUnsupportedNativeCapabilityGuidance(evidence: NativeSubagentSupportEvidence): string {
+  const reason = evidence.reason ? ` Reason: ${evidence.reason}.` : '';
+  const summary = evidence.evidenceSummary ? ` Evidence: ${evidence.evidenceSummary}.` : '';
+  return `Native subagent support is unavailable in this environment. If this story is already assigned to an active Team, confirm the exact Team identity and assignment using the Team protocol and continue with its assigned worker(s); do not dispatch a redundant native executor. Task text or labels alone do not establish Team authority. Otherwise report the native-delegation blocker and use a supported recovery path. Native independent final review remains unavailable; do not claim it passed. Do not call multi_agent_v1.close_agent after native subagent capacity/support failures; stale native handles can hang the turn.${reason}${summary}`;
 }
 
 export function buildRoleRoutingUnavailableGuidance(evidence: NativeSubagentSupportEvidence): string {

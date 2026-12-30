@@ -29,7 +29,7 @@ import {
   type UltragoalPlan,
   type UltragoalSteeringProposal,
 } from '../artifacts.js';
-import { LEADER_CONDUCTOR_BLOCK, buildRoleRoutingUnavailableGuidance, buildUnsupportedNativeSubagentGuidance } from '../../leader/contract.js';
+import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, buildAutopilotUnsupportedNativeCapabilityGuidance, buildRoleRoutingUnavailableGuidance, buildUnsupportedNativeCapabilityGuidance, buildUnsupportedNativeSubagentGuidance } from '../../leader/contract.js';
 import { steeringFixtures, type SteeringFixtureProposal } from './steering-fixtures.js';
 
 const tmpdir = (): string => realpathSync(osTmpdir());
@@ -59,8 +59,51 @@ describe('Ultragoal Conductor opt-out capability guidance', () => {
       };
       const unsupportedGuidance = codexGoalConductorGuidance({ cwd, nativeSubagentSupport: unsupported });
       assert.doesNotMatch(unsupportedGuidance, /Conductor Philosophy/);
-      assert.ok(unsupportedGuidance.includes(buildUnsupportedNativeSubagentGuidance(unsupported)));
+      assert.ok(unsupportedGuidance.includes(buildUnsupportedNativeCapabilityGuidance(unsupported)));
+      assert.match(unsupportedGuidance, /Do not call multi_agent_v1\.close_agent/);
+      assert.doesNotMatch(unsupportedGuidance, /Strict Conductor remains active: Main must not perform product edits/);
       assert.match(unsupportedGuidance, /Native independent review unavailable/);
+
+      await createUltragoalPlan(cwd, {
+        brief: 'disabled Conductor prompt coverage',
+        goals: [{ title: 'Review gate', objective: 'Complete and independently review this goal.' }],
+      });
+      const started = await startNextUltragoal(cwd);
+      assert.ok(started.goal);
+      const standalonePrompt = buildCodexGoalInstruction(started.goal, started.plan, {
+        cwd,
+        nativeSubagentSupport: unsupported,
+      });
+      assert.ok(standalonePrompt.includes(buildUnsupportedNativeCapabilityGuidance(unsupported)));
+      assert.match(standalonePrompt, /Do not call multi_agent_v1\.close_agent/);
+      assert.match(standalonePrompt, /Native independent review unavailable/);
+      assert.match(standalonePrompt, /independent delegation is unavailable\/skipped\/failed, do not call update_goal/);
+      assert.ok(!standalonePrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.doesNotMatch(standalonePrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits/);
+
+      const autopilotPrompt = buildCodexGoalInstruction(started.goal, started.plan, {
+        cwd,
+        autopilotSupervised: true,
+        nativeSubagentSupport: unsupported,
+      });
+      assert.ok(autopilotPrompt.includes(buildAutopilotUnsupportedNativeCapabilityGuidance(unsupported)));
+      assert.match(autopilotPrompt, /Native independent review unavailable/);
+      assert.match(autopilotPrompt, /do not treat final review as clean or call update_goal for clean completion/);
+      assert.match(autopilotPrompt, /Do not call multi_agent_v1\.close_agent/);
+      assert.ok(!autopilotPrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.doesNotMatch(autopilotPrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Do not implement in Main/);
+
+      const capacityPrompt = buildCodexGoalInstruction(started.goal, started.plan, {
+        cwd,
+        autopilotSupervised: true,
+        capacityBlocked: true,
+        nativeSubagentSupport: { status: 'supported', source: 'hook_payload_available_tools', evidenceSummary: 'native agent available but at capacity' },
+      });
+      assert.match(capacityPrompt, /native agent capacity is currently exhausted/i);
+      assert.match(capacityPrompt, /Do not call multi_agent_v1\.close_agent after native subagent capacity\/support failures/);
+      assert.match(capacityPrompt, /wait for capacity to return or resume on a supported surface/i);
+      assert.ok(!capacityPrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.doesNotMatch(capacityPrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Autopilot executor handoff: native agent capacity is currently exhausted/);
 
       const roleRouting = {
         status: 'role_routing_unavailable' as const,

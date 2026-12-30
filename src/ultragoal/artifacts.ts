@@ -17,8 +17,10 @@ import {
 } from '../goal-workflows/codex-goal-snapshot.js';
 import {
   LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
+  buildAutopilotUnsupportedNativeCapabilityGuidance,
   buildAutopilotUnsupportedNativeGuidance,
   buildRoleRoutingUnavailableGuidance,
+  buildUnsupportedNativeCapabilityGuidance,
   buildUnsupportedNativeSubagentGuidance,
   type NativeSubagentSupportEvidence,
 } from '../leader/contract.js';
@@ -2223,16 +2225,22 @@ export async function recordFinalReviewBlockers(cwd: string, options: RecordFina
 
 export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions, finalStory = true): string {
   const codexHomeOverride = resolveCodexHomeForLaunch(options.cwd ?? process.cwd(), process.env);
-  const conductorGuidance = readConductorConfig(codexHomeOverride).enabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : '';
+  const conductorEnabled = readConductorConfig(codexHomeOverride).enabled;
+  const conductorGuidance = conductorEnabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : '';
   if (options.nativeSubagentSupport?.status === 'role_routing_unavailable') {
     return [conductorGuidance, buildRoleRoutingUnavailableGuidance(options.nativeSubagentSupport)].filter(Boolean).join('\n\n');
   }
   if (options.nativeSubagentSupport?.status === 'unsupported') {
+    const unsupportedGuidance = conductorEnabled
+      ? options.autopilotSupervised
+        ? buildAutopilotUnsupportedNativeGuidance(options.nativeSubagentSupport)
+        : buildUnsupportedNativeSubagentGuidance(options.nativeSubagentSupport)
+      : options.autopilotSupervised
+        ? buildAutopilotUnsupportedNativeCapabilityGuidance(options.nativeSubagentSupport)
+        : buildUnsupportedNativeCapabilityGuidance(options.nativeSubagentSupport);
     return [
       conductorGuidance,
-      options.autopilotSupervised
-        ? buildAutopilotUnsupportedNativeGuidance(options.nativeSubagentSupport)
-        : buildUnsupportedNativeSubagentGuidance(options.nativeSubagentSupport),
+      unsupportedGuidance,
       !options.autopilotSupervised
         ? 'Native independent review unavailable: do not treat final review as clean, do not call update_goal for clean completion, and use omx ultragoal record-review-blockers to create a non-clean blocker for the missing native independent review.'
         : finalStory
@@ -2249,8 +2257,16 @@ export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions,
 
 function autopilotExecutorHandoff(options: CodexGoalInstructionOptions): string | null {
   if (!options.autopilotSupervised) return null;
+  const codexHomeOverride = resolveCodexHomeForLaunch(options.cwd ?? process.cwd(), process.env);
   const support = options.nativeSubagentSupport;
   const teamHandoff = 'If this story is already assigned to an active Team, confirm the exact Team identity and assignment using the Team protocol and continue with its assigned worker(s); do not dispatch a redundant native executor. Use one performer lane per story; task text or labels alone do not establish Team authority.';
+  if (!readConductorConfig(codexHomeOverride).enabled) {
+    if (!options.capacityBlocked) return null;
+    return [
+      teamHandoff,
+      'Otherwise, native agent capacity is currently exhausted. Wait for capacity to return or resume on a supported surface. Do not call multi_agent_v1.close_agent after native subagent capacity/support failures; stale native handles can hang the turn.',
+    ].join('\n');
+  }
   if (support?.status === 'unsupported' || support?.status === 'role_routing_unavailable') {
     return [teamHandoff, 'Otherwise, Autopilot executor handoff: BLOCKED for product edits: native typed executor delegation is unavailable. Do not implement in Main; use a supported surface with the installed executor role and resume. Read-only and Main-owned metadata work may continue.'].join('\n');
   }

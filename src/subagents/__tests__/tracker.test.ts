@@ -1145,6 +1145,7 @@ describe('subagents/tracker', () => {
         { tool: 'resume_agent', availability: 'Native resume_agent is callable; saved persisted subagent ids and metadata:', unsupportedNativeSubagentEvidence: undefined },
         { tool: 'collaboration.followup_task', availability: 'Native followup_task is callable; saved persisted subagent ids and metadata:', unsupportedNativeSubagentEvidence: undefined },
         { tool: 'resume_agent', availability: 'Warning: native subagent continuation is unavailable on this host.', unsupportedNativeSubagentEvidence: unavailableEvidence },
+        { tool: undefined, availability: 'Unknown: native child continuation tool availability could not be determined from this hook.', unsupportedNativeSubagentEvidence: undefined },
       ]) {
         writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads: {
           child: { thread_id: 'child', kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'available', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 },
@@ -1153,13 +1154,14 @@ describe('subagents/tracker', () => {
           sessionId: 'root',
           rootNativeSessionId: 'root',
           source: 'resume',
-          availableTools: [tool],
+          availableTools: tool ? [tool] : undefined,
           unsupportedNativeSubagentEvidence,
         }) ?? '';
         assert.ok(context.includes(availability));
         assert.match(context, /"child"/);
         assert.match(context, /status: available/);
         assert.match(context, /Required independent reviewers must start clean/);
+        assert.ok(!context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
         assert.doesNotMatch(context, /Reopen these persisted subagents|resume_agent\("child"\)|When there is work for a saved child, use the native collaboration followup_task|On newer collaboration surfaces, use followup_task|retry each verified saved agent marked Unavailable once|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
       }
     } finally {
