@@ -459,7 +459,7 @@ function discoverSessionAuthorityBaseStateDir(
             && recordedCwd
             && recordedStateRoot === canonicalCandidate
             && isWithinRoot(observedCwd, recordedCwd)) {
-            const liveness = inspection ? classifySessionStateLiveness(state) : undefined;
+            const liveness = inspection ? classifySessionStateLiveness(state, true) : undefined;
             if (liveness === 'identity-indeterminate') {
               throw new Error('Session authority pointer lacks verifiable process identity');
             }
@@ -787,7 +787,7 @@ export async function readCanonicalSessionBindingSnapshot(
 
   let liveness: 'usable' | 'non-runtime-owner' | 'stale-dead' | 'identity-indeterminate';
   try {
-    liveness = classifySessionStateLiveness(state);
+    liveness = classifySessionStateLiveness(state, options.inspection);
   } catch {
     liveness = 'identity-indeterminate';
   }

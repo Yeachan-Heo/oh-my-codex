@@ -232,6 +232,37 @@ it('does not fall back when a matching ancestor has indeterminate identity', { s
   assert.match(doctor.stdout, /\[XX\] State lock namespace: unavailable/);
 });
 
+it('ends a process identity probe that ignores SIGTERM', { skip: !darwin }, async (t) => {
+  const f = await fixture(t);
+  const state = join(f.cwd, '.omx', 'state');
+  await mkdir(state, { recursive: true });
+  await writeFile(join(state, 'session.json'), JSON.stringify({
+    session_id: 'inspection',
+    cwd: f.cwd,
+    state_root: state,
+    platform: 'darwin',
+    pid: process.pid,
+    identity_schema_version: 2,
+    process_identity: { platform: 'darwin', birth: '1.000001' },
+  }));
+  const probe = join(f.root, 'slow-runtime');
+  const started = join(f.root, 'probe-started');
+  const finished = join(f.root, 'probe-finished');
+  await writeFile(probe, [
+    '#!/usr/bin/env node',
+    "const { writeFileSync } = require('node:fs');",
+    "if (process.argv[2] !== 'process-identity') process.exit(1);",
+    "process.on('SIGTERM', () => {});",
+    `writeFileSync(${JSON.stringify(started)}, '');`,
+    `setTimeout(() => writeFileSync(${JSON.stringify(finished)}, ''), 8_000);`,
+    '',
+  ].join('\n'), { mode: 0o700 });
+  const result = f.run([...inspectArgs, '--json'], { OMX_SESSION_ID: 'inspection', OMX_RUNTIME_BINARY: probe });
+  assertInspection(result, 'unavailable', 'fail');
+  assert.equal(existsSync(started), true);
+  assert.equal(existsSync(finished), false);
+});
+
 it('rejects links and nonregular selector pointers and reports a missing native probe', { skip: !darwin }, async (t) => {
   const f = await fixture(t);
   await mkdir(f.namespace, { mode: 0o700 });
@@ -254,11 +285,16 @@ it('rejects links and nonregular selector pointers and reports a missing native 
   const before = await snapshot(f.root);
   assertInspection(inspect({ OMX_SESSION_ID: 'inspection' }), 'unavailable', 'fail');
   assert.deepEqual(await snapshot(f.root), before);
-  for (const env of [{}, { OMX_SESSION_ID: 'inspection' }]) {
-    const doctor = f.run(['doctor'], env);
-    assert.equal(doctor.status, 1, doctor.stdout);
-    assert.match(doctor.stdout, /\[XX\] State lock namespace: unavailable/);
+  if (hasApfsProbe(f.cwd)) {
+    assertInspection(inspect(), 'legacy-at-risk', 'warn');
+    const doctor = f.run(['doctor']);
+    assert.equal(doctor.status, 0, doctor.stdout);
+    assert.match(doctor.stdout, /State root\/session binding: .*read-error/);
+    assert.match(doctor.stdout, /\[!!\] State lock namespace: legacy-at-risk/);
   }
+  const selectedDoctor = f.run(['doctor'], { OMX_SESSION_ID: 'inspection' });
+  assert.equal(selectedDoctor.status, 1, selectedDoctor.stdout);
+  assert.match(selectedDoctor.stdout, /\[XX\] State lock namespace: unavailable/);
 });
 
 it('ignores a nonregular runtime cache checksum without hanging', { skip: !darwin }, async (t) => {
