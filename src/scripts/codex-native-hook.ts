@@ -22646,7 +22646,7 @@ function isRalplanReviewAssignment(message: string): boolean {
   if (marker !== RALPLAN_REVIEW_CONTINUATION_MARKER || !messageContext) return false;
   const planContentStart = /^[ \t]*#{1,6}[ \t]+[^\r\n]*\bplan\b/im.exec(messageContext);
   const artifact = String.raw`(?:plan|iteration(?:\s+\d+)?|PRD|spec|draft${planContentStart ? '|it' : ''})`;
-  const reviewCommand = new RegExp(String.raw`(?:^|[\r\n]|[.!?:;]\s*|\band\s+)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:(?:re-)?review|evaluate)\s+(?:(?:the|this|that)\s+)?(?:(?:updated|revised|current)\s+)?(?:(?:implementation\s+)?${artifact}\b|[\w./-]*\bplans?(?=[/\\]))`, 'i');
+  const reviewCommand = new RegExp(String.raw`(?:^|[\r\n][ \t]*(?:(?:[-*+]\s+|\d+[.)]\s+))?|[.!?:;]\s*|\band\s+)(?:(?:please|can you|could you|would you)(?:\s+please)?\s+)?(?:(?:re-)?review|evaluate)\s+(?:(?:the|this|that)\s+)?(?:(?:updated|revised|current)\s+)?(?:(?:implementation\s+)?${artifact}\b|[\w./-]*\bplans?(?=[/\\]))`, 'i');
   const labeledPlanReview = new RegExp(String.raw`^review task:\s*(?:the\s+)?(?:updated\s+)?${artifact}\b`, 'im');
   const colonNewlineReview = new RegExp(String.raw`^please\s+(?:re-)?review\s*:\s*\r?\n[^\r\n.!?]*\b${artifact}\b`, 'i');
   const noNeedToReview = new RegExp(String.raw`\bno need to (?:(?:re-?)?review|evaluate)(?:\s+(?:(?:the|this)\s+)?(?:${artifact}|it|request|anything)(?:\s+at all)?(?=\s*[,.!?;]|$))?(?=\s*[,.!?;]|$)`, 'i');

@@ -668,6 +668,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review that updated plan.\n\n# Updated plan\n1. Add a rollback gate`, {}, 'send-input-review-that-updated-plan');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nReview task: Please re-review the updated plan.`, {}, 'send-input-review-task-prefixed-command');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\n# Updated plan\n1. Add a rollback gate\n\nReview task: The updated plan needs architectural review.`, {}, 'send-input-review-task-after-plan-heading');
+    await sendInput(`${REVIEW_CONTINUATION_MARKER}\n# Updated plan\n1. Add a rollback gate\n\n- Please review the plan and return APPROVE or ITERATE.`, {}, 'send-input-review-bulleted-after-plan-heading');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\n# Updated plan\n1. Add a rollback gate\n\nPlease re-review it and return APPROVE or ITERATE.`, {}, 'send-input-review-attached-plan-pronoun');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease review the plan and verify users can cancel it.`, {}, 'send-input-review-plan-cancel-criterion');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the updated plan and return APPROVE or ITERATE.`, {}, 'send-input-evaluate-updated-plan');
@@ -675,8 +676,8 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nPlease evaluate the updated plan. Don't evaluate formatting; focus on architecture.`, {}, 'send-input-evaluate-exclude-formatting');
     await sendInput(`${REVIEW_CONTINUATION_MARKER}\nIf you need more context, ask me; please review the plan.`, {}, 'send-input-independent-review-after-condition');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 42);
-    assert.deepEqual(decisions.slice(-39).map((decision) => decision?.decision_id), [
+    assert.equal(decisions.length, 43);
+    assert.deepEqual(decisions.slice(-40).map((decision) => decision?.decision_id), [
       'send-input-addressed-findings',
       'send-input-revision-ready',
       'send-input-re-review',
@@ -710,6 +711,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       'send-input-review-that-updated-plan',
       'send-input-review-task-prefixed-command',
       'send-input-review-task-after-plan-heading',
+      'send-input-review-bulleted-after-plan-heading',
       'send-input-review-attached-plan-pronoun',
       'send-input-review-plan-cancel-criterion',
       'send-input-evaluate-updated-plan',
@@ -717,7 +719,7 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       'send-input-evaluate-exclude-formatting',
       'send-input-independent-review-after-condition',
     ]);
-    for (const decision of decisions.slice(-39)) {
+    for (const decision of decisions.slice(-40)) {
       assert.equal(decision?.action, 'continue');
       assert.equal(decision?.role, 'architect');
     }
@@ -731,10 +733,10 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       ] },
     }, { cwd });
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
-    assert.equal(decisions.length, 43);
-    assert.equal(decisions[42]?.decision_id, 'send-input-items-review');
-    assert.equal(decisions[42]?.action, 'continue');
-    assert.equal(decisions[42]?.role, 'architect');
+    assert.equal(decisions.length, 44);
+    assert.equal(decisions[43]?.decision_id, 'send-input-items-review');
+    assert.equal(decisions[43]?.action, 'continue');
+    assert.equal(decisions[43]?.role, 'architect');
 
     await stopAgentChild(ARCHITECT_A, 'architect-send-input-turn');
     decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
