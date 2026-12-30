@@ -38,7 +38,7 @@ Current code recognizes these top-level `.omx-config.json` keys:
 
 ### `conductor`
 
-Conductor is strict by default. Main delegates product edits to specialized performers and may review delegated results, never its own authored work. Route broad repository, issue, pull-request, and commit discovery to `explore`. Main owns orchestration, transport, and ledger writes. Required independent reviewers start clean under the Silver Rule.
+Conductor is strict by default. Main delegates product edits to specialized performers and coordinates independent reviews; it does not perform reviews itself or self-review. Route broad repository, issue, pull-request, and commit discovery to `explore`. Main owns orchestration, transport, and ledger writes. Required independent reviewers start clean under the Silver Rule.
 
 The only opt-out is an explicit boolean `false` in the active `.omx-config.json`:
 
