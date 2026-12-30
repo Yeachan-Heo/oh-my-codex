@@ -29,11 +29,17 @@ async function sessionContext(
   sessionId: string,
   source?: string,
 ): Promise<string> {
+  const transcriptPath = join(cwd, ".omx", "state", `${sessionId}.session-meta.jsonl`);
+  await writeFile(transcriptPath, `${JSON.stringify({
+    type: "session_meta",
+    payload: { id: sessionId, source: "cli" },
+  })}\n`);
   const result = await dispatchCodexNativeHook(
     {
       hook_event_name: "SessionStart",
       cwd,
       session_id: sessionId,
+      transcript_path: transcriptPath,
       ...(source === undefined ? {} : { source }),
     },
     { cwd, sessionOwnerPid: process.pid },

@@ -597,6 +597,7 @@ await runWatchMode(process.cwd(), { watch: true, json: false, tmux: false, prese
 				await dispatchCodexNativeHook({
 					hook_event_name: "SubagentStop", cwd: workDir, session_id: rootNativeId,
 					thread_id: rootNativeId, agent_id: childId, agent_type: "planner", turn_id: "planner-stop",
+					transcript_path: plannerTranscript,
 				}, { cwd: workDir });
 				const completedCapture = await waitForHudCapture(
 					fixture,

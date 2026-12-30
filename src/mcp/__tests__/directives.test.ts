@@ -23,7 +23,10 @@ const withTmp = async (fn: (cwd: string) => Promise<void>) => {
   try { await fn(cwd); } finally { await rm(cwd, { recursive: true, force: true }); }
 };
 const nativeContext = async (cwd: string, sid: string, pid: number, source = 'startup'): Promise<string> => {
-  const result = await dispatchCodexNativeHook({ hook_event_name: 'SessionStart', cwd, session_id: sid, source }, { cwd, sessionOwnerPid: pid });
+  await mkdir(join(cwd, '.omx', 'state'), { recursive: true });
+  const transcriptPath = join(cwd, '.omx', 'state', `${sid}.session-meta.jsonl`);
+  await writeFile(transcriptPath, `${JSON.stringify({ type: 'session_meta', payload: { id: sid, source: 'cli' } })}\n`);
+  const result = await dispatchCodexNativeHook({ hook_event_name: 'SessionStart', cwd, session_id: sid, source, transcript_path: transcriptPath }, { cwd, sessionOwnerPid: pid });
   return String((result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? '');
 };
 const memFile = (cwd: string) => join(cwd, '.omx', 'project-memory.json');
