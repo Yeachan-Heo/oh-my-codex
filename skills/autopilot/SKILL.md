@@ -30,7 +30,7 @@ Run or resume these stages in order:
 
 `$team`, `$code-review`, and `$ultraqa` may be used inside the supervised execution when the active Ultragoal plan or verification boundary requires them. They do not replace or weaken the defining three-stage chain.
 
-An executed `$ultraqa` pass, a policy-permitted skip, and missing required QA are distinct completion outcomes. A policy-permitted skip must preserve its skip reason and durable QA evidence locator and is reported as a skipped outcome, never clean completion. When the active plan or verification boundary requires an executed QA run (for example `qa_required: true` or `verification_boundary.requires_ultraqa: true`), a skipped `qa_verdict` needs an applicable recorded waiver (`qa_waiver`); otherwise terminal status records the `ultraqa-skip-unwaived` advisory. Missing or malformed QA evidence records `ultraqa-evidence`.
+An executed `$ultraqa` pass, a policy-permitted skip, and missing required QA are distinct completion outcomes. When the active plan or verification boundary requires UltraQA, record `qa_required: true` in Autopilot state. Record `qa_waiver: { "reason": "..." }` only when the user or plan allows skipping it. A skip must preserve its skip reason and durable QA evidence locator and is reported as a skipped outcome, never clean completion; a required skip without a valid `qa_waiver` records `ultraqa-skip-unwaived`. Missing or malformed QA evidence records `ultraqa-evidence`.
 
 When review or QA proves the requirements or plan wrong, keep Autopilot active, return its supervised phase to `ralplan`, attach the findings, and continue through `ultragoal` again. Implementation-only review fixes may remain within Ultragoal's blocker/review loop.
 </Default_Chain>

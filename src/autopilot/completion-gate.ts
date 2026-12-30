@@ -350,82 +350,35 @@ function hasRecordedUltraqaSkipEvidence(verdict: JsonObject): boolean {
     && hasUltraqaLocator(verdict);
 }
 
-function arrayIncludesAny(value: unknown, tokens: readonly string[]): boolean {
-  return Array.isArray(value)
-    && value.some((entry) => {
-      const normalized = nonEmptyString(entry).toLowerCase().replace(/^\$/, '');
-      return tokens.includes(normalized);
-    });
-}
-
-function recordRequiresUltraqa(value: unknown): boolean {
+function verificationBoundaryRequiresQa(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const record = value as JsonObject;
-  if (record.qa_required === true || record.ultraqa_required === true || record.require_ultraqa === true) return true;
-  if (record.requires_qa === true || record.requires_ultraqa === true) return true;
-  const requirement = nonEmptyString(record.ultraqa_requirement).toLowerCase();
-  if (requirement === 'required' || requirement === 'must-run') return true;
-  return arrayIncludesAny(record.required_gates, ['ultraqa', 'qa']);
+  return (value as JsonObject).qa_required === true;
 }
 
 function autopilotPlanRequiresExecutedQa(state: JsonObject): boolean {
-  if (
-    stateField(state, 'qa_required') === true
-    || stateField(state, 'ultraqa_required') === true
-    || stateField(state, 'require_ultraqa') === true
-  ) {
-    return true;
-  }
-  if (recordRequiresUltraqa(stateField(state, 'verification_boundary'))) return true;
-  if (recordRequiresUltraqa(stateField(state, 'plan'))) return true;
+  if (stateField(state, 'qa_required') === true) return true;
+  if (verificationBoundaryRequiresQa(stateField(state, 'verification_boundary'))) return true;
   const handoffs = objectRecord(stateField(state, 'handoff_artifacts'));
   for (const key of ['ralplan', 'ultragoal']) {
     const artifact = objectRecord(handoffs[key]);
-    if (recordRequiresUltraqa(artifact)) return true;
-    if (recordRequiresUltraqa(artifact.verification_boundary)) return true;
+    if (verificationBoundaryRequiresQa(artifact.verification_boundary)) return true;
   }
   return false;
 }
 
-function recordedWaiverReason(value: unknown, state: JsonObject): string | null {
-  if (typeof value === 'string') return nonEmptyString(value) || null;
+function autopilotQaWaiverReason(state: JsonObject): string | null {
+  const value = stateField(state, 'qa_waiver');
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const waiver = value as JsonObject;
-  if (
-    waiver.applicable === false
-    || waiver.granted === false
-    || waiver.approved === false
-    || waiver.authorized === false
-  ) {
-    return null;
-  }
   const waiverSession = nonEmptyString(waiver.session_id);
   const stateSession = nonEmptyString(stateField(state, 'session_id'));
-  if (waiverSession && stateSession && waiverSession !== stateSession) return null;
-  return nonEmptyString(waiver.reason)
-    || nonEmptyString(waiver.rationale)
-    || nonEmptyString(waiver.waiver_reason)
-    || nonEmptyString(waiver.justification)
-    || null;
-}
-
-function autopilotQaWaiverReason(state: JsonObject, qa: JsonObject): string | null {
-  for (const key of ['qa_waiver', 'ultraqa_waiver', 'ultraqa_skip_waiver']) {
-    const reason = recordedWaiverReason(stateField(state, key), state);
-    if (reason) return reason;
-  }
-  const verdictWaiver = recordedWaiverReason(qa.waiver, state);
-  if (verdictWaiver) return verdictWaiver;
-  if (qa.waived === true) {
-    const reason = nonEmptyString(qa.waiver_reason) || nonEmptyString(qa.waiver_rationale);
-    if (reason) return reason;
-  }
-  return null;
+  if (waiverSession && waiverSession !== stateSession) return null;
+  return nonEmptyString(waiver.reason) || null;
 }
 
 type UltraqaEvidenceOutcome =
   | { kind: 'executed' }
-  | { kind: 'skipped'; reason: string }
+  | { kind: 'skipped'; reason: string; waiverReason?: string }
   | { kind: 'skip-unwaived'; reason: string }
   | { kind: 'missing' };
 
@@ -433,9 +386,10 @@ function classifyUltraqaEvidence(state: JsonObject, qa: JsonObject): UltraqaEvid
   if (hasCleanUltraqaEvidence(qa)) return { kind: 'executed' };
   if (!hasRecordedUltraqaSkipEvidence(qa)) return { kind: 'missing' };
   const reason = skippedUltraqaReason(qa);
-  const requiredByVerdict = qa.required === true || qa.required_by_plan === true || qa.qa_required === true;
-  if ((requiredByVerdict || autopilotPlanRequiresExecutedQa(state)) && !autopilotQaWaiverReason(state, qa)) {
-    return { kind: 'skip-unwaived', reason };
+  if (autopilotPlanRequiresExecutedQa(state)) {
+    const waiverReason = autopilotQaWaiverReason(state);
+    if (!waiverReason) return { kind: 'skip-unwaived', reason };
+    return { kind: 'skipped', reason, waiverReason };
   }
   return { kind: 'skipped', reason };
 }
@@ -456,23 +410,33 @@ export function hasCleanAutopilotReviewAndQaEvidence(state: JsonObject): boolean
   return evidenceLocatorsAreDistinct(review, qa);
 }
 
+export function hasAcceptedAutopilotReviewAndQaEvidence(state: JsonObject): boolean {
+  const review = objectRecord(stateField(state, 'review_verdict'));
+  const qa = objectRecord(stateField(state, 'qa_verdict'));
+  if (!hasCleanCodeReviewEvidence(review) || !evidenceLocatorsAreDistinct(review, qa)) return false;
+  const outcome = classifyUltraqaEvidence(state, qa);
+  return outcome.kind === 'executed' || outcome.kind === 'skipped';
+}
+
 export interface AutopilotCompletionAdvisory {
   skippedGate: string;
   missingEvidence: string;
   message: string;
   outcome?: 'skipped' | 'skip-unwaived';
   reason?: string;
+  waiverReason?: string;
 }
 
 function advisory(
   skippedGate: string,
   missingEvidence: string,
   message: string,
-  details: { outcome?: 'skipped' | 'skip-unwaived'; reason?: string } = {},
+  details: { outcome?: 'skipped' | 'skip-unwaived'; reason?: string; waiverReason?: string } = {},
 ): AutopilotCompletionAdvisory {
   const entry: AutopilotCompletionAdvisory = { skippedGate, missingEvidence, message };
   if (details.outcome) entry.outcome = details.outcome;
   if (details.reason) entry.reason = details.reason;
+  if (details.waiverReason) entry.waiverReason = details.waiverReason;
   return entry;
 }
 
@@ -627,8 +591,14 @@ export function validateAutopilotCompletionTransition(
       return advisory(
         'ultraqa-skip',
         'an executed UltraQA run (a policy-permitted UltraQA skip was recorded instead)',
-        `Autopilot completed from ultraqa with a recorded policy-permitted QA skip: ${outcome.reason}`,
-        { outcome: 'skipped', reason: outcome.reason },
+        outcome.waiverReason
+          ? `Autopilot completed from ultraqa with a recorded policy-permitted QA skip (${outcome.reason}) under recorded waiver: ${outcome.waiverReason}`
+          : `Autopilot completed from ultraqa with a recorded policy-permitted QA skip: ${outcome.reason}`,
+        {
+          outcome: 'skipped',
+          reason: outcome.reason,
+          ...(outcome.waiverReason ? { waiverReason: outcome.waiverReason } : {}),
+        },
       );
     }
   }
