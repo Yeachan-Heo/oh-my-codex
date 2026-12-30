@@ -7,6 +7,9 @@
   <br><br>
   <strong>Liked OmX but find it a bit overkill? <a href="https://github.com/Yeachan-Heo/gajae-code">Try gajae-code</a>.</strong><br>
   <sub>Keep Codex OAuth with a faster, cheaper, simpler, and more powerful SDK-based path for OpenClaw, Hermes, Grokbot, and other integrations.</sub>
+  <br><br>
+  <strong>Want a full-time Slack / Discord AI teammate? <a href="https://github.com/Yeachan-Heo/gajae-way">Try gajae-way</a> (<em>Agent to Employee</em>).</strong><br>
+  <sub>Zero custom UI, plain-Markdown memory, and decoupled CLI runtimes (<code>agy</code> · <code>gjc</code> · <code>claude</code> &amp; <code>codex</code> next) — live in 90 seconds.</sub>
 </p>
 
 [![npm version](https://img.shields.io/npm/v/oh-my-codex)](https://www.npmjs.com/package/oh-my-codex)
