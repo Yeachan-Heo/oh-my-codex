@@ -61,7 +61,13 @@ Autopilot state is session-scoped and owned by the canonical state writer. A new
 }
 ```
 
-Start a new supervised run in the exact session that will run the child stages:
+Check for a recorded run first. The native prompt hook may already have initialized this session when the user typed `$autopilot`:
+
+```bash
+omx autopilot status --session "<session-id>" --json
+```
+
+If it reports an active run, use that run and do not call `start`: `omx autopilot start` replaces the session's existing Autopilot state, including its recorded phase, context snapshot, and handoffs. If there is no active run, start one in the exact session that will run the child stages:
 
 ```bash
 omx autopilot start --task "<task>" --session "<session-id>" --json
@@ -133,7 +139,7 @@ Autopilot continuation hooks may nudge an active non-terminal run, but they MUST
 <Examples>
 <Good>
 User: `$autopilot implement issue #42`
-Flow: start the supervisor with `omx autopilot start --task "implement issue #42" --session "<session-id>" --json`, confirm `deep-interview` with `omx autopilot status --session "<session-id>" --json`, crystallize requirements, continue to supervised `ralplan`, then supervised `ultragoal`, verify the completed outcome, and mark the exact session complete.
+Flow: check `omx autopilot status --session "<session-id>" --json`; if there is no active run, start the supervisor with `omx autopilot start --task "implement issue #42" --session "<session-id>" --json` and confirm `deep-interview` with `status`; crystallize requirements, continue to supervised `ralplan`, then supervised `ultragoal`, verify the completed outcome, and mark the exact session complete.
 </Good>
 
 <Good>

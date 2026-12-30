@@ -69,6 +69,7 @@ describe('autopilot canonical orchestrator contract', () => {
     assert.match(autopilotSkill, /omx autopilot status --session "<session-id>" --json/);
     assert.match(autopilotSkill, /omx autopilot next --session "<session-id>" --json/);
     assert.match(autopilotSkill, /omx autopilot advance --to <ralplan\|ultragoal> --handoff-json <json-or-path> --session "<session-id>" --json/);
+    assert.match(autopilotSkill, /If it reports an active run, use that run and do not call `start`/);
     assert.match(autopilotSkill, /Generic state operations \(`omx state write` \/ `omx state clear`\) belong to lifecycle and recovery work/);
     assert.doesNotMatch(
       autopilotSkill,
