@@ -3781,12 +3781,13 @@ function reportsUnfinishedGoal(message: string): boolean {
   // Treat a retraction or a second completion claim as ambiguous and require proof.
   const rest = text.slice(status[0].length)
     .replace(/\bupdate_goal\s+(?:reported|returned|acknowledged)\s+complete\b/gi, "")
-    .replace(/\b(?:not|never)\s+(?:mark\s+(?:the\s+)?(?:ultra)?goal\s+(?:as\s+)?complete|completed?\s+(?:the\s+)?(?:ultra)?goal)\b/gi, "")
+    .replace(/\b(?:not|never)\s+(?:mark\s+(?:the\s+)?(?:ultra)?goal\s+(?:as\s+)?complete|completed?\s+(?:the\s+)?(?:ultra)?goal)(?=\s*(?:[.!;]|$|because\b|since\b))/gi, "")
     .replace(/\bretry only with a fresh get_goal snapshot showing the original goal as complete\b/gi, "")
     .replace(/\b(?:tests?|checks?|verification|build)\s+(?:(?:is|are|have|has)\s+)?(?:completed?|finished|done)(?=\s*(?:[.!;,]|$|before\b|after\b))/gi, "")
     .replace(/\b(?:finished|completed)\s+(?:the\s+)?(?:implementation|tests?|checks?|build|verification)(?=\s*(?:[.!;,]|$|before\b|after\b))/gi, "");
   return !looksLikeGoalCompletionPrompt(rest)
-    && !/\b(?:completed?|finished|closed|done|false|untrue|incorrect|wrong|retract(?:ed)?)\b/i.test(rest);
+    && !/\b(?:completed?|finished|closed|done|retract(?:ed)?)\b/i.test(rest)
+    && !/\b(?:that|this|it|statement|claim|report|assertion|status)\s+(?:is|was)\s+(?:false|untrue|incorrect|wrong)\b/i.test(rest);
 }
 
 function isSuccessfulNullGoalOutput(value: unknown): boolean {

@@ -9501,6 +9501,7 @@ standardMaxRounds = 15
         for (const reply of [
           "Ultragoal is not complete. The tests finished before get_goal returned null.",
           "Ultragoal is not complete because get_goal returned null.",
+          "Ultragoal is not complete. get_goal returned null, so the earlier update was incorrect.",
           "Ultragoal is not complete. `get_goal` returned null. I’m leaving the plan unchanged.",
           "Ultragoal is not complete. I did not complete the goal because get_goal returned null.",
           "Ultragoal is not complete. I have not completed the goal because get_goal returned null.",
@@ -9533,6 +9534,7 @@ standardMaxRounds = 15
           "Ultragoal is not complete? Yes, it is.",
           "Ultragoal is not complete. That statement is false.",
           "Ultragoal is not complete. Verification completed the goal.",
+          "Ultragoal is not complete. I did not complete the goal until now.",
         ]) {
           const result = await dispatchCodexNativeHook({ ...replay, last_assistant_message: claim }, { cwd });
           assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", claim);
@@ -9541,6 +9543,29 @@ standardMaxRounds = 15
       });
       assert.equal(await readFile(plan, "utf8"), before);
       assert.equal(existsSync(join(cwd, ".omx", "ultragoal", "ledger.jsonl")), false);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("#5065 preserves a legacy readback marker across an intervening claim", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-upgrade-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async root => {
+        const path = join(root, ".omx", "state", "native-stop-state.json");
+        const session = "sess-isolated-owner";
+        const legacy = "ultragoal_missing_readback|old-digest";
+        await writeJson(path, { sessions: { [session]: { last_signature: legacy } } });
+        const claim = await dispatchCodexNativeHook({
+          hook_event_name: "Stop", cwd, session_id: session, thread_id: "thread-stop",
+          turn_id: "turn-current", last_assistant_message: "Goal complete.", stop_hook_active: true,
+        }, { cwd });
+        assert.equal(claim.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+        const state = JSON.parse(await readFile(path, "utf8")).sessions[session];
+        assert.equal(state.last_readback_signature, legacy);
+        assert.match(state.last_signature, /ultragoal_codex_goal_snapshot_required/);
+      });
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
