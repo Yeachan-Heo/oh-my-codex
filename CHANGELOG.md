@@ -2,6 +2,34 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.33.1] - 2026-12-30
+
+Patch release with four fixes since v0.33.0.
+
+### Fixed
+
+- **Idle team workers can stop after a verified recovery:** a team worker that failed a task earlier can now end its turn after completing a later task and recovering. The Stop hook correlates terminal task versions against the team's failure and completion events; the worker must have no current task or claim, and the failed task must no longer be in its assigned list. Missing evidence or outstanding work still blocks Stop. The failure remains in task history and continues to block dependent tasks (#5043).
+- **Worker auto-checkpoint handles tracked and non-ASCII paths:** the team worker auto-checkpoint now reads exact paths from `git status --porcelain=v1 -z`, preserving leading whitespace and unquoted paths. Edits to already tracked files checkpoint as expected, paths with quoted names such as non-ASCII names are committed, rename and copy targets are read from NUL-separated records, and the `AGENTS.md` protection applies when it is the only changed file (#5080).
+- **Ultragoal Stop no longer repeats the same null-read prompt:** when the latest `get_goal` returns null and there is no checkpoint, an explicit non-completion report can use the paired readback once; rewording the report during an active Stop continuation does not repeat the message. A new read or turn can trigger it again, and a null result never proves completion. Resource links beside a null result are accepted, while embedded resources or ambiguous goal operations still require proof (#5078).
+- **Stop recognizes combined-modifier completion claims:** claims such as "The goal is now complete.", "is already complete", "has now been", and a leading "Now" are treated as completion claims, so Stop still requires `get_goal` snapshot reconciliation instead of treating them as explicit non-completion reports (#5079, #5081).
+
+### Compatibility
+
+- No action is needed. There are no configuration, hook or command syntax changes; no new options and no migration.
+
+### Tests and chores
+
+- Brought the v0.33.0 release back into `dev` and set the base version to 0.33.1 (#5077).
+- Updated the native hook documentation for idle worker Stop after a prior failure and for the Ultragoal null-read Stop behavior (#5043, #5078).
+- Refreshed the measured progressive-guidance source fingerprints for the updated Stop hook (#5043, #5078, #5081).
+- Added tests for idle worker Stop after recovery, exact `git status` path handling, null-read Stop behavior, and combined-modifier completion claims (#5043, #5080, #5078, #5081).
+
+### Contributors
+
+Thanks to @Check4068, @ev78394, and @iskhakovzak.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.33.0...v0.33.1
+
 ## [0.33.0] - 2026-12-30
 
 Minor release with a Conductor configuration option and updated Conductor guidance since v0.32.4.
