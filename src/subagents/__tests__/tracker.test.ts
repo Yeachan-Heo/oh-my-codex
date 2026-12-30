@@ -806,7 +806,9 @@ describe('subagents/tracker', () => {
       const guidance = consumeDirectChildReopenContext(cwd, context) ?? '';
       assert.match(guidance, /resume_agent\("child"\)/);
       assert.match(guidance, /unavailable \(status: unavailable; last failure: host refused retry\)/);
-      assert.doesNotMatch(guidance, /resume_agent\("(?:unavailable|fenced|new-launch|root)"\)/);
+      assert.match(guidance, /Retry each verified saved agent marked Unavailable once before creating a replacement/);
+      assert.match(guidance, /resume_agent\("unavailable"\) \(status: unavailable; last failure: host refused retry\)/);
+      assert.doesNotMatch(guidance, /resume_agent\("(?:fenced|new-launch|root)"\)/);
       const adopted = await readSubagentTrackingState(cwd);
       const newPartition = adopted.sessions['new-launch'];
       assert.equal(newPartition?.leader_thread_id, 'root');
@@ -978,7 +980,7 @@ describe('subagents/tracker', () => {
       threads.legacy = { thread_id: 'legacy', kind: 'subagent', status: 'available', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 };
       writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads } } }));
       const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
-      assert.match(context, /2 more saved subagent id\(s\) omitted/);
+      assert.match(context, /2 more available saved subagent id\(s\) omitted/);
       assert.match(context, /2 more warning\(s\) omitted/);
       assert.doesNotMatch(context, /resume_agent\("legacy"\)/);
     } finally {
@@ -1094,7 +1096,8 @@ describe('subagents/tracker', () => {
       } } } }));
       const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
       assert.match(context, /No saved agent is currently reopenable/);
-      assert.doesNotMatch(context, /resume_agent\("child"\)/);
+      assert.match(context, /Retry each verified saved agent marked Unavailable once before creating a replacement/);
+      assert.match(context, /resume_agent\("child"\)/);
       assert.ok(context.includes(LEADER_CONDUCTOR_SILVER_RULE), 'no-reopen-target SessionStart carries the canonical Silver Rule');
       assert.ok(context.includes(LEADER_CONDUCTOR_BLOCK), 'generated SessionStart guidance carries all exact canonical Conductor blocks');
       assert.ok(context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), 'generated SessionStart guidance carries all supplemental safeguards');

@@ -42,6 +42,9 @@ describe('leader conductor contract', () => {
     assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /under ordinary native support with inherited permissions/i);
     assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /let them implement, mutate, and report directly/i);
     assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /Never loosen real sandbox, approval, cross-session ownership, or privileged-operation boundaries/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main does not write product or implementation artifacts/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /perform broad repository\/issue\/pull-request\/commit searches, or review its own authored work/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Delegate bounded repository discovery to explore and reviews to independent reviewer lanes/i);
   });
 
   it('exports the exact complete block followed by separate supplemental guidance', () => {
@@ -49,7 +52,7 @@ describe('leader conductor contract', () => {
       'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
       'Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
       'On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails. Required independent reviewers must start clean and never inherit Leader/author context; if an independent reviewer cannot be created, report "independent review unavailable" and do not self-review.',
-      'ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
+      'Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force. Autopilot rework stays exempt. Ralplan consensus planning may activate Conductor.',
     ]);
 
     assert.equal(
@@ -72,7 +75,7 @@ describe('leader conductor contract', () => {
         '- Conductor mode is a Main-root contract only; typed subagents never receive this block.',
         '- Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
         '- On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once; if the exact agent still cannot continue, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails. Required independent reviewers must start clean and never inherit Leader/author context; if an independent reviewer cannot be created, report "independent review unavailable" and do not self-review.',
-        '- ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
+        '- Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force. Autopilot rework stays exempt. Ralplan consensus planning may activate Conductor.',
       ].join('\n'),
     );
     const retryIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('retry each verified saved agent marked Unavailable once');

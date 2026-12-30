@@ -212,6 +212,8 @@ import {
 } from "../goal-workflows/codex-goal-snapshot.js";
 import { getRunContinuationSnapshot, shouldContinueRun } from "../runtime/run-loop.js";
 import {
+  GOAL_READBACK_RECOVERY,
+  MISSING_GOAL_READBACK,
   parseUltragoalSteeringDirective,
   steerUltragoal,
   type UltragoalSteeringProposal,
@@ -3606,11 +3608,12 @@ async function findActiveGoalWorkflowReconciliationRequirement(cwd: string): Pro
       workflow: "ultragoal",
       command: `omx ultragoal checkpoint --goal-id ${goalId} --status complete --codex-goal-json '<get_goal JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<evidence>' --json`,
       remediation: [
+        GOAL_READBACK_RECOVERY,
         `If get_goal returns a completed task-scoped objective for the same aggregate ultragoal plan, checkpoint ${goalId} with evidence naming ${goalId} plus .omx/ultragoal/goals.json or ledger.jsonl and pass final quality-gate JSON; OMX will reconcile the completed planned scope without mutating Codex goal state.`,
         `If get_goal instead returns a different completed legacy objective and complete checkpointing fails, do not repeat --status complete in this thread.`,
         `Record the non-terminal blocker with: omx ultragoal checkpoint --goal-id ${goalId} --status blocked --codex-goal-json '<different completed get_goal JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<completed legacy Codex goal blocks create_goal in this thread>' --json.`,
         `If get_goal itself is unavailable with a Codex DB/schema/context error such as "no such table: thread_goals", record an auditable safe-recovery blocker instead: omx ultragoal checkpoint --goal-id ${goalId} --status blocked --codex-goal-json '<unavailable get_goal error JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<get_goal unavailable due to Codex DB/schema/context error; safe recovery requires a working Codex goal context>' --json.`,
-        "Then continue only from a Codex goal context with no active/completed conflicting goal in the same repo/worktree and create the intended goal there.",
+        "Only for a different completed legacy goal, continue in an empty Codex goal context in the same repo/worktree.",
       ].join(" "),
     };
   }
@@ -3760,10 +3763,9 @@ interface StopEvidenceToolOutput {
   text: string;
 }
 
-interface StopEvidenceWritableScopeFailure {
-  code: WritableStateScopeErrorCode;
-  message: string;
-}
+type StopEvidenceCheckpointFailure =
+  | { code: WritableStateScopeErrorCode; message: string }
+  | { code: "missing_readback"; message: string; checkpointSignature: string };
 
 /**
  * Read only paired, current-turn Ultragoal checkpoint tool evidence from the
@@ -3775,9 +3777,9 @@ interface StopEvidenceWritableScopeFailure {
  * checkpoint`; its output must be the unique later `function_call_output` with
  * the same non-empty `call_id`. Missing or conflicting correlation fails closed.
  */
-async function detectCurrentTurnUltragoalCheckpointWritableScopeFailure(
+async function detectCurrentTurnUltragoalCheckpointFailure(
   payload: CodexHookPayload,
-): Promise<StopEvidenceWritableScopeFailure | null> {
+): Promise<StopEvidenceCheckpointFailure | null> {
   try {
     const turnId = readStrictStopPayloadTurnId(payload);
     if (!turnId) return null;
@@ -3904,13 +3906,20 @@ async function detectCurrentTurnUltragoalCheckpointWritableScopeFailure(
       const message = WRITABLE_STATE_SCOPE_ERRORS[code];
       if (output.text.includes(message)) return { code, message };
     }
+    if (output.text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) {
+      // The paired call identifies this failure even if the assistant rephrases its acknowledgment.
+      const digest = createHash("sha256")
+        .update(JSON.stringify([readPayloadThreadId(payload), turnId, latestCheckpoint.callId]))
+        .digest("hex");
+      return { code: "missing_readback", message: GOAL_READBACK_RECOVERY, checkpointSignature: `ultragoal_missing_readback|${digest}` };
+    }
     return null;
   } catch {
     return null;
   }
 }
 
-async function resolveGoalWorkflowWritableScopeRecovery(payload: CodexHookPayload, cwd: string): Promise<string | null> {
+async function resolveUltragoalCheckpointRecovery(payload: CodexHookPayload, cwd: string): Promise<StopEvidenceCheckpointFailure | null> {
   const recoveryInstructions = [
     "Restore the state root and OMX_SESSION_ID binding used by the OMX launcher (for example re-export OMX_ROOT in the tool shell or open a fresh `omx`/`omx resume` session); the selected session pointer was preserved.",
     "Run `omx doctor` to inspect the binding, or `omx session pointer recover --cwd <cwd>` only when the selected pointer is verified-dead or owned by a managed Codex daemon; see docs/troubleshooting.md.",
@@ -3923,16 +3932,17 @@ async function resolveGoalWorkflowWritableScopeRecovery(payload: CodexHookPayloa
     // path used by assertUltragoalWritableLifecycleAuthority and checkpointUltragoal.
     // UnboundEnvironment still checks the transcript for a current-turn tool-shell failure.
     if (error.code !== "unboundEnvironment") {
-      return [error.message, ...recoveryInstructions].join(" ");
+      return { code: error.code, message: [error.message, ...recoveryInstructions].join(" ") };
     }
   }
-  const transcriptFailure = await detectCurrentTurnUltragoalCheckpointWritableScopeFailure(payload);
-  if (!transcriptFailure) return null;
-  return [
+  const transcriptFailure = await detectCurrentTurnUltragoalCheckpointFailure(payload);
+  if (!transcriptFailure || transcriptFailure.code === "missing_readback") return transcriptFailure;
+  const message = [
     `${transcriptFailure.message} (code: ${transcriptFailure.code})`,
     "The current turn's paired `omx ultragoal checkpoint` tool invocation failed with this writable state scope error in the transcript, while the hook process resolved its own writable state scope; the checkpoint tool shell may have lost the launcher's state-root or session binding.",
     ...recoveryInstructions,
   ].join(" ");
+  return { code: transcriptFailure.code, message };
 }
 
 async function buildGoalWorkflowReconciliationStopOutput(
@@ -3955,13 +3965,19 @@ async function buildGoalWorkflowReconciliationStopOutput(
       systemMessage,
     };
   }
-  const writableScopeRecovery = requirement.workflow === "ultragoal"
-    ? await resolveGoalWorkflowWritableScopeRecovery(payload, cwd)
+  const recovery = requirement.workflow === "ultragoal"
+    ? await resolveUltragoalCheckpointRecovery(payload, cwd)
     : null;
-  if (writableScopeRecovery) {
+  if (recovery?.code === "missing_readback") {
+    return {
+      decision: "block", reason: recovery.message, stopReason: "ultragoal_missing_readback",
+      systemMessage: recovery.message, checkpointSignature: recovery.checkpointSignature,
+    };
+  }
+  if (recovery) {
     const systemMessage = [
       "OMX ultragoal checkpoint cannot run because the writable state scope cannot be resolved in this environment.",
-      writableScopeRecovery,
+      recovery.message,
       requirement.command ? `After restoring the state root, retry: ${requirement.command}.` : "",
       "Do not repeat the same checkpoint command; surface this recovery path instead.",
       "Hooks must not mutate Codex goal state.",
@@ -22405,8 +22421,14 @@ async function buildStopHookOutput(
     const lastAssistantMessage = safeString(
       payload.last_assistant_message ?? payload.lastAssistantMessage,
     );
-    const goalWorkflowStopOutput = await buildGoalWorkflowReconciliationStopOutput(payload, cwd);
-    if (goalWorkflowStopOutput) {
+    const goalWorkflowStop = await buildGoalWorkflowReconciliationStopOutput(payload, cwd);
+    if (goalWorkflowStop) {
+      const { checkpointSignature, ...goalWorkflowStopOutput } = goalWorkflowStop;
+      if (typeof checkpointSignature === "string") {
+        return await maybeReturnRepeatableStopOutput(
+          payload, stateDir, checkpointSignature, goalWorkflowStopOutput, canonicalSessionId,
+        );
+      }
       const goalWorkflowStopReason = safeString(goalWorkflowStopOutput.stopReason);
       return await returnPersistentStopBlock(
         payload,

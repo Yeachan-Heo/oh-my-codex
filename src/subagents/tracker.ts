@@ -2549,18 +2549,33 @@ export function consumeDirectChildReopenContext(
       `- SessionStart source: ${context.source}; saved subagent ids found: ${savedSubagents.length}.`,
     ];
     const conductorGuidance = buildConductorGuidance(cwd);
-    if (reopenTargets.length) {
+    const displayedTargets = [...reopenTargets.slice(0, 12), ...unavailableTargets];
+    const omittedAvailableTargets = Math.max(0, reopenTargets.length - 12);
+    if (savedSubagents.length) {
       if (continuation === 'resume_agent') {
-        lines.push(conductorGuidance
-          ? '- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:'
-          : '- Native resume_agent is callable; saved persisted subagent ids and metadata:');
-        if (!conductorGuidance) {
+        if (reopenTargets.length) {
+          lines.push(conductorGuidance
+            ? '- Reopen these persisted subagents by id before continuing work or spawning any same-role/same-lane replacement:'
+            : '- Native resume_agent is callable; saved persisted subagent ids and metadata:');
+          if (!conductorGuidance) {
+            lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
+          }
+          lines.push(...reopenTargets.slice(0, 12).map((entry) => conductorGuidance
+            ? `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`
+            : `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        } else {
+          lines.push('- No saved agent is currently reopenable.');
           lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
         }
-        lines.push(...reopenTargets.slice(0, 12).map((entry) => conductorGuidance
-          ? `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`
-          : `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
-        if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json${conductorGuidance ? ' before spawning replacements' : ''}.`);
+        if (unavailableTargets.length) {
+          lines.push(conductorGuidance
+            ? '- Retry each verified saved agent marked Unavailable once before creating a replacement:'
+            : '- Saved agents marked Unavailable:');
+          lines.push(...unavailableTargets.map((entry) => conductorGuidance
+            ? `  - resume_agent(${JSON.stringify(entry.agentId)})${formatReopenMetadata(entry)}`
+            : `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        }
+        if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json${conductorGuidance ? ' before spawning replacements' : ''}.`);
       } else if (continuation === 'unavailable') {
         lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
@@ -2576,12 +2591,18 @@ export function consumeDirectChildReopenContext(
           lines.push(conductorGuidance
             ? '- When there is work for a saved child, use the native collaboration followup_task tool with its exact ID as target and the next task as message.'
             : '- Native followup_task is callable; saved persisted subagent ids and metadata:');
+          if (unavailableTargets.length && conductorGuidance) {
+            lines.push('- Retry each verified saved agent marked Unavailable once before creating a replacement, using its exact saved ID and next task.');
+          }
         } else {
           lines.push('- Unknown: native child continuation tool availability could not be determined from this hook.');
+          if (unavailableTargets.length && conductorGuidance) {
+            lines.push('- If a native continuation tool is callable, retry each verified saved agent marked Unavailable once before creating a replacement.');
+          }
         }
         lines.push('- Saved persisted subagent ids available for reopen:');
-        lines.push(...reopenTargets.slice(0, 12).map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
-        if (reopenTargets.length > 12) lines.push(`  - ... ${reopenTargets.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
+        lines.push(...displayedTargets.map((entry) => `  - ${entry.status === 'unavailable' ? (conductorGuidance ? 'Unavailable; retry once: ' : 'Unavailable: ') : ''}${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
         if (continuation !== 'followup_task' && conductorGuidance) {
           lines.push('- If the native resume_agent tool is callable, use it to reopen the exact saved ID.');
           lines.push('- On newer collaboration surfaces, use followup_task with target set to the exact saved child ID and message set to its next task. Use send_message for that purpose only if its tool description says it starts a turn for an idle or restored agent, as in V3.');
@@ -2600,10 +2621,9 @@ export function consumeDirectChildReopenContext(
       }
     }
     lines.push(conductorGuidance);
-    if (reopenTargets.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
-      if (conductorGuidance) {
-        lines.push('- If native continuation fails after the required one-time retry for a verified saved agent marked Unavailable, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails; required independent reviewers must start clean and never inherit Leader/author context.');
-      }
+    if (conductorGuidance && savedSubagents.length > 0 && (continuation === 'resume_agent' || continuation === 'followup_task')) {
+      lines.push('- If native continuation fails, report the ID and reason.');
+      lines.push('- If native continuation fails after the required one-time retry for a verified saved agent marked Unavailable, attempt one replacement for the same verified assignment (at minimum, same agent type and scope). Use the Leader for delegated work only if subagent creation still fails; required independent reviewers must start clean and never inherit Leader/author context.');
     }
     const warnings = [...new Map([...unavailableTargets, ...failedTargets].map((entry) => [entry.agentId, entry])).values()];
     if (warnings.length) {

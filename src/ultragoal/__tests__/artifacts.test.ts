@@ -915,6 +915,40 @@ describe('ultragoal artifacts', () => {
     });
   });
 
+  it('rejects a null final readback before migrating a legacy aggregate plan', async () => {
+    await withTempRepo(async (cwd) => {
+      await createUltragoalPlan(cwd, { brief: '- Demo' });
+      const { plan, goal } = await startNextUltragoal(cwd);
+      plan.codexObjective = 'Complete all ultragoal stories in .omx/ultragoal/goals.json: G001-demo Demo';
+      const before = JSON.stringify(plan);
+      await writeFile(join(cwd, plan.goalsPath), before);
+      const ledger = await readFile(join(cwd, plan.ledgerPath), 'utf-8');
+      await assert.rejects(checkpointUltragoal(cwd, {
+        goalId: goal!.id, status: 'complete', codexGoal: { goal: null }, evidence: 'done',
+      }), /null/);
+      assert.equal(await readFile(join(cwd, plan.goalsPath), 'utf-8'), before);
+      assert.equal(await readFile(join(cwd, plan.ledgerPath), 'utf-8'), ledger);
+    });
+  });
+
+  for (const mode of ['aggregate', 'per_story'] as const) {
+    it('limits creation to initial setup when resuming ' + mode + ' after a null readback', async () => {
+      await withTempRepo(async (cwd) => {
+        await createUltragoalPlan(cwd, { brief: mode === 'aggregate' ? '- Last' : '- First\n- Last', codexGoalMode: mode });
+        const { goal } = await startNextUltragoal(cwd);
+        await assert.rejects(checkpointUltragoal(cwd, {
+          goalId: goal!.id, status: 'complete', codexGoal: { goal: null }, evidence: 'done',
+        }), /null/);
+        const resumed = await startNextUltragoal(cwd);
+        assert.equal(resumed.resumed, true);
+        assert.equal(resumed.goal?.id, goal!.id);
+        const handoff = buildCodexGoalInstruction(resumed.goal!, resumed.plan);
+        assert.match(handoff, /initial setup only.*create_goal/i);
+        assert.match(handoff, /get_goal.*null.*do not create or clear/i);
+      });
+    });
+  }
+
   it('migrates legacy enumerated aggregate objectives to the pointer contract', async () => {
     await withTempRepo(async (cwd) => {
       await mkdir(join(cwd, '.omx/ultragoal'), { recursive: true });
