@@ -6,6 +6,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, unlink, u
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startMode } from '../../modes/base.js';
+import { resolveRuntimeBinaryPath } from '../../runtime/bridge.js';
 import { __setStateOperationTestHooksForTests, executeStateOperation, withStateFileWriteTransaction, writeStateFile } from '../operations.js';
 import { __setCanonicalModeBindingLeaseTestHooksForTests, inspectStateLocks, resolveValidatedCanonicalModeBinding } from '../mode-binding-lease.js';
 import { JsonChildClient } from '../pinned-atomic-file-darwin-client.js';
@@ -556,6 +557,38 @@ describe('canonical mode binding lease', () => {
       assert.equal(error.message.match(/omx state locks inspect/g)?.length, 1);
       return true;
     });
+  });
+
+  it('guides inspection when the native mutex detects replacement before acquisition', { skip: process.platform !== 'darwin' }, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-mode-lease-mutex-swap-'));
+    roots.push(cwd);
+    const path = join(cwd, '.omx', 'state', 'ralplan-state.json');
+    await withStateFileWriteTransaction(path, async () => undefined);
+    const wrapper = join(cwd, 'runtime-wrapper');
+    const originalRuntime = process.env.OMX_RUNTIME_BINARY;
+    const runtime = resolveRuntimeBinaryPath().replaceAll("'", "'\\''");
+    await writeFile(wrapper, [
+      '#!/bin/sh',
+      'set -eu',
+      'if [ "$1" = lease-mutex ]; then',
+      '  mv "$2" "$2.displaced"',
+      '  mkdir -m 700 "$2"',
+      'fi',
+      `exec '${runtime}' "$@"`,
+      '',
+    ].join('\n'), { mode: 0o700 });
+    try {
+      process.env.OMX_RUNTIME_BINARY = wrapper;
+      await assert.rejects(withStateFileWriteTransaction(path, async () => assert.fail('unexpected write')), error => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /^lease-mutex directory identity mismatch: expected dev=/);
+        assert.equal(error.message.match(/omx state locks inspect/g)?.length, 1);
+        return true;
+      });
+    } finally {
+      if (originalRuntime === undefined) delete process.env.OMX_RUNTIME_BINARY;
+      else process.env.OMX_RUNTIME_BINARY = originalRuntime;
+    }
   });
 
   it('reports selected root and selector changes from the doctor binding snapshot', { skip: process.platform !== 'darwin' }, async () => {

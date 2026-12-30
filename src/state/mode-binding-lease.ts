@@ -144,9 +144,9 @@ export async function withCanonicalModeBindingLease<T>(
     mutex = new JsonChildClient(spawn(resolveRuntimeBinaryPath(), [
       'lease-mutex', namespace.path, String(namespace.identity.dev), String(namespace.identity.ino), `${key}.mutex`,
     ], { cwd: namespace.path, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }), 'canonical mode binding native mutex');
-    await mutex.initialize({ timeoutMs: 35_000 });
+    await mutex.initialize({ timeoutMs: 35_000 }).catch(rethrowMutexNamespaceError);
     await assertPinnedLockNamespace(namespace);
-    await mutex.request({ op: 'assert' });
+    await mutex.request({ op: 'assert' }).catch(rethrowMutexNamespaceError);
     const nonce = `${Date.now()}-${randomBytes(12).toString('hex')}`;
     const child = spawn(process.execPath,
       [fileURLToPath(new URL('./mode-binding-lease-helper.js', import.meta.url)), key, nonce,
@@ -159,11 +159,11 @@ export async function withCanonicalModeBindingLease<T>(
     await client.request({ op: 'assert' });
     await canonicalModeBindingLeaseTestHooks.afterAcquire?.(namespace.path);
     await assertPinnedLockNamespace(namespace);
-    await mutex.request({ op: 'assert' });
+    await mutex.request({ op: 'assert' }).catch(rethrowMutexNamespaceError);
     await client.request({ op: 'assert' });
     const result = await operation();
     await assertPinnedLockNamespace(namespace);
-    await mutex.request({ op: 'assert' });
+    await mutex.request({ op: 'assert' }).catch(rethrowMutexNamespaceError);
     await client.request({ op: 'assert' });
     await assertPinnedStateRoot(binding);
     return result;
@@ -173,7 +173,7 @@ export async function withCanonicalModeBindingLease<T>(
   } finally {
     let cleanupError: unknown;
     try { await client?.close(); } catch (error) { cleanupError = error; }
-    try { await mutex?.close(); } catch (error) { cleanupError ??= error; }
+    try { await mutex?.close().catch(rethrowMutexNamespaceError); } catch (error) { cleanupError ??= error; }
     try { await namespace.marker?.handle.close(); } catch (error) { cleanupError ??= error; }
     try { await namespace.handle.close(); } catch (error) { cleanupError ??= error; }
     if (primaryError === undefined && cleanupError !== undefined) throw cleanupError;
@@ -629,6 +629,14 @@ export async function inspectStateLocks(
   } finally {
     await Promise.all([namespaceHandle?.close(), markerHandle?.close()]);
   }
+}
+
+function rethrowMutexNamespaceError(error: unknown): never {
+  if (process.platform === 'darwin' && error instanceof Error
+      && /^lease-mutex (?:directory identity mismatch:|pinned directory identity changed|directory path identity changed)/.test(error.message)) {
+    throw withDarwinInspectHint(error);
+  }
+  throw error;
 }
 
 function withDarwinInspectHint(error: unknown): unknown {
