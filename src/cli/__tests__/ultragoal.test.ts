@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   LEADER_CONDUCTOR_BLOCK,
+  LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
   NATIVE_SUBAGENT_SUPPORT_BLOCKER_FILE,
   buildRoleRoutingUnavailableGuidance,
   buildUnsupportedNativeSubagentGuidance,
@@ -327,6 +328,7 @@ describe('cli/ultragoal', () => {
 
       const defaultGuidance = await capture(() => ultragoalCommand(['complete-goals']));
       assert.equal(defaultGuidance.stdout.join('\n').includes(LEADER_CONDUCTOR_BLOCK), true);
+      assert.equal(defaultGuidance.stdout.join('\n').includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), true);
 
       const stateDir = join(cwd, '.omx/state');
       const unsupportedEvidence = {
@@ -344,7 +346,8 @@ describe('cli/ultragoal', () => {
       const unsupportedGuidance = await capture(() => ultragoalCommand(['complete-goals']));
       const unsupportedOutput = unsupportedGuidance.stdout.join('\n');
       assert.equal(unsupportedOutput.includes(buildUnsupportedNativeSubagentGuidance(unsupportedEvidence)), true);
-      assert.equal(unsupportedOutput.includes(LEADER_CONDUCTOR_BLOCK), false);
+      assert.equal(unsupportedOutput.includes(LEADER_CONDUCTOR_BLOCK), true);
+      assert.equal(unsupportedOutput.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), true);
 
       await rm(join(stateDir, NATIVE_SUBAGENT_SUPPORT_BLOCKER_FILE));
       const sessionId = 'sess-ultragoal-role-routing';
@@ -373,7 +376,8 @@ describe('cli/ultragoal', () => {
         const roleRoutingGuidance = await capture(() => ultragoalCommand(['complete-goals']));
         const roleRoutingOutput = roleRoutingGuidance.stdout.join('\n');
         assert.equal(roleRoutingOutput.includes(buildRoleRoutingUnavailableGuidance(expectedRoleRoutingSupport)), true);
-        assert.equal(roleRoutingOutput.includes(LEADER_CONDUCTOR_BLOCK), false);
+        assert.equal(roleRoutingOutput.includes(LEADER_CONDUCTOR_BLOCK), true);
+        assert.equal(roleRoutingOutput.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), true);
         assert.equal(roleRoutingOutput.includes(buildUnsupportedNativeSubagentGuidance(unsupportedEvidence)), false);
         assert.match(roleRoutingOutput, /When adapted Ralplan authority is requested, run `omx ralplan preflight --json` and stop on `unsupported_documented_leader_proof`/);
         assert.match(roleRoutingOutput, /Ordinary native sessions and ordinary work remain under their own workflow gates/);

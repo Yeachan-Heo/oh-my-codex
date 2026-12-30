@@ -709,6 +709,10 @@ If this happens, try:
 
 [![Star History Chart](https://api.star-history.com/svg?repos=Yeachan-Heo/oh-my-codex&type=date&legend=top-left)](https://www.star-history.com/#Yeachan-Heo/oh-my-codex&type=date&legend=top-left)
 
+## Contact
+
+Questions, partnerships or press: [contact@layofflabs.com](mailto:contact@layofflabs.com)
+
 ## License
 
 MIT
