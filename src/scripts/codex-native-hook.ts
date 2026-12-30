@@ -211,6 +211,7 @@ import { readRunState } from "../runtime/run-state.js";
 import { evaluateRalphCompletionAuditEvidence, isRalphCompletePhase } from "../ralph/completion-audit.js";
 import {
   buildCodexGoalTerminalCleanupNotice,
+  isExplicitNullGoalReadback,
 } from "../goal-workflows/codex-goal-snapshot.js";
 import { getRunContinuationSnapshot, shouldContinueRun } from "../runtime/run-loop.js";
 import {
@@ -3758,30 +3759,35 @@ interface StopEvidenceBoundary {
 interface StopEvidenceToolInvocation {
   line: number;
   callId: string;
-  kind: "function_call" | "custom_tool_call";
-  isUltragoalCheckpoint: boolean;
 }
 
 interface StopEvidenceToolOutput {
   line: number;
-  callId: string;
   kind: "function_call_output" | "custom_tool_call_output";
-  text: string;
+  value: unknown;
 }
 
 type StopEvidenceCheckpointFailure =
   | { code: WritableStateScopeErrorCode; message: string }
   | { code: "missing_readback"; message: string; checkpointSignature: string };
 
+// A null read can explain a negative status report, never a claim of completion.
+function reportsUnfinishedGoal(message: string): boolean {
+  const rest = message.replace(/\b(?:ultra)?goal\s+(?:is\s+)?not\s+(?:yet\s+)?complete\b/i, "");
+  return rest !== message && !looksLikeGoalCompletionPrompt(rest)
+    && !/\b(?:completed?|finished|closed|done)\b/i.test(rest);
+}
+
 /**
- * Read only paired, current-turn Ultragoal checkpoint tool evidence from the
+ * Read only paired, current-turn Ultragoal checkpoint or native goal evidence from the
  * Stop payload transcript. Turn identity requires exactly one matching
  * `event_msg`/`task_started` boundary for the Stop payload `turn_id`; malformed,
  * duplicate, or conflicting boundary records fail closed. A checkpoint
  * invocation is a `response_item` `function_call` named `exec_command` whose
  * JSON `arguments.cmd` shell command directly invokes `omx`/`gjc ultragoal
  * checkpoint`; its output must be the unique later `function_call_output` with
- * the same non-empty `call_id`. Missing or conflicting correlation fails closed.
+ * the same non-empty `call_id`. Without a checkpoint, only the latest native
+ * goal operation can supply a null read. Missing or conflicting pairs fail closed.
  */
 async function detectCurrentTurnUltragoalCheckpointFailure(
   payload: CodexHookPayload,
@@ -3850,7 +3856,9 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
     if (currentTurnEnd && currentTurnEnd.line < currentTurnStart.line) return null;
     const currentTurnEndLine = currentTurnEnd?.line ?? Number.POSITIVE_INFINITY;
 
-    const invocationsById = new Map<string, StopEvidenceToolInvocation[]>();
+    let latestCheckpoint: StopEvidenceToolInvocation | null = null;
+    let latestRead: StopEvidenceToolInvocation | null = null;
+    const invocationCounts = new Map<string, number>();
     const outputsById = new Map<string, StopEvidenceToolOutput[]>();
     for (const { line, record } of records) {
       if (line <= currentTurnStart.line || line >= currentTurnEndLine || record.type !== "response_item") continue;
@@ -3860,66 +3868,58 @@ async function detectCurrentTurnUltragoalCheckpointFailure(
       const itemType = itemPayload.type;
       if (itemType === "function_call" || itemType === "custom_tool_call") {
         const callId = readStrictTranscriptRecordString(itemPayload.call_id);
-        let isUltragoalCheckpoint = false;
-        if (itemType === "function_call" && itemPayload.name === "exec_command") {
+        const call = callId ? { line, callId } : null;
+        const name = safeString(itemPayload.name);
+        if (itemType === "function_call" && name === "exec_command") {
           const command = parseExecCommandTranscriptArguments(itemPayload.arguments);
-          isUltragoalCheckpoint = command !== null && commandInvokesUltragoalCheckpoint(command);
+          if (command !== null && commandInvokesUltragoalCheckpoint(command)) {
+            if (!call) return null;
+            latestCheckpoint = call;
+          }
+        } else if (NATIVE_CODEX_GOAL_READ_TOOL_NAMES.has(name)) {
+          latestRead = itemType === "function_call" ? call : null;
+        } else if (NATIVE_CODEX_GOAL_LIFECYCLE_TOOL_NAMES.has(name)) {
+          latestRead = null;
         }
-        if (!callId) {
-          if (isUltragoalCheckpoint) return null;
-          continue;
-        }
-        const existing = invocationsById.get(callId) ?? [];
-        existing.push({ line, callId, kind: itemType, isUltragoalCheckpoint });
-        invocationsById.set(callId, existing);
+        if (callId) invocationCounts.set(callId, (invocationCounts.get(callId) ?? 0) + 1);
       } else if (itemType === "function_call_output" || itemType === "custom_tool_call_output") {
         const callId = readStrictTranscriptRecordString(itemPayload.call_id);
         if (!callId) continue;
-        const fragments: string[] = [];
-        collectTranscriptOutputText(itemPayload.output, fragments);
         const existing = outputsById.get(callId) ?? [];
-        existing.push({ line, callId, kind: itemType, text: fragments.join("\n") });
+        existing.push({ line, kind: itemType, value: itemPayload.output });
         outputsById.set(callId, existing);
       }
     }
 
-    let latestCheckpoint: StopEvidenceToolInvocation | null = null;
-    for (const invocations of invocationsById.values()) {
-      for (const invocation of invocations) {
-        if (!invocation.isUltragoalCheckpoint) continue;
-        if (!latestCheckpoint || invocation.line > latestCheckpoint.line) latestCheckpoint = invocation;
-      }
-    }
-    if (!latestCheckpoint) return null;
-
-    const matchingInvocations = invocationsById.get(latestCheckpoint.callId) ?? [];
-    if (
-      matchingInvocations.length !== 1
-      || matchingInvocations[0] !== latestCheckpoint
-      || !latestCheckpoint.isUltragoalCheckpoint
-    ) return null;
-
-    const matchingOutputs = outputsById.get(latestCheckpoint.callId) ?? [];
+    const call = latestCheckpoint ?? latestRead;
+    if (!call || invocationCounts.get(call.callId) !== 1) return null;
+    const matchingOutputs = outputsById.get(call.callId) ?? [];
     if (matchingOutputs.length !== 1) return null;
     const output = matchingOutputs[0]!;
-    if (output.line <= latestCheckpoint.line) return null;
-    const expectedOutputKind = latestCheckpoint.kind === "function_call"
-      ? "function_call_output"
-      : "custom_tool_call_output";
-    if (output.kind !== expectedOutputKind) return null;
+    if (output.line <= call.line || output.kind !== "function_call_output") return null;
 
-    for (const code of STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES) {
-      const message = WRITABLE_STATE_SCOPE_ERRORS[code];
-      if (output.text.includes(message)) return { code, message };
+    if (latestCheckpoint) {
+      const fragments: string[] = [];
+      collectTranscriptOutputText(output.value, fragments);
+      const text = fragments.join("\n");
+      for (const code of STOP_TRANSCRIPT_WRITABLE_SCOPE_ERROR_CODES) {
+        const message = WRITABLE_STATE_SCOPE_ERRORS[code];
+        if (text.includes(message)) return { code, message };
+      }
+      if (!text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) return null;
+    } else {
+      if (!reportsUnfinishedGoal(safeString(payload.last_assistant_message ?? payload.lastAssistantMessage))) return null;
+      const result = typeof output.value === "string" ? JSON.parse(output.value) : output.value;
+      if (readNativeToolResponseExplicitFailure(result)
+        || readNativeToolResponseExplicitFailure(safeObject(result).structuredContent)
+        || !isExplicitNullGoalReadback(result)) return null;
     }
-    if (output.text.split(/\r?\n/).some(line => line.startsWith(`[ultragoal] ${MISSING_GOAL_READBACK}`))) {
-      // The paired call identifies this failure even if the assistant rephrases its acknowledgment.
-      const digest = createHash("sha256")
-        .update(JSON.stringify([readPayloadThreadId(payload), turnId, latestCheckpoint.callId]))
-        .digest("hex");
-      return { code: "missing_readback", message: GOAL_READBACK_RECOVERY, checkpointSignature: `ultragoal_missing_readback|${digest}` };
-    }
-    return null;
+
+    // The paired call identifies this failure even if the assistant rephrases its acknowledgment.
+    const digest = createHash("sha256")
+      .update(JSON.stringify([readPayloadThreadId(payload), turnId, call.callId]))
+      .digest("hex");
+    return { code: "missing_readback", message: GOAL_READBACK_RECOVERY, checkpointSignature: `ultragoal_missing_readback|${digest}` };
   } catch {
     return null;
   }

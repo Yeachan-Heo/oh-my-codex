@@ -9473,6 +9473,85 @@ standardMaxRounds = 15
 
   const nullCheckpointOutput = "[ultragoal] Completion unverified: get_goal returned null. Private detail";
 
+  const nullReport = "Ultragoal is not complete: get_goal returned null; preserving the plan and stopping.";
+  const goalCall = (id: string, name = "get_goal") =>
+    stopTranscriptLine("response_item", { type: "function_call", name, call_id: id, arguments: "{}" });
+
+  it("#5065 allows a non-completion report after one paired null read without a checkpoint", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-read-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const plan = join(cwd, ".omx", "ultragoal", "goals.json");
+      const before = await readFile(plan, "utf8");
+      const transcript = await writeStopTranscript(cwd, "read.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        goalCall("read-1"),
+        stopCallOutputLine("read-1", '{"goal":null}'),
+      ]);
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const payload = {
+          hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+          turn_id: "turn-current", transcript_path: transcript, last_assistant_message: nullReport,
+        };
+        const first = await dispatchCodexNativeHook(payload, { cwd });
+        const replay = { ...payload, stop_hook_active: true };
+        const second = await dispatchCodexNativeHook(replay, { cwd });
+        assert.deepEqual([first.outputJson?.stopReason, second.outputJson?.stopReason], ["ultragoal_missing_readback", undefined]);
+        assert.equal(second.outputJson, null);
+        const changed = await dispatchCodexNativeHook({ ...replay, last_assistant_message: "The goal is not complete. get_goal returned null." }, { cwd });
+        assert.equal(changed.outputJson, null);
+
+        await appendFile(transcript, [
+          goalCall("read-2", "functions.get_goal"),
+          stopCallOutputLine("read-2", '{"structuredContent":{"goal":null},"content":"private detail"}'),
+          "",
+        ].join("\n"));
+        const next = await dispatchCodexNativeHook(replay, { cwd });
+        assert.equal(next.outputJson?.stopReason, "ultragoal_missing_readback");
+        assert.doesNotMatch(JSON.stringify(next.outputJson), /read-2|private detail|checkpointSignature/);
+        assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
+        for (const claim of ["Goal complete.", nullReport + " Goal complete."]) {
+          const result = await dispatchCodexNativeHook({ ...replay, last_assistant_message: claim }, { cwd });
+          assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+        }
+      });
+      assert.equal(await readFile(plan, "utf8"), before);
+      assert.equal(existsSync(join(cwd, ".omx", "ultragoal", "ledger.jsonl")), false);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("#5065 requires an unambiguous current null read for recovery", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-evidence-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const start = stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" });
+      const read = goalCall("read");
+      const empty = stopCallOutputLine("read", '{"goal":null}');
+      const cases = [
+        [start], [start, empty], [start, read, empty, empty], [start, empty, read],
+        [start, goalCall("read", "other_tool"), empty],
+        [start, read, stopCallOutputLine("read", '{"goal":null,"error":"unavailable"}')],
+        [start, read, stopCallOutputLine("read", 'example: {"goal":null}')],
+        [start, read, stopCallOutputLine("read", '{"isError":true,"structuredContent":{"goal":null}}')],
+        [start, read, read, empty], [start, read, stopCallOutputLine("another", '{"goal":null}')],
+        [start, read, empty, goalCall("later"), stopCallOutputLine("later", '{"goal":{"status":"active"}}')],
+        [start, read, empty, goalCall("later", "update_goal")],
+        [start, read, empty, stopCheckpointCallLine("later")],
+        [stopTranscriptLine("event_msg", { type: "task_started", turn_id: "previous" }), read, empty, start],
+      ];
+      for (const lines of cases) {
+        const path = await writeStopTranscript(cwd, "read.jsonl", lines);
+        const result = await dispatchUltragoalStopTranscriptCase(cwd, path, { last_assistant_message: nullReport, stop_hook_active: true });
+        assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", lines.join("\n"));
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+
   it("stops retry guidance after a paired null completion readback without accepting completion", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-stop-"));
     try {
