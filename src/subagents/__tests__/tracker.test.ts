@@ -1204,7 +1204,7 @@ describe('subagents/tracker', () => {
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_BLOCK), 'generated SessionStart warning carries all exact canonical Conductor blocks');
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), 'generated SessionStart warning carries all supplemental safeguards');
       assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
-      assert.match(contextUnavailable, /never its own authored work/);
+      assert.match(contextUnavailable, /Main must not perform reviews itself or self-review/);
       assert.match(contextUnavailable, /A clean replacement reviews requested fixes/);
       
       // With unsupported evidence but without availableTools, still unavailable (not unknown)
@@ -1223,6 +1223,52 @@ describe('subagents/tracker', () => {
       assert.match(contextUnknown, /creating a replacement/);
       assert.match(contextUnknown, /A clean replacement reviews requested fixes/);
     } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('caps available targets in unavailable SessionStart context and keeps every unavailable id', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-unavailable-display-cap-'));
+    const codexHome = mkdtempSync(join(tmpdir(), 'omx-tracker-unavailable-display-cap-home-'));
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    writeFileSync(join(codexHome, 'config.toml'), '[features.multi_agent_v2]\nmax_concurrent_threads_per_session = 3\n');
+    try {
+      const path = subagentTrackingPath(cwd);
+      mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
+      const threads: Record<string, unknown> = {};
+      for (let index = 0; index < 3; index += 1) {
+        threads[`available-${index}`] = { thread_id: `available-${index}`, kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'available', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: `2026-07-23T00:0${index}:00.000Z`, turn_count: 1 };
+      }
+      for (let index = 0; index < 3; index += 1) {
+        threads[`unavailable-${index}`] = { thread_id: `unavailable-${index}`, kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'unavailable', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: `2026-07-23T00:1${index}:00.000Z`, turn_count: 1 };
+      }
+      writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads } } }));
+
+      // This is the generated SessionStart context, with native continuation explicitly unavailable.
+      const context = consumeDirectChildReopenContext(cwd, {
+        sessionId: 'root',
+        rootNativeSessionId: 'root',
+        source: 'resume',
+        unsupportedNativeSubagentEvidence: {
+          status: 'unsupported',
+          reason: 'native_subagents_unsupported',
+          source: 'hook_payload_capability',
+          evidenceSummary: 'test evidence',
+        },
+      }) ?? '';
+
+      assert.match(context, /Warning: native subagent continuation is unavailable/);
+      assert.match(context, /"available-2"/);
+      assert.match(context, /"available-1"/);
+      assert.doesNotMatch(context, /"available-0"/);
+      assert.match(context, /1 more available saved subagent id\(s\) omitted/);
+      for (let index = 0; index < 3; index += 1) assert.match(context, new RegExp(`Unavailable: \\"unavailable-${index}\\"`));
+      assert.match(context, /Required independent reviewers must start clean; never substitute the Leader\/author/);
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+      rmSync(codexHome, { recursive: true, force: true });
       rmSync(cwd, { recursive: true, force: true });
     }
   });

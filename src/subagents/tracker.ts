@@ -2579,8 +2579,8 @@ export function consumeDirectChildReopenContext(
         lines.push('- Warning: native subagent continuation is unavailable on this host.');
         lines.push('- Persisted subagent ids are available: consult .omx/state/subagent-tracking.json for eligible resume targets.');
         lines.push('- Saved persisted subagent ids and metadata:');
-        lines.push(...savedSubagents.slice(0, 12).map((entry) => `  - ${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
-        if (savedSubagents.length > 12) lines.push(`  - ... ${savedSubagents.length - 12} more saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
+        lines.push(...displayedTargets.map((entry) => `  - ${entry.status === 'unavailable' ? 'Unavailable: ' : ''}${JSON.stringify(entry.agentId)}${formatReopenMetadata(entry)}`));
+        if (omittedAvailableTargets > 0) lines.push(`  - ... ${omittedAvailableTargets} more available saved subagent id(s) omitted from this compact SessionStart context; consult .omx/state/subagent-tracking.json.`);
         lines.push('- Required independent reviewers must start clean; never substitute the Leader/author for a required reviewer.');
       } else {
         if (continuation === 'followup_task') {
