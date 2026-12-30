@@ -46,7 +46,7 @@ describe('leader conductor contract', () => {
     assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /under ordinary native support/i);
     assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /specialized agents may implement, mutate, and report directly/i);
     assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /Keep real sandbox, approval, cross-session ownership, and privileged-operation boundaries intact/i);
-    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main delegates product edits to specialized performers and coordinates independent reviews; Main must not perform reviews itself or self-review/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main delegates product edits and coordinates independent reviews; it never reviews or self-reviews\./i);
     assert.doesNotMatch(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /may review delegated results/);
     assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Route broad repository, issue, pull-request, and commit discovery to explore/i);
     assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main owns orchestration, transport, and ledger writes/i);

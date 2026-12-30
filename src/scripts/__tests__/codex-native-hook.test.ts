@@ -4687,7 +4687,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       );
       assert.match(additionalContext, /resume_agent\("thread-critic-reuse"\)/);
       assert.ok(additionalContext.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
-      assert.ok(additionalContext.includes('Main delegates product edits to specialized performers and coordinates independent reviews; Main must not perform reviews itself or self-review.'));
+      assert.ok(additionalContext.includes('Main delegates product edits and coordinates independent reviews; it never reviews or self-reviews.'));
       assert.ok(additionalContext.includes(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT));
       assert.ok(additionalContext.includes('Silver Rule (subagent re-use): For follow-up on the same verified assignment'));
       assert.ok(additionalContext.includes('Required first-round reviewers start clean'));

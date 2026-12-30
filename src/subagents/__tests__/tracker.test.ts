@@ -1204,7 +1204,7 @@ describe('subagents/tracker', () => {
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_BLOCK), 'generated SessionStart warning carries all exact canonical Conductor blocks');
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), 'generated SessionStart warning carries all supplemental safeguards');
       assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
-      assert.match(contextUnavailable, /Main must not perform reviews itself or self-review/);
+      assert.match(contextUnavailable, /it never reviews or self-reviews/);
       assert.match(contextUnavailable, /A clean replacement reviews requested fixes/);
       
       // With unsupported evidence but without availableTools, still unavailable (not unknown)
