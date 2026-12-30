@@ -4,6 +4,9 @@
   <img src="https://yeachan-heo.github.io/oh-my-codex-website/omx-character-nobg.png" alt="oh-my-codex character" width="280">
   <br>
   <em>Codex를 더 강력하게 시작하고, 일이 복잡해지면 OMX가 더 나은 프롬프트·워크플로·런타임 지원을 더합니다.</em>
+  <br><br>
+  <strong>OMX와 <a href="https://github.com/Yeachan-Heo/gajae-way">gajae-way</a>를 같이 쓰세요.</strong><br>
+  <sub>터미널에서는 OMX를, 팀 Slack·Discord·Telegram에서는 gajae-way를 쓰면 됩니다. gajae-way는 현재 Antigravity CLI와 gajae-code로 동작하며, Codex 지원은 예정되어 있습니다.</sub>
 </p>
 
 [![npm version](https://img.shields.io/npm/v/oh-my-codex)](https://www.npmjs.com/package/oh-my-codex)
