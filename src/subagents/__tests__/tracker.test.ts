@@ -805,8 +805,10 @@ describe('subagents/tracker', () => {
 
       const guidance = consumeDirectChildReopenContext(cwd, context) ?? '';
       assert.match(guidance, /resume_agent\("child"\)/);
+      assert.match(guidance, /Retry each verified saved agent marked Unavailable once before creating a replacement/);
+      assert.match(guidance, /resume_agent\("unavailable"\)/);
       assert.match(guidance, /unavailable \(status: unavailable; last failure: host refused retry\)/);
-      assert.doesNotMatch(guidance, /resume_agent\("(?:unavailable|fenced|new-launch|root)"\)/);
+      assert.doesNotMatch(guidance, /resume_agent\("(?:fenced|new-launch|root)"\)/);
       const adopted = await readSubagentTrackingState(cwd);
       const newPartition = adopted.sessions['new-launch'];
       assert.equal(newPartition?.leader_thread_id, 'root');
@@ -978,7 +980,7 @@ describe('subagents/tracker', () => {
       threads.legacy = { thread_id: 'legacy', kind: 'subagent', status: 'available', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 };
       writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads } } }));
       const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
-      assert.match(context, /2 more saved subagent id\(s\) omitted/);
+      assert.match(context, /2 more available saved subagent id\(s\) omitted/);
       assert.match(context, /2 more warning\(s\) omitted/);
       assert.doesNotMatch(context, /resume_agent\("legacy"\)/);
     } finally {
@@ -1000,7 +1002,8 @@ describe('subagents/tracker', () => {
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextUnknown, /"child"/);
       assert.match(contextUnknown, /If the native resume_agent tool is callable, use it to reopen the exact saved ID/);
-      assert.match(contextUnknown, /If no native continuation tool is callable, continue in the root/);
+      assert.match(contextUnknown, /If no native continuation tool is callable:/);
+      assert.match(contextUnknown, /attempt one replacement spawn/);
       assert.match(contextUnknown, /use followup_task with target set to the exact saved child ID/);
       assert.match(contextUnknown, /Use send_message for that purpose only if its tool description says it starts a turn/);
       
@@ -1077,7 +1080,7 @@ describe('subagents/tracker', () => {
     }
   });
 
-  it('emits the canonical Silver Rule when no saved subagent is reopenable', () => {
+  it('retries verified unavailable subagents once before replacement guidance', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-4250-tracker-no-reopen-target-'));
     try {
       const path = subagentTrackingPath(cwd);
@@ -1086,9 +1089,11 @@ describe('subagents/tracker', () => {
         child: { thread_id: 'child', kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'unavailable', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 },
       } } } }));
       const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
-      assert.match(context, /No compatible saved subagent id is currently marked reopenable/);
-      assert.doesNotMatch(context, /resume_agent\("child"\)/);
-      assert.ok(context.includes(LEADER_CONDUCTOR_SILVER_RULE), 'no-reopen-target SessionStart carries the canonical Silver Rule');
+      assert.match(context, /Retry each verified saved agent marked Unavailable once before creating a replacement/);
+      assert.match(context, /resume_agent\("child"\)/);
+      assert.equal([...context.matchAll(/resume_agent\("child"\)/g)].length, 1);
+      assert.match(context, /attempt one replacement spawn/);
+      assert.ok(context.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule');
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -1116,11 +1121,12 @@ describe('subagents/tracker', () => {
       // Should emit warning about unavailable resume_agent
       assert.match(contextUnavailable, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailable, /resume_agent\(/);
-      assert.match(contextUnavailable, /Do not spawn a same-role\/same-lane replacement/);
+      assert.match(contextUnavailable, /attempt one replacement spawn/);
+      assert.match(contextUnavailable, /If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent/);
+      assert.match(contextUnavailable, /Use the Leader for delegated work only if subagent creation still fails/);
+      assert.match(contextUnavailable, /For a required independent review, report "independent review unavailable" if no clean reviewer can be started\./);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
       assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
-      assert.match(contextUnavailable, /Ordinary missing-result continuation with unchanged inputs and no verified handle reports "independent review unavailable" and never spawns a replacement/);
-      assert.match(contextUnavailable, /If such a repair lane cannot continue, a clean-start replacement may receive prior findings\/dispositions and the repair diff/);
       
       // With unsupported evidence but without availableTools, still unavailable (not unknown)
       const contextUnavailableNoTools = consumeDirectChildReopenContext(cwd, {
@@ -1135,8 +1141,10 @@ describe('subagents/tracker', () => {
       // Without unsupported evidence, back to unknown state (no tools in inventory)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
-      assert.match(contextUnknown, /never spawns a replacement/);
-      assert.match(contextUnknown, /If such a repair lane cannot continue, a clean-start replacement may receive prior findings\/dispositions and the repair diff/);
+      assert.match(contextUnknown, /If no native continuation tool is callable:/);
+      assert.match(contextUnknown, /attempt one replacement spawn/);
+      assert.match(contextUnknown, /Use the Leader for delegated work only if subagent creation still fails/);
+      assert.match(contextUnknown, /For a required independent review, report "independent review unavailable" if no clean reviewer can be started\./);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
