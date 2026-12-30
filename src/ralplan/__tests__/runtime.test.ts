@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { readModeState, startMode } from '../../modes/base.js';
 import { getBaseStateDir, getStatePath } from '../../state/paths.js';
 import { writeRoleRoutingMarker } from '../../subagents/role-routing-marker.js';
-import { subagentTrackingPath } from '../../subagents/tracker.js';
-import { cancelRalplanConsensus, isCompletedAdvisoryCatchRecovery, runRalplanConsensus, __buildRalplanConsensusGateForTests, type RalplanReviewResult } from '../runtime.js';
+import { readSubagentTrackingState, subagentTrackingPath } from '../../subagents/tracker.js';
+import { cancelRalplanConsensus, isCompletedAdvisoryCatchRecovery, runRalplanConsensus, __buildRalplanConsensusGateForTests, __recordRalplanSubagentTurnForTests, type RalplanReviewResult } from '../runtime.js';
 import { readCurrentRalplanAdvisory } from '../advisory.js';
 import {
   __setRalplanAdvisoryLifecycleHooksForTests,
@@ -190,6 +190,33 @@ describe('ralplan runtime', () => {
       const value = savedOmxEnv[key];
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
+    }
+  });
+
+  it('withholds role-child creation while ownership is unknown and retries after exact proof', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-ralplan-review-proof-'));
+    const sessionId = `ralplan-review-${Date.now()}`;
+    let proven = false;
+    const ownershipResolver = async () => ({
+      ownership: proven ? 'subagent' as const : 'unknown' as const,
+      rootThreadId: 'selected-root',
+      rootAliases: [],
+    });
+    try {
+      await __recordRalplanSubagentTurnForTests(cwd, sessionId, {
+        threadId: 'reviewer-child', role: 'architect', completed: true,
+      }, ownershipResolver);
+      assert.equal((await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads['reviewer-child'], undefined);
+      proven = true;
+      await __recordRalplanSubagentTurnForTests(cwd, sessionId, {
+        threadId: 'reviewer-child', role: 'architect', completed: true,
+      }, ownershipResolver);
+      const recorded = (await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads['reviewer-child'];
+      assert.equal(recorded?.kind, 'subagent');
+      assert.equal(recorded?.role, 'architect');
+      assert.ok(recorded?.completed_at);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
     }
   });
 

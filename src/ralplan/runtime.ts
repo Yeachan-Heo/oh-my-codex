@@ -8,8 +8,10 @@ import {
   updateModeState,
 } from '../modes/base.js';
 import { resolveWritableStateScope } from '../mcp/state-paths.js';
+import { normalizeSessionId, readSessionPointer, resolveSessionPointerContext } from '../hooks/session.js';
 import { requirePersistedHandoffCarrier } from '../state/handoff-carrier.js';
-import { readSubagentTrackingState, recordSubagentTurnForSession } from '../subagents/tracker.js';
+import { readSubagentTrackingState, recordProvenSubagentTurnForSession } from '../subagents/tracker.js';
+import { readLocalSessionMeta, resolveSubagentOwnershipProof } from '../subagents/ancestry.js';
 import { getGatesForStage } from '../quality-gates/index.js';
 import {
   administrativelyAbandonRalplanAdvisory,
@@ -79,25 +81,61 @@ function buildReviewHistory(
   return entries;
 }
 
+type RalplanSubagentTurnInput = {
+  threadId?: string;
+  role?: 'planner' | 'architect' | 'critic' | 'executor';
+  laneId?: string;
+  scope?: string;
+  summary?: string;
+  completed?: boolean;
+  completionSource?: string;
+  preserveCompletionEvidence?: boolean;
+};
+
+type RalplanOwnershipProof = {
+  ownership: 'leader' | 'subagent' | 'unknown';
+  rootThreadId?: string;
+  rootAliases?: string[];
+  provenSubagentThreadIds?: string[];
+};
+
 async function recordRalplanSubagentTurn(
   cwd: string,
   sessionId: string | undefined,
-  input: {
-    threadId?: string;
-    role?: 'planner' | 'architect' | 'critic' | 'executor';
-    laneId?: string;
-    scope?: string;
-    summary?: string;
-    completed?: boolean;
-    completionSource?: string;
-    preserveCompletionEvidence?: boolean;
-  },
+  input: RalplanSubagentTurnInput,
+  ownershipResolver?: (sessionId: string, threadId: string) => Promise<RalplanOwnershipProof>,
 ): Promise<void> {
   const normalizedSessionId = sessionId?.trim();
   const normalizedThreadId = input.threadId?.trim();
   if (!normalizedSessionId || !normalizedThreadId) return;
 
-  await recordSubagentTurnForSession(cwd, {
+  let proof: RalplanOwnershipProof;
+  if (ownershipResolver) {
+    proof = await ownershipResolver(normalizedSessionId, normalizedThreadId);
+  } else {
+    const pointer = await readSessionPointer(resolveSessionPointerContext(cwd)).catch(() => null);
+    const pointerState = pointer?.status === 'usable' ? pointer.state : undefined;
+    const rootThreadId = normalizeSessionId(pointerState?.native_session_id);
+    if (!rootThreadId || normalizeSessionId(pointerState?.session_id) !== normalizeSessionId(normalizedSessionId)) return;
+    const rootAliases = [pointerState?.session_id, pointerState?.native_session_id, pointerState?.owner_omx_session_id,
+      pointerState?.owner_codex_session_id, pointerState?.codex_session_id]
+      .map(normalizeSessionId).filter((value): value is string => Boolean(value));
+    const resolved = await resolveSubagentOwnershipProof({
+      threadId: normalizedThreadId,
+      rootThreadId,
+      rootAliases,
+      readSessionMeta: (id) => readLocalSessionMeta(id, cwd),
+    });
+    proof = { ...resolved, rootThreadId, rootAliases };
+  }
+  if (proof.ownership !== 'subagent' || !proof.rootThreadId) {
+    if (proof.ownership === 'unknown') {
+      console.warn(`[omx] Skipped Ralplan ${input.role ?? 'reviewer'} tracking: child ownership is unproven for ${normalizedThreadId}.`);
+    }
+    return;
+  }
+
+  await recordProvenSubagentTurnForSession(cwd, {
     sessionId: normalizedSessionId,
     threadId: normalizedThreadId,
     mode: input.role,
@@ -108,7 +146,16 @@ async function recordRalplanSubagentTurn(
     ...(input.completed ? { completed: true, completionSource: input.completionSource } : {}),
     ...(input.preserveCompletionEvidence ? { preserveCompletionEvidence: true } : {}),
     kind: 'subagent',
-  }).catch(() => {});
+  }, proof.rootThreadId, proof.rootAliases, proof.provenSubagentThreadIds).catch(() => {});
+}
+
+export function __recordRalplanSubagentTurnForTests(
+  cwd: string,
+  sessionId: string,
+  input: RalplanSubagentTurnInput,
+  ownershipResolver: (sessionId: string, threadId: string) => Promise<RalplanOwnershipProof>,
+): Promise<void> {
+  return recordRalplanSubagentTurn(cwd, sessionId, input, ownershipResolver);
 }
 
 function isApprovingReviewPair(

@@ -89,6 +89,7 @@ import {
 } from './notify-hook/team-worker.js';
 import { DEFAULT_MARKER } from './tmux-hook-engine.js';
 import { sameFilePath } from '../utils/paths.js';
+import { resolveSubagentOwnershipProof, readLocalSessionMeta } from '../subagents/ancestry.js';
 import {
   MAX_NOTIFY_ARGV_JSON_BYTES,
   extractRawJsonStringField,
@@ -496,6 +497,7 @@ function isNotifyFallbackTaskCompletePayload(payload: Record<string, unknown>): 
 interface LeaderNotifyWriteDecision {
   readonly context: ResolvedPromptTurnContext;
   readonly pointerContext: SessionPointerContext;
+  readonly selectedPointer: Awaited<ReturnType<typeof readSessionPointer>>;
   readonly scope?: NotifyStateScope;
 }
 
@@ -589,11 +591,12 @@ async function resolveLeaderNotifyWriteDecision(
     nowIso: new Date().toISOString(),
   });
   const preflightedContext = await preflightLeaderNotifyTarget(stateDir, context);
-  if (preflightedContext.status !== 'authorized') return { context: preflightedContext, pointerContext };
-  if (context.status !== 'authorized') return { context, pointerContext };
+  if (preflightedContext.status !== 'authorized') return { context: preflightedContext, pointerContext, selectedPointer };
+  if (context.status !== 'authorized') return { context, pointerContext, selectedPointer };
   return {
     context: preflightedContext,
     pointerContext,
+    selectedPointer,
     scope: {
       targetSessionId: preflightedContext.authorization.targetSessionId,
       ownerCodexSessionId: preflightedContext.authorization.ownerCodexSessionId,
@@ -775,13 +778,36 @@ async function main() {
   }
 
   // 0.5. Track leader + native subagent thread activity (lead session only)
+  let notifyOwnership: 'leader' | 'subagent' | 'unknown' = 'unknown';
+  let provenSubagentThreadIds: string[] = [];
   if (!isTeamWorker && canWriteLeaderScopedState) {
     try {
       const threadId = safeString(payload['thread-id'] || payload.thread_id || '');
       const turnId = safeString(payload['turn-id'] || payload.turn_id || '');
       const effectiveSessionId = getEffectiveSessionId();
-      if (effectiveSessionId && threadId) {
-        const { readSubagentTrackingState, recordSubagentTurnForSession } = await import('../subagents/tracker.js');
+      const pointer = leaderWriteDecision?.selectedPointer;
+      const pointerState = pointer?.status === 'usable' ? pointer.state : undefined;
+      const rootThreadId = normalizeSessionId(pointerState?.native_session_id);
+      const pointerSessionId = normalizeSessionId(pointerState?.session_id);
+      const rootAliases = [
+        pointerState?.session_id,
+        pointerState?.native_session_id,
+        pointerState?.owner_omx_session_id,
+        pointerState?.owner_codex_session_id,
+        pointerState?.codex_session_id,
+      ].map(normalizeSessionId).filter((value): value is string => Boolean(value));
+      if (effectiveSessionId && threadId && rootThreadId && pointerSessionId === normalizeSessionId(effectiveSessionId)) {
+        const proof = await resolveSubagentOwnershipProof({
+          threadId,
+          rootThreadId,
+          rootAliases,
+          readSessionMeta: (id) => readLocalSessionMeta(id, cwd),
+        });
+        notifyOwnership = proof.ownership;
+        provenSubagentThreadIds = proof.provenSubagentThreadIds;
+      }
+      if (effectiveSessionId && threadId && notifyOwnership !== 'unknown') {
+        const { readSubagentTrackingState, recordProvenSubagentTurnForSession } = await import('../subagents/tracker.js');
         const { resolveSubagentFinalOutputReference } = await import('../subagents/output.js');
         // Native SubagentStop completion is authoritative. A trailing notify
         // turn-complete for the same child must not erase that terminal
@@ -791,10 +817,10 @@ async function main() {
           ? (await readSubagentTrackingState(cwd).catch(() => null))
             ?.sessions?.[effectiveSessionId]?.threads?.[threadId]
           : undefined;
-        const preserveTerminalNativeChild = existingThread?.kind === 'subagent'
+        const preserveTerminalNativeChild = notifyOwnership === 'subagent' && existingThread?.kind === 'subagent'
           && existingThread.completed_at !== undefined
           && existingThread.completion_source === 'native_stop_event';
-        const fallbackTrackedThread = isNotifyFallbackTaskComplete
+        const fallbackTrackedThread = isNotifyFallbackTaskComplete && notifyOwnership === 'subagent'
           ? (await readSubagentTrackingState(cwd).catch(() => null))
             ?.sessions?.[effectiveSessionId]?.threads?.[threadId]
           : undefined;
@@ -805,11 +831,15 @@ async function main() {
                 ...(turnId ? { turnId } : {}),
               }).catch(() => null)
             : null;
-          await recordSubagentTurnForSession(cwd, {
+          if (!rootThreadId) return;
+          await recordProvenSubagentTurnForSession(cwd, {
             sessionId: effectiveSessionId,
             threadId,
             ...(turnId ? { turnId } : {}),
             timestamp: new Date().toISOString(),
+            kind: notifyOwnership,
+            ownershipProven: true,
+            ...(notifyOwnership === 'subagent' && rootThreadId ? { leaderThreadId: rootThreadId } : {}),
             mode: safeString(payload.mode || ''),
             ...(isNotifyFallbackTaskComplete
               ? {
@@ -818,7 +848,7 @@ async function main() {
                   ...(resolvedOutputRef?.ok ? { finalOutputRef: resolvedOutputRef.reference } : {}),
                 }
               : {}),
-          });
+          }, rootThreadId, rootAliases, provenSubagentThreadIds);
         }
       }
     } catch {
@@ -842,6 +872,7 @@ async function main() {
     input_message_count: normalizedInputMessages.length,
     output_preview: (payload['last-assistant-message'] || payload.last_assistant_message || '')
       .slice(0, 200),
+    ...(isNotifyFallbackTaskComplete && notifyOwnership === 'unknown' ? { ownership: 'unknown' } : {}),
   };
 
   const logFile = join(logsDir, `turns-${new Date().toISOString().split('T')[0]}.jsonl`);

@@ -650,6 +650,7 @@ describe('notify-fallback watcher', () => {
       assert.equal(turnLines.length, 1);
       assert.match(turnLines[0], new RegExp(freshTurn));
       assert.doesNotMatch(turnLines[0], new RegExp(staleTurn));
+      assert.equal((JSON.parse(turnLines[0]!) as Record<string, unknown>).ownership, 'unknown');
 
       const fallbackLog = join(wd, '.omx', 'logs', `notify-fallback-${new Date().toISOString().split('T')[0]}.jsonl`);
       const fallbackEntries = await readJsonLines(fallbackLog);
@@ -657,9 +658,8 @@ describe('notify-fallback watcher', () => {
 
       const tracking = JSON.parse(await readFile(join(wd, '.omx', 'state', 'subagent-tracking.json'), 'utf-8'));
       const completedThread = tracking.sessions?.[sid]?.threads?.[threadId];
-      assert.equal(completedThread?.completed_at ? true : false, true);
-      assert.equal(completedThread?.last_completed_turn_id, freshTurn);
-      assert.equal(completedThread?.completion_source, 'notify-fallback-watcher');
+      assert.equal(completedThread?.completed_at, undefined, 'unproven ancestry cannot update the tracker');
+      assert.equal(completedThread?.last_completed_turn_id, undefined);
     } finally {
       await rm(wd, { recursive: true, force: true });
       await rm(tempHome, { recursive: true, force: true });

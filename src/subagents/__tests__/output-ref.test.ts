@@ -109,6 +109,12 @@ describe('subagent exact final output references', () => {
       turn_id: turnId,
       transcript_path: null,
       agent_transcript_path: transcriptPath,
+    }, {
+      cwd,
+      selectedPointerForTest: {
+        status: 'usable',
+        state: { session_id: SESSION_ID, native_session_id: PARENT_ID },
+      } as never,
     });
   }
 

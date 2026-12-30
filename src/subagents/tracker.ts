@@ -139,6 +139,8 @@ export interface RecordSubagentTurnInput {
   agentPath?: string;
   kind?: 'leader' | 'subagent';
   leaderThreadId?: string;
+  /** Transient exact transcript proof; never persisted as tracker schema. */
+  ownershipProven?: boolean;
   nativeStarted?: boolean;
   completed?: boolean;
   completionSource?: string;
@@ -1283,9 +1285,13 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   const requestedLeaderWouldReclassifySubagent = requestedLeaderThread?.kind === 'subagent';
   const requestedSessionLeaderThreadId = requestedLeaderWouldReclassifySubagent ? undefined : requestedLeaderThreadId;
   const preserveExistingSubagent = existingKind === 'subagent' && requestedKind !== 'subagent';
-  const preserveKnownLeader = requestedKind === 'subagent' && (existingKind === 'leader' || existingLeaderThreadId === threadId);
+  const preserveKnownLeader = input.ownershipProven !== true
+    && requestedKind === 'subagent'
+    && (existingKind === 'leader' || existingLeaderThreadId === threadId);
   const leaderThreadId = preserveKnownLeader
     ? existingLeaderThreadId || threadId
+    : input.ownershipProven
+      ? requestedLeaderThreadId || (requestedKind === 'leader' ? threadId : undefined)
     : existingLeaderThreadId || requestedSessionLeaderThreadId || (requestedKind === 'subagent' || preserveExistingSubagent ? undefined : threadId);
   const kind = preserveKnownLeader
     ? 'leader'
@@ -1416,6 +1422,62 @@ export async function recordSubagentTurnForSession(cwd: string, input: RecordSub
     const strict = readSubagentTrackingStateStrictSync(cwd);
     if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
     const next = recordSubagentTurn(strict.state, input);
+    context.assertOwnership();
+    writeSubagentTrackingStateSync(cwd, next, context.publish);
+    return next;
+  });
+}
+
+/** Record an exact-proof notify event and reconcile every partition correlated with its selected root. */
+export async function recordProvenSubagentTurnForSession(
+  cwd: string,
+  input: RecordSubagentTurnInput,
+  rootThreadId: string,
+  rootAliases: readonly string[] = [],
+  provenSubagentThreadIds: readonly string[] = [input.threadId],
+): Promise<SubagentTrackingState> {
+  const sessionId = input.sessionId.trim();
+  const threadId = input.threadId.trim();
+  const rootId = rootThreadId.trim();
+  if (!sessionId || !threadId || !rootId) return readSubagentTrackingState(cwd);
+  const roots = new Set([rootId, ...rootAliases.map((id) => id.trim()).filter(Boolean)]);
+  const provenChildren = new Set([threadId, ...provenSubagentThreadIds.map((id) => id.trim()).filter(Boolean)]);
+  const timestamp = input.timestamp ?? new Date().toISOString();
+  return withCrossProcessFileLockSync(subagentTrackingPath(cwd), (context) => {
+    const strict = readSubagentTrackingStateStrictSync(cwd);
+    if (!strict.ok) throw new Error('Malformed subagent tracker authority state');
+    let next = recordSubagentTurn(strict.state, {
+      ...input,
+      timestamp,
+      kind: input.kind ?? 'subagent',
+      ownershipProven: true,
+      leaderThreadId: input.kind === 'leader' ? threadId : rootId,
+    });
+    for (const [partitionId, session] of Object.entries(next.sessions)) {
+      const correlated = partitionId === sessionId
+        || session.session_id === sessionId
+        || provenChildren.has(partitionId)
+        || provenChildren.has(session.session_id)
+        || roots.has(partitionId)
+        || roots.has(session.session_id)
+        || roots.has(session.leader_thread_id ?? '')
+        || Object.values(session.threads).some((thread) => roots.has(thread.direct_child_root_id ?? ''));
+      if (!correlated) continue;
+      const threads = { ...session.threads };
+      for (const [id, thread] of Object.entries(threads)) {
+        if (roots.has(id)) {
+          if (thread.kind !== 'leader') threads[id] = { ...thread, kind: 'leader' };
+        } else if (provenChildren.has(id) && thread.kind !== 'subagent') {
+          threads[id] = { ...thread, kind: 'subagent' };
+        }
+      }
+      next.sessions[partitionId] = {
+        ...session,
+        leader_thread_id: rootId,
+        updated_at: timestamp,
+        threads,
+      };
+    }
     context.assertOwnership();
     writeSubagentTrackingStateSync(cwd, next, context.publish);
     return next;
@@ -1919,14 +1981,25 @@ export function recordNativeSubagentAuthorityObservation(
       }
     }
     for (const sessionId of sessionIds) {
-      if (parentThreadId && parentThreadId !== childThreadId) {
-        next = recordSubagentTurn(next, { sessionId, threadId: parentThreadId, kind: 'leader', timestamp });
+      if (rootNativeSessionId && parentThreadId && parentThreadId !== childThreadId) {
+        const parentIsSelectedRoot = parentThreadId === rootNativeSessionId;
+        next = recordSubagentTurn(next, {
+          sessionId,
+          threadId: parentThreadId,
+          kind: parentIsSelectedRoot ? 'leader' : 'subagent',
+          ...(!parentIsSelectedRoot ? { leaderThreadId: rootNativeSessionId } : {}),
+          ownershipProven: authorityEvidence === 'valid' && Boolean(rootNativeSessionId),
+          timestamp,
+        });
       }
       next = recordSubagentTurn(next, {
         sessionId,
         threadId: childThreadId,
         kind: 'subagent',
-        ...(parentThreadId && parentThreadId !== childThreadId ? { leaderThreadId: parentThreadId } : {}),
+        ...(authorityEvidence === 'valid' && rootNativeSessionId && parentThreadId && parentThreadId !== childThreadId
+          ? { leaderThreadId: rootNativeSessionId }
+          : {}),
+        ownershipProven: authorityEvidence === 'valid' && Boolean(rootNativeSessionId),
         mode: observation.mode,
         agentNickname: observation.agentNickname,
         agentPath: observation.agentPath,

@@ -1365,6 +1365,27 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('does not infer parent or child ownership when the selected root is absent', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-tracker-no-root-'));
+    try {
+      recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['canonical'],
+        childThreadId: 'child',
+        parentThreadId: 'unproven-parent',
+        rootNativeSessionId: '',
+        authorityEvidence: 'absent',
+      });
+      const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
+      const threads = state.sessions.canonical.threads;
+      assert.equal(threads['unproven-parent'], undefined);
+      assert.equal(threads.child.kind, 'subagent');
+      assert.equal(threads.child.leader_thread_id, undefined);
+      assert.equal(state.sessions.canonical.leader_thread_id, undefined);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('can record an explicitly spawned subagent as subagent even when it is the first seen thread', () => {
     let state = createSubagentTrackingState();
     state = recordSubagentTurn(state, {

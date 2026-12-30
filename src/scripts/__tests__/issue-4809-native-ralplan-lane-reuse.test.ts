@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { ralplanCommand } from '../../cli/ralplan.js';
 import { writeSessionStart } from '../../hooks/session.js';
 import { executeStateOperation } from '../../state/operations.js';
-import { readSubagentTrackingState } from '../../subagents/tracker.js';
+import { readSubagentTrackingState, recordSubagentTurnForSession } from '../../subagents/tracker.js';
 import { dispatchCodexNativeHook } from '../codex-native-hook.js';
 
 const CANONICAL_SESSION = 'omx-autopilot-ralplan-session';
@@ -161,6 +161,44 @@ describe('#4809 native Ralplan Architect lane dispatch', () => {
       });
     }
   }
+
+  it('skips a stale reviewer row until exact Parent metadata appears, then resolves it on retry', async () => {
+    await setupRalplanFixture({ autopilot: false });
+    const candidateId = `stale-architect-${Date.now()}`;
+    const startedAt = new Date(Date.now() + 1_000).toISOString();
+    await recordSubagentTurnForSession(cwd, {
+      sessionId: CANONICAL_SESSION,
+      threadId: candidateId,
+      kind: 'subagent',
+      role: 'architect',
+      mode: 'architect',
+      timestamp: startedAt,
+    });
+    const dispatch = () => dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: NATIVE_ROOT,
+      thread_id: NATIVE_ROOT,
+      tool_name: 'collaboration.spawn_agent',
+      tool_input: { agent_role: 'architect', prompt: 'private reviewer prompt' },
+    }, { cwd });
+    await dispatch();
+    let decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.at(-1)?.prior_child_id, 'unknown');
+
+    const codexHomePath = process.env.CODEX_HOME;
+    assert.ok(codexHomePath);
+    const now = new Date();
+    const transcriptDir = join(codexHomePath, 'sessions', String(now.getUTCFullYear()), String(now.getUTCMonth() + 1).padStart(2, '0'), String(now.getUTCDate()).padStart(2, '0'));
+    await mkdir(transcriptDir, { recursive: true });
+    await writeFile(join(transcriptDir, `rollout-${candidateId}.jsonl`), `${JSON.stringify({
+      type: 'session_meta',
+      payload: { id: candidateId, source: { subagent_spawn: { parent_thread_id: NATIVE_ROOT } } },
+    })}\n`);
+    await dispatch();
+    decisions = dispatchDecisions(await readSubagentTrackingState(cwd));
+    assert.equal(decisions.at(-1)?.prior_child_id, candidateId);
+  });
 
   async function startAgentChild(
     childId: string,

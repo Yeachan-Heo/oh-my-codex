@@ -52,6 +52,7 @@ import {
 
 import { readRoleRoutingMarker, writeRoleRoutingMarker } from "../subagents/role-routing-marker.js";
 import { resolveSubagentFinalOutputReference } from "../subagents/output.js";
+import { resolveSelectedSubagentOwnership, resolveSelectedSubagentOwnershipProof } from "../subagents/ancestry.js";
 import {
   readCurrentRalplanAdvisory,
   reconcileRalplanAdvisory,
@@ -271,6 +272,8 @@ interface NativeHookDispatchOptions {
   reconcileHudForPromptSubmitFn?: typeof reconcileHudForPromptSubmit;
   /** @internal Deterministic Advisory reconciliation failure seam for hook tests. */
   reconcileRalplanAdvisoryFn?: typeof reconcileRalplanAdvisory;
+  /** @internal Exact selected-pointer seam for subagent ownership tests. */
+  selectedPointerForTest?: Awaited<ReturnType<typeof readSessionPointer>>;
   /** @internal Deterministic Advisory detect/read race seam for native-hook tests. */
 }
 
@@ -500,6 +503,7 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
 
     const payload = safeObject(firstRecord.payload);
     const source = safeObject(payload.source);
+    const subagentSpawn = safeObject(source.subagent_spawn);
     const subagent = safeObject(source.subagent);
     const threadSpawn = safeObject(subagent.thread_spawn);
     // Codex has emitted both nested `thread_spawn.parent_thread_id` and
@@ -507,10 +511,25 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
     // string `source.subagent`) session metadata. Missing name metadata must
     // still yield a descriptive child observation (fallback HUD ID), not drop
     // an otherwise valid active child.
-    const parentThreadId = safeString(threadSpawn.parent_thread_id).trim()
+    const parentThreadId = safeString(subagentSpawn.parent_thread_id).trim()
+      || safeString(threadSpawn.parent_thread_id).trim()
       || safeString(subagent.parent_thread_id).trim()
       || safeString(payload.parent_thread_id).trim();
-    if (!parentThreadId) return null;
+    const hasParentDeclaration = Object.hasOwn(subagentSpawn, "parent_thread_id")
+      || Object.hasOwn(threadSpawn, "parent_thread_id")
+      || Object.hasOwn(subagent, "parent_thread_id")
+      || Object.hasOwn(payload, "parent_thread_id");
+    const hasChildShapeDeclaration = Object.hasOwn(source, "subagent_spawn")
+      || Object.hasOwn(source, "subagent")
+      || Object.hasOwn(subagent, "thread_spawn");
+    const childShaped = Boolean(parentThreadId)
+      || hasParentDeclaration
+      || hasChildShapeDeclaration
+      || safeString(payload.thread_source).trim().toLowerCase() === "subagent"
+      || typeof source.subagent === "string"
+      || Object.keys(subagentSpawn).length > 0
+      || Object.keys(threadSpawn).length > 0;
+    if (!childShaped) return null;
 
     const agentNickname = safeString(
       threadSpawn.agent_nickname
@@ -654,26 +673,6 @@ async function revokeObservedNativeSubagentAuthority(
       }).catch(() => {});
     }
   }
-}
-
-async function nativeSubagentSessionStartBelongsToCanonicalSession(
-  cwd: string,
-  canonicalSessionId: string,
-  currentSessionState: SessionState | null,
-  metadata: NativeSubagentSessionStartMetadata,
-): Promise<boolean> {
-  const parentThreadId = metadata.parentThreadId.trim();
-  if (!parentThreadId) return false;
-
-  const currentNativeSessionId = safeString(currentSessionState?.native_session_id).trim();
-  if (currentNativeSessionId && currentNativeSessionId === parentThreadId) {
-    return true;
-  }
-
-  const summary = await readSubagentSessionSummary(cwd, canonicalSessionId).catch(() => null);
-  if (!summary) return false;
-  if (summary.leaderThreadId === parentThreadId) return true;
-  return summary.allThreadIds.includes(parentThreadId);
 }
 
 async function isNativeSubagentHook(
@@ -22863,12 +22862,13 @@ function resolveTrackedRalplanRole(
   return normalizeRalplanDispatchRole(thread.role) ?? normalizeRalplanDispatchRole(thread.mode);
 }
 
-function findPriorRalplanRoleChild(
+async function findPriorRalplanRoleChild(
   trackingState: SubagentTrackingState,
+  cwd: string,
   sessionId: string,
   role: RalplanDispatchRole,
   runStartedAt: string | undefined,
-): TrackedSubagentThread | null {
+): Promise<TrackedSubagentThread | null> {
   const session = trackingState.sessions[sessionId];
   if (!session) return null;
   const startedAtMs = runStartedAt ? Date.parse(runStartedAt) : Number.NaN;
@@ -22887,7 +22887,10 @@ function findPriorRalplanRoleChild(
     if (lastSeen !== 0) return lastSeen;
     return (Date.parse(right.first_seen_at) || 0) - (Date.parse(left.first_seen_at) || 0);
   });
-  return candidates[0] ?? null;
+  for (const candidate of candidates) {
+    if (await resolveSelectedSubagentOwnership(cwd, sessionId, candidate.thread_id) === "subagent") return candidate;
+  }
+  return null;
 }
 
 function resolveRalplanDispatchChildCompletion(
@@ -23158,7 +23161,7 @@ async function evaluateRalplanNativeSkillDispatch(input: {
 
   const runStartedAt = resolveRalplanDispatchRunStartedAt(ralplanState, activeState);
   const priorThread = action === "spawn"
-    ? findPriorRalplanRoleChild(trackingState, sessionId, role, runStartedAt)
+    ? await findPriorRalplanRoleChild(trackingState, cwd, sessionId, role, runStartedAt)
     : (continuationTarget ? findTrackedThreadForChild(trackingState, sessionId, continuationTarget) : null);
   const priorChildId = action === "continue"
     ? (continuationTarget || "unknown")
@@ -23488,6 +23491,7 @@ async function recordNativeSubagentHookStart(
   cwd: string,
   payload: CodexHookPayload,
   desktopSessionId?: string,
+  selectedPointer?: Awaited<ReturnType<typeof readSessionPointer>>,
 ): Promise<void> {
   // A Team worker can share its leader's pointer without owning that root.
   if (hasRawTeamWorkerDeclaration()) return;
@@ -23495,7 +23499,7 @@ async function recordNativeSubagentHookStart(
   const transcriptPath = readStrictStopPayloadTranscriptPath(payload);
   if (!agentId || !transcriptPath) return;
 
-  const pointer = await readSessionPointer(resolveSessionPointerContext(cwd));
+  const pointer = selectedPointer ?? await readSessionPointer(resolveSessionPointerContext(cwd));
   const state = pointer.status === "usable" ? pointer.state : null;
   const rootNativeSessionId = normalizeSessionId(state?.native_session_id);
   if (!state || !rootNativeSessionId
@@ -23509,6 +23513,8 @@ async function recordNativeSubagentHookStart(
   if (!eventCandidates.includes(rootNativeSessionId) && !eventCandidates.includes(agentId)) return;
   const metadata = readNativeSubagentSessionStartMetadata(transcriptPath);
   if (!metadata) return;
+  const proof = await resolveSelectedSubagentOwnershipProof(cwd, state.session_id, agentId, transcriptPath, pointer);
+  if (proof.ownership !== "subagent" || proof.rootThreadId !== rootNativeSessionId) return;
 
   const eventId = readUnambiguousSessionStartNativeId(payload);
   const transcriptChildId = normalizeSessionId(metadata.childSessionId);
@@ -23524,13 +23530,12 @@ async function recordNativeSubagentHookStart(
     await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, implicatedChildThreadIds, "identity_untrusted");
     return;
   }
-  if (!childShaped && rolloutRootId === undefined) return;
-
   const turnId = readPayloadTurnId(payload) || undefined;
   const mode = metadata.agentRole ?? safeString(payload.agent_type).trim();
-  if (metadata.parentThreadId === rootNativeSessionId && rolloutRootId === rootNativeSessionId) {
-    const rootContext = resolvePersistedReopenRootContext(cwd, state.session_id,
-      childShaped ? { session_id: rolloutRootId } : payload, state);
+  if (proof.rootThreadId === rootNativeSessionId && proof.provenSubagentThreadIds.includes(agentId)) {
+    const rootContext = selectedPointer
+      ? { ok: true as const, sessionId: state.session_id, rootNativeSessionId }
+      : resolvePersistedReopenRootContext(cwd, state.session_id, { session_id: rootNativeSessionId }, state);
     if (!rootContext.ok) return;
     await recordNativeSubagentSessionStart(cwd, rootContext.sessionId, agentId, { ...metadata, agentRole: mode },
       transcriptPath, rootContext.rootNativeSessionId, "valid", [], { turnId });
@@ -23538,24 +23543,7 @@ async function recordNativeSubagentHookStart(
     return;
   }
 
-  if (metadata.parentThreadId !== rootNativeSessionId) {
-    // A different parent invalidates any prior direct-child authority. Keep
-    // the descriptive start only if the immediate parent is already tracked.
-    const belongs = await nativeSubagentSessionStartBelongsToCanonicalSession(cwd, state.session_id, state, metadata);
-    await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, [agentId], "foreign_parent");
-    if (!belongs) return;
-  }
-  await recordSubagentTurnForSession(cwd, {
-    sessionId: state.session_id,
-    threadId: agentId,
-    turnId,
-    kind: "subagent",
-    mode,
-    agentNickname: metadata.agentNickname,
-    agentPath: metadata.agentPath,
-    nativeStarted: true,
-  }).catch(() => {});
-  await correlateRalplanDispatchChildFromStart(cwd, state.session_id, agentId, mode);
+  await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, [agentId], "foreign_parent");
 }
 
 export async function dispatchCodexNativeHook(
@@ -23588,7 +23576,8 @@ export async function dispatchCodexNativeHook(
     }
   }
   if (hookEventName === "SubagentStart") {
-    await recordNativeSubagentHookStart(cwd, payload, options.desktopSessionId);
+    await recordNativeSubagentHookStart(cwd, payload, options.desktopSessionId,
+      desktopPointer ?? options.selectedPointerForTest);
     return { hookEventName, omxEventName, skillState: null, outputJson: null };
   }
   if (hookEventName === "SubagentStop") {
@@ -23597,15 +23586,22 @@ export async function dispatchCodexNativeHook(
     const agentId = normalizeSessionId(safeString(payload.agent_id).trim());
     let sessionId: string | null = null;
     let pluginDiscoveryCwd: string | undefined;
+    let selectedPointer: Awaited<ReturnType<typeof readSessionPointer>> | undefined;
+    let selectedStopProof: Awaited<ReturnType<typeof resolveSelectedSubagentOwnershipProof>> | undefined;
+    let stopOwnershipProof: Awaited<ReturnType<typeof resolveSelectedSubagentOwnershipProof>> | undefined;
     if (eventSessionId && agentId && eventSessionId === agentId) {
       // As with modern starts, a Team worker cannot use the shared leader pointer.
       if (hasRawTeamWorkerDeclaration()) {
         return { hookEventName, omxEventName, skillState: null, outputJson: null };
       }
-      const pointer = desktopPointer ?? await readSessionPointer(resolveSessionPointerContext(cwd));
+      const pointer = desktopPointer ?? options.selectedPointerForTest ?? await readSessionPointer(resolveSessionPointerContext(cwd));
+      selectedPointer = pointer;
       if (pointer.status === "usable" && pointer.state && !sessionPointerAliases(pointer.state).has(agentId)) {
-        const summary = await readSubagentSessionSummary(cwd, pointer.state.session_id);
-        if (summary?.allSubagentThreadIds.includes(agentId)) sessionId = pointer.state.session_id;
+        const candidateSessionId = pointer.state.session_id;
+        selectedStopProof = await resolveSelectedSubagentOwnershipProof(
+          cwd, candidateSessionId, agentId, readSubagentCompletionTranscriptPath(payload), pointer,
+        );
+        if (selectedStopProof.ownership === "subagent") sessionId = candidateSessionId;
       }
     } else if (eventSessionId && agentId) {
       const authoritativeTeamWorker = hasRawTeamWorkerDeclaration()
@@ -23616,18 +23612,31 @@ export async function dispatchCodexNativeHook(
         sessionId = eventSessionId;
         pluginDiscoveryCwd = authoritativeTeamWorker.canonicalLeaderCwd;
       } else {
-        const pointer = desktopPointer ?? await readSessionPointer(resolveSessionPointerContext(cwd));
+        const pointer = desktopPointer ?? options.selectedPointerForTest ?? await readSessionPointer(resolveSessionPointerContext(cwd));
+        selectedPointer = pointer;
         if (pointer.status === "usable" && pointer.state && !sessionPointerAliases(pointer.state).has(agentId)) {
           const candidateSessionId = pointer.state.session_id;
-          const summary = await readSubagentSessionSummary(cwd, candidateSessionId);
-          if (payloadMatchesSessionPointer(eventSessionId, pointer.state)
-            || summary?.allThreadIds.includes(eventSessionId)) {
+          const proof = await resolveSelectedSubagentOwnershipProof(
+            cwd, candidateSessionId, agentId, readSubagentCompletionTranscriptPath(payload), pointer,
+          );
+          selectedStopProof = proof;
+          if (proof.ownership === "subagent"
+            && (payloadMatchesSessionPointer(eventSessionId, pointer.state)
+              || proof.provenSubagentThreadIds.includes(eventSessionId))) {
             sessionId = candidateSessionId;
           }
         }
       }
     }
     if (sessionId && agentId) {
+      if (!hasRawTeamWorkerDeclaration()) {
+        stopOwnershipProof = selectedStopProof ?? await resolveSelectedSubagentOwnershipProof(
+          cwd, sessionId, agentId, readSubagentCompletionTranscriptPath(payload), selectedPointer,
+        );
+        if (stopOwnershipProof.ownership !== "subagent") {
+          return { hookEventName, omxEventName, skillState: null, outputJson: null };
+        }
+      }
       try {
         const turnId = readPayloadTurnId(payload) || undefined;
         const finalOutputRef = await resolveSubagentCompletionOutputRef(agentId, payload, turnId);
@@ -23636,6 +23645,9 @@ export async function dispatchCodexNativeHook(
           threadId: agentId,
           turnId,
           kind: "subagent",
+          ...(stopOwnershipProof?.rootThreadId
+            ? { ownershipProven: true, leaderThreadId: stopOwnershipProof.rootThreadId }
+            : {}),
           mode: safeString(payload.agent_type).trim() || undefined,
           completed: true,
           completionSource: "native_stop_event",
@@ -23752,7 +23764,7 @@ export async function dispatchCodexNativeHook(
   const explicitThreadId = readPayloadThreadId(payload);
   const threadId = explicitThreadId || safeString(rawPayloadSessionAlias).trim();
   const turnId = safeString(payload.turn_id ?? payload.turnId).trim();
-  const pointer = desktopPointer ?? await readSessionPointer(pointerContext);
+  const pointer = desktopPointer ?? options.selectedPointerForTest ?? await readSessionPointer(pointerContext);
   const currentSessionState = pointer.status === "usable" ? pointer.state ?? null : null;
   if (hookEventName && NATIVE_SUBAGENT_ACTIVITY_HOOK_EVENTS.has(hookEventName) && currentSessionState) {
     await recordNativeSubagentHookActivity(cwd, payload, currentSessionState);
@@ -23816,7 +23828,6 @@ export async function dispatchCodexNativeHook(
   } else if (hookEventName === "SessionStart" && (nativeSessionId || readNativeSubagentSessionStartMetadata(sessionStartTranscriptPath))) {
     const transcriptPath = sessionStartTranscriptPath;
     const subagentSessionStart = readNativeSubagentSessionStartMetadata(transcriptPath);
-    const eventChildIdentity = readUnambiguousSessionStartNativeId(payload);
     const implicatedChildThreadIds = [...new Set([
       nativeSessionId,
       subagentSessionStart?.childSessionId ?? "",
@@ -23849,14 +23860,22 @@ export async function dispatchCodexNativeHook(
           "absent",
           implicatedChildThreadIds,
         );
+      } else if (!subagentSessionStart.parentThreadId.trim()) {
+        // Child-shaped metadata without Parent is only an observation. It
+        // cannot authorize root reconciliation or tracker attribution.
+        skipCanonicalSessionStartContext = true;
+        resolvedNativeSessionId = nativeSessionId;
+        allowImplicitSessionSideEffects = false;
       } else if (canonicalSessionId) {
-        const belongsToCanonicalSession = await nativeSubagentSessionStartBelongsToCanonicalSession(
+        const ownershipProof = await resolveSelectedSubagentOwnershipProof(
           cwd,
           canonicalSessionId,
-          currentSessionState,
-          subagentSessionStart,
+          nativeSessionId,
+          transcriptPath,
+          pointer,
         );
-        if (belongsToCanonicalSession) {
+        if (ownershipProof.ownership === "subagent"
+          && ownershipProof.rootThreadId === safeString(currentSessionState?.native_session_id).trim()) {
           resolvedNativeSessionId = nativeSessionId;
           recordedNativeSubagentSessionStart = true;
           await recordNativeSubagentSessionStart(
@@ -23865,19 +23884,14 @@ export async function dispatchCodexNativeHook(
             nativeSessionId,
             subagentSessionStart,
             transcriptPath,
-            eventChildIdentity.ok
-              && eventChildIdentity.value === nativeSessionId
-              && subagentSessionStart.childSessionId === nativeSessionId
-              ? safeString(currentSessionState?.native_session_id).trim()
-              : "",
-            eventChildIdentity.ok
-              && eventChildIdentity.value === nativeSessionId
-              && subagentSessionStart.childSessionId === nativeSessionId
-              && safeString(currentSessionState?.native_session_id).trim()
-              ? "valid"
-              : "untrusted",
+            safeString(currentSessionState?.native_session_id).trim(),
+            "valid",
             implicatedChildThreadIds,
           );
+        } else if (ownershipProof.ownership === "unknown") {
+          skipCanonicalSessionStartContext = true;
+          resolvedNativeSessionId = nativeSessionId;
+          allowImplicitSessionSideEffects = false;
         } else {
           skipCanonicalSessionStartContext = true;
           resolvedNativeSessionId =
@@ -23892,22 +23906,11 @@ export async function dispatchCodexNativeHook(
           );
         }
       } else {
-        // No canonical leader session is resolved in this worktree yet. Still
-        // register the child thread under its parent so its later Stop is
-        // recognized as subagent-scoped, skip leader SessionStart context, and
-        // do not reconcile the child as a new root session.
+        // Without a selected canonical root, child-shaped metadata remains
+        // unknown and must not be used to create tracker ownership.
         skipCanonicalSessionStartContext = true;
         resolvedNativeSessionId = nativeSessionId;
-        await recordNativeSubagentSessionStart(
-          cwd,
-          canonicalSessionId,
-          nativeSessionId,
-          subagentSessionStart,
-          transcriptPath,
-          "",
-          "absent",
-          implicatedChildThreadIds,
-        );
+        allowImplicitSessionSideEffects = false;
       }
     } else if (declaredTeamWorker) {
       if (authoritativeWorkerPayloadSessionId && authoritativeWorkerPayloadSessionId === nativeSessionId) {
@@ -24071,22 +24074,14 @@ export async function dispatchCodexNativeHook(
       safeString(currentSessionState?.native_session_id).trim(),
     )
     : false;
-  const isSubagentStop = hookEventName === "Stop"
-    ? (await Promise.all(
-      [...new Set([
-        canonicalSessionId,
-        safeString(currentSessionState?.session_id).trim(),
-      ].filter(Boolean))]
-        .map((candidateSessionId) => isNativeSubagentHook(
-          cwd,
-          candidateSessionId,
-          nativeSessionId,
-          threadId,
-          candidateSessionId === safeString(currentSessionState?.session_id).trim()
-            ? safeString(currentSessionState?.native_session_id).trim()
-            : "",
-        )),
-    )).some(Boolean)
+  const isSubagentStop = hookEventName === "Stop" && canonicalSessionId
+    ? (await resolveSelectedSubagentOwnershipProof(
+      cwd,
+      canonicalSessionId,
+      threadId,
+      readSubagentCompletionTranscriptPath(payload),
+      pointer,
+    )).ownership === "subagent"
     : false;
   if (
     isSubagentStop
@@ -24605,17 +24600,32 @@ export async function dispatchCodexNativeHook(
         if (isSubagentStop) {
           const threadId = readPayloadThreadId(payload);
           if (canonicalSessionId?.trim() && threadId?.trim()) {
+            const stopProof = await resolveSelectedSubagentOwnershipProof(
+              cwd,
+              canonicalSessionId.trim(),
+              threadId.trim(),
+              readSubagentCompletionTranscriptPath(payload),
+              pointer,
+            );
+            if (stopProof.ownership !== "subagent") {
+              outputJson = stopOutput;
+            } else {
             const turnId = readPayloadTurnId(payload) || undefined;
             const finalOutputRef = await resolveSubagentCompletionOutputRef(threadId.trim(), payload, turnId);
             await recordSubagentTurnForSession(cwd, {
               sessionId: canonicalSessionId.trim(),
               threadId: threadId.trim(),
               turnId,
+              kind: 'subagent',
+              ...(stopProof.rootThreadId
+                ? { ownershipProven: true, leaderThreadId: stopProof.rootThreadId }
+                : {}),
               completed: true,
               completionSource: 'native_stop_event',
               timestamp: new Date().toISOString(),
               ...(finalOutputRef ? { finalOutputRef } : {}),
             }).catch(() => {});
+            }
           }
         }
         outputJson = stopOutput ?? (
