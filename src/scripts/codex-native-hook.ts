@@ -24271,8 +24271,16 @@ export async function dispatchCodexNativeHook(
   const selectedStopRootId = normalizeSessionId(pointer.status === "usable" ? pointer.state?.native_session_id : undefined);
   const explicitStopAgentIds = payloadAliasValues(payload, ["agent_id", "agentId"])
     .map(normalizeSessionId).filter((value): value is string => Boolean(value));
+  const knownTrackedChildStop = hookEventName === "Stop"
+    && pointer.status === "usable"
+    && pointer.state
+    && canonicalSessionId === pointer.state.session_id
+    && threadId !== selectedStopRootId
+    && Boolean(threadId && (await readSubagentSessionSummary(cwd, canonicalSessionId).catch(() => null))
+      ?.allSubagentThreadIds.includes(threadId));
   const hasChildShapedStopEvidence = Boolean(stopThreadMetadata)
-    || explicitStopAgentIds.some((id) => !selectedStopRootId || id !== selectedStopRootId);
+    || explicitStopAgentIds.some((id) => !selectedStopRootId || id !== selectedStopRootId)
+    || knownTrackedChildStop;
   const provenSelectedRootStop = hookEventName === "Stop"
     && pointer.status === "usable"
     && pointer.state

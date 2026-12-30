@@ -6158,6 +6158,36 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
     }
   });
 
+  it("keeps a tracked child Stop without transcript out of root handling", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-tracked-child-stop-no-transcript-"));
+    try {
+      const sessionId = "tracked-child-stop-root-session";
+      const rootId = "tracked-child-stop-root-thread";
+      const childId = "tracked-child-stop-child-thread";
+      await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: rootId, kind: "leader" });
+      await recordSubagentTurnForSession(cwd, { sessionId, threadId: childId, kind: "subagent", leaderThreadId: rootId });
+      await mkdir(join(cwd, ".omx", "state", "sessions", sessionId, "ralplan-advisory"), { recursive: true });
+      let reconciliations = 0;
+
+      const result = await dispatchCodexNativeHook({
+        hook_event_name: "Stop", cwd, session_id: rootId, thread_id: childId,
+      }, {
+        cwd,
+        reconcileRalplanAdvisoryFn: async () => {
+          reconciliations += 1;
+          return null;
+        },
+      });
+
+      assert.equal(result.outputJson, null);
+      assert.equal(reconciliations, 0, "tracked child identity is negative evidence against root lifecycle handling");
+      assert.equal((await readSubagentTrackingState(cwd)).sessions[sessionId]?.threads[childId]?.completion_source, undefined);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("keeps an unknown child Stop out of root handling when the selected pointer is absent", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-unknown-child-stop-no-pointer-"));
     try {
