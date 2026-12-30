@@ -1,7 +1,6 @@
 type JsonObject = Record<string, unknown>;
 
-import { resolveSessionTranscript } from '../session-history/transcript.js';
-import { readSessionTranscriptLines } from '../session-history/transcript.js';
+import { readSessionTranscriptLines, resolveSessionTranscript } from '../session-history/transcript.js';
 import { normalizeSessionId, readSessionPointer, resolveSessionPointerContext } from '../hooks/session.js';
 
 /** Read the first exact-ID session_meta record from the local transcript library. */
@@ -102,41 +101,51 @@ export interface ResolveSubagentOwnershipOptions {
   readSessionMeta: (threadId: string) => Promise<SessionMetadata | null>;
 }
 
+/** Follow exact session_meta Parent links until a selected root or root record is reached. */
+async function walkParentChain(
+  threadId: string,
+  readSessionMeta: ResolveSubagentOwnershipOptions['readSessionMeta'],
+  rootIds: ReadonlySet<string>,
+  allowRootRecord: boolean,
+): Promise<{ rootThreadId: string; threadIds: string[] } | null> {
+  const seen = new Set([threadId]);
+  const threadIds: string[] = [];
+  let current = threadId;
+  while (true) {
+    let metadata: SessionMetadata | null;
+    try {
+      metadata = await readSessionMeta(current);
+    } catch {
+      return null;
+    }
+    const payload = object(metadata?.payload);
+    if (metadata?.type !== 'session_meta' || !payload || nonEmptyString(payload.id) !== current) return null;
+    const parent = parentIds(payload);
+    if (parent.conflicting) return null;
+    if (!parent.parentId) {
+      return allowRootRecord && isProvenRootSessionMetadata(payload, current)
+        ? { rootThreadId: current, threadIds }
+        : null;
+    }
+    threadIds.push(current);
+    if (rootIds.has(parent.parentId)) return { rootThreadId: parent.parentId, threadIds };
+    if (seen.has(parent.parentId)) return null;
+    seen.add(parent.parentId);
+    current = parent.parentId;
+  }
+}
+
 /** Prove a child chain up to the exact root-shaped session_meta record. */
 export async function resolveSubagentOwnershipToRootProof(
   options: Pick<ResolveSubagentOwnershipOptions, 'threadId' | 'readSessionMeta'>,
 ): Promise<SubagentOwnershipProof> {
   const threadId = nonEmptyString(options.threadId);
   if (!threadId) return { ownership: 'unknown', provenSubagentThreadIds: [] };
-  const seen = new Set([threadId]);
-  const provenSubagentThreadIds: string[] = [];
-  let current = threadId;
-  while (true) {
-    let metadata: SessionMetadata | null;
-    try {
-      metadata = await options.readSessionMeta(current);
-    } catch {
-      return { ownership: 'unknown', provenSubagentThreadIds: [] };
-    }
-    const payload = object(metadata?.payload);
-    if (metadata?.type !== 'session_meta' || !payload || nonEmptyString(payload.id) !== current) {
-      return { ownership: 'unknown', provenSubagentThreadIds: [] };
-    }
-    const parent = parentIds(payload);
-    if (parent.conflicting) return { ownership: 'unknown', provenSubagentThreadIds: [] };
-    if (!parent.parentId) {
-      if (!isProvenRootSessionMetadata(payload, current)) {
-        return { ownership: 'unknown', provenSubagentThreadIds: [] };
-      }
-      return provenSubagentThreadIds.length > 0
-        ? { ownership: 'subagent', rootThreadId: current, provenSubagentThreadIds }
-        : { ownership: 'leader', rootThreadId: current, provenSubagentThreadIds: [] };
-    }
-    if (seen.has(parent.parentId)) return { ownership: 'unknown', provenSubagentThreadIds: [] };
-    provenSubagentThreadIds.push(current);
-    seen.add(parent.parentId);
-    current = parent.parentId;
-  }
+  const proof = await walkParentChain(threadId, options.readSessionMeta, new Set(), true);
+  if (!proof) return { ownership: 'unknown', provenSubagentThreadIds: [] };
+  return proof.threadIds.length > 0
+    ? { ownership: 'subagent', rootThreadId: proof.rootThreadId, provenSubagentThreadIds: proof.threadIds }
+    : { ownership: 'leader', rootThreadId: proof.rootThreadId, provenSubagentThreadIds: [] };
 }
 
 function object(value: unknown): JsonObject | null {
@@ -211,41 +220,21 @@ export async function resolveSubagentOwnershipProof(
       : unknown;
   }
 
-  const seen = new Set<string>([threadId]);
-  const provenSubagentThreadIds: string[] = [];
-  let current = threadId;
-  while (true) {
-    let metadata: SessionMetadata | null;
+  const proof = await walkParentChain(threadId, options.readSessionMeta, roots, false);
+  if (!proof) return unknown;
+  if (options.requireRootMetadata) {
+    let rootMetadata: SessionMetadata | null;
     try {
-      metadata = await options.readSessionMeta(current);
+      rootMetadata = await options.readSessionMeta(proof.rootThreadId);
     } catch {
       return unknown;
     }
-    if (!metadata || metadata.type !== 'session_meta') return unknown;
-    const payload = object(metadata.payload);
-    if (!payload || nonEmptyString(payload.id) !== current) return unknown;
-    const parent = parentIds(payload);
-    if (parent.conflicting || !parent.parentId) return unknown;
-    if (roots.has(parent.parentId)) {
-      if (options.requireRootMetadata) {
-        let rootMetadata: SessionMetadata | null;
-        try {
-          rootMetadata = await options.readSessionMeta(parent.parentId);
-        } catch {
-          return unknown;
-        }
-        const rootPayload = object(rootMetadata?.payload);
-        if (rootMetadata?.type !== 'session_meta' || !rootPayload || !isProvenRootSessionMetadata(rootPayload, parent.parentId)) {
-          return unknown;
-        }
-      }
-      return { ownership: 'subagent', provenSubagentThreadIds: [...provenSubagentThreadIds, current] };
+    const rootPayload = object(rootMetadata?.payload);
+    if (rootMetadata?.type !== 'session_meta' || !rootPayload || !isProvenRootSessionMetadata(rootPayload, proof.rootThreadId)) {
+      return unknown;
     }
-    if (seen.has(parent.parentId)) return unknown;
-    provenSubagentThreadIds.push(current);
-    seen.add(parent.parentId);
-    current = parent.parentId;
   }
+  return { ownership: 'subagent', provenSubagentThreadIds: proof.threadIds };
 }
 
 /** Backward-compatible classification-only resolver. */
