@@ -460,4 +460,168 @@ describe('Autopilot completion advisory contract', () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it('distinguishes executed, permitted skipped, unwaived required skip, and missing UltraQA evidence', () => {
+    const current = { mode: 'autopilot', active: true, current_phase: 'ultraqa' };
+    const review = {
+      stage: 'code-review',
+      recommendation: 'APPROVE',
+      architectural_status: 'CLEAR',
+      clean: true,
+      artifact_path: '.omx/reviews/code-review.json',
+    };
+    const executedQa = {
+      stage: 'ultraqa',
+      clean: true,
+      skipped: false,
+      qa_url: 'https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/100',
+    };
+    const skippedQa = {
+      stage: 'ultraqa',
+      clean: true,
+      skipped: true,
+      reason: 'Docs-only change; QA not applicable.',
+      artifact_path: '.omx/ultraqa/qa-verdict.md',
+    };
+    const nextBase = {
+      mode: 'autopilot',
+      active: false,
+      current_phase: 'complete',
+      review_verdict: review,
+    };
+
+    assert.equal(
+      validateAutopilotCompletionTransition(current, { ...nextBase, qa_verdict: executedQa }),
+      null,
+      'an executed clean pass remains clean completion',
+    );
+
+    const permitted = validateAutopilotCompletionTransition(current, { ...nextBase, qa_verdict: skippedQa });
+    assert.equal(permitted?.skippedGate, 'ultraqa-skip');
+    assert.equal(permitted?.outcome, 'skipped');
+    assert.equal(permitted?.reason, skippedQa.reason);
+
+    const required = validateAutopilotCompletionTransition(current, {
+      ...nextBase,
+      qa_required: true,
+      qa_verdict: skippedQa,
+    });
+    assert.equal(required?.skippedGate, 'ultraqa-skip-unwaived');
+    assert.equal(required?.outcome, 'skip-unwaived');
+    assert.equal(required?.reason, skippedQa.reason);
+    assert.match(required?.message ?? '', /requires an executed UltraQA run/);
+
+    const waived = validateAutopilotCompletionTransition(current, {
+      ...nextBase,
+      verification_boundary: { requires_ultraqa: true },
+      qa_waiver: { reason: 'Owner accepted the skip risk.' },
+      qa_verdict: skippedQa,
+    });
+    assert.equal(waived?.skippedGate, 'ultraqa-skip');
+    assert.equal(waived?.outcome, 'skipped');
+
+    const missing = validateAutopilotCompletionTransition(current, {
+      ...nextBase,
+      qa_verdict: null,
+    });
+    assert.equal(missing?.skippedGate, 'ultraqa-evidence');
+    assert.equal(missing?.missingEvidence, 'clean code-review and ultraqa verdict evidence');
+
+    const invalidSkip = validateAutopilotCompletionTransition(current, {
+      ...nextBase,
+      qa_verdict: { ...skippedQa, reason: '' },
+    });
+    assert.equal(invalidSkip?.skippedGate, 'ultraqa-evidence');
+  });
+
+  it('persists skipped UltraQA outcomes in terminal status and preserves the skip reason', async () => {
+    const review = {
+      stage: 'code-review',
+      recommendation: 'APPROVE',
+      architectural_status: 'CLEAR',
+      clean: true,
+      artifact_path: '.omx/reviews/code-review.json',
+    };
+    const executedQa = {
+      stage: 'ultraqa',
+      clean: true,
+      skipped: false,
+      qa_url: 'https://github.com/Yeachan-Heo/oh-my-codex/actions/runs/101',
+    };
+    const skippedQa = {
+      stage: 'ultraqa',
+      clean: true,
+      skipped: true,
+      reason: 'Docs-only change; QA not applicable.',
+      artifact_path: '.omx/ultraqa/qa-verdict.md',
+    };
+    const scenarios: Array<{
+      label: string;
+      state: Record<string, unknown>;
+      expectedGate: string | null;
+      expectedOutcome?: 'skipped' | 'skip-unwaived';
+    }> = [
+      {
+        label: 'executed pass',
+        state: { review_verdict: review, qa_verdict: executedQa },
+        expectedGate: null,
+      },
+      {
+        label: 'permitted skip',
+        state: { review_verdict: review, qa_verdict: skippedQa },
+        expectedGate: 'ultraqa-skip',
+        expectedOutcome: 'skipped',
+      },
+      {
+        label: 'required skip without waiver',
+        state: { qa_required: true, review_verdict: review, qa_verdict: skippedQa },
+        expectedGate: 'ultraqa-skip-unwaived',
+        expectedOutcome: 'skip-unwaived',
+      },
+      {
+        label: 'missing evidence',
+        state: { review_verdict: review, qa_verdict: null },
+        expectedGate: 'ultraqa-evidence',
+      },
+    ];
+
+    for (const [index, scenario] of scenarios.entries()) {
+      const cwd = await mkdtemp(join(tmpdir(), `omx-ultraqa-outcome-${index}-`));
+      const sessionId = `sess-ultraqa-outcome-${index}`;
+      try {
+        const statePath = await writeAutopilotState(cwd, { current_phase: 'ultraqa' }, sessionId);
+        await withIsolatedRoot(cwd, async () => {
+          const response = await executeStateOperation('state_write', {
+            workingDirectory: cwd,
+            session_id: sessionId,
+            mode: 'autopilot',
+            active: false,
+            current_phase: 'complete',
+            state: scenario.state,
+          });
+          assert.equal(response.isError, undefined, scenario.label);
+          const advisory = (response.payload as { advisory?: AutopilotCompletionAdvisory }).advisory;
+          assert.equal(advisory?.skippedGate ?? null, scenario.expectedGate, scenario.label);
+          if (scenario.expectedOutcome) {
+            assert.equal(advisory?.outcome, scenario.expectedOutcome, scenario.label);
+          }
+          const persisted = await readState(statePath);
+          if (scenario.expectedGate) {
+            const entries = skippedGates(persisted);
+            assert.equal(entries.length, 1, scenario.label);
+            assert.equal(entries[0]?.skippedGate, scenario.expectedGate, scenario.label);
+            assert.equal(persisted.completion_status, 'complete-with-skipped-gates', scenario.label);
+            if (scenario.expectedOutcome === 'skipped') {
+              assert.equal(entries[0]?.reason, skippedQa.reason, scenario.label);
+            }
+          } else {
+            assert.equal(skippedGates(persisted).length, 0, scenario.label);
+            assert.notEqual(persisted.completion_status, 'complete-with-skipped-gates', scenario.label);
+          }
+        });
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }
+  });
 });

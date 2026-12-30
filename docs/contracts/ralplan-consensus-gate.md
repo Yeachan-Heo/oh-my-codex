@@ -145,6 +145,8 @@ interface AutopilotCompletionAdvisory {
   skippedGate: string;
   missingEvidence: string;
   message: string;
+  outcome?: "skipped" | "skip-unwaived";
+  reason?: string;
 }
 ```
 
@@ -159,6 +161,17 @@ Diagnostics may report tracker schema, session/thread existence, completion,
 distinctness, ordering, and remediation. They describe review quality only; they
 must not be converted into a missing-receipt blocker or weaken authority-
 decreasing recovery.
+
+UltraQA completion distinguishes an executed clean QA pass from a skipped QA run
+and from missing QA evidence. A policy-permitted skip (persisted skip reason plus
+distinct durable QA locator) is allowed but recorded as `ultraqa-skip` with
+`outcome: "skipped"` and the preserved reason, so terminal status reports the
+skip instead of clean completion. When the active plan or verification boundary
+requires an executed UltraQA run (`qa_required: true`,
+`verification_boundary.requires_ultraqa: true`, or `required_gates` containing
+`ultraqa`/`qa`), a skip without an applicable recorded waiver (`qa_waiver`)
+records `ultraqa-skip-unwaived` with `outcome: "skip-unwaived"`. Missing or
+malformed QA evidence keeps the existing `ultraqa-evidence` advisory.
 
 ## Current contract
 
