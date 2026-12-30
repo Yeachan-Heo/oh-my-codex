@@ -1541,6 +1541,8 @@ test('packed install contract requires canonical/plugin Ultragoal skill parity a
     'get_goal',
     'checkpoint',
     '--codex-goal-json',
+    '--strict',
+    '--quality-gate-json',
     'omx ultragoal steer',
     'add_subgoal',
     'Optional Team bridge',
