@@ -10,11 +10,15 @@ const root = join(__dirname, '../../..');
 const askSkill = readFileSync(join(root, 'skills/ask/SKILL.md'), 'utf-8');
 const pluginAskSkill = readFileSync(join(root, 'plugins/oh-my-codex/skills/ask/SKILL.md'), 'utf-8');
 const skillsDocs = readFileSync(join(root, 'docs/skills.html'), 'utf-8');
+const advisorSource = readFileSync(join(root, 'src/scripts/run-provider-advisor.ts'), 'utf-8');
+const cliProviders = (/^Usage: omx ask <([^>]+)>/.exec(ASK_USAGE)?.[1] ?? '').split('|');
 
 describe('ask skill contract', () => {
   it('lists claude, gemini, and throng with their CLI invocations', () => {
     assert.match(askSkill, /description: Ask a local external advisor CLI \(Claude, Gemini, or Throng\)/);
-    for (const provider of ['claude', 'gemini', 'throng']) {
+    const documented = [...askSkill.matchAll(/^\$ask (\S+) </gm)].map((match) => match[1]);
+    assert.deepEqual(documented, cliProviders);
+    for (const provider of cliProviders) {
       assert.ok(
         askSkill.includes(`$ask ${provider} <question or task>`),
         `missing $ask usage for ${provider}`,
@@ -39,7 +43,10 @@ describe('ask skill contract', () => {
   });
 
   it('documents the provider-prefixed artifact path written by the advisor', () => {
-    assert.ok(askSkill.includes('.omx/artifacts/<provider>-<slug>-<timestamp>.md'));
+    const fileName = /join\(artifactDir, `([^`]+)`\)/.exec(advisorSource)?.[1];
+    assert.ok(fileName, 'artifact file name template not found in the advisor script');
+    const documentedName = fileName.replace(/\$\{(\w+)\}/g, '<$1>');
+    assert.ok(askSkill.includes(`.omx/artifacts/${documentedName}`));
     assert.doesNotMatch(askSkill, /ask-<backend>/);
   });
 
