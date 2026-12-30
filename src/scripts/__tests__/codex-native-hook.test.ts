@@ -71,7 +71,7 @@ import { getBaseStateDir } from "../../state/paths.js";
 import { readSubagentTrackingState, recordNativeSubagentAuthorityObservation } from "../../subagents/tracker.js";
 import { maybeNudgeLeaderForAllowedWorkerStop } from "../notify-hook/team-worker-stop.js";
 import { MAX_NATIVE_STDIN_JSON_BYTES } from "../hook-payload-guard.js";
-import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE } from "../../leader/contract.js";
+import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT } from "../../leader/contract.js";
 import {
 	injectExecFollowup,
 	markExecFollowupsDelivered,
@@ -4685,17 +4685,24 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
       assert.match(additionalContext, /resume_agent\("thread-critic-reuse"\)/);
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT));
       assert.ok(additionalContext.includes('Silver Rule (subagent re-use): For follow-up on the same verified assignment'));
       assert.ok(additionalContext.includes('Required first-round reviewers start clean'));
+      assert.ok(additionalContext.includes('Verify repair authorization and unchanged ownership before re-review'));
+      assert.ok(additionalContext.includes('when ownership or scope is unconfirmed, start a fresh full review'));
       assert.ok(additionalContext.includes('After restart or network error (HTTP 4XX)'));
       assert.ok(additionalContext.includes('If the subagent capacity limit is full'));
       assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagents still cannot be created.'));
       assert.ok(additionalContext.includes('If native continuation fails, report the ID and reason.'));
-      assert.ok(additionalContext.includes('attempt one replacement spawn'));
+      assert.ok(additionalContext.includes('attempt one replacement for the same verified assignment'));
       assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagent creation still fails.'));
+      const retryIndex = additionalContext.indexOf('After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once');
+      const replacementIndex = additionalContext.indexOf('attempt one replacement for the same verified assignment');
+      const leaderIndex = additionalContext.indexOf('Use the Leader for delegated work only if subagent creation still fails.');
       assert.ok(
-        additionalContext.indexOf('Silver Rule (subagent re-use): For follow-up on the same verified assignment')
-          < additionalContext.indexOf('attempt one replacement spawn'),
+        retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex,
+        'retry the verified saved agent, attempt one same-assignment replacement, then use Leader only if spawning fails',
       );
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -4760,7 +4767,10 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(additionalContext, /thread-executor-unavailable/);
       assert.match(additionalContext, /last failure: Codex reported missing thread id/);
       assert.match(additionalContext, /If a native continuation tool is callable, retry each verified saved agent marked Unavailable once before creating a replacement/);
-      assert.match(additionalContext, /attempt one replacement spawn/);
+      assert.match(additionalContext, /attempt one replacement for the same verified assignment/);
+      assert.match(additionalContext, /Use the Leader only if subagent creation still fails/);
+      assert.match(additionalContext, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -6061,8 +6071,11 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(contextWithoutTools, /If the native resume_agent tool is callable, use it/);
       assert.match(contextWithoutTools, /followup_task with target set to the exact saved child ID/);
       assert.match(contextWithoutTools, /send_message.*starts a turn for an idle or restored agent/);
-      assert.match(contextWithoutTools, /If no native continuation tool is callable:/);
-      assert.match(contextWithoutTools, /attempt one replacement spawn/);
+      const retryIndex = contextWithoutTools.indexOf('If no native continuation tool is callable, after restart or HTTP 4XX retry each verified saved agent marked Unavailable once');
+      const replacementIndex = contextWithoutTools.indexOf('attempt one replacement for the same verified assignment');
+      const leaderIndex = contextWithoutTools.indexOf('Use the Leader only if subagent creation still fails');
+      assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
+      assert.match(contextWithoutTools, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
 
       // SessionStart with partial available_tools (not including resume_agent) also yields Unknown guidance
       const resultWithPartialTools = await dispatchCodexNativeHook(
@@ -6097,7 +6110,15 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         const context = String((resumed.outputJson as { hookSpecificOutput?: { additionalContext?: string } })
           ?.hookSpecificOutput?.additionalContext ?? "");
         assert.match(context, /Warning: native subagent continuation is unavailable/);
-        assert.doesNotMatch(context, /followup_task|send_message|resume_agent/);
+        assert.match(context, /Saved persisted subagent ids and metadata:/);
+        assert.match(context, /"thread-executor-unknown-tools"/);
+        assert.match(context, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
+        const persistedGuidance = context.split('Conductor Philosophy')[0];
+        assert.doesNotMatch(persistedGuidance, /followup_task|send_message|resume_agent/);
+        const retryIndex = persistedGuidance.indexOf('After restart or HTTP 4XX, retry each verified saved agent marked Unavailable once');
+        const replacementIndex = persistedGuidance.indexOf('attempt one replacement for the same verified assignment');
+        const leaderIndex = persistedGuidance.indexOf('Use the Leader for delegated work only if subagent creation still fails');
+        assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });
