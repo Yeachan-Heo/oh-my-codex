@@ -422,6 +422,15 @@ Native and notify leader turns classify provenance once and pass an immutable au
 
 Rejected turns perform no activation, continuation, steering, plugin, HUD, pane, timestamp, or neighboring-session mutation. They may append one redacted `prompt_session_provenance_rejected` diagnostic under the already-selected state root; the record contains the reason and producer but no raw session/thread identifiers, prompt text, environment value, or foreign path. `PreToolUse`, `Stop`, SessionStart reconciliation, and authoritative-root selection retain their existing contracts.
 
+## Stop: idle workers with a prior failure
+
+An idle Team worker can end its turn after completing a later independent task.
+The hook checks the worker's terminal task versions against the current team's
+failure and completion events. The worker must have no current task or claim,
+and the failed task must no longer be in its assigned task list. Missing evidence
+or outstanding work still blocks Stop. The failure stays in the task history
+and continues to block dependent tasks.
+
 ## Stop: session owner provenance
 
 Native root `SessionStart` records process-bound owner evidence under
