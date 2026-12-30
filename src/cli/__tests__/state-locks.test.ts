@@ -30,7 +30,7 @@ async function fixture(t: TestContext) {
     home,
     namespace: join(cwd, namespaceName),
     marker: join(cwd, markerName),
-    run(args: string[], overrides: Record<string, string> = {}, workingDirectory = cwd) {
+    run(args: string[], overrides: Record<string, string | undefined> = {}, workingDirectory = cwd) {
       const result = spawnSync(process.execPath, [cli, ...args], {
         cwd: workingDirectory,
         encoding: 'utf8',
@@ -64,10 +64,10 @@ async function snapshot(path: string): Promise<unknown> {
   return [metadata, stat.isFile() ? await readFile(path) : null];
 }
 
-function hasApfsProbe(path: string): boolean {
+function hasApfsProbe(path: string, binary = runtime): boolean {
   const fd = openSync(path, 'r');
   try {
-    const probe = spawnSync(runtime, ['namespace-identity'], {
+    const probe = spawnSync(binary, ['namespace-identity'], {
       stdio: ['ignore', 'pipe', 'pipe', fd],
       timeout: 5_000,
     });
@@ -205,6 +205,31 @@ it('selects writer roots in precedence order and refuses ambiguous session roots
   assertInspection(result({ OMX_STATE_ROOT: stateRoot, OMX_ROOT: omxRoot, OMX_TEAM_STATE_ROOT: teamRoot }), 'incomplete', 'fail');
   assertInspection(result({ OMX_SESSION_ID: 'inspection' }, nested), 'unavailable', 'fail');
   assert.deepEqual(await snapshot(f.root), before);
+
+  const doctor = f.run(['doctor'], { OMX_SESSION_ID: 'inspection' }, nested);
+  assert.equal(doctor.status, 1, doctor.stdout);
+  assert.match(doctor.stdout, /\[XX\] State lock namespace: unavailable/);
+});
+
+it('does not fall back when a matching ancestor has indeterminate identity', { skip: !darwin }, async (t) => {
+  const f = await fixture(t);
+  const nested = join(f.cwd, 'nested');
+  await mkdir(nested);
+  const state = join(f.cwd, '.omx', 'state');
+  await mkdir(state, { recursive: true });
+  await writeFile(join(state, 'session.json'), JSON.stringify({
+    session_id: 'inspection',
+    cwd: f.cwd,
+    state_root: state,
+    identity_schema_version: 2,
+  }));
+  const env = { OMX_SESSION_ID: 'inspection' };
+  const before = await snapshot(f.root);
+  assertInspection(f.run([...inspectArgs, '--json'], env, nested), 'unavailable', 'fail');
+  assert.deepEqual(await snapshot(f.root), before);
+  const doctor = f.run(['doctor'], env, nested);
+  assert.equal(doctor.status, 1, doctor.stdout);
+  assert.match(doctor.stdout, /\[XX\] State lock namespace: unavailable/);
 });
 
 it('rejects links and nonregular selector pointers and reports a missing native probe', { skip: !darwin }, async (t) => {
@@ -228,5 +253,33 @@ it('rejects links and nonregular selector pointers and reports a missing native 
   assert.equal(fifo.status, 0, fifo.stderr.toString());
   const before = await snapshot(f.root);
   assertInspection(inspect({ OMX_SESSION_ID: 'inspection' }), 'unavailable', 'fail');
+  assert.deepEqual(await snapshot(f.root), before);
+  for (const env of [{}, { OMX_SESSION_ID: 'inspection' }]) {
+    const doctor = f.run(['doctor'], env);
+    assert.equal(doctor.status, 1, doctor.stdout);
+    assert.match(doctor.stdout, /\[XX\] State lock namespace: unavailable/);
+  }
+});
+
+it('ignores a nonregular runtime cache checksum without hanging', { skip: !darwin }, async (t) => {
+  const f = await fixture(t);
+  await mkdir(f.namespace, { mode: 0o700 });
+  const { dev, ino } = await lstat(f.namespace);
+  await writeFile(f.marker, `${JSON.stringify({ dev, ino })}\n`, { mode: 0o600 });
+  const { version } = JSON.parse(await readFile(new URL('../../../package.json', import.meta.url), 'utf8'));
+  const cache = join(f.home, '.cache', 'oh-my-codex', 'native', version, `darwin-${process.arch}`, 'omx-runtime');
+  await mkdir(cache, { recursive: true });
+  await writeFile(join(cache, 'omx-runtime'), 'invalid cached runtime');
+  const fifo = spawnSync('/usr/bin/mkfifo', [join(cache, 'omx-runtime.sha256')]);
+  assert.equal(fifo.status, 0, fifo.stderr.toString());
+
+  const before = await snapshot(f.root);
+  const result = f.run([...inspectArgs, '--json'], { OMX_RUNTIME_BINARY: undefined });
+  if (hasApfsProbe(f.cwd, debugRuntime)) {
+    assertInspection(result, 'legacy-at-risk', 'warn');
+  } else {
+    const { status } = JSON.parse(result.stdout);
+    assert.ok(status === 'legacy-at-risk' || status === 'unavailable', result.stdout);
+  }
   assert.deepEqual(await snapshot(f.root), before);
 });

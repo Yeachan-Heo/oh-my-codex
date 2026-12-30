@@ -3,6 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readS
 import { readFile, readdir } from 'fs/promises';
 import {
   classifySessionStateLiveness,
+  isSessionStateAuthoritativeForCwd,
   isSessionStateUsable,
   type SessionState,
 } from '../hooks/session.js';
@@ -457,10 +458,18 @@ function discoverSessionAuthorityBaseStateDir(
           if (sessionPointerMatchesId(state as unknown as Record<string, unknown>, sessionId)
             && recordedCwd
             && recordedStateRoot === canonicalCandidate
-            && isWithinRoot(observedCwd, recordedCwd)
-            && isSessionStateUsable(state, recordedCwd)) {
-            matches.push(canonicalCandidate);
-            onMatch?.({ baseStateDir: canonicalCandidate, raw, state, recordedCwd });
+            && isWithinRoot(observedCwd, recordedCwd)) {
+            const liveness = inspection ? classifySessionStateLiveness(state) : undefined;
+            if (liveness === 'identity-indeterminate') {
+              throw new Error('Session authority pointer lacks verifiable process identity');
+            }
+            const usable = inspection
+              ? liveness === 'usable' && isSessionStateAuthoritativeForCwd(state, recordedCwd)
+              : isSessionStateUsable(state, recordedCwd);
+            if (usable) {
+              matches.push(canonicalCandidate);
+              onMatch?.({ baseStateDir: canonicalCandidate, raw, state, recordedCwd });
+            }
           }
         }
       } catch {
@@ -553,6 +562,7 @@ function bindingRootSelector(env: NodeJS.ProcessEnv): { source: StateRootSource;
 export async function readCanonicalSessionBindingSnapshot(
   workingDirectory?: string,
   env: NodeJS.ProcessEnv = process.env,
+  options: { inspection?: boolean } = {},
 ): Promise<CanonicalSessionBindingSnapshot> {
   let cwd: string;
   try {
@@ -587,7 +597,7 @@ export async function readCanonicalSessionBindingSnapshot(
     } else {
       const sessionAuthority = discoverSessionAuthorityBaseStateDir(cwd, env, (observation) => {
         selectedObservation = observation;
-      });
+      }, options.inspection);
       if (sessionAuthority) {
         resolved = validateResolvedBaseStateDir(sessionAuthority, 'session-authority', env);
       } else {
@@ -612,28 +622,34 @@ export async function readCanonicalSessionBindingSnapshot(
     raw = selectedObservation.raw;
     parsed = selectedObservation.state;
   } else {
+    let observedRaw: string | undefined;
     try {
-      raw = await readFile(selectedSessionJson, 'utf-8');
+      observedRaw = options.inspection
+        ? readInspectionSessionPointer(selectedSessionJson)
+        : await readFile(selectedSessionJson, 'utf-8');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         return {
           cwd,
           baseStateDir,
           rootSource: resolved.rootSource,
           selectedSessionJson,
-          status: 'absent',
+          status: 'read-error',
           verifiedAliases: {},
         };
       }
+    }
+    if (observedRaw === undefined) {
       return {
         cwd,
         baseStateDir,
         rootSource: resolved.rootSource,
         selectedSessionJson,
-        status: 'read-error',
+        status: 'absent',
         verifiedAliases: {},
       };
     }
+    raw = observedRaw;
     try {
       parsed = JSON.parse(raw);
     } catch {

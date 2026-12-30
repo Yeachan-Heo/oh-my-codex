@@ -768,7 +768,9 @@ export async function doctor(options: DoctorOptions = {}): Promise<void> {
 	}
 
 	const cwd = process.cwd();
-  const bindingSnapshot = await readCanonicalSessionBindingSnapshot(cwd, process.env);
+  const bindingSnapshot = await readCanonicalSessionBindingSnapshot(cwd, process.env, {
+    inspection: process.platform === "darwin",
+  });
 	const scopeResolution = await resolveDoctorScope(cwd);
 	const paths = resolveDoctorPaths(cwd, scopeResolution.scope);
 	if (options.repairState) {
@@ -950,7 +952,7 @@ export async function doctor(options: DoctorOptions = {}): Promise<void> {
   }
   checks.push(checkStateRootSessionBinding(bindingSnapshot, process.env));
   if (process.platform === "darwin") {
-    const locks = await inspectStateLocks(cwd);
+    const locks = await inspectStateLocks(cwd, bindingSnapshot);
     checks.push({
       name: "State lock namespace",
       status: locks.severity,
