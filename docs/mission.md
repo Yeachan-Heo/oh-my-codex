@@ -41,7 +41,7 @@ To disable tasks, put `<!--` at the start of a line, before any task marker (ind
 
 `resume` and `rerun` verify that the supplied path matches the summary's recorded absolute `input_path` before running tasks or writing artifacts. The check compares pathnames after normalizing ordinary spellings such as `./`. Use the recorded spelling for paths supplied through symlinks or absolute paths containing `..` segments. The original path also works if the file is unavailable. Both commands execute the saved task prompts even after you edit the file. Use `plan` or `run` to load edits into a fresh snapshot.
 
-Choose a distinct `--slug <name>` when two checklist basenames normalize to the same slug. For a fresh mission, omit `--summary` or supply a new summary path. For recovery, reuse the selected `--slug` and any `--summary` path. The input path check applies to whichever summary these options select.
+The slug keeps letters and digits from any script, so `결제-개선.md` is stored under `.omx/missions/결제-개선/`. Choose a distinct `--slug <name>` when two checklist basenames normalize to the same slug. For a fresh mission, omit `--summary` or supply a new summary path. For recovery, reuse the selected `--slug` and any `--summary` path. The input path check applies to whichever summary these options select.
 
 Version 1 summaries with a fully qualified absolute `input_path` work with the same check. If moving or renaming a project changes the input path, restore the original location to continue the saved mission or plan a fresh mission at the new location with a distinct slug and summary path. Plan a fresh mission if the saved input path is missing, invalid, or was already mislabeled by an earlier run.
 

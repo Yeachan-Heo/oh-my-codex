@@ -430,7 +430,7 @@ export function getOpenClawConfig(): OpenClawConfig | null {
 	}
 
 	try {
-		const envOverride = process.env.OMX_OPENCLAW_CONFIG;
+		const envOverride = process.env.OMX_OPENCLAW_CONFIG?.trim();
 
 		if (envOverride) {
 			// OMX_OPENCLAW_CONFIG points to a separate config file

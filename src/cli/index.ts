@@ -366,7 +366,7 @@ Usage:
   omx hooks     Manage hook plugins (init|status|validate|test)
   omx hud       Show HUD statusline (--watch, --json, --preset=NAME)
   omx sidecar   Show read-only team/multi-agent visualization (--watch, --json, --tmux)
-  omx state     Read/write/list OMX mode state via CLI parity surface
+  omx state     Read/write/list OMX mode state and inspect the lock namespace
   omx notepad   JSON CLI surface for OMX notepad operations
   omx project-memory
                 JSON CLI surface for OMX project-memory operations
@@ -5256,6 +5256,9 @@ export async function main(args: string[]): Promise<void> {
     const { guidanceCommand } = await import("./guidance.js");
     return guidanceCommand(args.slice(1));
   }
+  if (args[0] === "state" && args[1] === "locks") {
+    return stateCommand(args.slice(1));
+  }
   const knownCommands = new Set([
     "launch",
     "exec",
@@ -5961,7 +5964,14 @@ export async function launchWithHud(args: string[]): Promise<void> {
   // TOML parser rejects duplicates, so we repair before spawning the CLI.
   await repairLaunchConfig(launchCwd);
   if (!isCodexVersionRequest(normalizedArgs)) {
-    await warnIfNativeSessionContextHooksUnavailable(cwd, process.env);
+    const resumeCodexHomeOverride = isResumeCodexLaunch(normalizedArgs)
+      ? parseResumeCodexHomeSelection(normalizedArgs).explicitCodexHome
+      : undefined;
+    await warnIfNativeSessionContextHooksUnavailable(
+      cwd,
+      process.env,
+      resumeCodexHomeOverride ? { codexHomeDir: resolve(resumeCodexHomeOverride) } : undefined,
+    );
   }
 
   // Validate user-supplied OMX selectors before resume preparation can create

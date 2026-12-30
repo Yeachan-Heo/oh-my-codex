@@ -7,6 +7,9 @@
   <br><br>
   <strong>Liked OmX but find it a bit overkill? <a href="https://github.com/Yeachan-Heo/gajae-code">Try gajae-code</a>.</strong><br>
   <sub>Keep Codex OAuth with a faster, cheaper, simpler, and more powerful SDK-based path for OpenClaw, Hermes, Grokbot, and other integrations.</sub>
+  <br><br>
+  <strong>Use OMX together with <a href="https://github.com/Yeachan-Heo/gajae-way">gajae-way</a>.</strong><br>
+  <sub>Keep OMX in your terminal and put gajae-way in your team's Slack, Discord, or Telegram. gajae-way runs on Antigravity CLI or gajae-code today; Codex support is planned.</sub>
 </p>
 
 [![npm version](https://img.shields.io/npm/v/oh-my-codex)](https://www.npmjs.com/package/oh-my-codex)
@@ -705,6 +708,10 @@ If this happens, try:
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=Yeachan-Heo/oh-my-codex&type=date&legend=top-left)](https://www.star-history.com/#Yeachan-Heo/oh-my-codex&type=date&legend=top-left)
+
+## Contact
+
+Questions, partnerships or press: [contact@layofflabs.com](mailto:contact@layofflabs.com)
 
 ## License
 

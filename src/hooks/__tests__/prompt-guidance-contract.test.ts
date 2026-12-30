@@ -37,6 +37,34 @@ describe('prompt guidance contract', () => {
     assert.doesNotMatch(content, /collaboration reporting and source\/product mutations remain denied/i);
   });
 
+  it('documents strict-default Conductor opt-out without weakening real authority invariants', () => {
+    const template = loadSurface('templates/AGENTS.md');
+    const pluginMirror = loadSurface('plugins/oh-my-codex/templates/AGENTS.md');
+    assert.equal(pluginMirror, template, 'plugin AGENTS mirror must match the source template');
+    for (const [label, content] of [
+      ['template', template],
+      ['plugin mirror', pluginMirror],
+    ] as const) {
+      assert.match(content, /Conductor is strict by default/ , `${label} keeps strict default`);
+      assert.match(content, /active `\.omx-config\.json` explicitly sets `conductor\.enabled` to `false`/, `${label} documents explicit opt-out`);
+      assert.match(content, /Continue ordinary workflow execution within actual permissions and its own workflow gates/, `${label} permits ordinary workflow execution`);
+      assert.match(content, /sandbox, approval, cross-session ownership, privileged-operation, role-authenticity, or review-evidence requirements/, `${label} preserves authority and evidence invariants`);
+      assert.match(content, /missing independent review remains unavailable and must not be claimed as passed/i, `${label} keeps missing-review warning`);
+    }
+
+    for (const scope of ['user', 'project'] as const) {
+      for (const installMode of ['legacy', 'plugin'] as const) {
+        for (const teamMode of ['enabled', 'disabled'] as const) {
+          const rendered = renderAgentsTemplate(template, scope, installMode, teamMode).markdown;
+          assert.match(rendered, /Conductor is strict by default/);
+          assert.match(rendered, /active `\.omx-config\.json` explicitly sets `conductor\.enabled` to `false`/);
+          assert.match(rendered, /Continue ordinary workflow execution within actual permissions/);
+          assert.match(rendered, /role-authenticity, or review-evidence requirements/);
+        }
+      }
+    }
+  });
+
   it('keeps capability guidance free of semver-pinned Codex claims', () => {
     const pinnedCapabilityClaim = /Codex\s+\d+\.\d+\.\d+\s+does not expose/;
     for (const surface of listTrackedAgentSurfaces()) {

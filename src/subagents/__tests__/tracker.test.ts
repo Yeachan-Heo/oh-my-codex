@@ -6,7 +6,7 @@ import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { __setCrossProcessPublishBarrierForTest, __setCrossProcessQuarantineBarrierForTest, consumeDirectChildReopenContext, CrossProcessLockLostError, SILVER_RULE_GUIDANCE, buildSubagentResumeLedger, CROSS_PROCESS_LOCK_ARTIFACT_SWEEP_CAP, CROSS_PROCESS_LOCK_LEASE_MS, createSubagentTrackingState, crossProcessLockPath, DESCRIPTIVE_ADAPTED_PROVENANCE, fenceNativeSubagentAuthorities, forceGlobalAuthorityDenial, recordNativeSubagentAuthorityObservation, recordSubagentTurn, recordSubagentTurnForSession, NATIVE_SUBAGENT_PROVENANCE, readProcessStartIdentity, readSubagentTrackingState, readSubagentTrackingStateStrict, repairPersistedRootIdentity, revokeNativeSubagentAuthorities, selectReusableSubagentEntry, subagentTrackingPath, summarizeSubagentSession, withCrossProcessFileLockSync, writeSubagentTrackingState } from '../tracker.js';
-import { LEADER_CONDUCTOR_SILVER_RULE } from '../../leader/contract.js';
+import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, LEADER_CONDUCTOR_SILVER_RULE } from '../../leader/contract.js';
 import { NATIVE_SUBAGENT_ROLE_ROUTING_MARKER_FILE, readRoleRoutingMarker, writeRoleRoutingMarker } from '../role-routing-marker.js';
 
 const CROSS_PROCESS_LOCK_HOLDER_SOURCE = `
@@ -806,7 +806,9 @@ describe('subagents/tracker', () => {
       const guidance = consumeDirectChildReopenContext(cwd, context) ?? '';
       assert.match(guidance, /resume_agent\("child"\)/);
       assert.match(guidance, /unavailable \(status: unavailable; last failure: host refused retry\)/);
-      assert.doesNotMatch(guidance, /resume_agent\("(?:unavailable|fenced|new-launch|root)"\)/);
+      assert.match(guidance, /"unavailable" \(status: unavailable; last failure: host refused retry\)/);
+      assert.ok(guidance.includes(LEADER_CONDUCTOR_SILVER_RULE));
+      assert.doesNotMatch(guidance, /resume_agent\("(?:fenced|new-launch|root)"\)/);
       const adopted = await readSubagentTrackingState(cwd);
       const newPartition = adopted.sessions['new-launch'];
       assert.equal(newPartition?.leader_thread_id, 'root');
@@ -969,6 +971,10 @@ describe('subagents/tracker', () => {
 
   it('counts omission caps from authorized targets and warnings only', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-caps-'));
+    const codexHome = mkdtempSync(join(tmpdir(), 'omx-3284-tracker-codex-home-'));
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    writeFileSync(join(codexHome, 'config.toml'), '[agents]\nmax_threads = 12\n');
     try {
       const path = subagentTrackingPath(cwd);
       mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
@@ -978,10 +984,13 @@ describe('subagents/tracker', () => {
       threads.legacy = { thread_id: 'legacy', kind: 'subagent', status: 'available', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 };
       writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads } } }));
       const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
-      assert.match(context, /2 more saved subagent id\(s\) omitted/);
+      assert.match(context, /2 more available saved subagent id\(s\) omitted/);
       assert.match(context, /2 more warning\(s\) omitted/);
       assert.doesNotMatch(context, /resume_agent\("legacy"\)/);
     } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+      rmSync(codexHome, { recursive: true, force: true });
       rmSync(cwd, { recursive: true, force: true });
     }
   });
@@ -1000,7 +1009,10 @@ describe('subagents/tracker', () => {
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextUnknown, /"child"/);
       assert.match(contextUnknown, /If the native resume_agent tool is callable, use it to reopen the exact saved ID/);
-      assert.match(contextUnknown, /If no native continuation tool is callable, continue in the root/);
+      const retryIndex = contextUnknown.indexOf('retry each verified saved agent marked Unavailable once');
+      const replacementIndex = contextUnknown.indexOf('creating a replacement');
+      const leaderIndex = contextUnknown.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
+      assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex, 'SessionStart orders retry, one same-assignment replacement, then Leader fallback');
       assert.match(contextUnknown, /use followup_task with target set to the exact saved child ID/);
       assert.match(contextUnknown, /Use send_message for that purpose only if its tool description says it starts a turn/);
       
@@ -1020,7 +1032,7 @@ describe('subagents/tracker', () => {
         const context = consumeDirectChildReopenContext(cwd, { ...resume, availableTools: [name] }) ?? '';
         assert.match(context, /use the native collaboration followup_task tool with its exact ID as target/);
         assert.match(context, /"child"/);
-        assert.doesNotMatch(context, /Unknown|resume_agent|send_message/);
+        assert.doesNotMatch(context.split('Conductor Philosophy')[0], /Unknown|resume_agent|send_message/);
       }
 
       const sendMessageOnly = consumeDirectChildReopenContext(cwd, {
@@ -1038,7 +1050,7 @@ describe('subagents/tracker', () => {
         ...resume, availableTools: ['collaboration.followup_task'], unsupportedNativeSubagentEvidence: persistedToolFailure,
       }) ?? '';
       assert.match(blocked, /Warning: native subagent continuation is unavailable/);
-      assert.doesNotMatch(blocked, /followup_task|send_message|resume_agent/);
+      assert.doesNotMatch(blocked.split('Conductor Philosophy')[0], /followup_task|send_message|resume_agent/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -1072,6 +1084,10 @@ describe('subagents/tracker', () => {
       const contextEmptyObject = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: [{ name: undefined, tool_name: undefined, toolName: undefined }] }) ?? '';
       assert.match(contextEmptyObject, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextEmptyObject, /If the native resume_agent tool is callable/);
+      const retryIndex = contextEmptyObject.indexOf('retry each verified saved agent marked Unavailable once');
+      const replacementIndex = contextEmptyObject.indexOf('creating a replacement');
+      const leaderIndex = contextEmptyObject.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
+      assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -1086,9 +1102,75 @@ describe('subagents/tracker', () => {
         child: { thread_id: 'child', kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'unavailable', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 },
       } } } }));
       const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
-      assert.match(context, /No compatible saved subagent id is currently marked reopenable/);
-      assert.doesNotMatch(context, /resume_agent\("child"\)/);
+      assert.match(context, /No saved agent is currently reopenable/);
+      assert.match(context, /"child"/);
       assert.ok(context.includes(LEADER_CONDUCTOR_SILVER_RULE), 'no-reopen-target SessionStart carries the canonical Silver Rule');
+      assert.ok(context.includes(LEADER_CONDUCTOR_BLOCK), 'generated SessionStart guidance carries all exact canonical Conductor blocks');
+      assert.ok(context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), 'generated SessionStart guidance carries all supplemental safeguards');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps saved-agent descriptions but omits Conductor recovery requirements when opted out', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-conductor-disabled-tracker-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
+      mkdirSync(join(cwd, '.codex'), { recursive: true });
+      writeFileSync(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'project' }));
+      writeFileSync(join(cwd, '.codex', '.omx-config.json'), JSON.stringify({ conductor: { enabled: false } }));
+      writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads: {
+        child: { thread_id: 'child', kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'unavailable', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 },
+      } } } }));
+      const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
+      assert.match(context, /saved subagent ids found: 1/);
+      assert.match(context, /No saved agent is currently reopenable/);
+      assert.doesNotMatch(context, /retry each verified saved agent marked Unavailable once|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
+      assert.doesNotMatch(context, /Conductor Philosophy/);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps resume and followup availability descriptive when Conductor is opted out', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-conductor-disabled-continuation-'));
+    try {
+      const path = subagentTrackingPath(cwd);
+      mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
+      mkdirSync(join(cwd, '.codex'), { recursive: true });
+      writeFileSync(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'project' }));
+      writeFileSync(join(cwd, '.codex', '.omx-config.json'), JSON.stringify({ conductor: { enabled: false } }));
+
+      const unavailableEvidence = {
+        status: 'unsupported' as const,
+        reason: 'native_subagents_unsupported' as const,
+        source: 'hook_payload_capability' as const,
+        evidenceSummary: 'native subagent continuation unavailable',
+      };
+      for (const { tool, availability, unsupportedNativeSubagentEvidence } of [
+        { tool: 'resume_agent', availability: 'Native resume_agent is callable; saved persisted subagent ids and metadata:', unsupportedNativeSubagentEvidence: undefined },
+        { tool: 'collaboration.followup_task', availability: 'Native followup_task is callable; saved persisted subagent ids and metadata:', unsupportedNativeSubagentEvidence: undefined },
+        { tool: 'resume_agent', availability: 'Warning: native subagent continuation is unavailable on this host.', unsupportedNativeSubagentEvidence: unavailableEvidence },
+        { tool: undefined, availability: 'Unknown: native child continuation tool availability could not be determined from this hook.', unsupportedNativeSubagentEvidence: undefined },
+      ]) {
+        writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads: {
+          child: { thread_id: 'child', kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'available', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: '2026-07-23T00:00:00.000Z', turn_count: 1 },
+        } } } }));
+        const context = consumeDirectChildReopenContext(cwd, {
+          sessionId: 'root',
+          rootNativeSessionId: 'root',
+          source: 'resume',
+          availableTools: tool ? [tool] : undefined,
+          unsupportedNativeSubagentEvidence,
+        }) ?? '';
+        assert.ok(context.includes(availability));
+        assert.match(context, /"child"/);
+        assert.match(context, /status: available/);
+        assert.match(context, /Required independent reviewers must start clean/);
+        assert.ok(!context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+        assert.doesNotMatch(context, /Reopen these persisted subagents|resume_agent\("child"\)|When there is work for a saved child, use the native collaboration followup_task|On newer collaboration surfaces, use followup_task|retry each verified saved agent marked Unavailable once|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
+      }
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
@@ -1116,11 +1198,14 @@ describe('subagents/tracker', () => {
       // Should emit warning about unavailable resume_agent
       assert.match(contextUnavailable, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailable, /resume_agent\(/);
-      assert.match(contextUnavailable, /Do not spawn a same-role\/same-lane replacement/);
+      assert.match(contextUnavailable, /retry each verified saved agent marked Unavailable once/);
+      assert.match(contextUnavailable, /creating a replacement/);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
+      assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_BLOCK), 'generated SessionStart warning carries all exact canonical Conductor blocks');
+      assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), 'generated SessionStart warning carries all supplemental safeguards');
       assert.equal(SILVER_RULE_GUIDANCE, `- ${LEADER_CONDUCTOR_SILVER_RULE}`);
-      assert.match(contextUnavailable, /Ordinary missing-result continuation with unchanged inputs and no verified handle reports "independent review unavailable" and never spawns a replacement/);
-      assert.match(contextUnavailable, /If such a repair lane cannot continue, a clean-start replacement may receive prior findings\/dispositions and the repair diff/);
+      assert.match(contextUnavailable, /it never reviews or self-reviews/);
+      assert.match(contextUnavailable, /A clean replacement reviews requested fixes/);
       
       // With unsupported evidence but without availableTools, still unavailable (not unknown)
       const contextUnavailableNoTools = consumeDirectChildReopenContext(cwd, {
@@ -1135,9 +1220,55 @@ describe('subagents/tracker', () => {
       // Without unsupported evidence, back to unknown state (no tools in inventory)
       const contextUnknown = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume' }) ?? '';
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
-      assert.match(contextUnknown, /never spawns a replacement/);
-      assert.match(contextUnknown, /If such a repair lane cannot continue, a clean-start replacement may receive prior findings\/dispositions and the repair diff/);
+      assert.match(contextUnknown, /creating a replacement/);
+      assert.match(contextUnknown, /A clean replacement reviews requested fixes/);
     } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('caps available targets in unavailable SessionStart context and keeps every unavailable id', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-tracker-unavailable-display-cap-'));
+    const codexHome = mkdtempSync(join(tmpdir(), 'omx-tracker-unavailable-display-cap-home-'));
+    const previousCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    writeFileSync(join(codexHome, 'config.toml'), '[features.multi_agent_v2]\nmax_concurrent_threads_per_session = 3\n');
+    try {
+      const path = subagentTrackingPath(cwd);
+      mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
+      const threads: Record<string, unknown> = {};
+      for (let index = 0; index < 3; index += 1) {
+        threads[`available-${index}`] = { thread_id: `available-${index}`, kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'available', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: `2026-07-23T00:0${index}:00.000Z`, turn_count: 1 };
+      }
+      for (let index = 0; index < 3; index += 1) {
+        threads[`unavailable-${index}`] = { thread_id: `unavailable-${index}`, kind: 'subagent', provenance_kind: NATIVE_SUBAGENT_PROVENANCE, direct_child_root_id: 'root', direct_child_parent_id: 'root', status: 'unavailable', first_seen_at: '2026-07-23T00:00:00.000Z', last_seen_at: `2026-07-23T00:1${index}:00.000Z`, turn_count: 1 };
+      }
+      writeFileSync(path, JSON.stringify({ schemaVersion: 1, sessions: { root: { session_id: 'root', updated_at: '2026-07-23T00:00:00.000Z', threads } } }));
+
+      // This is the generated SessionStart context, with native continuation explicitly unavailable.
+      const context = consumeDirectChildReopenContext(cwd, {
+        sessionId: 'root',
+        rootNativeSessionId: 'root',
+        source: 'resume',
+        unsupportedNativeSubagentEvidence: {
+          status: 'unsupported',
+          reason: 'native_subagents_unsupported',
+          source: 'hook_payload_capability',
+          evidenceSummary: 'test evidence',
+        },
+      }) ?? '';
+
+      assert.match(context, /Warning: native subagent continuation is unavailable/);
+      assert.match(context, /"available-2"/);
+      assert.match(context, /"available-1"/);
+      assert.doesNotMatch(context, /"available-0"/);
+      assert.match(context, /1 more available saved subagent id\(s\) omitted/);
+      for (let index = 0; index < 3; index += 1) assert.match(context, new RegExp(`Unavailable: \\"unavailable-${index}\\"`));
+      assert.match(context, /Required independent reviewers must start clean; never substitute the Leader\/author/);
+    } finally {
+      if (previousCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = previousCodexHome;
+      rmSync(codexHome, { recursive: true, force: true });
       rmSync(cwd, { recursive: true, force: true });
     }
   });

@@ -358,8 +358,13 @@ export async function inspectNativeSessionContextHooks(options: {
 export async function warnIfNativeSessionContextHooksUnavailable(
   cwd: string,
   env: NodeJS.ProcessEnv = process.env,
+  options: { codexHomeDir?: string } = {},
 ): Promise<void> {
-  const inspection = await inspectNativeSessionContextHooks({ cwd, env }).catch(() => null);
+  const inspection = await inspectNativeSessionContextHooks({
+    cwd,
+    env,
+    ...(options.codexHomeDir ? { codexHomeDir: options.codexHomeDir } : {}),
+  }).catch(() => null);
   if (inspection && !inspection.ready && inspection.warning) {
     process.stderr.write(`${inspection.warning}\n`);
   }

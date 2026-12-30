@@ -41,6 +41,7 @@ import {
   type CanonicalSessionBindingSnapshot,
   type StateRootSource,
 } from "../mcp/state-paths.js";
+import { inspectStateLocks } from "../state/mode-binding-lease.js";
 import {
 	classifySpawnError,
 	spawnPlatformCommandSync,
@@ -767,7 +768,9 @@ export async function doctor(options: DoctorOptions = {}): Promise<void> {
 	}
 
 	const cwd = process.cwd();
-  const bindingSnapshot = await readCanonicalSessionBindingSnapshot(cwd, process.env);
+  const bindingSnapshot = await readCanonicalSessionBindingSnapshot(cwd, process.env, {
+    inspection: process.platform === "darwin",
+  });
 	const scopeResolution = await resolveDoctorScope(cwd);
 	const paths = resolveDoctorPaths(cwd, scopeResolution.scope);
 	if (options.repairState) {
@@ -948,6 +951,15 @@ export async function doctor(options: DoctorOptions = {}): Promise<void> {
     checks.push(checkDirectory("State dir", bindingSnapshot.baseStateDir ?? paths.stateDir));
   }
   checks.push(checkStateRootSessionBinding(bindingSnapshot, process.env));
+  if (process.platform === "darwin") {
+    const locks = await inspectStateLocks(cwd, bindingSnapshot);
+    checks.push({
+      name: "State lock namespace",
+      status: locks.severity,
+      message: `${locks.status} — ${locks.message}`,
+    });
+    if (locks.severity === "fail") process.exitCode = 1;
+  }
 	checks.push(await checkRepoArtifactOwnership(cwd));
 	checks.push(await checkCredentialProvenance(scopeResolution.scope, process.env));
 

@@ -1736,7 +1736,7 @@ describe('progressive guidance offline measurement', () => {
     }
 
     const baselineReduction = results.match(
-      /- #4795 reduced the canonical template from ([\d,]+) bytes at\n  `([0-9a-f]{40})` by ([\d,]+) bytes \((-?[\d.]+)%\) and moved\n  Team model-resolution, composition and pipeline detail into\n  `docs\/shared\/agent-tiers\.md` and the installed Team skill\. Later compactions\n  \(#4886, #4878, #4898\) bring the current baseline to ([\d,]+) bytes, ([\d,]+) bytes\n  \((-?[\d.]+)%\) below that revision\./,
+      /- #4795 reduced the canonical template from ([\d,]+) bytes at\n  `([0-9a-f]{40})` by ([\d,]+) bytes \((-?[\d.]+)%\) and moved\n  Team model-resolution, composition and pipeline detail into\n  `docs\/shared\/agent-tiers\.md` and the installed Team skill\. Later compactions\n  \(#4886, #4878, #4898\) bring the baseline before this revision to ([\d,]+) bytes, ([\d,]+) bytes\n  \((-?[\d.]+)%\) below that revision\. The current measured source is ([\d,]+) bytes, ([\d,]+) bytes\n  \((-?[\d.]+)%\) below the #4795 revision\./,
     );
     assert.ok(baselineReduction, 'RESULTS.md must record the #4795 reduction and the current baseline delta from that revision');
     const sourceBytes = Number(baselineReduction[1].replaceAll(',', ''));
@@ -1746,16 +1746,16 @@ describe('progressive guidance offline measurement', () => {
       baselineReduction[4],
       'RESULTS.md #4795 reduction percentage must match its recorded bytes',
     );
-    assert.equal(comma(report.template.bytes), baselineReduction[5]);
+    assert.equal(comma(report.template.bytes), baselineReduction[8]);
     const currentReductionBytes = sourceBytes - report.template.bytes;
     assert.equal(
       comma(currentReductionBytes),
-      baselineReduction[6],
+      baselineReduction[9],
       'RESULTS.md current baseline reduction must match the measured template',
     );
     assert.equal(
       (-(currentReductionBytes / sourceBytes) * 100).toFixed(1),
-      baselineReduction[7],
+      baselineReduction[10],
       'RESULTS.md current baseline reduction percentage must match the measured template',
     );
 

@@ -64,7 +64,7 @@ export async function readUrl(
 		options.maxBytes,
 		DEFAULT_MAX_BYTES,
 	);
-	const maxRedirects = normalizePositiveInteger(
+	const maxRedirects = normalizeNonNegativeInteger(
 		options.maxRedirects,
 		DEFAULT_MAX_REDIRECTS,
 	);
@@ -549,9 +549,66 @@ function classifySignals(response: FetchLikeResponse, text: string): string[] {
 	return [...signals];
 }
 
+function extractCharset(contentType: string | null): string | undefined {
+	if (!contentType) return undefined;
+	let i = 0;
+	while (i < contentType.length && contentType[i] !== ";") i += 1;
+	while (i < contentType.length) {
+		while (
+			i < contentType.length &&
+			(contentType[i] === ";" || /\s/.test(contentType[i]))
+		) {
+			i += 1;
+		}
+		if (i >= contentType.length) break;
+		const nameStart = i;
+		while (
+			i < contentType.length &&
+			contentType[i] !== "=" &&
+			contentType[i] !== ";"
+		) {
+			i += 1;
+		}
+		const name = contentType.slice(nameStart, i).trim().toLowerCase();
+		if (i >= contentType.length || contentType[i] !== "=") continue;
+		i += 1;
+		while (i < contentType.length && /\s/.test(contentType[i])) i += 1;
+		let value = "";
+		if (
+			i < contentType.length &&
+			(contentType[i] === '"' || contentType[i] === "'")
+		) {
+			const quote = contentType[i];
+			i += 1;
+			while (i < contentType.length && contentType[i] !== quote) {
+				if (
+					contentType[i] === "\\" &&
+					quote === '"' &&
+					i + 1 < contentType.length
+				) {
+					i += 1;
+				}
+				value += contentType[i];
+				i += 1;
+			}
+			if (i < contentType.length && contentType[i] === quote) i += 1;
+			while (i < contentType.length && contentType[i] !== ";") i += 1;
+		} else {
+			const valStart = i;
+			while (i < contentType.length && contentType[i] !== ";") i += 1;
+			value = contentType.slice(valStart, i).trim();
+		}
+		if (name === "charset") {
+			const trimmed = value.trim();
+			return trimmed || undefined;
+		}
+	}
+	return undefined;
+}
+
 function decodeBody(bytes: Uint8Array, contentType: string | null): string {
 	if (bytes.byteLength === 0) return "";
-	const charset = /charset=([^;]+)/i.exec(contentType ?? "")?.[1]?.trim();
+	const charset = extractCharset(contentType);
 	try {
 		return new TextDecoder(charset || "utf-8", { fatal: false }).decode(bytes);
 	} catch {
@@ -627,6 +684,15 @@ function normalizePositiveInteger(
 	fallback: number,
 ): number {
 	return typeof value === "number" && Number.isInteger(value) && value > 0
+		? value
+		: fallback;
+}
+
+function normalizeNonNegativeInteger(
+	value: number | undefined,
+	fallback: number,
+): number {
+	return typeof value === "number" && Number.isInteger(value) && value >= 0
 		? value
 		: fallback;
 }

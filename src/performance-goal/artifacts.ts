@@ -8,6 +8,7 @@ import {
   parseCodexGoalSnapshot,
   reconcileCodexGoalSnapshot,
 } from '../goal-workflows/codex-goal-snapshot.js';
+import { toUnicodeSlug } from '../utils/slug.js';
 
 export const PERFORMANCE_GOAL_ROOT = '.omx/goals/performance';
 export const PERFORMANCE_GOAL_STATE = 'state.json';
@@ -92,13 +93,7 @@ function iso(now = new Date()): string {
 }
 
 function slugify(value: string): string {
-  const slug = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48)
-    .replace(/-+$/g, '');
-  return slug || 'performance-goal';
+  return toUnicodeSlug(value, 48).replace(/-+$/g, '') || 'performance-goal';
 }
 
 function repoRelative(cwd: string, path: string): string {

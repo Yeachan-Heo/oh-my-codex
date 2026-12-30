@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import {
@@ -21,7 +22,7 @@ import { buildManagedCodexHooksConfig } from "../../config/codex-hooks.js";
 import { DOCUMENT_REFRESH_EXEMPTION_PREFIX } from "../../document-refresh/enforcer.js";
 import {
 	initTeamState,
-  createTask, claimTask, withTeamTaskBarrier, transitionTaskStatus, writeWorkerStatus,
+  createTask, claimTask, withTeamTaskBarrier, transitionTaskStatus, updateTask, writeWorkerStatus,
   readTeamConfig,
 	readTeamLeaderAttention,
 	readTeamPhase,
@@ -69,8 +70,10 @@ import {
 } from "../../ultragoal/artifacts.js";
 import { getBaseStateDir } from "../../state/paths.js";
 import { readSubagentTrackingState, recordNativeSubagentAuthorityObservation } from "../../subagents/tracker.js";
+import { writeRoleRoutingMarker } from "../../subagents/role-routing-marker.js";
 import { maybeNudgeLeaderForAllowedWorkerStop } from "../notify-hook/team-worker-stop.js";
 import { MAX_NATIVE_STDIN_JSON_BYTES } from "../hook-payload-guard.js";
+import { LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_COMPLETE_GUIDANCE, LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT } from "../../leader/contract.js";
 import {
 	injectExecFollowup,
 	markExecFollowupsDelivered,
@@ -4684,19 +4687,26 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
       assert.match(additionalContext, /resume_agent\("thread-critic-reuse"\)/);
-      assert.match(additionalContext, /Independent review and critic lanes start on a clean context.*never substitute the root or author for a required independent review/);
-      assert.match(additionalContext, /independent review unavailable/);
-      assert.match(additionalContext, /Reviewer-requested, source-only repairs.*re-review in the same first-round reviewer lanes when available/i);
-      assert.ok(additionalContext.includes('Verify repair authorization and unchanged ownership before re-review'));
-      assert.ok(additionalContext.includes('resume only verified first-round handles'));
-      assert.match(additionalContext, /Do not spawn a replacement solely because continuation failed/);
-      assert.doesNotMatch(additionalContext, /\bspawn\b[^.\n]*\bcritic\b[^.\n]*\breplacement\b/i);
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+      assert.ok(additionalContext.includes('Main delegates product edits and coordinates independent reviews; it never reviews or self-reviews.'));
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT));
+      assert.ok(additionalContext.includes('Silver Rule (subagent re-use): For follow-up on the same verified assignment'));
+      assert.ok(additionalContext.includes('Required first-round reviewers start clean'));
+      assert.ok(additionalContext.includes('re-review only an authorized repair with ownership and scope confirmed'));
+      assert.ok(additionalContext.includes('otherwise run a fresh full review'));
+      assert.ok(additionalContext.includes('With unchanged inputs and no verified handle, report "independent review unavailable"; create a replacement only under the Silver Rule retry/replacement conditions.'));
+      assert.ok(additionalContext.includes('After restart or network error (HTTP 4XX)'));
+      assert.ok(additionalContext.includes('If the subagent capacity limit is full'));
+      assert.ok(additionalContext.includes('Use the Leader for delegated work only if subagents still cannot be created.'));
+      assert.ok(additionalContext.includes('If native continuation fails, report the ID and reason.'));
+      assert.equal(additionalContext.split('retry each verified saved agent marked Unavailable once').length - 1, 1);
+      assert.equal(additionalContext.split('Use the Leader for delegated work only if subagents still cannot be created.').length - 1, 1);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
   });
 
-  it("surfaces clear warnings for unavailable persisted subagents without spawning replacements", async () => {
+  it("retries unavailable persisted subagents before replacement guidance", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-subagent-warning-"));
     try {
       const stateDir = join(cwd, ".omx", "state");
@@ -4750,11 +4760,14 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const additionalContext = String(
         (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "",
       );
-      assert.match(additionalContext, /No compatible saved subagent id is currently marked reopenable/);
       assert.match(additionalContext, /Reopen warnings:/);
       assert.match(additionalContext, /thread-executor-unavailable/);
       assert.match(additionalContext, /last failure: Codex reported missing thread id/);
-      assert.doesNotMatch(additionalContext, /resume_agent\("thread-executor-unavailable"\)/);
+      assert.match(additionalContext, /After restart or network error \(HTTP 4XX\), retry each verified saved agent marked Unavailable once/);
+      assert.match(additionalContext, /creating a replacement/);
+      assert.match(additionalContext, /Use the Leader for delegated work only if subagents still cannot be created/);
+      assert.match(additionalContext, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
+      assert.ok(additionalContext.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }
@@ -6055,7 +6068,11 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       assert.match(contextWithoutTools, /If the native resume_agent tool is callable, use it/);
       assert.match(contextWithoutTools, /followup_task with target set to the exact saved child ID/);
       assert.match(contextWithoutTools, /send_message.*starts a turn for an idle or restored agent/);
-      assert.match(contextWithoutTools, /If no native continuation tool is callable, continue in the root/);
+      const retryIndex = contextWithoutTools.indexOf('After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once');
+      const replacementIndex = contextWithoutTools.indexOf('creating a replacement');
+      const leaderIndex = contextWithoutTools.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
+      assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
+      assert.match(contextWithoutTools, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
 
       // SessionStart with partial available_tools (not including resume_agent) also yields Unknown guidance
       const resultWithPartialTools = await dispatchCodexNativeHook(
@@ -6090,7 +6107,13 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         const context = String((resumed.outputJson as { hookSpecificOutput?: { additionalContext?: string } })
           ?.hookSpecificOutput?.additionalContext ?? "");
         assert.match(context, /Warning: native subagent continuation is unavailable/);
-        assert.doesNotMatch(context, /followup_task|send_message|resume_agent/);
+        assert.match(context, /Saved persisted subagent ids and metadata:/);
+        assert.match(context, /"thread-executor-unknown-tools"/);
+        assert.match(context, /Required independent reviewers must start clean; never substitute the Leader\/author for a required reviewer/);
+        const persistedGuidance = context.split('Conductor Philosophy')[0];
+        assert.doesNotMatch(persistedGuidance, /followup_task|send_message|resume_agent/);
+        assert.doesNotMatch(persistedGuidance, /retry each verified saved agent marked Unavailable once|creating a replacement|Use the Leader for delegated work only if subagents still cannot be created/);
+        assert.ok(context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
       }
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -8891,6 +8914,14 @@ standardMaxRounds = 15
 			'Call update_goal({status: "complete"}) after verification.',
 			"Goal complete.",
 			"The goal is complete.",
+			"The goal is now complete.",
+			"Ultragoal is now complete.",
+			"The goal is already complete.",
+			"The goal now is complete.",
+			"The goal has now been completed.",
+			"The goal has already been completed.",
+			"The goal has been completed.",
+			"Now the goal is complete.",
 			"Goal complete: verified with tests.",
 			"Goal complete — verified with tests.",
 			"The goal is complete: verified.",
@@ -8902,6 +8933,8 @@ standardMaxRounds = 15
 			"Our goal is to finish this carefully after tests pass.",
 			"The goal of this patch is to close a review gap.",
 			"A goal can be complete only after a human review.",
+			"The goal is not complete.",
+			"get_goal returned null; preserving the plan and stopping.",
 		];
 
 		for (const text of actionable) {
@@ -9317,6 +9350,89 @@ standardMaxRounds = 15
 		}
 	});
 
+	it("blocks stacked-modifier goal completion claims and allows explicit non-completion reports", async () => {
+		const cwd = await mkdtemp(
+			join(tmpdir(), "omx-native-hook-ultragoal-combined-modifiers-stop-"),
+		);
+		try {
+			await writeUltragoalStopScopeFixture(cwd);
+			const goalsPath = join(cwd, ".omx", "ultragoal", "goals.json");
+			const goalsBefore = await readFile(goalsPath, "utf-8");
+			const completionClaims = [
+				"Goal complete.",
+				"The goal is complete.",
+				"The goal is now complete.",
+				"Ultragoal is now complete.",
+				"The goal is already complete.",
+				"The goal now is complete.",
+				"The goal has now been completed.",
+				"The goal has already been completed.",
+				"The goal has been completed.",
+				"Now the goal is complete.",
+			];
+			const nonCompletionReports = [
+				"The goal is not complete.",
+				"get_goal returned null; preserving the plan and stopping.",
+			];
+			await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+				for (const message of completionClaims) {
+					const payload = {
+						hook_event_name: "Stop",
+						cwd,
+						session_id: "sess-isolated-owner",
+						thread_id: "thread-combined-modifiers",
+						turn_id: "turn-combined-modifiers",
+						last_assistant_message: message,
+					};
+					const first = await dispatchCodexNativeHook(payload, { cwd });
+					assert.equal(first.outputJson?.decision, "block", message);
+					assert.equal(
+						first.outputJson?.stopReason,
+						"ultragoal_codex_goal_snapshot_required",
+						message,
+					);
+					assert.match(
+						String(first.outputJson?.systemMessage),
+						/get_goal snapshot reconciliation/,
+						message,
+					);
+					const replay = await dispatchCodexNativeHook(
+						{ ...payload, stop_hook_active: true },
+						{ cwd },
+					);
+					assert.equal(replay.outputJson?.decision, "block", message);
+					assert.equal(
+						replay.outputJson?.stopReason,
+						"ultragoal_codex_goal_snapshot_required",
+						message,
+					);
+				}
+				for (const message of nonCompletionReports) {
+					const result = await dispatchCodexNativeHook(
+						{
+							hook_event_name: "Stop",
+							cwd,
+							session_id: "sess-isolated-owner",
+							thread_id: "thread-combined-modifiers-allowed",
+							turn_id: "turn-combined-modifiers-allowed",
+							last_assistant_message: message,
+						},
+						{ cwd },
+					);
+					assert.notEqual(result.outputJson?.decision, "block", message);
+					assert.notEqual(
+						result.outputJson?.stopReason,
+						"ultragoal_codex_goal_snapshot_required",
+						message,
+					);
+				}
+			});
+			assert.equal(await readFile(goalsPath, "utf-8"), goalsBefore);
+		} finally {
+			await rm(cwd, { recursive: true, force: true });
+		}
+	});
+
 	it("gives finite Stop guidance for paused ultragoals", async () => {
 		for (const status of ["review_blocked", "needs_user_decision"]) {
 			const cwd = await mkdtemp(join(tmpdir(), `omx-native-hook-ultragoal-${status}-stop-`));
@@ -9445,6 +9561,300 @@ standardMaxRounds = 15
         if (typeof value === "string") process.env[key] = value;
         else delete process.env[key];
       }
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  const nullCheckpointOutput = "[ultragoal] Completion unverified: get_goal returned null. Private detail";
+
+  const nullReport = "Ultragoal is not complete: get_goal returned null; preserving the plan and stopping.";
+  const goalCall = (id: string, name = "get_goal") =>
+    stopTranscriptLine("response_item", { type: "function_call", name, call_id: id, arguments: "{}" });
+
+  it("#5065 allows a non-completion report after one paired null read without a checkpoint", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-read-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const plan = join(cwd, ".omx", "ultragoal", "goals.json");
+      const before = await readFile(plan, "utf8");
+      const transcript = await writeStopTranscript(cwd, "read.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        goalCall("read-1"),
+        stopCallOutputLine("read-1", '{"goal":null}'),
+      ]);
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const payload = {
+          hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+          turn_id: "turn-current", transcript_path: transcript, last_assistant_message: nullReport,
+        };
+        const first = await dispatchCodexNativeHook(payload, { cwd });
+        const replay = { ...payload, stop_hook_active: true };
+        const second = await dispatchCodexNativeHook(replay, { cwd });
+        assert.equal(first.outputJson?.stopReason, "ultragoal_missing_readback");
+        assert.equal(second.outputJson, null);
+        for (const reply of [
+          "Ultragoal is not complete. The tests finished before get_goal returned null.",
+          "Ultragoal is not complete because get_goal returned null.",
+          'Ultragoal is not complete. get_goal returned {"goal":null}.',
+          "Ultragoal is not complete. get_goal returned null, so the earlier update was incorrect.",
+          "Ultragoal is not complete. `get_goal` returned null. I’m leaving the plan unchanged.",
+          "Ultragoal is not complete. I did not complete the goal because get_goal returned null.",
+          "Ultragoal is not complete. I did not complete the goal, because get_goal returned null.",
+          "Ultragoal is not complete. I have not completed the goal because get_goal returned null.",
+          "Ultragoal is not complete. I haven't completed the goal because get_goal returned null.",
+          "Ultragoal is not complete. get_goal returned null. I finished the implementation and preserved the plan.",
+          "**Ultragoal is not complete.** I did not mark the goal complete because get_goal returned null.",
+          "The Ultragoal is incomplete. I could not mark the goal complete because get_goal returned null.",
+          "Ultragoal is not complete. I finished the implementation before get_goal returned null.",
+          "Ultragoal is not complete. I did not mark the goal complete because get_goal returned null.",
+          nullReport + " Retry only with a fresh get_goal snapshot showing the original goal as complete.",
+          "Ultragoal is not complete. update_goal reported complete but get_goal returned null.",
+        ]) {
+          assert.ok(looksLikeGoalCompletionPrompt(reply));
+          const changed = await dispatchCodexNativeHook({ ...replay, last_assistant_message: reply }, { cwd });
+          assert.equal(changed.outputJson, null, reply);
+        }
+
+        await appendFile(transcript, [
+          goalCall("update", "update_goal"),
+          stopCallOutputLine("update", '{"goal":{"status":"complete"}}'),
+          goalCall("read-2", "functions.get_goal"),
+          stopCallOutputLine("read-2", '{"structuredContent":{"goal":null},"content":"private detail"}'),
+          "",
+        ].join("\n"));
+        const next = await dispatchCodexNativeHook(replay, { cwd });
+        assert.equal(next.outputJson?.stopReason, "ultragoal_missing_readback");
+        assert.doesNotMatch(JSON.stringify(next.outputJson), /read-2|private detail|checkpointSignature/);
+        assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
+        for (const claim of [
+          "Goal complete.", nullReport + " Goal complete.", nullReport + " It is now done.",
+          "It is false that Ultragoal is not complete.",
+          "Ultragoal is not complete? Yes, it is.",
+          "Ultragoal is not complete. That statement is false.",
+          "Ultragoal is not complete. That's false.",
+          "Ultragoal is not complete. That statement is plainly false.",
+          "Ultragoal is not complete. Verification completed the goal.",
+          "Ultragoal is not complete. I did not complete the goal until now.",
+          "Ultragoal is not complete. Actually, it is.",
+          "Ultragoal is not complete. I did not complete the goal. I have now.",
+          "Ultragoal not complete before update_goal reported complete.",
+          "Ultragoal incomplete before update_goal reported complete.",
+        ]) {
+          const result = await dispatchCodexNativeHook({ ...replay, last_assistant_message: claim }, { cwd });
+          assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", claim);
+        }
+        const ambiguous = await dispatchCodexNativeHook({
+          ...replay, last_assistant_message: "Ultragoal is not complete. I changed my mind.",
+        }, { cwd });
+        const safeReport = "Ultragoal is not complete. get_goal returned null.";
+        assert.equal(ambiguous.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+        assert.ok(String(ambiguous.outputJson?.systemMessage).includes(safeReport));
+        assert.match(String(ambiguous.outputJson?.systemMessage), /latest goal operation/);
+        const corrected = await dispatchCodexNativeHook({ ...replay, last_assistant_message: safeReport }, { cwd });
+        assert.equal(corrected.outputJson, null);
+      });
+      assert.equal(await readFile(plan, "utf8"), before);
+      assert.equal(existsSync(join(cwd, ".omx", "ultragoal", "ledger.jsonl")), false);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("#5065 preserves a legacy readback marker across an intervening claim", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-upgrade-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async root => {
+        const path = join(root, ".omx", "state", "native-stop-state.json");
+        const session = "sess-isolated-owner";
+        const transcript = await writeStopTranscript(cwd, "checkpoint.jsonl", [
+          stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+          stopCheckpointCallLine("checkpoint"),
+          stopCallOutputLine("checkpoint", nullCheckpointOutput),
+        ]);
+        // Reproduce the session marker written by #5064 before the dedicated slot existed.
+        const digest = createHash("sha256").update(JSON.stringify(["thread-stop", "turn-current", "checkpoint"])).digest("hex");
+        const legacy = "ultragoal_missing_readback|" + digest;
+        await writeJson(path, { sessions: { [session]: { last_signature: legacy } } });
+        const replay = {
+          hook_event_name: "Stop", cwd, session_id: session, thread_id: "thread-stop",
+          turn_id: "turn-current", transcript_path: transcript, last_assistant_message: nullReport, stop_hook_active: true,
+        };
+        assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
+        const claim = await dispatchCodexNativeHook({
+          hook_event_name: "Stop", cwd, session_id: session, thread_id: "thread-stop",
+          turn_id: "turn-current", last_assistant_message: "Goal complete.", stop_hook_active: true,
+        }, { cwd });
+        assert.equal(claim.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+        const state = JSON.parse(await readFile(path, "utf8")).sessions[session];
+        assert.equal(state.last_readback_signature, legacy);
+        assert.match(state.last_signature, /ultragoal_codex_goal_snapshot_required/);
+        assert.equal((await dispatchCodexNativeHook(replay, { cwd })).outputJson, null);
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("#5065 lets a paused guard reappear after a different recovery prompt", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-paused-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const plan = join(cwd, ".omx", "ultragoal", "goals.json");
+      const transcript = await writeStopTranscript(cwd, "read.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        goalCall("read"), stopCallOutputLine("read", '{"goal":null}'),
+      ]);
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const payload = {
+          hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+          turn_id: "turn-current", transcript_path: transcript, last_assistant_message: nullReport, stop_hook_active: true,
+        };
+        const stop = async (status: string) => {
+          await writeJson(plan, { version: 1, activeGoalId: "G001-demo", goals: [{ id: "G001-demo", status }] });
+          return (await dispatchCodexNativeHook(payload, { cwd })).outputJson?.stopReason;
+        };
+        assert.equal(await stop("review_blocked"), "ultragoal_paused");
+        assert.equal(await stop("in_progress"), "ultragoal_missing_readback");
+        assert.equal(await stop("review_blocked"), "ultragoal_paused");
+        assert.equal(await stop("in_progress"), undefined);
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("#5065 accepts overlapping reads when both uniquely paired results are null", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-pair-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const transcript = await writeStopTranscript(cwd, "read.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        goalCall("a"), goalCall("b"),
+        stopCallOutputLine("b", JSON.stringify({ content: [
+          { type: "resource_link", uri: "file:///example", name: "example" },
+          { type: "text", text: '{"goal":null}' },
+        ] })),
+        stopCallOutputLine("a", '{"goal":null}'),
+      ]);
+      const result = await dispatchUltragoalStopTranscriptCase(cwd, transcript, { last_assistant_message: nullReport });
+      assert.equal(result.outputJson?.stopReason, "ultragoal_missing_readback");
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("#5065 requires an unambiguous current null read for recovery", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-evidence-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const start = stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" });
+      const read = goalCall("read");
+      const empty = stopCallOutputLine("read", '{"goal":null}');
+      const cases = [
+        [start], [start, empty], [start, read, empty, empty], [start, empty, read],
+        [start, goalCall("read", "other_tool"), empty],
+        [start, read, stopCallOutputLine("read", '{"goal":null,"error":"unavailable"}')],
+        [start, read, stopCallOutputLine("read", 'example: {"goal":null}')],
+        [start, read, stopCallOutputLine("read", '{"isError":true,"structuredContent":{"goal":null}}')],
+        [start, read, read, empty], [start, read, stopCallOutputLine("another", '{"goal":null}')],
+        [start, read, empty, goalCall("later"), stopCallOutputLine("later", '{"goal":{"status":"active"}}')],
+        [start, read, empty, goalCall("later", "update_goal")],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ structuredContent: { isError: true }, content: '{"goal":null}' }))],
+        [start, goalCall("m", "update_goal"), goalCall("m", "update_goal"), stopCallOutputLine("m", "{}"), read, empty],
+        [start, goalCall("older"), read, empty, stopCallOutputLine("older", '{"goal":{"status":"active"}}')],
+        [start, goalCall("create", "create_goal"), read, empty, stopCallOutputLine("create", '{"goal":{"status":"active"}}')],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ content: '{"success":false,"goal":null}' }))],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ content: [
+          { type: "text", text: '{"goal":null}' }, { type: "text", text: '{"goal":{"status":"active"}}' },
+        ] }))],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ content: [
+          { type: "text", text: '{"goal":null}' },
+          { type: "resource", resource: { uri: "file:///example", mimeType: "application/json", text: '{"goal":{"status":"active"}}' } },
+        ] }))],
+        [start, read, stopCallOutputLine("read", JSON.stringify({ content: [{ type: "text", text: '{"goal":null,"isError":true}' }] }))],
+        [start, read, empty, stopCheckpointCallLine("later")],
+        [stopTranscriptLine("event_msg", { type: "task_started", turn_id: "previous" }), read, empty, start],
+      ];
+      for (const lines of cases) {
+        const path = await writeStopTranscript(cwd, "read.jsonl", lines);
+        const result = await dispatchUltragoalStopTranscriptCase(cwd, path, { last_assistant_message: nullReport, stop_hook_active: true });
+        assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", lines.join("\n"));
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("stops retry guidance after a paired null completion readback without accepting completion", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-stop-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const transcript = await writeStopTranscript(cwd, "null.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopCheckpointCallLine("checkpoint"),
+        stopCallOutputLine("checkpoint", nullCheckpointOutput),
+      ]);
+      const payload = {
+        hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+        turn_id: "turn-current", transcript_path: transcript, last_assistant_message: "Goal complete.",
+      };
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const { outputJson } = await dispatchCodexNativeHook(payload, { cwd });
+        assert.equal(outputJson?.decision, "block");
+        assert.equal(outputJson?.stopReason, "ultragoal_missing_readback");
+        assert.match(String(outputJson?.systemMessage), /do not create or clear/i);
+        assert.doesNotMatch(JSON.stringify(outputJson), /--status complete|create_goal|Private detail|checkpointSignature/);
+        for (const reply of [payload.last_assistant_message, "Ultragoal is not complete. get_goal returned null. Preserving the plan and stopping."]) {
+          assert.ok(looksLikeGoalCompletionPrompt(reply));
+          const replay = await dispatchCodexNativeHook({ ...payload, stop_hook_active: true, last_assistant_message: reply }, { cwd });
+          assert.equal(replay.outputJson, null, reply);
+        }
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a new checkpoint or turn even when the reply is unchanged", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-next-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const lines: string[] = [];
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        for (const [turn, call] of [["first", "call-A"], ["first", "call-a"], ["second", "call-a"]]) {
+          if (call === "call-A" || turn === "second") {
+            lines.push(stopTranscriptLine("event_msg", { type: "task_started", turn_id: turn }));
+          }
+          lines.push(stopCheckpointCallLine(call), stopCallOutputLine(call, nullCheckpointOutput));
+          const payload = {
+            hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+            turn_id: turn, transcript_path: await writeStopTranscript(cwd, "null.jsonl", lines),
+            last_assistant_message: "Goal complete.", stop_hook_active: true,
+          };
+          const result = await dispatchCodexNativeHook(payload, { cwd });
+          assert.equal(result.outputJson?.stopReason, "ultragoal_missing_readback", [turn, call].join("/"));
+          assert.equal((await dispatchCodexNativeHook(payload, { cwd })).outputJson, null);
+        }
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps ordinary reconciliation for unpaired or ambiguous null diagnostics", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-unpaired-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const output = stopCallOutputLine("checkpoint", nullCheckpointOutput);
+      for (const records of [[output], [stopCheckpointCallLine("checkpoint"), output, output]]) {
+        const transcript = await writeStopTranscript(cwd, "null.jsonl", [
+          stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }), ...records,
+        ]);
+        const result = await dispatchUltragoalStopTranscriptCase(cwd, transcript, { stop_hook_active: true });
+        assert.equal(result.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
+      }
+    } finally {
       await rm(cwd, { recursive: true, force: true });
     }
   });
@@ -11077,6 +11487,9 @@ standardMaxRounds = 15
 		);
 		try {
 			await mkdir(join(cwd, ".omx", "state"), { recursive: true });
+			await mkdir(join(cwd, ".codex"), { recursive: true });
+			await writeJson(join(cwd, ".omx", "setup-scope.json"), { scope: "project" });
+			await writeJson(join(cwd, ".codex", ".omx-config.json"), { conductor: { enabled: false } });
 			const result = await dispatchCodexNativeHook(
 				{
 					hook_event_name: "UserPromptSubmit",
@@ -11107,10 +11520,57 @@ standardMaxRounds = 15
 			assert.match(message, /native subagent support is unavailable/i);
 			assert.match(message, /already assigned to an active Team.*Team protocol/i);
 			assert.doesNotMatch(message, /terminalize the workflow as blocked/i);
-			assert.match(message, /native independent (?:final )?review/i);
+			assert.match(message, /Native independent final review remains unavailable; do not claim it passed/i);
 			assert.match(message, /Reason: native_subagents_unsupported/);
+			assert.ok(!message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
+			assert.doesNotMatch(message, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Main-root source\/package\/git edits/);
 			// #3463: deep-interview state may now exist
 			// #3463: ultragoal state not created yet
+		} finally {
+			await rm(cwd, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps role-routing capability guidance in disabled-Conductor Autopilot prompt", async () => {
+		const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-autopilot-disabled-role-routing-"));
+		try {
+			const stateDir = join(cwd, ".omx", "state");
+			const sessionId = "sess-autopilot-disabled-role-routing";
+			await mkdir(stateDir, { recursive: true });
+			await mkdir(join(cwd, ".codex"), { recursive: true });
+			await writeJson(join(cwd, ".omx", "setup-scope.json"), { scope: "project" });
+			await writeJson(join(cwd, ".codex", ".omx-config.json"), { conductor: { enabled: false } });
+			writeRoleRoutingMarker(stateDir, {
+				schema_version: 1,
+				cwd,
+				session_id: sessionId,
+				parent_thread_id: "thread-autopilot-disabled-role-routing",
+				observed_at: new Date(Date.now() - 1_000).toISOString(),
+				expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+				evidence: "spawn surface does not expose agent_type",
+			});
+
+			const result = await dispatchCodexNativeHook({
+				hook_event_name: "UserPromptSubmit",
+				cwd,
+				session_id: sessionId,
+				thread_id: "thread-autopilot-disabled-role-routing",
+				turn_id: "turn-autopilot-disabled-role-routing",
+				prompt: "$autopilot implement bounded role-routing capability coverage",
+			}, { cwd });
+
+			assert.equal(result.skillState?.skill, "autopilot");
+			const message = String(
+				(result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })
+					?.hookSpecificOutput?.additionalContext ?? "",
+			);
+			assert.match(message, /Native role routing is unavailable in this environment/);
+			assert.match(message, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
+			assert.match(message, /Do not fabricate agent_type/);
+			assert.match(message, /When adapted Ralplan authority is requested, run `omx ralplan preflight --json`/);
+			assert.match(message, /Do not claim independent review passed without review evidence/);
+			assert.doesNotMatch(message, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits/);
+			assert.ok(!message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
 		} finally {
 			await rm(cwd, { recursive: true, force: true });
 		}
@@ -11659,6 +12119,8 @@ ${JSON.stringify({
 			// continuation still stays on the active skill.
 			assert.doesNotMatch(message, /"keep going" -> ralph/);
 			assert.match(message, /Autopilot protocol:/);
+			assert.ok(message.includes(LEADER_CONDUCTOR_BLOCK), "Autopilot prompt includes all three exact canonical contract blocks");
+			assert.ok(message.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE), "Autopilot prompt includes the complete supplemental guidance");
 			assert.match(
 				message,
 				/structured question chain, not a one-question gate/,
@@ -20157,6 +20619,89 @@ exit 0
       await rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it("allows idle Stop only after a later completion supersedes a verified historical failure", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-stop-history-"));
+    const team = "stop-history";
+    const worker = "worker-1";
+    const dir = join(cwd, ".omx", "state", "team", team);
+    const prevPath = process.env.PATH;
+    try {
+      await configureAuthoritativeTeamWorker(cwd, team);
+      await writeFile(join(cwd, "tmux"), buildWorkerStopFakeTmux(join(cwd, "tmux.log")), { mode: 0o755 });
+      process.env.PATH = `${cwd}:${prevPath}`;
+      const identity = { name: worker, index: 1, role: "executor", assigned_tasks: [],
+        pane_id: "%10", team_state_root: join(cwd, ".omx", "state") };
+      await writeWorkerIdentity(team, worker, identity, cwd);
+      const idle = () => writeWorkerStatus(team, worker, { state: "idle", updated_at: new Date().toISOString() }, cwd);
+      async function finish(to: "completed" | "failed") {
+        const task = await createTask(team, {
+          subject: "inspect", description: "read only", status: "pending", requires_code_change: false,
+        }, cwd);
+        const claim = await claimTask(team, task.id, worker, null, cwd);
+        assert.ok(claim.ok);
+        const result = await transitionTaskStatus(team, task.id, "in_progress", to, claim.claimToken, cwd,
+          to === "failed" ? { error: "missing input" } : { result: "checked" });
+        assert.ok(result.ok);
+        await idle();
+        return result.task;
+      }
+      let turn = 0;
+      async function stop() {
+        const result = await dispatchCodexNativeHook({
+          hook_event_name: "Stop", cwd, session_id: "history", thread_id: "history", turn_id: String(++turn),
+        }, { cwd });
+        return result.outputJson?.decision;
+      }
+
+      await finish("completed"); // Earlier onboarding is not a recovery.
+      const failed = await finish("failed");
+      assert.equal(await stop(), "block");
+      const later = await finish("completed");
+      const failedPath = join(dir, "tasks", `task-${failed.id}.json`);
+      const before = await readFile(failedPath, "utf8");
+      assert.notEqual(await stop(), "block");
+      assert.equal(await readFile(failedPath, "utf8"), before);
+
+      const edited = await updateTask(team, failed.id, { description: "metadata edit after recovery" }, cwd);
+      assert.ok(edited);
+      assert.equal(edited.version, failed.version + 1);
+      assert.equal(edited.terminal_version, failed.terminal_version);
+      assert.notEqual(await stop(), "block");
+
+      await writeWorkerStatus(team, worker, { state: "idle", current_task_id: failed.id, updated_at: new Date().toISOString() }, cwd);
+      assert.equal(await stop(), "block");
+      await idle();
+      await writeWorkerIdentity(team, worker, { ...identity, assigned_tasks: [failed.id] }, cwd);
+      assert.equal(await stop(), "block");
+      await writeWorkerIdentity(team, worker, identity, cwd);
+      await writeJson(failedPath, { ...failed, claim: { owner: worker } });
+      assert.equal(await stop(), "block");
+      await writeJson(failedPath, { ...failed, terminal_version: failed.version + 1 });
+      assert.equal(await stop(), "block");
+      await writeJson(failedPath, { ...failed, terminal_version: 0 });
+      assert.equal(await stop(), "block");
+      await writeJson(failedPath, { ...failed, terminal_version: -1 });
+      assert.equal(await stop(), "block");
+      await writeFile(failedPath, before);
+      const completedPath = join(dir, "tasks", `task-${later.id}.json`);
+      await writeJson(completedPath, { ...later, requires_code_change: true });
+      assert.equal(await stop(), "block");
+      await writeJson(completedPath, later);
+      const log = join(dir, "events", "events.ndjson");
+      const events = await readFile(log, "utf8");
+      await writeFile(log, events.split("\n").filter(line => !line.includes("task_failed")).join("\n"));
+      assert.equal(await stop(), "block");
+      await writeFile(log, events);
+      assert.notEqual(await stop(), "block");
+      await createTask(team, { subject: "next", description: "next", owner: worker, status: "pending" }, cwd);
+      assert.equal(await stop(), "block");
+    } finally {
+      process.env.PATH = prevPath;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
 
   it("does not treat failed or ambiguous worker task state as completed Stop evidence", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-stop-team-worker-failed-"));

@@ -1,11 +1,11 @@
 import { spawn, execFileSync, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
-import { constants as fsConstants } from 'node:fs';
+import { constants as fsConstants, type BigIntStats } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, realpath, rmdir, unlink, type FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getBaseStateDir } from '../mcp/state-paths.js';
+import { getBaseStateDir, getBaseStateDirWithSource, resolveWorkingDirectoryForState, type CanonicalSessionBindingSnapshot } from '../mcp/state-paths.js';
 import { JsonChildClient } from './pinned-atomic-file-darwin-client.js';
 import { pinAtomicFile } from './pinned-atomic-file.js';
 import { resolveRuntimeBinaryPath } from '../runtime/bridge.js';
@@ -54,19 +54,27 @@ async function withLocalOwnerQueue<T>(key: string, operation: () => Promise<T>):
   }
 }
 
-async function canonicalizeProspectivePath(path: string): Promise<string> {
+async function canonicalizeProspectivePath(path: string, inspection = false): Promise<string> {
   const missing: string[] = [];
   let cursor = path;
   for (;;) {
     try { return join(await realpath(cursor), ...missing.reverse()); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      if (inspection && await existingStats(cursor)) throw error;
       const parent = dirname(cursor);
       if (parent === cursor) throw error;
       missing.push(basename(cursor));
       cursor = parent;
     }
   }
+}
+
+function stateLockNamespacePath(stateRoot: string): string {
+  const namespaceParent = basename(stateRoot) === 'state' && basename(dirname(stateRoot)) === '.omx'
+    ? dirname(dirname(stateRoot))
+    : dirname(stateRoot);
+  return join(namespaceParent, '.omx-state-locks');
 }
 
 export function assertCanonicalModeBindingLeaseSupported(): void {
@@ -104,10 +112,7 @@ export async function resolveValidatedCanonicalModeBinding(
   const canonicalStateRoot = await canonicalizeProspectivePath(rawStateRoot);
   const canonicalPath = join(canonicalStateRoot, ...parts);
   const canonicalOwnerPath = join(canonicalStateRoot, parts.at(-1)!);
-  const namespaceParent = basename(canonicalStateRoot) === 'state' && basename(dirname(canonicalStateRoot)) === '.omx'
-    ? dirname(dirname(canonicalStateRoot))
-    : dirname(canonicalStateRoot);
-  const namespacePath = join(namespaceParent, '.omx-state-locks');
+  const namespacePath = stateLockNamespacePath(canonicalStateRoot);
   let stateRootIdentity: { dev: number; ino: number } | null = null;
   try {
     const visibleRoot = await lstat(canonicalStateRoot);
@@ -139,9 +144,9 @@ export async function withCanonicalModeBindingLease<T>(
     mutex = new JsonChildClient(spawn(resolveRuntimeBinaryPath(), [
       'lease-mutex', namespace.path, String(namespace.identity.dev), String(namespace.identity.ino), `${key}.mutex`,
     ], { cwd: namespace.path, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }), 'canonical mode binding native mutex');
-    await mutex.initialize({ timeoutMs: 35_000 });
+    await mutex.initialize({ timeoutMs: 35_000 }).catch(rethrowMutexNamespaceError);
     await assertPinnedLockNamespace(namespace);
-    await mutex.request({ op: 'assert' });
+    await mutex.request({ op: 'assert' }).catch(rethrowMutexNamespaceError);
     const nonce = `${Date.now()}-${randomBytes(12).toString('hex')}`;
     const child = spawn(process.execPath,
       [fileURLToPath(new URL('./mode-binding-lease-helper.js', import.meta.url)), key, nonce,
@@ -154,11 +159,11 @@ export async function withCanonicalModeBindingLease<T>(
     await client.request({ op: 'assert' });
     await canonicalModeBindingLeaseTestHooks.afterAcquire?.(namespace.path);
     await assertPinnedLockNamespace(namespace);
-    await mutex.request({ op: 'assert' });
+    await mutex.request({ op: 'assert' }).catch(rethrowMutexNamespaceError);
     await client.request({ op: 'assert' });
     const result = await operation();
     await assertPinnedLockNamespace(namespace);
-    await mutex.request({ op: 'assert' });
+    await mutex.request({ op: 'assert' }).catch(rethrowMutexNamespaceError);
     await client.request({ op: 'assert' });
     await assertPinnedStateRoot(binding);
     return result;
@@ -168,7 +173,7 @@ export async function withCanonicalModeBindingLease<T>(
   } finally {
     let cleanupError: unknown;
     try { await client?.close(); } catch (error) { cleanupError = error; }
-    try { await mutex?.close(); } catch (error) { cleanupError ??= error; }
+    try { await mutex?.close().catch(rethrowMutexNamespaceError); } catch (error) { cleanupError ??= error; }
     try { await namespace.marker?.handle.close(); } catch (error) { cleanupError ??= error; }
     try { await namespace.handle.close(); } catch (error) { cleanupError ??= error; }
     if (primaryError === undefined && cleanupError !== undefined) throw cleanupError;
@@ -304,21 +309,25 @@ async function readLockNamespaceIdentity(path: string): Promise<{ dev: number; i
 }
 
 async function assertPinnedLockNamespace(namespace: PinnedLockNamespace): Promise<void> {
-  const opened = await namespace.handle.stat();
-  const visible = await readLockNamespaceIdentity(namespace.path);
-  if (opened.dev !== namespace.identity.dev || opened.ino !== namespace.identity.ino
-    || visible.dev !== namespace.identity.dev || visible.ino !== namespace.identity.ino) {
-    throw new Error('canonical mode binding lease namespace changed');
-  }
-  if (process.platform === 'darwin') {
-    const precise = await namespace.handle.stat({ bigint: true });
-    if (precise.uid !== BigInt(process.getuid!()) || (precise.mode & 0o022n) !== 0n
-        || namespace.birthNs !== undefined && precise.birthtimeNs !== namespace.birthNs) {
-      throw new Error('canonical mode binding lease namespace metadata changed');
+  try {
+    const opened = await namespace.handle.stat();
+    const visible = await readLockNamespaceIdentity(namespace.path);
+    if (opened.dev !== namespace.identity.dev || opened.ino !== namespace.identity.ino
+      || visible.dev !== namespace.identity.dev || visible.ino !== namespace.identity.ino) {
+      throw new Error('canonical mode binding lease namespace changed');
     }
-  }
-  if (namespace.marker) {
-    await assertDarwinMarker(namespace.marker);
+    if (process.platform === 'darwin') {
+      const precise = await namespace.handle.stat({ bigint: true });
+      if (precise.uid !== BigInt(process.getuid!()) || (precise.mode & 0o022n) !== 0n
+          || namespace.birthNs !== undefined && precise.birthtimeNs !== namespace.birthNs) {
+        throw new Error('canonical mode binding lease namespace metadata changed');
+      }
+    }
+    if (namespace.marker) {
+      await assertDarwinMarker(namespace.marker);
+    }
+  } catch (error) {
+    throw process.platform === 'darwin' ? withDarwinInspectHint(error) : error;
   }
 }
 
@@ -335,10 +344,11 @@ function parseNamespaceMarker(bytes: Buffer): { dev: number; ino: number } | nul
 
 // Keep the durable marker independent of mount-local st_dev. Live descriptor
 // and path checks still use st_dev + st_ino throughout the native lease.
-async function darwinEvidence(handle: FileHandle): Promise<{ canonical: Buffer; bootNs: bigint; birthNs: bigint }> {
+async function darwinEvidence(handle: FileHandle, inspection = false): Promise<{ canonical: Buffer; bootNs: bigint; birthNs: bigint }> {
   const stat = await handle.stat({ bigint: true });
-  const result = spawnSync(resolveRuntimeBinaryPath(), ['namespace-identity'], {
+  const result = spawnSync(resolveRuntimeBinaryPath({ inspection }), ['namespace-identity'], {
     stdio: ['ignore', 'pipe', 'pipe', handle.fd], encoding: 'utf8', timeout: 5000,
+    ...(inspection ? { killSignal: 'SIGKILL', maxBuffer: 4096 } : {}),
   });
   if (result.error || result.status !== 0) throw new Error('canonical mode binding lease APFS identity unavailable');
   const { volume, bootNs } = JSON.parse(result.stdout) as { volume: string; bootNs: string };
@@ -477,9 +487,168 @@ async function publishDarwinMarker(namespace: PinnedLockNamespace, markerPath: s
   }
 }
 
+type DarwinEvidence = Awaited<ReturnType<typeof darwinEvidence>>;
+type DarwinMarkerDecision = 'valid-v2' | 'legacy-at-risk' | 'legacy-boot-insufficient' | 'mismatch' | 'malformed';
+
+function classifyDarwinMarker(
+  bytes: Buffer,
+  identity: PinnedLockNamespace['identity'],
+  evidence: DarwinEvidence,
+  markerBirthNs: bigint,
+  created = false,
+): DarwinMarkerDecision {
+  if (bytes.equals(evidence.canonical)) return 'valid-v2';
+  if (bytes.equals(Buffer.from(`${JSON.stringify(identity)}\n`))) {
+    return !created && evidence.birthNs > evidence.bootNs && markerBirthNs > evidence.bootNs
+      ? 'legacy-at-risk'
+      : 'legacy-boot-insufficient';
+  }
+  try {
+    const value = JSON.parse(bytes.toString('utf8')) as Record<string, unknown> | null;
+    if (value && typeof value.dev === 'number' && typeof value.ino === 'number'
+        && bytes.equals(Buffer.from(`${JSON.stringify({ dev: value.dev, ino: value.ino })}\n`))) return 'mismatch';
+    if (value?.version === 2 && typeof value.volume === 'string' && /^[0-9a-f]{32}$/.test(value.volume)
+        && typeof value.ino === 'number' && Number.isSafeInteger(value.ino) && value.ino > 0
+        && typeof value.birthNs === 'string' && /^[1-9][0-9]*$/.test(value.birthNs)
+        && bytes.equals(Buffer.from(`${JSON.stringify({ version: 2, volume: value.volume, ino: value.ino, birthNs: value.birthNs })}\n`))) return 'mismatch';
+  } catch { /* Invalid JSON is malformed. */ }
+  return 'malformed';
+}
+
+const inspectHint = 'Run omx state locks inspect --json in this workspace. Preserve the namespace and marker together.';
+
+const inspectionMessages = {
+  absent: 'No APFS lease namespace or marker observed.',
+  incomplete: 'Only one APFS lease artifact is present. Publication may be incomplete.',
+  'valid-v2': 'The APFS lease namespace matches its version 2 marker.',
+  'legacy-at-risk': 'The legacy marker matches with current boot evidence. A device number change after reboot can prevent future writes.',
+  'legacy-boot-insufficient': 'The legacy marker matches, but both artifacts must have birth times after the current boot time.',
+  mismatch: 'The marker identity differs from the observed APFS namespace identity.',
+  malformed: 'The APFS lease marker has an invalid format or size.',
+  unsafe: 'The APFS lease namespace or marker has an unexpected type, link count, ownership or permissions.',
+  unstable: 'The root, namespace or marker changed during inspection. Retry inspection.',
+  unavailable: 'The state root or APFS evidence is unavailable. Check the selected root, permissions and installed OMX runtime.',
+  unsupported: 'APFS lease namespace inspection is only supported on macOS.',
+} as const;
+
+type InspectionStatus = keyof typeof inspectionMessages;
+export interface StateLockInspection {
+  status: InspectionStatus;
+  severity: 'pass' | 'warn' | 'fail';
+  message: string;
+}
+
+function inspectionResult(status: InspectionStatus): StateLockInspection {
+  const severity = status === 'absent' || status === 'valid-v2' ? 'pass'
+    : status === 'legacy-at-risk' || status === 'unsupported' ? 'warn' : 'fail';
+  const preserve = severity === 'fail' || status === 'legacy-at-risk';
+  return { status, severity, message: inspectionMessages[status]
+    + (preserve ? ' Preserve the namespace and marker together.' : '') };
+}
+
+async function existingStats(path: string): Promise<BigIntStats | undefined> {
+  try { return await lstat(path, { bigint: true }); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+function sameObservation(before: BigIntStats | undefined, after: BigIntStats | undefined): boolean {
+  if (!before || !after) return before === after;
+  return before.dev === after.dev && before.ino === after.ino && before.birthtimeNs === after.birthtimeNs
+    && before.mode === after.mode && before.uid === after.uid
+    && (before.isDirectory() || (before.nlink === after.nlink && before.size === after.size
+      && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs));
+}
+
+/** Observe existing paths only. The writer owns all lease acquisition and publication. */
+export async function inspectStateLocks(
+  cwd = process.cwd(),
+  expectedBinding?: Pick<CanonicalSessionBindingSnapshot, 'baseStateDir' | 'rootSource' | 'status'>,
+): Promise<StateLockInspection> {
+  if (process.platform !== 'darwin') return inspectionResult('unsupported');
+  if (expectedBinding?.status === 'resolution-error') return inspectionResult('unavailable');
+  const selectRoot = () => getBaseStateDirWithSource(
+    resolveWorkingDirectoryForState(cwd), process.env, { inspection: true },
+  );
+  let namespaceHandle: FileHandle | undefined;
+  let markerHandle: FileHandle | undefined;
+  try {
+    const { baseStateDir, rootSource } = selectRoot();
+    if (expectedBinding && (expectedBinding.baseStateDir !== baseStateDir || expectedBinding.rootSource !== rootSource)) {
+      return inspectionResult('unstable');
+    }
+    const root = await canonicalizeProspectivePath(baseStateDir, true);
+    const namespacePath = stateLockNamespacePath(root);
+    const markerPath = `${namespacePath}.identity.json`;
+    const paths = [root, dirname(namespacePath), namespacePath, markerPath];
+    const observations = await Promise.all(paths.map(existingStats));
+    const [stateRoot, , namespace, marker] = observations;
+    const owner = BigInt(process.getuid!());
+    const safeOwner = (metadata: BigIntStats) => metadata.uid === owner && (metadata.mode & 0o022n) === 0n;
+    let status: InspectionStatus;
+    try {
+      if ((stateRoot && !stateRoot.isDirectory()) || (namespace && (!namespace.isDirectory() || !safeOwner(namespace)))
+          || (marker && (!marker.isFile() || marker.nlink !== 1n || !safeOwner(marker)))) {
+        status = 'unsafe';
+      } else if (!namespace || !marker) {
+        status = namespace || marker ? 'incomplete' : 'absent';
+      } else if (marker.size > 256n) {
+        status = 'malformed';
+      } else {
+        const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK;
+        namespaceHandle = await open(namespacePath, flags | fsConstants.O_DIRECTORY);
+        markerHandle = await open(markerPath, flags);
+        if (!sameObservation(namespace, await namespaceHandle.stat({ bigint: true }))
+            || !sameObservation(marker, await markerHandle.stat({ bigint: true }))) return inspectionResult('unstable');
+
+        const buffer = Buffer.alloc(257);
+        const { bytesRead } = await markerHandle.read(buffer, 0, buffer.length, 0);
+        if (BigInt(bytesRead) !== marker.size) return inspectionResult('unstable');
+        const bytes = buffer.subarray(0, bytesRead);
+        const evidence = await darwinEvidence(namespaceHandle, true);
+        const identity = { dev: Number(namespace.dev), ino: Number(namespace.ino) };
+        status = classifyDarwinMarker(bytes, identity, evidence, marker.birthtimeNs);
+        await canonicalModeBindingLeaseTestHooks.beforeInspectionRecheck?.();
+        await assertDarwinMarker({ path: markerPath, handle: markerHandle, bytes, ctimeNs: marker.ctimeNs, mtimeNs: marker.mtimeNs })
+          .catch(() => { status = 'unstable'; });
+        if (!sameObservation(namespace, await namespaceHandle.stat({ bigint: true }))) status = 'unstable';
+      }
+    } catch { status = 'unavailable'; }
+
+    try {
+      const current = selectRoot();
+      if (current.baseStateDir !== baseStateDir || current.rootSource !== rootSource
+          || await canonicalizeProspectivePath(baseStateDir, true) !== root) return inspectionResult('unstable');
+      const final = await Promise.all(paths.map(existingStats));
+      if (observations.some((before, index) => !sameObservation(before, final[index]))) return inspectionResult('unstable');
+    } catch { return inspectionResult('unstable'); }
+    return inspectionResult(status);
+  } catch {
+    return inspectionResult('unavailable');
+  } finally {
+    await Promise.all([namespaceHandle?.close(), markerHandle?.close()]);
+  }
+}
+
+function rethrowMutexNamespaceError(error: unknown): never {
+  if (process.platform === 'darwin' && error instanceof Error
+      && /^lease-mutex (?:directory identity mismatch:|pinned directory identity changed|directory path identity changed)/.test(error.message)) {
+    throw withDarwinInspectHint(error);
+  }
+  throw error;
+}
+
+function withDarwinInspectHint(error: unknown): unknown {
+  if (error instanceof Error && !error.message.endsWith(inspectHint)) error.message += `. ${inspectHint}`;
+  return error;
+}
+
 async function pinDarwinNamespace(path: string): Promise<PinnedLockNamespace> {
   const markerPath = `${path}.identity.json`;
-  const { handle, evidence: creationEvidence } = await openDarwinNamespace(path);
+  const { handle, evidence: creationEvidence } = await openDarwinNamespace(path).catch((error: unknown) => {
+    throw withDarwinInspectHint(error);
+  });
   try {
     const stat = await handle.stat();
     const namespace: PinnedLockNamespace = { path, handle, identity: { dev: stat.dev, ino: stat.ino } };
@@ -508,10 +677,8 @@ async function pinDarwinNamespace(path: string): Promise<PinnedLockNamespace> {
         const { bytesRead } = await markerHandle.read(buffer, 0, buffer.length, 0);
         if (bytesRead > 256) throw new Error('canonical mode binding lease namespace marker malformed');
         const bytes = buffer.subarray(0, bytesRead);
-        const legacy = Buffer.from(`${JSON.stringify(namespace.identity)}\n`);
-        if (!bytes.equals(evidence.canonical)
-            && !(bytes.equals(legacy) && !creationEvidence && evidence.birthNs > evidence.bootNs
-              && metadata.birthtimeNs > evidence.bootNs)) {
+        const decision = classifyDarwinMarker(bytes, namespace.identity, evidence, metadata.birthtimeNs, !!creationEvidence);
+        if (decision !== 'valid-v2' && decision !== 'legacy-at-risk') {
           throw new Error('canonical mode binding lease namespace marker malformed or namespace identity mismatch');
         }
         namespace.marker = { path: markerPath, handle: markerHandle, bytes, ctimeNs: metadata.ctimeNs, mtimeNs: metadata.mtimeNs };
@@ -521,7 +688,7 @@ async function pinDarwinNamespace(path: string): Promise<PinnedLockNamespace> {
     }
   } catch (error) {
     await handle.close();
-    throw error;
+    throw withDarwinInspectHint(error);
   }
 }
 
@@ -607,6 +774,7 @@ function isConcurrentMarkerPublication(error: unknown): boolean {
 
 const canonicalModeBindingLeaseTestHooks: {
   bootNs?: bigint;
+  beforeInspectionRecheck?: () => void | Promise<void>;
   beforeNamespacePublication?: (namespacePath: string) => void | Promise<void>;
   afterAcquire?: (namespacePath: string) => void | Promise<void>;
   onHelperSpawn?: (child: ChildProcessWithoutNullStreams) => void;
@@ -617,6 +785,7 @@ export function __setCanonicalModeBindingLeaseTestHooksForTests(
   hooks: typeof canonicalModeBindingLeaseTestHooks,
 ): void {
   canonicalModeBindingLeaseTestHooks.bootNs = hooks.bootNs;
+  canonicalModeBindingLeaseTestHooks.beforeInspectionRecheck = hooks.beforeInspectionRecheck;
   canonicalModeBindingLeaseTestHooks.beforeNamespacePublication = hooks.beforeNamespacePublication;
   canonicalModeBindingLeaseTestHooks.afterAcquire = hooks.afterAcquire;
   canonicalModeBindingLeaseTestHooks.onHelperSpawn = hooks.onHelperSpawn;

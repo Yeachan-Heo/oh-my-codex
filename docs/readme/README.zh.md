@@ -4,6 +4,9 @@
   <img src="https://yeachan-heo.github.io/oh-my-codex-website/omx-character-nobg.png" alt="oh-my-codex character" width="280">
   <br>
   <em>从更强大的 Codex 会话开始；任务变复杂时，让 OMX 提供更好的提示、工作流和运行时支持。</em>
+  <br><br>
+  <strong>OMX 与 <a href="https://github.com/Yeachan-Heo/gajae-way">gajae-way</a> 搭配使用。</strong><br>
+  <sub>终端里用 OMX，团队的 Slack、Discord 或 Telegram 里用 gajae-way。gajae-way 目前运行在 Antigravity CLI 或 gajae-code 上，Codex 支持已在计划中。</sub>
 </p>
 
 [![npm version](https://img.shields.io/npm/v/oh-my-codex)](https://www.npmjs.com/package/oh-my-codex)

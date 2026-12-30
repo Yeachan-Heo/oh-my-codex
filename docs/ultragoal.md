@@ -42,15 +42,29 @@ cat docs/my-brief.md | omx ultragoal create-goals --from-stdin
 omx ultragoal create-goals --codex-goal-mode per-story --brief "Use one Codex goal context per story"
 ```
 
+Pass an optional positive safe integer `--token-budget <N>` (or `--token-budget=<N>`) to set the Codex `create_goal` `token_budget` field:
+
+```sh
+omx ultragoal create-goals --brief "Ship the feature" --token-budget 6400
+omx ultragoal create-goals --codex-goal-mode per-story --brief "One story" --token-budget 6400
+omx ultragoal add-goal --title "Add tests" --objective "Run the suite." --token-budget 3200
+```
+
+Budget scope follows the Codex goal being created:
+
+- Default aggregate mode: `create-goals --token-budget` stores one plan-level budget emitted once in the aggregate `create_goal` payload. `add-goal --token-budget` is rejected before writing because appending a story cannot change the run budget.
+- Per-story mode: `create-goals --token-budget` is accepted only when the plan resolves to a single story; a multi-story plan with `--token-budget` is rejected with guidance to add budgeted stories individually. `add-goal --token-budget` stores the budget on the new story without changing earlier stories.
+- Omitting the option keeps the existing objective-only payload shape.
+
 Start or resume the next goal:
 
 ```sh
 omx ultragoal complete-goals
 ```
 
-The command marks the next pending OMX story `in_progress`, appends a ledger entry, and prints a goal-tool handoff. In aggregate mode, the agent should call `get_goal`, then `create_goal` only if no active Codex goal exists. If the same aggregate objective is already active, the agent continues the next OMX story without creating a new Codex goal.
+The command marks the next pending OMX story `in_progress`, appends a ledger entry, and prints a goal-tool handoff. Call `get_goal` first. Use `create_goal` only at initial setup when no goal exists and the aggregate run (or current per-story objective) has never had one. If the same aggregate objective is already active, the agent continues the next OMX story without creating a new Codex goal.
 
-For intermediate stories, do **not** call `update_goal`; checkpoint the OMX story with a fresh `get_goal` snapshot whose objective matches `codexObjective` and whose status is still `active`:
+For intermediate aggregate stories, do **not** call `update_goal`; checkpoint the OMX story with a fresh `get_goal` snapshot whose objective matches `codexObjective` and whose status is still `active`:
 
 ```sh
 omx ultragoal checkpoint --goal-id G001-example --status complete --evidence "npm test passed; docs updated" --codex-goal-json ./get-goal.json
@@ -58,8 +72,15 @@ omx ultragoal checkpoint --goal-id G001-example --status complete --evidence "np
 
 For the final story, ordinary mode requires targeted verification only (evidence that implementation is done plus `verification` commands/evidence). Cleaner, architect, and QA review lanes are advisory in ordinary mode. Pass `--strict` to preserve the fail-closed cohort gate: run the mandatory final `ai-slop-cleaner`, post-cleaner verification, architecture-invariant audit, and independent `$code-review` gate; if review is clean (`APPROVE` + `CLEAR` with distinct `code-reviewer` and `architect` subagent evidence) and every required architecture/domain invariant is proved, call `update_goal({status: "complete"})`, call `get_goal` again, and checkpoint with `--quality-gate-json --strict`. If review is non-clean or any invariant is unproved, do not call `update_goal`; use `omx ultragoal record-review-blockers` to append a durable blocker-resolution story and continue.
 
+### Missing completion readback
 
-Failure handling:
+If `get_goal` returns `{"goal":null}` after `update_goal` reports completion, stop and report the missing readback. This applies to the final aggregate story and each per-story completion. Preserve the plan, ledger and verification evidence. Do not create or clear a goal, repeat the work, substitute the update response or treat null as a native `blocked` status.
+
+If the goal changes, read it again. When the latest `get_goal` call returns null, you can stop without attempting a checkpoint. Use a short report such as “Ultragoal is not complete. `get_goal` returned null.” The [Stop hook](./codex-native-hooks.md) pairs this report with the current readback. Keep other details separate. If the hook cannot classify an additional clause or sees a completion claim, it still requires proof.
+
+Retry the checkpoint only with a fresh `get_goal` result showing the original goal as `complete`. Keep the same quality requirements, including `--strict` and the final gate evidence when required. If the original goal cannot be verified, leave the story open.
+
+### Failed stories
 
 ```sh
 omx ultragoal checkpoint --goal-id G001-example --status failed --evidence "blocked on missing credential"
@@ -205,9 +226,9 @@ The final ultragoal story is not complete until the active agent has run the fin
 - Ultragoal does not invoke `/goal clear` or any hidden `thread/goal/clear` route. For multiple sequential ultragoal runs in one Codex session/thread, clear the completed Codex goal manually with `/goal clear` before creating the next run's aggregate goal.
 - Intermediate aggregate story checkpoints require a matching `active` Codex snapshot. A `complete` snapshot before the final story is rejected to prevent premature `update_goal`. A non-clean final review records the old story as `review_blocked` and appends a pending blocker story before any completion checkpoint.
 - Final aggregate story checkpoints require a matching `complete` Codex snapshot captured after `update_goal({status: "complete"})`.
-- There is currently no Codex goal-tool reset/new-goal surface for replacing a completed legacy thread goal. In per-story mode, if `get_goal` returns a different completed objective and `create_goal` rejects because the thread already has a goal, record `omx ultragoal checkpoint --status blocked` with that `get_goal` JSON, then continue only from a Codex goal context with no active/completed conflicting goal on the same branch/worktree and call `create_goal` there for the ultragoal payload.
+- Some legacy hosts have no Codex goal-tool reset/new-goal surface for replacing a completed legacy thread goal. In per-story mode, if `get_goal` returns a different completed objective and `create_goal` rejects because the thread already has a goal, record `omx ultragoal checkpoint --status blocked` with that `get_goal` JSON, then continue only from a Codex goal context with no active/completed conflicting goal on the same branch/worktree and call `create_goal` there for the ultragoal payload.
 - Ultragoal owns durable plan and ledger state; Codex goal mode owns active-thread focus and accounting.
-- OMX never edits upstream Codex source such as `../../codex`, never shells out to a hidden `/goal` mutator, and never claims that `omx ultragoal checkpoint` changes Codex's active thread goal. The only Codex goal-mode handoff is explicit: `get_goal`, then `create_goal` when no active goal exists, then `update_goal({status: "complete"})` after the real completion audit passes.
+- OMX never edits upstream Codex source such as `../../codex`, never shells out to a hidden `/goal` mutator, and never claims that `omx ultragoal checkpoint` changes Codex's active thread goal. The only Codex goal-mode handoff is explicit: `get_goal`, then `create_goal` only for initial setup in an empty goal context, then `update_goal({status: "complete"})` after the real completion audit passes.
 - Completion checkpoints require a fresh `get_goal` snapshot. Save or pass the JSON from `get_goal` with `--codex-goal-json <json-or-path>`; OMX compares the objective and enforces the mode-specific status (`active` for intermediate aggregate stories, `complete` for final aggregate or per-story completion).
 - Active or incomplete wrong Codex goals remain strict mismatch errors. The `--status blocked` path accepts either a different completed legacy Codex objective or a matching native Codex `blocked` snapshot with required evidence; it must not be used to bypass active-goal mismatch protection for active or wrong-objective goals.
 - A goal is not complete merely because tests pass or a ledger entry exists. The agent must audit the objective against files, commands, tests, PR state, or other concrete evidence.

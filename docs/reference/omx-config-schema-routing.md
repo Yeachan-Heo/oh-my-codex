@@ -27,6 +27,7 @@ Current code recognizes these top-level `.omx-config.json` keys:
 | --- | --- | --- |
 | `agentModels` | Object mapping agent names to non-empty model strings | Optional per-agent model overrides for generated native agent TOML, AGENTS.md model tables, and role-based worker/Ralph fallback routing. |
 | `agentReasoning` | Object mapping agent names to `low`, `medium`, `high`, `xhigh`, or `max` | Optional per-agent reasoning overrides for generated native agent TOML and role-based worker/Ralph staffing guidance.
+| `conductor` | `{ "enabled": boolean }` | Conductor guidance is enabled by default. Set `enabled` to `false` to omit injected Conductor contract and reuse guidance. |
 | `env` | Object of non-empty string values | Fallback environment values for model routing and helper launch paths. Model-related supported keys are listed below. |
 | `models` | Object of non-empty string values | Mode defaults and low-complexity model aliases. Supported model-routing keys are listed below. |
 | `notifications` | Object | Notification transports, profiles, templates, cooldowns, replies, and OpenClaw/custom aliases. See the notification summary below and the OpenClaw guide for full examples. |
@@ -34,6 +35,22 @@ Current code recognizes these top-level `.omx-config.json` keys:
 | `promptRouting` | `{ "triage": { "enabled": boolean } }` | Enables/disables advisory triage prompt routing. Missing key defaults to enabled; malformed shape fails closed to disabled. |
 | `autoNudge` | Object | Native auto-continuation settings for matched permission/stall prompts. Supported keys: `enabled`, `patterns`, `response`, `delaySec`, `stallMs`, `ttlMs`, and legacy `cooldownMs`. This is not the deprecated team worker stall/progress nudge path; do not add `OMX_TEAM_PROGRESS_STALL_MS` or `OMX_TEAM_WORKER_TURN_STALL_MS` as operator tuning guidance. |
 | `wiki` | Object | Project wiki lifecycle settings. Supported keys: `enabled`, `autoCapture`, `maxContextLines`, `staleDays`, `maxPageSize`, `feedProjectMemoryOnStart`. |
+
+### `conductor`
+
+Conductor is strict by default. Main delegates product edits to specialized performers and coordinates independent reviews; it does not perform reviews itself or self-review. Route broad repository, issue, pull-request, and commit discovery to `explore`. Main owns orchestration, transport, and ledger writes. Required independent reviewers start clean under the Silver Rule.
+
+The only opt-out is an explicit boolean `false` in the active `.omx-config.json`:
+
+```json
+{
+  "conductor": {
+    "enabled": false
+  }
+}
+```
+
+Missing, malformed, or non-boolean values leave Conductor enabled. Setting it to `false` omits Conductor contract and reuse guidance from Ultragoal instructions, Autopilot activation guidance, Ralph instructions, and persisted-subagent SessionStart guidance (including its Silver Rule). Workflow-specific safety rules remain in force, including Autopilot's unsupported-native capability guidance, active workflow phases, and the Ultragoal final quality gate. The switch is provided for environments where native agent spawning or role routing is unavailable or incorrectly detected, as reported in [#3078](https://github.com/Yeachan-Heo/oh-my-codex/issues/3078), [#2778](https://github.com/Yeachan-Heo/oh-my-codex/issues/2778), and [#3119](https://github.com/Yeachan-Heo/oh-my-codex/issues/3119). [#1181](https://github.com/Yeachan-Heo/oh-my-codex/issues/1181) concerns local model/Ollama context and is not evidence that Ollama is incompatible. See the [Codex Ollama integration guide](https://github.com/ollama/ollama/blob/main/docs/integrations/codex.mdx) for that context.
 
 ### Notification-owned keys
 

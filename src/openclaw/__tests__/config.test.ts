@@ -126,6 +126,81 @@ describe("getOpenClawConfig", () => {
 		const result = getOpenClawConfig();
 		assert.equal(result, null);
 	});
+
+	it("trims surrounding whitespace in OMX_OPENCLAW_CONFIG override path", async () => {
+		process.env.OMX_OPENCLAW = "1";
+		const configPath = join(tmpDir, "openclaw.json");
+		const config = {
+			enabled: true,
+			gateways: {
+				myGateway: { type: "http" as const, url: "https://example.com/hook" },
+			},
+			hooks: {
+				"session-start": {
+					gateway: "myGateway",
+					instruction: "Session started",
+					enabled: true,
+				},
+			},
+		};
+		writeFileSync(configPath, JSON.stringify(config));
+		process.env.OMX_OPENCLAW_CONFIG = `  ${configPath}  `;
+		const {
+			getOpenClawConfig,
+			inspectOpenClawConfig,
+			resetOpenClawConfigCache,
+		} = await import("../config.js");
+		resetOpenClawConfigCache();
+		const inspected = inspectOpenClawConfig();
+		const result = getOpenClawConfig();
+		assert.equal(inspected.state, "configured");
+		assert.equal(inspected.configSource, "env-override");
+		assert.ok(result !== null);
+		assert.equal(result!.enabled, true);
+		assert.ok("myGateway" in result!.gateways);
+	});
+
+	it("falls back to .omx-config.json when OMX_OPENCLAW_CONFIG is whitespace-only", async () => {
+		process.env.OMX_OPENCLAW = "1";
+		process.env.OMX_OPENCLAW_CONFIG = "   ";
+		const codexDir = join(tmpDir, ".codex");
+		mkdirSync(codexDir, { recursive: true });
+		writeFileSync(
+			join(codexDir, ".omx-config.json"),
+			JSON.stringify({
+				notifications: {
+					openclaw: {
+						enabled: true,
+						gateways: {
+							fallbackGw: {
+								type: "http",
+								url: "https://fallback.example/hook",
+							},
+						},
+						hooks: {
+							"session-end": {
+								enabled: true,
+								gateway: "fallbackGw",
+								instruction: "Fallback done",
+							},
+						},
+					},
+				},
+			}),
+		);
+		const {
+			getOpenClawConfig,
+			inspectOpenClawConfig,
+			resetOpenClawConfigCache,
+		} = await import("../config.js");
+		resetOpenClawConfigCache();
+		const inspected = inspectOpenClawConfig();
+		const result = getOpenClawConfig();
+		assert.equal(inspected.state, "configured");
+		assert.equal(inspected.configSource, "notifications.openclaw");
+		assert.ok(result !== null);
+		assert.ok("fallbackGw" in result!.gateways);
+	});
 });
 
 describe("resolveGateway", () => {

@@ -6,6 +6,7 @@ import {
   inferRunOutcome,
   isTerminalRunOutcome,
   normalizeRunOutcome,
+  normalizeTerminalLifecycleOutcome as normalizeTerminalLifecycleOutcomeContract,
 } from '../run-outcome.js';
 import {
   compatibilityRunOutcomeFromTerminalLifecycleOutcome,
@@ -126,5 +127,30 @@ describe('run outcome contract', () => {
         compatibilityRunOutcomeFromTerminalLifecycleOutcome(outcome),
       );
     }
+  });
+
+  it('recognizes canonical askuserQuestion in run-outcome without a legacy warning', () => {
+    assert.deepEqual(normalizeTerminalLifecycleOutcomeContract('askuserQuestion'), {
+      outcome: 'askuserQuestion',
+    });
+    assert.deepEqual(normalizeTerminalLifecycleOutcomeContract('  askuserQuestion  '), {
+      outcome: 'askuserQuestion',
+    });
+    assert.deepEqual(normalizeTerminalLifecycleOutcomeContract('FINISHED'), {
+      outcome: 'finished',
+    });
+    assert.deepEqual(normalizeTerminalLifecycleOutcomeContract('askuserquestion'), {
+      outcome: 'askuserQuestion',
+      warning: 'normalized legacy terminal lifecycle outcome "askuserquestion" -> "askuserQuestion"',
+    });
+
+    const applied = applyRunOutcomeContract(
+      { active: false, lifecycle_outcome: 'askuserQuestion' },
+      { nowIso: '2026-04-18T12:00:00.000Z' },
+    );
+    assert.equal(applied.ok, true);
+    assert.equal(applied.warning, undefined);
+    assert.equal(applied.state?.lifecycle_outcome, 'askuserQuestion');
+    assert.equal(applied.state?.run_outcome, 'blocked_on_user');
   });
 });

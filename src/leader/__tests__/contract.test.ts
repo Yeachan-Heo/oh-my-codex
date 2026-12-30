@@ -5,8 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   LEADER_CONDUCTOR_BLOCK,
+  LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
+  LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT,
+  LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT,
+  LEADER_CONDUCTOR_REOPEN_FALLBACK_SUPPLEMENT,
   LEADER_CONDUCTOR_DELEGATION_NOTE,
   LEADER_CONDUCTOR_GOLDEN_RULE,
+  LEADER_CONDUCTOR_PHILOSOPHY,
   LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE,
   LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES,
   LEADER_CONDUCTOR_SILVER_RULE,
@@ -17,7 +22,10 @@ import {
   LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK,
   NATIVE_SUBAGENT_SUPPORT_BLOCKER_FILE,
   buildRoleRoutingUnavailableGuidance,
+  buildRoleRoutingUnavailableCapabilityGuidance,
   buildUnsupportedNativeSubagentGuidance,
+  buildUnsupportedNativeCapabilityGuidance,
+  buildAutopilotUnsupportedNativeCapabilityGuidance,
   isNativeSubagentResultToolName,
   isNativeSubagentSpawnToolName,
   isRoleRoutingUnavailableEvidence,
@@ -31,34 +39,39 @@ import {
 } from '../contract.js';
 
 describe('leader conductor contract', () => {
-  it('keeps the Main-root Conductor contract reachable for delegated performer lanes (#3635)', () => {
-    assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /Main never writes plan, spec, source, package, git/i);
-    assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /delegated performer lanes.*perform the bounded implementation and report back/i);
-    assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /Ordinary native reporting is completion, not a separate authority grant/i);
-    assert.match(LEADER_CONDUCTOR_GOLDEN_RULE, /orchestration metadata, transport, and ledger writes stay with Main/i);
-    assert.doesNotMatch(LEADER_CONDUCTOR_GOLDEN_RULE, /NEVER make plan or code changes directly\. ALWAYS delegate implementation to specialized agents/);
-    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /under ordinary native support with inherited permissions/i);
-    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /let them implement, mutate, and report directly/i);
-    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /Never loosen real sandbox, approval, cross-session ownership, or privileged-operation boundaries/i);
+  it('preserves the canonical philosophy, Golden Rule, and Silver Rule literals byte-for-byte', () => {
+    assert.equal(LEADER_CONDUCTOR_PHILOSOPHY, 'Conductor Philosophy\n\nThe core principle of OMX is: You are the conductor, not the performer.');
+    assert.equal(LEADER_CONDUCTOR_GOLDEN_RULE, 'Golden Rule\nNEVER make code changes directly. ALWAYS delegate to specialized agents. Your role is to guide, review, and orchestrate.\nAgents have specialized roles. The architect sees the big picture, the executor writes the code, and the verifier proves it works. Respecting this division ensures higher quality output.');
+    assert.equal(LEADER_CONDUCTOR_SILVER_RULE, 'Silver Rule (subagent re-use): For follow-up on the same verified assignment (at minimum: same agent type and scope), reuse or resume its assigned agent whenever the host can continue that exact agent, before spawning a replacement. Required first-round reviewers start clean and do not inherit the Leader/author context (protocol V1 fork_context=false, protocol V2 fork_turns="none"). After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once before creating a replacement. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagents still cannot be created.');
+    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /under ordinary native support/i);
+    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /specialized agents may implement, mutate, and report directly/i);
+    assert.match(LEADER_CONDUCTOR_DELEGATION_NOTE, /Keep real sandbox, approval, cross-session ownership, and privileged-operation boundaries intact/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main delegates product edits and coordinates independent reviews; it never reviews or self-reviews\./i);
+    assert.doesNotMatch(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /may review delegated results/);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Route broad repository, issue, pull-request, and commit discovery to explore/i);
+    assert.match(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /Main owns orchestration, transport, and ledger writes/i);
+    assert.doesNotMatch(LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, /PR #\d+/);
   });
 
-  it('exports the exact canonical conductor block without ledger/reuse guidance', () => {
+  it('exports the exact complete block followed by separate supplemental guidance', () => {
     assert.deepEqual(LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES, [
       'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
       'Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-      'On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. When native continuation is unavailable, continue in the root or another compatible existing lane. For a required independent review, report "independent review unavailable". Do not spawn a replacement solely because reopen is unavailable.',
-      'ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
+      'On SessionStart, use native continuation guidance and exact saved IDs for eligible continuations.',
+      'Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force. Autopilot rework stays exempt. Ralplan consensus planning may activate Conductor.',
     ]);
 
     assert.equal(
       LEADER_CONDUCTOR_BLOCK,
-      [
-        'Conductor mode contract:',
-        `- Golden Rule: ${LEADER_CONDUCTOR_GOLDEN_RULE}`,
-        `- ${LEADER_CONDUCTOR_DELEGATION_NOTE}`,
-      ].join('\n'),
+      [LEADER_CONDUCTOR_PHILOSOPHY, LEADER_CONDUCTOR_GOLDEN_RULE, LEADER_CONDUCTOR_SILVER_RULE].join('\n\n'),
     );
-    assert.doesNotMatch(LEADER_CONDUCTOR_BLOCK, /resume_agent|subagent-tracking|Silver Rule/);
+    assert.equal(LEADER_CONDUCTOR_BLOCK, 'Conductor Philosophy\n\nThe core principle of OMX is: You are the conductor, not the performer.\n\nGolden Rule\nNEVER make code changes directly. ALWAYS delegate to specialized agents. Your role is to guide, review, and orchestrate.\nAgents have specialized roles. The architect sees the big picture, the executor writes the code, and the verifier proves it works. Respecting this division ensures higher quality output.\n\nSilver Rule (subagent re-use): For follow-up on the same verified assignment (at minimum: same agent type and scope), reuse or resume its assigned agent whenever the host can continue that exact agent, before spawning a replacement. Required first-round reviewers start clean and do not inherit the Leader/author context (protocol V1 fork_context=false, protocol V2 fork_turns="none"). After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once before creating a replacement. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagents still cannot be created.');
+    assert.equal(
+      LEADER_CONDUCTOR_COMPLETE_GUIDANCE,
+      [LEADER_CONDUCTOR_BLOCK, LEADER_CONDUCTOR_REOPEN_FALLBACK_SUPPLEMENT, LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT, LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, LEADER_CONDUCTOR_DELEGATION_NOTE, LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE].join('\n\n'),
+    );
+    assert.equal(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.split(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT).length - 1, 1);
+    assert.ok(LEADER_CONDUCTOR_BLOCK.includes(LEADER_CONDUCTOR_SILVER_RULE));
   });
 
   it('exports separate conductor reuse and ledger guidance', () => {
@@ -66,46 +79,30 @@ describe('leader conductor contract', () => {
       LEADER_CONDUCTOR_REUSE_AND_LEDGER_GUIDANCE,
       [
         'Conductor reuse and ledger guidance:',
-        `- ${LEADER_CONDUCTOR_SILVER_RULE}`,
         '- Conductor mode is a Main-root contract only; typed subagents never receive this block.',
         '- Use .omx/state/subagent-tracking.json as the source of truth for saved subagent ids and recovery order.',
-        '- On SessionStart, follow the native continuation guidance for eligible saved subagent IDs. Use resume_agent to reopen a saved ID when exposed. On newer collaboration surfaces, use a callable continuation tool with the exact saved ID and the next task when there is work for that child. When native continuation is unavailable, continue in the root or another compatible existing lane. For a required independent review, report "independent review unavailable". Do not spawn a replacement solely because reopen is unavailable.',
-        '- ralplan consensus planning may activate Conductor; autopilot rework stays exempt.',
+        '- On SessionStart, use native continuation guidance and exact saved IDs for eligible continuations.',
+        '- Conductor is the Leader\'s delegation contract, not a separate workflow phase. The active workflow state determines the phase; phase-specific instructions remain in force. Autopilot rework stays exempt. Ralplan consensus planning may activate Conductor.',
       ].join('\n'),
     );
+    const retryIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('retry each verified saved agent marked Unavailable once');
+    const replacementIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('before creating a replacement.');
+    const leaderIndex = LEADER_CONDUCTOR_COMPLETE_GUIDANCE.indexOf('Use the Leader for delegated work only if subagents still cannot be created.');
+    assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
+    assert.equal(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.split('retry each verified saved agent marked Unavailable once').length - 1, 1);
+    assert.equal(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.split('before creating a replacement.').length - 1, 1);
+    assert.equal(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.split('Use the Leader for delegated work only if subagents still cannot be created').length - 1, 1);
+    assert.ok(LEADER_CONDUCTOR_COMPLETE_GUIDANCE.length < 3100, 'supplemental guidance stays compact around the exact canonical contract');
   });
 
-  it('narrows the Silver Rule to clean-start reviewers with same-reviewer re-review', () => {
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Independent review and critic lanes start on a clean context/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /never fork the Leader or author context/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /never substitute the root or author for a required independent review/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /independent review unavailable/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /re-review in the same first-round reviewer lanes when available/i);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Ordinary missing-result continuation with unchanged inputs and no verified handle reports.*never spawns a replacement/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Reviewer-requested, source-only repairs with unchanged scope.*verifiable inputs/i);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /clean-start replacement may receive prior findings\/dispositions and the repair diff/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /keeping unresolved requests open/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /newly introduced CRITICAL\/HIGH regressions/);
-    assert.doesNotMatch(LEADER_CONDUCTOR_SILVER_RULE, /committed repair|P0\/P1/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Leader's judgment/);
-    assert.doesNotMatch(LEADER_CONDUCTOR_SILVER_RULE, /reuse or resume the assigned specialized agent/);
-  });
-
-  it('defines a clean context per exposed spawn schema plus a self-contained brief', () => {
-    assert.match(
-      LEADER_CONDUCTOR_SILVER_RULE,
-      /start on a clean context \(architect counts only when it is reviewing\), with a self-contained brief\./,
-    );
-    assert.match(
-      LEADER_CONDUCTOR_SILVER_RULE,
-      /Inspect the exposed spawn schema: for Codex V1 pass fork_context=false; for V2 pass fork_turns "none"/,
-    );
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Codex multi_agents_v2 defaults to "all"/);
-    assert.match(LEADER_CONDUCTOR_SILVER_RULE, /Do not pass one version's arguments to the other\./);
-    assert.match(
-      LEADER_CONDUCTOR_SILVER_RULE,
-      /For other lanes, typed vs ad hoc and fresh vs forked context is the Leader's judgment\./,
-    );
+  it('preserves independent review and repair re-review safeguards in supplemental guidance', () => {
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /re-review only an authorized repair with ownership and scope confirmed/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /otherwise run a fresh full review/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /authorized same-scope source-only repairs, reuse first-round reviewer lanes when available/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /changed source with new evidence, never the old verdict/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /clean replacement reviews requested fixes, keeps unresolved requests open, and checks for newly introduced CRITICAL\/HIGH regressions/i);
+    assert.match(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT, /With unchanged inputs and no verified handle, report "independent review unavailable"; create a replacement only under the Silver Rule retry\/replacement conditions/i);
+    assert.equal(LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT.split('retry each verified saved agent marked Unavailable once').length - 1, 0);
   });
 
   it('classifies and authorizes Conductor writes by phase/lane/action/artifact, not path alone', () => {
@@ -440,9 +437,32 @@ describe('leader conductor contract', () => {
     assert.equal(evidence.status, 'unsupported');
     assert.equal(evidence.reason, 'multi_agent_v1_unavailable');
     assert.equal(isUnsupportedNativeSubagentEvidence(evidence), true);
-    assert.match(buildUnsupportedNativeSubagentGuidance(evidence), /blocked\/cancelled\/failed/);
+    assert.match(buildUnsupportedNativeSubagentGuidance(evidence), /report the workflow blocked/);
     assert.match(buildUnsupportedNativeSubagentGuidance(evidence), /Do not call multi_agent_v1\.close_agent/);
+    assert.match(buildUnsupportedNativeCapabilityGuidance(evidence), /Do not call multi_agent_v1\.close_agent/);
+    assert.match(buildUnsupportedNativeCapabilityGuidance(evidence), /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox, approval, cross-session ownership, and privileged-operation boundaries/);
+    assert.doesNotMatch(buildUnsupportedNativeCapabilityGuidance(evidence), /Strict Conductor remains active: Main must not perform product edits/);
+    assert.match(buildAutopilotUnsupportedNativeCapabilityGuidance(evidence), /Native independent final review remains unavailable/);
+    assert.match(buildAutopilotUnsupportedNativeCapabilityGuidance(evidence), /Continue ordinary workflow execution within actual sandbox/);
+    assert.match(buildAutopilotUnsupportedNativeCapabilityGuidance(evidence), /Do not call multi_agent_v1\.close_agent/);
+    assert.doesNotMatch(buildAutopilotUnsupportedNativeCapabilityGuidance(evidence), /Main-root source\/package\/git edits/);
+    assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /Strict Conductor remains active: Main must not perform product edits/i);
+    assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /recover on a supported native surface/i);
+    assert.doesNotMatch(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /Do not enter or preserve strict Main-root Conductor delegation/);
     assert.match(LEADER_CONDUCTOR_UNSUPPORTED_NATIVE_DEGRADE_BLOCK, /permission for Main-root source\/package\/git edits/);
+  });
+
+  it('keeps disabled role-routing guidance permissive for ordinary work and strict on authority evidence', () => {
+    const guidance = buildRoleRoutingUnavailableCapabilityGuidance({
+      status: 'role_routing_unavailable',
+      source: 'persisted_role_routing_marker',
+      evidenceSummary: 'typed role routing unavailable',
+    });
+    assert.match(guidance, /Continue ordinary workflow execution within actual sandbox, approval, cross-session ownership, and privileged-operation boundaries/);
+    assert.match(guidance, /Do not fabricate agent_type/);
+    assert.match(guidance, /omx ralplan preflight --json/);
+    assert.match(guidance, /Do not claim independent review passed without review evidence/);
+    assert.doesNotMatch(guidance, /Strict Conductor remains active|Conductor Philosophy|Main-root source\/package\/git edits/);
   });
 
   it('ignores stale or mismatched unsupported native blocker evidence', () => {

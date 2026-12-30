@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import { omxRoot } from "../utils/paths.js";
+import { toUnicodeSlug } from "../utils/slug.js";
 
 export const MISSION_HELP = `omx mission - Run a prompt checklist sequentially through omx exec
 
@@ -139,12 +140,7 @@ export function parseMissionTasks(input: string): MissionTask[] {
 }
 
 function slugify(value: string): string {
-  const slug = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 80);
-  return slug || "mission";
+  return toUnicodeSlug(value, 80) || "mission";
 }
 
 function readValue(args: readonly string[], index: number, flag: string): string {
