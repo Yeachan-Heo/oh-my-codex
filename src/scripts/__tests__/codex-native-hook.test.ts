@@ -9556,6 +9556,7 @@ standardMaxRounds = 15
         const safeReport = "Ultragoal is not complete. get_goal returned null.";
         assert.equal(ambiguous.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required");
         assert.ok(String(ambiguous.outputJson?.systemMessage).includes(safeReport));
+        assert.match(String(ambiguous.outputJson?.systemMessage), /latest goal operation/);
         const corrected = await dispatchCodexNativeHook({ ...replay, last_assistant_message: safeReport }, { cwd });
         assert.equal(corrected.outputJson, null);
       });
@@ -9602,6 +9603,34 @@ standardMaxRounds = 15
     }
   });
 
+  it("#5065 lets a paused guard reappear after a different recovery prompt", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-null-paused-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const plan = join(cwd, ".omx", "ultragoal", "goals.json");
+      const transcript = await writeStopTranscript(cwd, "read.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        goalCall("read"), stopCallOutputLine("read", '{"goal":null}'),
+      ]);
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        const payload = {
+          hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+          turn_id: "turn-current", transcript_path: transcript, last_assistant_message: nullReport, stop_hook_active: true,
+        };
+        const stop = async (status: string) => {
+          await writeJson(plan, { version: 1, activeGoalId: "G001-demo", goals: [{ id: "G001-demo", status }] });
+          return (await dispatchCodexNativeHook(payload, { cwd })).outputJson?.stopReason;
+        };
+        assert.equal(await stop("review_blocked"), "ultragoal_paused");
+        assert.equal(await stop("in_progress"), "ultragoal_missing_readback");
+        assert.equal(await stop("review_blocked"), "ultragoal_paused");
+        assert.equal(await stop("in_progress"), undefined);
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("#5065 accepts overlapping reads when both uniquely paired results are null", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-null-pair-"));
     try {
@@ -9609,7 +9638,11 @@ standardMaxRounds = 15
       const transcript = await writeStopTranscript(cwd, "read.jsonl", [
         stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
         goalCall("a"), goalCall("b"),
-        stopCallOutputLine("b", '{"goal":null}'), stopCallOutputLine("a", '{"goal":null}'),
+        stopCallOutputLine("b", JSON.stringify({ content: [
+          { type: "resource_link", uri: "file:///example", name: "example" },
+          { type: "text", text: '{"goal":null}' },
+        ] })),
+        stopCallOutputLine("a", '{"goal":null}'),
       ]);
       const result = await dispatchUltragoalStopTranscriptCase(cwd, transcript, { last_assistant_message: nullReport });
       assert.equal(result.outputJson?.stopReason, "ultragoal_missing_readback");

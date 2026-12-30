@@ -3617,7 +3617,7 @@ async function findActiveGoalWorkflowReconciliationRequirement(cwd: string): Pro
       command: `omx ultragoal checkpoint --goal-id ${goalId} --status complete --codex-goal-json '<get_goal JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<evidence>' --json`,
       remediation: [
         GOAL_READBACK_RECOVERY,
-        "If get_goal returned null before any checkpoint, use this exact report and stop: \"Ultragoal is not complete. get_goal returned null.\"",
+        "After a goal change, call get_goal again. If the latest goal operation was a paired get_goal returning null and no checkpoint was attempted, report only: \"Ultragoal is not complete. get_goal returned null.\"",
         `If get_goal returns a completed task-scoped objective for the same aggregate ultragoal plan, checkpoint ${goalId} with evidence naming ${goalId} plus .omx/ultragoal/goals.json or ledger.jsonl and pass final quality-gate JSON; OMX will reconcile the completed planned scope without mutating Codex goal state.`,
         `If get_goal instead returns a different completed legacy objective and complete checkpointing fails, do not repeat --status complete in this thread.`,
         `Record the non-terminal blocker with: omx ultragoal checkpoint --goal-id ${goalId} --status blocked --codex-goal-json '<different completed get_goal JSON or path>' --quality-gate-json '<quality-gate JSON or path>' --evidence '<completed legacy Codex goal blocks create_goal in this thread>' --json.`,
@@ -3804,7 +3804,10 @@ function isSuccessfulNullGoalOutput(value: unknown): boolean {
   const envelope = safeObject(result);
   const selected = unwrapNativeGoalResponse(result);
   // Without authoritative structured data, multiple text parts are ambiguous.
-  if (Array.isArray(envelope.content) && envelope.content.length > 1 && selected !== envelope.structuredContent) return false;
+  if (Array.isArray(envelope.content) && selected !== envelope.structuredContent) {
+    const textParts = envelope.content.filter(part => safeObject(part).type === "text");
+    if (textParts.length > 1) return false;
+  }
   return !readNativeToolResponseExplicitFailure(result)
     && !readNativeToolResponseExplicitFailure(envelope.structuredContent)
     && !readNativeToolResponseExplicitFailure(selected)
@@ -21810,8 +21813,11 @@ async function persistNativeStopSignature(
   const sessions = safeObject(state.sessions);
   const sessionKey = readNativeStopSessionKey(payload, canonicalSessionId);
   const previous = safeObject(sessions[sessionKey]);
-  // Carry forward an old hook's recovery marker before a different Stop overwrites it.
-  if (!previous.last_readback_signature && safeString(previous.last_signature).startsWith("ultragoal_missing_readback|")) {
+  if (field === "last_readback_signature") {
+    // Ordinary guards deduplicate consecutive prompts only. A readback breaks that sequence.
+    delete previous.last_signature;
+  } else if (!previous.last_readback_signature && safeString(previous.last_signature).startsWith("ultragoal_missing_readback|")) {
+    // Carry forward an older hook's recovery marker before overwriting it.
     previous.last_readback_signature = previous.last_signature;
   }
   sessions[sessionKey] = {
