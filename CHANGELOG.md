@@ -2,6 +2,31 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.34.2] - 2026-12-30
+
+Patch release with a fix for `omx update` failure exit status since v0.34.1.
+
+### Fixed
+
+- **`omx update` now exits 1 when an immediate update fails:** previously an explicit `omx update` that failed during install or setup refresh printed an error but still exited 0 because the CLI discarded the updater result. Now a failed immediate update returns exit status 1, so scripts and CI that call `omx update` can detect a failed update from the exit status. Successful updates, an already-current setup, and launch-time or deferred update behavior are unchanged (#5095 by @ev78394).
+
+### Compatibility
+
+- Scripts and CI that call `omx update` can now detect a failed update from the exit status; a failed immediate update exits 1 where it previously exited 0. Successful updates, an already-current setup, and launch-time or deferred update behavior are unchanged.
+- No action is needed. There are no configuration, hook or command syntax changes; no new options and no migration.
+
+### Tests and chores
+
+- Brought the v0.34.1 release back into `dev` and set the base version to 0.34.2 (#5093).
+- Added CLI exit-status tests for immediate update install and setup-refresh failures (#5095).
+- Documented the `omx update` failure exit status in the README (#5095).
+
+### Contributors
+
+Thanks to @ev78394 for reporting and fixing the update exit-status issue.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.34.1...v0.34.2
+
 ## [0.34.1] - 2026-12-30
 
 Patch release with a state scope fix for chats that share a workspace since v0.34.0.

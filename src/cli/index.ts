@@ -5372,9 +5372,11 @@ if (command !== "launch" && command !== "resume") {
           teamMode: resolveSetupTeamModeArg(args.slice(1)),
         });
         break;
-      case "update":
-        await runImmediateUpdate(process.cwd(), {}, { channel: resolveUpdateChannelArg(args.slice(1)) });
+      case "update": {
+        const result = await runImmediateUpdate(process.cwd(), {}, { channel: resolveUpdateChannelArg(args.slice(1)) });
+        if (result.status === "failed") process.exitCode = 1;
         break;
+      }
       case "native-runtime":
         await nativeRuntimeCommand(args.slice(1));
         break;

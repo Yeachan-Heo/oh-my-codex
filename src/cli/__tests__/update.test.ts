@@ -2,9 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir as osTmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -1846,6 +1846,84 @@ describe('runImmediateUpdate failure diagnostics', () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+});
+
+it('reports the outcome of an immediate update in the CLI exit status', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'omx-update-cli-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const globalRoot = join(cwd, 'node_modules');
+  const packageRoot = join(globalRoot, PACKAGE_NAME);
+  const dist = fileURLToPath(new URL('../../', import.meta.url));
+  await mkdir(packageRoot, { recursive: true });
+  await cp(dist, join(packageRoot, 'dist'), {
+    recursive: true,
+    filter: (path) => !path.split(/[\\/]/).includes('__tests__') && !/\.(?:map|ts)$/.test(path),
+  });
+  await symlink(join(dirname(dist), 'node_modules'), join(packageRoot, 'node_modules'), 'junction');
+
+  const cli = join(packageRoot, 'dist', 'cli', 'omx.js');
+  const manifest = join(packageRoot, 'package.json');
+  const npm = join(cwd, 'npm-double.cjs');
+  const setup = join(packageRoot, 'setup-double.cjs');
+  const registry = join(cwd, 'registry-double.mjs');
+  await writeFile(registry, `
+    globalThis.fetch = async (url) => {
+      if (String(url) === 'https://registry.npmjs.org/oh-my-codex/latest') {
+        return Response.json({ version: '1.0.1' });
+      }
+      return new Response(null, { status: 404 });
+    };
+  `);
+
+  for (const { name, installExit, setupExit, expectedExit, diagnostic } of [
+    { name: 'install failure', installExit: 13, setupExit: 0, expectedExit: 1, diagnostic: /npm stderr: fixture install denied/ },
+    { name: 'setup failure', installExit: 0, setupExit: 17, expectedExit: 1, diagnostic: /Run `omx setup` with the new install.*exited with status 17/ },
+    { name: 'success', installExit: 0, setupExit: 0, expectedExit: 0, diagnostic: /Updated stable channel to v1\.0\.1/ },
+  ]) {
+    await t.test(name, async () => {
+      const pkg = { name: PACKAGE_NAME, type: 'module', version: '1.0.0', bin: { omx: 'dist/cli/omx.js' } };
+      await writeFile(manifest, JSON.stringify(pkg));
+      const installedManifest = JSON.stringify({ ...pkg, version: '1.0.1', bin: { omx: 'setup-double.cjs' } });
+      await writeFile(npm, `
+        const fs = require('node:fs');
+        const args = process.argv.slice(2);
+        if (args.join(' ') === 'root -g') console.log(${JSON.stringify(globalRoot)});
+        else if (args.join(' ') === 'prefix -g') console.log(${JSON.stringify(cwd)});
+        else if (args[0] === 'install' && args.includes('oh-my-codex@latest')) {
+          if (${installExit}) {
+            console.error('fixture install denied');
+            process.exitCode = ${installExit};
+          } else {
+            fs.writeFileSync(${JSON.stringify(manifest)}, ${JSON.stringify(installedManifest)});
+          }
+        } else throw new Error('Unexpected npm arguments: ' + args.join(' '));
+      `);
+      await writeFile(setup, `
+        if (process.argv[2] !== 'setup') throw new Error('Expected the setup command');
+        console.log('fixture setup invoked');
+        process.exitCode = ${setupExit};
+      `);
+
+      const child = spawnSync(process.execPath, ['--import', pathToFileURL(registry).href, cli, 'update'], {
+        cwd,
+        env: {
+          CODEX_HOME: join(cwd, name),
+          HOME: cwd,
+          USERPROFILE: cwd,
+          SystemRoot: process.env.SystemRoot,
+          PATH: cwd,
+          npm_execpath: npm,
+        },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      const output = child.stdout + child.stderr;
+      assert.ifError(child.error);
+      assert.match(output, diagnostic);
+      assert.equal(output.includes('fixture setup invoked'), installExit === 0, output);
+      assert.equal(child.status, expectedExit, output);
+    });
+  }
 });
 
 
