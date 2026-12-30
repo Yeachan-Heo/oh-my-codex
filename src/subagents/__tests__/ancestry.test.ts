@@ -4,6 +4,7 @@ import {
   resolveSubagentOwnership,
   resolveSubagentOwnershipProof,
   resolveSubagentOwnershipToRootProof,
+  memoizeSessionMetadataReader,
   type SessionMetadata,
 } from '../ancestry.js';
 
@@ -29,6 +30,19 @@ function resolver(records: Map<string, SessionMetadata | null>, rootThreadId = R
 }
 
 describe('recursive subagent ownership proof', () => {
+  it('reuses exact-ID metadata evidence within one proof', async () => {
+    const calls: string[] = [];
+    const metadata = meta('root');
+    const read = memoizeSessionMetadataReader(async (id) => {
+      calls.push(id);
+      return id === 'root' ? metadata : null;
+    });
+    const [first, second] = await Promise.all([read('root'), read('root')]);
+    assert.equal(first, metadata);
+    assert.equal(second, metadata);
+    assert.deepEqual(calls, ['root']);
+  });
+
   it('recognizes only selected root and explicit aliases as leader', async () => {
     const r = resolver(new Map([
       [ROOT, meta(ROOT, undefined, { source: 'cli' })],

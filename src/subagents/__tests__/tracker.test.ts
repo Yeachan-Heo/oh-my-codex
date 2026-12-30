@@ -1541,6 +1541,32 @@ describe('subagents/tracker', () => {
     }
   });
 
+  it('propagates proven leaf completion into an existing ancestor partition', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'omx-5002-tracker-ancestor-completion-'));
+    try {
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'root', threadId: 'root', kind: 'leader',
+      });
+      await recordSubagentTurnForSession(cwd, {
+        sessionId: 'parent', threadId: 'parent', kind: 'leader',
+      });
+
+      await recordProvenSubagentTurnForSession(cwd, {
+        sessionId: 'root', threadId: 'leaf', kind: 'subagent', ownershipProven: true,
+        leaderThreadId: 'root', completed: true, completionSource: 'native_stop_event',
+        timestamp: '2026-12-30T18:30:00.000Z',
+      }, 'root', [], ['leaf', 'parent']);
+
+      const state = JSON.parse(readFileSync(subagentTrackingPath(cwd), 'utf8'));
+      assert.equal(state.sessions.parent.threads.parent.kind, 'subagent');
+      assert.equal(state.sessions.parent.threads.leaf.kind, 'subagent');
+      assert.equal(state.sessions.parent.threads.leaf.completed_at, '2026-12-30T18:30:00.000Z');
+      assert.equal(state.sessions.parent.threads.leaf.completion_source, 'native_stop_event');
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('can record an explicitly spawned subagent as subagent even when it is the first seen thread', () => {
     let state = createSubagentTrackingState();
     state = recordSubagentTurn(state, {

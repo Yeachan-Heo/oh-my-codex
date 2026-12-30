@@ -1,14 +1,23 @@
 type JsonObject = Record<string, unknown>;
 
-import { readSessionTranscriptLines, resolveSessionTranscript } from '../session-history/transcript.js';
+import { indexSessionTranscriptsById, readSessionTranscriptLines, resolveSessionTranscript, type SessionTranscript } from '../session-history/transcript.js';
 import { normalizeSessionId, readSessionPointer, resolveSessionPointerContext } from '../hooks/session.js';
 
 /** Read the first exact-ID session_meta record from the local transcript library. */
-export async function readLocalSessionMeta(threadId: string, cwd: string, exactTranscriptPath?: string): Promise<SessionMetadata | null> {
+export async function readLocalSessionMeta(
+  threadId: string,
+  cwd: string,
+  exactTranscriptPath?: string,
+  transcriptsById?: ReadonlyMap<string, SessionTranscript | null>,
+): Promise<SessionMetadata | null> {
   try {
     let transcriptPath: string;
     if (exactTranscriptPath !== undefined) {
       transcriptPath = exactTranscriptPath;
+    } else if (transcriptsById) {
+      const transcript = transcriptsById.get(threadId);
+      if (!transcript) return null;
+      transcriptPath = transcript.path;
     } else {
       const transcript = await resolveSessionTranscript({ session: threadId, cwd });
       if (transcript.id !== threadId) return null;
@@ -54,7 +63,14 @@ export async function resolveSelectedSubagentOwnershipProof(
   const candidateRootAliases = [...new Set([state?.session_id, state?.native_session_id, state?.owner_omx_session_id,
     state?.owner_codex_session_id, state?.codex_session_id]
     .map(normalizeSessionId).filter((value): value is string => Boolean(value)))];
-  const readMetadata = (id: string) => readLocalSessionMeta(id, cwd, id === threadId ? exactInitialTranscriptPath : undefined);
+  let transcriptIndex: Promise<Map<string, SessionTranscript | null>> | undefined;
+  const readMetadata = memoizeSessionMetadataReader(async (id) => {
+    if (id === threadId && exactInitialTranscriptPath) {
+      return readLocalSessionMeta(id, cwd, exactInitialTranscriptPath);
+    }
+    transcriptIndex ??= indexSessionTranscriptsById({ cwd });
+    return readLocalSessionMeta(id, cwd, undefined, await transcriptIndex);
+  });
   const rootAliases = [rootThreadId];
   for (const alias of candidateRootAliases) {
     if (alias === rootThreadId) continue;
@@ -90,6 +106,21 @@ export interface SubagentOwnershipProof {
 export interface SessionMetadata {
   type: 'session_meta';
   payload: unknown;
+}
+
+/** Reuse exact-ID transcript evidence only for the lifetime of one ownership proof. */
+export function memoizeSessionMetadataReader(
+  readSessionMeta: (threadId: string) => Promise<SessionMetadata | null>,
+): (threadId: string) => Promise<SessionMetadata | null> {
+  const reads = new Map<string, Promise<SessionMetadata | null>>();
+  return (threadId) => {
+    let read = reads.get(threadId);
+    if (!read) {
+      read = Promise.resolve().then(() => readSessionMeta(threadId));
+      reads.set(threadId, read);
+    }
+    return read;
+  };
 }
 
 export interface ResolveSubagentOwnershipOptions {

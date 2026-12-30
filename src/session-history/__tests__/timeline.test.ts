@@ -4,7 +4,7 @@ import { appendFile, mkdir, mkdtemp, readFile, rename, rm, unlink, writeFile } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSessionTimeline, type TimelineToolEvent } from '../timeline.js';
-import { readResolvedSessionTranscriptLines, revalidateTranscriptMatches, resolveSessionTranscript } from '../transcript.js';
+import { indexSessionTranscriptsById, readResolvedSessionTranscriptLines, revalidateTranscriptMatches, resolveSessionTranscript } from '../transcript.js';
 
 const START = '2026-10-14T10:00:00.000Z';
 function time(seconds: number): string { return new Date(Date.parse(START) + seconds * 1000).toISOString(); }
@@ -34,6 +34,17 @@ describe('buildSessionTimeline', () => {
     ].map((row) => JSON.stringify(row)).join('\n') + '\n');
     return path;
   }
+
+  it('indexes exact transcript IDs once and keeps duplicate IDs ambiguous', async () => {
+    const exactPath = await fixture([], 'indexed-id');
+    const index = await indexSessionTranscriptsById({ codexHomeDir: home });
+    assert.equal(index.get('indexed-id')?.path, exactPath);
+
+    await fixture([], 'duplicate-id', true);
+    await fixture([], 'duplicate-id');
+    const withDuplicate = await indexSessionTranscriptsById({ codexHomeDir: home });
+    assert.equal(withDuplicate.get('duplicate-id'), null);
+  });
 
   it('pairs interleaved calls by ID and summarizes the complete session in source order', async () => {
     const path = await fixture([

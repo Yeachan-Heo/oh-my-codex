@@ -1514,11 +1514,14 @@ export async function recordProvenSubagentTurnForSession(
     };
     let next = recordSubagentTurn(strict.state, provenTurn);
     for (const [partitionId, partition] of Object.entries(strict.state.sessions)) {
-      if (partitionId === sessionId || !partition.threads[threadId]) continue;
+      if (partitionId === sessionId) continue;
       const correlated = roots.has(partitionId)
         || roots.has(partition.session_id)
         || roots.has(partition.leader_thread_id ?? '')
-        || roots.has(partition.threads[threadId]?.direct_child_root_id ?? '');
+        || roots.has(partition.threads[threadId]?.direct_child_root_id ?? '')
+        || provenChildren.has(partitionId)
+        || provenChildren.has(partition.session_id)
+        || provenChildren.has(partition.leader_thread_id ?? '');
       if (correlated) next = recordSubagentTurn(next, { ...provenTurn, sessionId: partitionId });
     }
     if (repairsNestedDirectGrant) {

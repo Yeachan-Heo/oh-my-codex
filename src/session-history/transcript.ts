@@ -99,6 +99,32 @@ export async function resolveSessionTranscript(options: SessionTranscriptOptions
   return candidates[0];
 }
 
+/** Index exact session IDs in one pass so a multi-hop proof does not rediscover every transcript per ID. */
+export async function indexSessionTranscriptsById(
+  options: Pick<SessionTranscriptOptions, 'cwd' | 'codexHomeDir' | 'codexHomeDirs'>,
+): Promise<Map<string, SessionTranscript | null>> {
+  const matches = new Map<string, SessionTranscript[]>();
+  const homes = await resolveSessionSearchCodexHomeDirs(options);
+  for (const home of homes) {
+    for (const archived of [false, true]) {
+      const files = await listRolloutFiles(join(home, archived ? 'archived_sessions' : 'sessions'));
+      for (const file of files) {
+        const transcript = await readTranscriptMeta(file, archived);
+        if (!transcript) continue;
+        const transcripts = matches.get(transcript.id) ?? [];
+        transcripts.push(transcript);
+        matches.set(transcript.id, transcripts);
+      }
+    }
+  }
+  const index = new Map<string, SessionTranscript | null>();
+  for (const [id, transcripts] of matches) {
+    const current = transcripts.length > 1 ? await revalidateTranscriptMatches(transcripts) : transcripts;
+    index.set(id, current.length === 1 ? current[0] : null);
+  }
+  return index;
+}
+
 export async function* readResolvedSessionTranscriptLines(
   options: SessionTranscriptOptions,
   transcript: SessionTranscript,
