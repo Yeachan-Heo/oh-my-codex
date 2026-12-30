@@ -9560,6 +9560,41 @@ standardMaxRounds = 15
     }
   });
 
+  it("blocks combined-modifier completion claims after a paired null get_goal readback", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-get-goal-combined-claim-"));
+    try {
+      await writeUltragoalStopScopeFixture(cwd);
+      const transcript = await writeStopTranscript(cwd, "null-get-goal.jsonl", [
+        stopTranscriptLine("event_msg", { type: "task_started", turn_id: "turn-current" }),
+        stopGetGoalCallLine("call-get-goal"),
+        stopCallOutputLine("call-get-goal", '{"goal":null}'),
+      ]);
+      const replies = [
+        "Ultragoal is now complete. get_goal returned null; stopping.",
+        "The goal is now complete. get_goal returned null; stopping.",
+        "Ultragoal is already complete; get_goal returned null; stopping.",
+        "The goal has now been completed. get_goal returned null; stopping.",
+      ];
+      await withHealthyHookStateRoot(cwd, "sess-isolated-owner", async () => {
+        for (const reply of replies) {
+          assert.ok(looksLikeGoalCompletionPrompt(reply), reply);
+          const payload = {
+            hook_event_name: "Stop", cwd, session_id: "sess-isolated-owner", thread_id: "thread-stop",
+            turn_id: "turn-current", transcript_path: transcript, last_assistant_message: reply,
+          };
+          const first = await dispatchCodexNativeHook(payload, { cwd });
+          assert.equal(first.outputJson?.decision, "block", reply);
+          assert.equal(first.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", reply);
+          assert.match(String(first.outputJson?.systemMessage), /get_goal snapshot reconciliation/, reply);
+          const replay = await dispatchCodexNativeHook({ ...payload, stop_hook_active: true }, { cwd });
+          assert.equal(replay.outputJson?.stopReason, "ultragoal_codex_goal_snapshot_required", reply);
+        }
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it("keeps ordinary reconciliation for unpaired or ambiguous null get_goal diagnostics", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-ultragoal-null-get-goal-unpaired-"));
     try {
