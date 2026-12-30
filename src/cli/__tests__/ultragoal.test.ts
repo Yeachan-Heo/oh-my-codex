@@ -1180,6 +1180,68 @@ describe('cli/ultragoal', () => {
     });
   });
 
+  it('finishes nested review blockers through the active leaf exactly once', async () => {
+    await withCwd(async (cwd) => {
+      const run = async (...args: string[]) => {
+        const result = await capture(() => ultragoalCommand([...args, '--json']));
+        assert.equal(result.exitCode, undefined, result.stderr.join('\n'));
+        return JSON.parse(result.stdout.join('\n'));
+      };
+      const { plan } = await run('create-goals', '--brief', 'Synthetic delivery');
+      const snapshot = (status: string) => JSON.stringify({ goal: { objective: plan.codexObjective, status } });
+      let next = await run('complete-goals');
+      const ids = [next.goal.id];
+      for (const title of ['First fix', 'Second fix']) {
+        const { addedGoal } = await run('record-review-blockers', '--goal-id', next.goal.id,
+          '--title', title, '--objective', 'Resolve review findings', '--evidence', 'REQUEST CHANGES',
+          '--codex-goal-json', snapshot('active'));
+        next = await run('complete-goals');
+        assert.equal(next.goal.id, addedGoal.id);
+        ids.push(next.goal.id);
+      }
+      assert.match(next.instruction, /This is the final pending story/);
+      assert.match(next.instruction, /whose status is complete/);
+      const checkpoint = (id: string, status: string) => [
+        'checkpoint', '--goal-id', id, '--status', 'complete', '--evidence', 'Verified fixes',
+        '--codex-goal-json', snapshot(status), '--strict', '--quality-gate-json', cleanQualityGate(),
+      ];
+      const files = () => Promise.all(['goals.json', 'ledger.jsonl'].map(
+        name => readFile(join(cwd, '.omx/ultragoal', name), 'utf8'),
+      ));
+      const before = await files();
+      for (const args of [checkpoint(ids[2], 'active'), checkpoint(ids[1], 'complete')]) {
+        const rejected = await capture(() => ultragoalCommand(args));
+        assert.equal(rejected.exitCode, 1);
+        assert.deepEqual(await files(), before);
+      }
+      const final = checkpoint(ids[2], 'complete');
+      const result = await run(...final);
+      assert.equal(result.summary.complete, 3);
+      assert.equal(result.summary.reviewBlocked, 0);
+      assert.equal(result.summary.aggregateComplete, true);
+      assert.equal(result.summary.artifactComplete, true);
+      for (const i of [0, 1]) {
+        const resolution = result.plan.goals[i].reviewBlockerResolution;
+        assert.equal(resolution.resolverGoalId, ids[i + 1]);
+        assert.equal(resolution.status, 'complete');
+        assert.equal(resolution.evidence, 'Verified fixes');
+      }
+      const after = await files();
+      await run(...final);
+      assert.deepEqual(await files(), after);
+      const events = after[1].trim().split('\n').map(line => JSON.parse(line));
+      assert.equal(events.filter(row => row.event === 'final_review_failed').length, 2);
+      assert.deepEqual(events.filter(row => row.event === 'goal_completed').map(row => row.goalId), ids.reverse());
+      assert.equal(events.filter(row => row.event === 'aggregate_completed').length, 1);
+      assert.equal((await run('status')).summary.aggregateComplete, true);
+      for (const flags of [[], ['--retry-failed']]) {
+        const done = await run('complete-goals', ...flags);
+        assert.equal(done.done, true);
+        assert.equal(done.blocked, false);
+      }
+    });
+  });
+
   it('records final review blockers through the command surface', async () => {
     await withCwd(async (cwd) => {
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- Final milestone']));
