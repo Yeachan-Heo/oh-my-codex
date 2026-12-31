@@ -226,10 +226,6 @@ async function main(): Promise<void> {
       console.error(unsupported);
       process.exit(1);
     }
-    if (model) {
-      console.error('[ask-throng] --model is not compatible with --via-mise. Install Throng on PATH and omit --via-mise to select a model per call.');
-      process.exit(1);
-    }
   }
   const binary = viaMise ? 'mise' : PROVIDER_BINARIES[provider];
   const originalTask = process.env[ASK_ORIGINAL_TASK_ENV] ?? prompt;

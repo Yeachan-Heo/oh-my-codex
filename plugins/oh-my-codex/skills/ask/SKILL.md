@@ -51,7 +51,7 @@ omx ask throng --model 'codex/<model>@high' --prompt "{{ARGUMENTS}}"
 omx ask throng --via-mise "{{ARGUMENTS}}"
 ```
 
-Throng runs in read-only plan mode with the prompt on stdin. Use `--model '<provider>/<model>@<effort>'` (for example `codex/<model>@high`) to select the model and reasoning effort for one call; omit it to preserve the configured Throng default. `--model` requires a local Throng 0.6+ binary and is rejected with `--via-mise`; install Throng on PATH and omit `--via-mise` to select a model per call.
+Throng runs in read-only plan mode with the prompt on stdin. Use `--model '<provider>/<model>@<effort>'` (for example `codex/<model>@high`) to select the model and reasoning effort for one call; omit it to preserve the configured Throng default. `--model` requires Throng 0.6 or newer, either on PATH or through `--via-mise`.
 
 `omx ask throng --via-mise` explicitly downloads and runs pinned Throng 0.6.8 from GitLab via mise (`gitlab:mattbusel/throng@0.6.8`) with project mise config disabled. `--via-mise` supports Linux (x64/arm64) and Windows x64; on macOS, install Throng on PATH and omit `--via-mise`. It requires `mise` on PATH and network access on first use.
 

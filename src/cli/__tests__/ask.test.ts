@@ -411,26 +411,53 @@ describe('omx ask', () => {
     assert.match(artifact, /model advisor output/);
   });
 
-  it('rejects --model with --via-mise with a clear message and no side effects', async (t) => {
+  it('forwards --model with --via-mise in either option order and records the requested model', { skip: process.platform === 'win32' }, async (t) => {
     const { root, project, env } = await createAskRoleFixture(t);
-    for (const name of ['throng', 'mise']) {
-      await writeFile(join(root, 'bin', name), [
-        '#!/usr/bin/env node',
-        'if (process.argv[2] === "--version") process.exit(0);',
-        'require("node:fs").writeFileSync(process.env.OMX_ASK_TEST_CAPTURE, JSON.stringify({ args: process.argv.slice(2) }));',
-        '',
-      ].join('\n'), { mode: 0o755 });
-    }
+    await writeFile(join(root, 'bin', 'mise'), [
+      '#!/usr/bin/env node',
+      'if (process.argv[2] === "--version") process.exit(0);',
+      'const fs = require("node:fs");',
+      'const input = fs.readFileSync(0, "utf8");',
+      'fs.writeFileSync(process.env.OMX_ASK_TEST_CAPTURE, JSON.stringify({ args: process.argv.slice(2), input }));',
+      'console.log("via-mise model advisor output");',
+      '',
+    ].join('\n'), { mode: 0o755 });
     const preload = await writePlatformPreload(root, 'linux', 'x64');
     const testEnv = { ...env, NODE_OPTIONS: nodeOptionsForPreload(preload) };
+    const selector = 'codex/example-model@high';
+    const optionOrders = [
+      ['--via-mise', '--model', selector],
+      ['--model', selector, '--via-mise'],
+    ];
+    const expectedArgs = [
+      '--no-config', 'x', 'gitlab:mattbusel/throng@0.6.8', '--', 'throng',
+      '--mode', 'plan', '--model', selector, '-p', '-',
+    ];
 
-    const result = runOmx(project, ['ask', 'throng', '--via-mise', '--model', 'codex/example-model@high', '--prompt', 'task'], testEnv);
-    assert.equal(result.status, 1, result.stderr || result.stdout);
-    assert.match(result.stderr, /--model is not compatible with --via-mise/);
-    assert.match(result.stderr, /omit --via-mise/);
-    assert.doesNotMatch(result.stderr, /0\.5\.20/);
-    assert.equal(existsSync(env.OMX_ASK_TEST_CAPTURE), false);
-    assert.equal(existsSync(join(project, '.omx', 'artifacts')), false);
+    for (const options of optionOrders) {
+      const result = runOmx(project, ['ask', 'throng', ...options, '--prompt', 'Review this --model design'], testEnv);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const captured = JSON.parse(await readFile(env.OMX_ASK_TEST_CAPTURE, 'utf8'));
+      assert.deepEqual(captured, { args: expectedArgs, input: 'Review this --model design' });
+      const artifact = await readFile(result.stdout.trim(), 'utf8');
+      assert.match(artifact, /- Requested model: codex\/example-model@high/);
+      assert.match(artifact, /## Final prompt\n\nReview this --model design/);
+      assert.match(artifact, /via-mise model advisor output/);
+    }
+
+    const directCapture = join(root, 'direct-provider.json');
+    for (const options of optionOrders) {
+      const res = runProviderAdvisorScript(project, ['throng', ...options, '--prompt', 'task'], {
+        PATH: testEnv.PATH,
+        HOME: testEnv.HOME,
+        OMX_ASK_TEST_CAPTURE: directCapture,
+      }, ['--require', preload]);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const captured = JSON.parse(await readFile(directCapture, 'utf8'));
+      assert.deepEqual(captured, { args: expectedArgs, input: 'task' });
+      const artifact = await readFile(res.stdout.trim(), 'utf8');
+      assert.match(artifact, /- Requested model: codex\/example-model@high/);
+    }
   });
 
   it('documents Throng --model in omx ask --help', async (t) => {

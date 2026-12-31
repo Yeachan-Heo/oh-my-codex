@@ -422,9 +422,9 @@ Throng on PATH and omit `--via-mise`. This requires mise 2025.7.7 or newer on PA
 access on first use. Use a trusted checkout and check
 the configured model provider before sending repository context. Remote models may charge
 for usage. Use `--model 'codex/<model>@<effort>'` (for example `codex/example-model@high`) for
-per-call model and reasoning-effort selection on a local Throng 0.6+ binary; omit it to preserve
-the configured Throng default. `--model` is rejected with `--via-mise`; install Throng on PATH
-and omit `--via-mise` to select a model per call. As with other advisors, OMX saves the prompt and
+per-call model and reasoning-effort selection; it requires Throng 0.6 or newer, either on PATH or
+through `--via-mise`. Omit it to preserve the configured Throng default. As with other advisors,
+OMX saves the prompt and
 output in the local artifact; the artifact records the requested selector and reports effective
 settings only when the backend confirms them.
 
