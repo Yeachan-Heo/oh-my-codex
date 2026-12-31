@@ -1904,10 +1904,10 @@ describe('progressive guidance offline measurement', () => {
       .map((entry) => entry.renderedLayerBudget.provisionalRange.l0Only)
       .filter((range) => range.withinRange)
       .map((range) => range.bytes);
-    assert.equal(l0Inside.length, 6);
+    assert.equal(l0Inside.length, 4);
     assert.ok(
       normalizedResults.includes(
-        `rendered L0 subset is inside 5–8 KB for six of eight profiles (${comma(Math.min(...l0Inside))}–${comma(Math.max(...l0Inside))} B)`,
+        `rendered L0 subset is inside 5–8 KB for four of eight profiles (${comma(Math.min(...l0Inside))}–${comma(Math.max(...l0Inside))} B)`,
       ),
       'RESULTS.md rendered L0 inside-range count and range must match the measurement',
     );
