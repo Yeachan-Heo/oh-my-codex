@@ -13,7 +13,7 @@ export const ASK_USAGE = [
   'Usage: omx ask <claude|gemini|throng> <question or task>',
   '   or: omx ask <claude|gemini|throng> -p "<prompt>"',
   '   or: omx ask throng --model "codex/<model>@<effort>" --prompt "<prompt>" (local Throng 0.6+; not --via-mise)',
-  '   or: omx ask throng --via-mise "<prompt>" (download Throng 0.5.20 and run in plan mode)',
+  '   or: omx ask throng --via-mise "<prompt>" (download Throng 0.6.8 from GitLab via mise and run in plan mode)',
   '   or: omx ask claude --print "<prompt>"',
   '   or: omx ask gemini --prompt "<prompt>"',
   '   or: omx ask <claude|gemini|throng> --agent-prompt <role> "<prompt>"',
