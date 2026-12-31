@@ -145,6 +145,9 @@ interface AutopilotCompletionAdvisory {
   skippedGate: string;
   missingEvidence: string;
   message: string;
+  outcome?: "skipped" | "skip-unwaived";
+  reason?: string;
+  waiverReason?: string;
 }
 ```
 
@@ -159,6 +162,23 @@ Diagnostics may report tracker schema, session/thread existence, completion,
 distinctness, ordering, and remediation. They describe review quality only; they
 must not be converted into a missing-receipt blocker or weaken authority-
 decreasing recovery.
+
+UltraQA completion distinguishes an executed clean QA pass from a skipped QA run
+and from missing QA evidence. A policy-permitted skip (persisted skip reason plus
+distinct durable QA locator) is allowed but recorded as `ultraqa-skip` with
+`outcome: "skipped"` and the preserved reason, so terminal status reports the
+skip instead of clean completion; accepted skips also sync completion evidence
+and clear `return_to_ralplan_reason`.
+
+A plan or verification boundary requires an executed UltraQA run when the
+Autopilot state has `qa_required: true` or a `verification_boundary` record with
+`qa_required: true` (in state or in the ralplan/ultragoal handoff artifact). A
+skipped run without a valid `qa_waiver: { "reason": "<text>", "session_id"?: "<id>" }`
+in Autopilot state records `ultraqa-skip-unwaived` with
+`outcome: "skip-unwaived"`. A matching waiver preserves both the skip reason and
+`waiverReason` on `ultraqa-skip`. An empty waiver reason or a `session_id` that
+does not match the state session is not a waiver. Missing or malformed QA
+evidence keeps the existing `ultraqa-evidence` advisory.
 
 ## Current contract
 

@@ -58,22 +58,22 @@ success, verification, retrieval, latency or token values have been recorded.
 
 | Scenario | Setup profile | Hooks | Required invariants (static) | Expected layers | Measured layer bytes | Rendered bytes | Installed bytes | Fixed session bytes | Worker base / role bytes | Live status |
 | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| simple-lookup | project/legacy/disabled | available | anchorResolution=present | L0 | L0 6,485 | 15,988 | 18,650 | 1,102 | 26,966 / 31,046 | unobserved |
-| debugging | project/legacy/enabled | available | evidenceRequirements=present | L0, L2 | L0 7,965, L2 6,253 | 18,061 | 20,853 | 1,815 | 29,169 / 33,249 | unobserved |
-| ambiguous-requests | project/legacy/enabled | available | approvalBoundaries=present | L0 | L0 7,965 | 18,061 | 20,853 | 1,815 | 29,169 / 33,249 | unobserved |
-| explicit-workflows | project/plugin/enabled | available | anchorResolution=present | L0, L1 | L0 8,138, L1 3,626 | 18,234 | 21,026 | 1,815 | 29,342 / 33,422 | unobserved |
-| native-delegation | user/plugin/enabled | available | nativeDelegation=present | L0, L2 | L0 8,072, L2 6,253 | 18,168 | 20,960 | 1,815 | 29,276 / 33,356 | unobserved |
-| team-claim-and-completion | project/legacy/enabled | available | claimBeforeWork=present, teamProtocol=present, evidenceRequirements=present | L0, L1, L2, L3 | L0 7,965, L1 3,626, L2 6,253 | 18,061 | 20,853 | 1,815 | 29,169 / 33,249 | unobserved |
-| cancellation | project/plugin/enabled | available | cancellationScope=present | L0, L1, L3 | L0 8,138, L1 3,626 | 18,234 | 21,026 | 1,815 | 29,342 / 33,422 | unobserved |
-| recovery | user/legacy/enabled | available | anchorResolution=present | L0, L3 | L0 7,965 | 18,061 | 20,853 | 1,815 | 29,169 / 33,249 | unobserved |
-| unavailable-hooks | project/legacy/disabled | unavailable | approvalBoundaries=present, evidenceRequirements=present | L0 | L0 6,485 | 15,988 | 18,650 | 0 | 26,966 / 31,046 | unobserved |
+| simple-lookup | project/legacy/disabled | available | anchorResolution=present | L0 | L0 6,566 | 16,069 | 18,731 | 1,102 | 27,047 / 31,127 | unobserved |
+| debugging | project/legacy/enabled | available | evidenceRequirements=present | L0, L2 | L0 8,046, L2 6,253 | 18,142 | 20,934 | 1,815 | 29,250 / 33,330 | unobserved |
+| ambiguous-requests | project/legacy/enabled | available | approvalBoundaries=present | L0 | L0 8,046 | 18,142 | 20,934 | 1,815 | 29,250 / 33,330 | unobserved |
+| explicit-workflows | project/plugin/enabled | available | anchorResolution=present | L0, L1 | L0 8,219, L1 3,626 | 18,315 | 21,107 | 1,815 | 29,423 / 33,503 | unobserved |
+| native-delegation | user/plugin/enabled | available | nativeDelegation=present | L0, L2 | L0 8,153, L2 6,253 | 18,249 | 21,041 | 1,815 | 29,357 / 33,437 | unobserved |
+| team-claim-and-completion | project/legacy/enabled | available | claimBeforeWork=present, teamProtocol=present, evidenceRequirements=present | L0, L1, L2, L3 | L0 8,046, L1 3,626, L2 6,253 | 18,142 | 20,934 | 1,815 | 29,250 / 33,330 | unobserved |
+| cancellation | project/plugin/enabled | available | cancellationScope=present | L0, L1, L3 | L0 8,219, L1 3,626 | 18,315 | 21,107 | 1,815 | 29,423 / 33,503 | unobserved |
+| recovery | user/legacy/enabled | available | anchorResolution=present | L0, L3 | L0 8,046 | 18,142 | 20,934 | 1,815 | 29,250 / 33,330 | unobserved |
+| unavailable-hooks | project/legacy/disabled | unavailable | approvalBoundaries=present, evidenceRequirements=present | L0 | L0 6,566 | 16,069 | 18,731 | 0 | 27,047 / 31,127 | unobserved |
 
-## Measured source snapshot (`3f194426d606aa2e01db48af5fba95872368195c`, 2026-12-30)
+## Measured source snapshot (`c919fd7ed401ccf9ab6ad7a3c7cb9d88bf4e395a`, 2026-12-30)
 
-- `templates/AGENTS.md`: **19,882 bytes** (19.882 KB), 205 lines, sha256
-  `190851f59569c087ae827541c7cec5d3b3f9ce48df44aeb48c9b2ee811937fc7`.
+- `templates/AGENTS.md`: **19,905 bytes** (19.905 KB), 205 lines, sha256
+  `368d7626dc75ff0d62671252380c398da02db83b40fc703c4a22f0c191f2cc08`.
 - Plugin mirror: byte-identical.
-- Measured sources: sha256 `ece773a9f0e849ce2eb6146c8d3db9cdcbddb997ee0d21414bed7c4bbb71b3c4`.
+- Measured sources: sha256 `c7c79acc55099adeb89c21ea0d5e31052acf90691b93d8bc2cbd8ee9d934285a`.
   Refresh this fingerprint from `measuredSources.sha256` in the measurement
   JSON when measured sources change. The baseline commit records provenance.
   The test also checks its source bytes and date when that commit is available.
@@ -82,8 +82,8 @@ success, verification, retrieval, latency or token values have been recorded.
   Team model-resolution, composition and pipeline detail into
   `docs/shared/agent-tiers.md` and the installed Team skill. Later compactions
   (#4886, #4878, #4898) bring the baseline before this revision to 18,971 bytes, 8,052 bytes
-  (-29.8%) below that revision. The current measured source is 19,882 bytes, 7,141 bytes
-  (-26.4%) below the #4795 revision.
+  (-29.8%) below that revision. The current measured source is 19,905 bytes, 7,118 bytes
+  (-26.3%) below the #4795 revision.
 
 ### #4524 provisional targets
 
@@ -93,18 +93,18 @@ statuses from the canonical template only; a target with no candidate yet is
 
 | Target | Range | Measured | Status |
 | --- | --- | ---: | --- |
-| Canonical bootstrap template | 15–18 KB (15,000–18,000 B) | 19,882 B | **Not met** — 1,882 B above the 18 KB upper bound |
-| Staged template after workflow/role activation | 8–12 KB (8,000–12,000 B) | 13,101 B (offline module estimate) | **Not reachable** — 1,101 B above the 12 KB upper bound |
-| L0 core alone (subset) | 5–8 KB (5,000–8,000 B) | 9,411 B (offline module estimate) | **Not reachable** — 1,411 B above the 8 KB upper bound |
+| Canonical bootstrap template | 15–18 KB (15,000–18,000 B) | 19,905 B | **Not met** — 1,905 B above the 18 KB upper bound |
+| Staged template after workflow/role activation | 8–12 KB (8,000–12,000 B) | 13,124 B (offline module estimate) | **Not reachable** — 1,124 B above the 12 KB upper bound |
+| L0 core alone (subset) | 5–8 KB (5,000–8,000 B) | 9,434 B (offline module estimate) | **Not reachable** — 1,434 B above the 8 KB upper bound |
 
 No rendered or delivered candidate template exists; the staged and L0 numbers are
 offline canonical-template module estimates described under
 [Offline candidate layer budget](#offline-candidate-layer-budget).
 
 For context, the production render before the generated marker/model table is
-15,988–18,234 B (inside the 15–18 KB range for rendered outputs), but the
-canonical template itself is 19,882 B and the full production output with the
-model table is 18,650–21,026 B. Byte targets alone do not decide acceptance.
+16,069–18,315 B (inside the 15–18 KB range for rendered outputs), but the
+canonical template itself is 19,905 B and the full production output with the
+model table is 18,731–21,107 B. Byte targets alone do not decide acceptance.
 
 ### Production renders
 
@@ -120,14 +120,14 @@ verification.
 
 | Scope | Install | Team | Rendered bytes | Model-table bytes | Output bytes |
 | --- | --- | --- | ---: | ---: | ---: |
-| user | legacy | enabled | 18,061 | 2,845 | 20,853 |
-| user | legacy | disabled | 15,988 | 2,715 | 18,650 |
-| user | plugin | enabled | 18,168 | 2,845 | 20,960 |
-| user | plugin | disabled | 16,095 | 2,715 | 18,757 |
-| project | legacy | enabled | 18,061 | 2,845 | 20,853 |
-| project | legacy | disabled | 15,988 | 2,715 | 18,650 |
-| project | plugin | enabled | 18,234 | 2,845 | 21,026 |
-| project | plugin | disabled | 16,161 | 2,715 | 18,823 |
+| user | legacy | enabled | 18,142 | 2,845 | 20,934 |
+| user | legacy | disabled | 16,069 | 2,715 | 18,731 |
+| user | plugin | enabled | 18,249 | 2,845 | 21,041 |
+| user | plugin | disabled | 16,176 | 2,715 | 18,838 |
+| project | legacy | enabled | 18,142 | 2,845 | 20,934 |
+| project | legacy | disabled | 16,069 | 2,715 | 18,731 |
+| project | plugin | enabled | 18,315 | 2,845 | 21,107 |
+| project | plugin | disabled | 16,242 | 2,715 | 18,904 |
 
 ### Worker instruction composition
 
@@ -147,17 +147,17 @@ not included in this fixed table.
 
 | Setup | Installed output bytes | Worker base bytes | Worker role bytes | Generated markers |
 | --- | ---: | ---: | ---: | ---: |
-| user/legacy/enabled | 20,853 | 29,169 | 33,249 | 1 |
-| user/legacy/disabled | 18,650 | 26,966 | 31,046 | 1 |
-| user/plugin/enabled | 20,960 | 29,276 | 33,356 | 1 |
-| user/plugin/disabled | 18,757 | 27,073 | 31,153 | 1 |
-| project/legacy/enabled | 20,853 | 29,169 | 33,249 | 1 |
-| project/legacy/disabled | 18,650 | 26,966 | 31,046 | 1 |
-| project/plugin/enabled | 21,026 | 29,342 | 33,422 | 1 |
-| project/plugin/disabled | 18,823 | 27,139 | 31,219 | 1 |
+| user/legacy/enabled | 20,934 | 29,250 | 33,330 | 1 |
+| user/legacy/disabled | 18,731 | 27,047 | 31,127 | 1 |
+| user/plugin/enabled | 21,041 | 29,357 | 33,437 | 1 |
+| user/plugin/disabled | 18,838 | 27,154 | 31,234 | 1 |
+| project/legacy/enabled | 20,934 | 29,250 | 33,330 | 1 |
+| project/legacy/disabled | 18,731 | 27,047 | 31,127 | 1 |
+| project/plugin/enabled | 21,107 | 29,423 | 33,503 | 1 |
+| project/plugin/disabled | 18,904 | 27,220 | 31,300 | 1 |
 
 A duplicate-scope fixture with both legacy team-enabled user and project
-`AGENTS.md` copies produces a **50,023-byte** worker base and **54,103-byte**
+`AGENTS.md` copies produces a **50,185-byte** worker base and **54,265-byte**
 worker role file with two generated markers, showing the repeated installed
 template when both scopes carry OMX guidance.
 
@@ -176,14 +176,14 @@ single-workspace worker base and role fixture. Observed model input tokens are
 
 | Setup profile | Template bytes | Installed bytes | Fixed session bytes | Conditional dirty-worktree bytes | Worker base bytes | Worker role bytes | Observed model input |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| user/legacy/enabled | 19,882 | 20,853 | 1,815 | 321 | 29,169 | 33,249 | unobserved |
-| user/legacy/disabled | 19,882 | 18,650 | 1,102 | 321 | 26,966 | 31,046 | unobserved |
-| user/plugin/enabled | 19,882 | 20,960 | 1,815 | 321 | 29,276 | 33,356 | unobserved |
-| user/plugin/disabled | 19,882 | 18,757 | 1,102 | 321 | 27,073 | 31,153 | unobserved |
-| project/legacy/enabled | 19,882 | 20,853 | 1,815 | 321 | 29,169 | 33,249 | unobserved |
-| project/legacy/disabled | 19,882 | 18,650 | 1,102 | 321 | 26,966 | 31,046 | unobserved |
-| project/plugin/enabled | 19,882 | 21,026 | 1,815 | 321 | 29,342 | 33,422 | unobserved |
-| project/plugin/disabled | 19,882 | 18,823 | 1,102 | 321 | 27,139 | 31,219 | unobserved |
+| user/legacy/enabled | 19,905 | 20,934 | 1,815 | 321 | 29,250 | 33,330 | unobserved |
+| user/legacy/disabled | 19,905 | 18,731 | 1,102 | 321 | 27,047 | 31,127 | unobserved |
+| user/plugin/enabled | 19,905 | 21,041 | 1,815 | 321 | 29,357 | 33,437 | unobserved |
+| user/plugin/disabled | 19,905 | 18,838 | 1,102 | 321 | 27,154 | 31,234 | unobserved |
+| project/legacy/enabled | 19,905 | 20,934 | 1,815 | 321 | 29,250 | 33,330 | unobserved |
+| project/legacy/disabled | 19,905 | 18,731 | 1,102 | 321 | 27,047 | 31,127 | unobserved |
+| project/plugin/enabled | 19,905 | 21,107 | 1,815 | 321 | 29,423 | 33,503 | unobserved |
+| project/plugin/disabled | 19,905 | 18,904 | 1,102 | 321 | 27,220 | 31,300 | unobserved |
 
 ### Current template module bytes
 
@@ -198,7 +198,7 @@ mixed sections.
 | --- | ---: | --- | --- |
 | autonomy-directive | 568 | L0 | L0: one decision boundary for proceeding, asking and stopping |
 | intro | 1,238 | L0 | L0: identity, discovery and required anchors |
-| guidance_schema_contract | 306 | L0 | L0: retain machine markers and required anchors; move maintainer instructions to schema docs |
+| guidance_schema_contract | 329 | L0 | L0: retain machine markers and required anchors; move maintainer instructions to schema docs |
 | authority | 474 | L0 | L0: RFC 2119 terms and authority boundary; operating principles nested below |
 | operating_principles | 1,947 | L0 | L0: shared principles once |
 | roles | 8 | L0 | L0/L2 container: role boundaries at L0; specialist detail at L2 (child modules below) |
@@ -231,15 +231,15 @@ becomes observed.
 
 | Layer | Bytes | Modules |
 | --- | ---: | --- |
-| L0 | 9,411 | autonomy-directive, intro, guidance_schema_contract, authority, operating_principles, roles, skills, execution_protocols, durable-runtime-invariants-canonical-ssot |
+| L0 | 9,434 | autonomy-directive, intro, guidance_schema_contract, authority, operating_principles, roles, skills, execution_protocols, durable-runtime-invariants-canonical-ssot |
 | L1 | 3,690 | workflows, keyword_detection, verification, working-agreements, cancellation, state_management |
 | L2 | 6,564 | child_agent_protocol, model_routing, specialist_routing, agent_catalog, delegation_rules |
 | operator | 217 | setup |
 | unclassified | 0 | none |
-| Total | 19,882 | all modules (matches canonical template bytes) |
+| Total | 19,905 | all modules (matches canonical template bytes) |
 
-The **L0-only** estimate is 9,411 B (sum of L0 modules), 1,411 B above the 8 KB
-target upper bound; the **staged (L0+L1)** estimate is 13,101 B, 1,101 B above
+The **L0-only** estimate is 9,434 B (sum of L0 modules), 1,434 B above the 8 KB
+target upper bound; the **staged (L0+L1)** estimate is 13,124 B, 1,124 B above
 the 12 KB target upper bound. Neither provisional target is reachable by
 whole-module relocation alone: reaching 5–8 KB requires condensing or
 relocating mandatory L0 content (for example the 3,768-byte canonical durable
@@ -259,23 +259,24 @@ the L0+L1 column is a subset estimate. Live metrics remain **unobserved**.
 
 | Setup profile | Rendered L0 | Rendered L1 | Rendered L2 | Operator | Rendered total | Rendered L0+L1 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| user/legacy/enabled | 7,965 | 3,626 | 6,253 | 217 | 18,061 | 11,591 |
-| user/legacy/disabled | 6,485 | 3,359 | 5,927 | 217 | 15,988 | 9,844 |
-| user/plugin/enabled | 8,072 | 3,626 | 6,253 | 217 | 18,168 | 11,698 |
-| user/plugin/disabled | 6,592 | 3,359 | 5,927 | 217 | 16,095 | 9,951 |
-| project/legacy/enabled | 7,965 | 3,626 | 6,253 | 217 | 18,061 | 11,591 |
-| project/legacy/disabled | 6,485 | 3,359 | 5,927 | 217 | 15,988 | 9,844 |
-| project/plugin/enabled | 8,138 | 3,626 | 6,253 | 217 | 18,234 | 11,764 |
-| project/plugin/disabled | 6,658 | 3,359 | 5,927 | 217 | 16,161 | 10,017 |
+| user/legacy/enabled | 8,046 | 3,626 | 6,253 | 217 | 18,142 | 11,672 |
+| user/legacy/disabled | 6,566 | 3,359 | 5,927 | 217 | 16,069 | 9,925 |
+| user/plugin/enabled | 8,153 | 3,626 | 6,253 | 217 | 18,249 | 11,779 |
+| user/plugin/disabled | 6,673 | 3,359 | 5,927 | 217 | 16,176 | 10,032 |
+| project/legacy/enabled | 8,046 | 3,626 | 6,253 | 217 | 18,142 | 11,672 |
+| project/legacy/disabled | 6,566 | 3,359 | 5,927 | 217 | 16,069 | 9,925 |
+| project/plugin/enabled | 8,219 | 3,626 | 6,253 | 217 | 18,315 | 11,845 |
+| project/plugin/disabled | 6,739 | 3,359 | 5,927 | 217 | 16,242 | 10,098 |
 
-Raw canonical layer bytes are 9,411 B for L0 and 13,101 B for L0+L1. Production
-rendering removes 1,273–2,926 B from the L0 partition and 1,648–3,894 B from the
+Raw canonical layer bytes are 9,434 B for L0 and 13,124 B for L0+L1. Production
+rendering removes 1,215–2,868 B from the L0 partition and 1,590–3,836 B from the
 rendered template across profiles, chiefly through Team/install option
 selection and stripping option markers. Against the provisional ranges, the
-rendered L0 subset is inside 5–8 KB for six of eight profiles (6,485–7,965 B);
-the two plugin/Team-enabled profiles exceed 8 KB (`user/plugin/enabled` 8,072 B,
-72 B over; `project/plugin/enabled` 8,138 B, 138 B over). The rendered L0+L1
-subset is inside 8–12 KB for all eight profiles (9,844–11,764 B). These are
+rendered L0 subset is inside 5–8 KB for four of eight profiles (6,566–6,739 B);
+the four Team-enabled profiles exceed 8 KB (`user/legacy/enabled` 8,046 B,
+46 B over; `project/legacy/enabled` 8,046 B, 46 B over; `user/plugin/enabled` 8,153 B,
+153 B over; `project/plugin/enabled` 8,219 B, 219 B over). The rendered L0+L1
+subset is inside 8–12 KB for all eight profiles (9,925–11,845 B). These are
 module-subset estimates on baseline renders, not candidate results: no candidate
 template exists, the canonical-template target statuses above remain
 `no-candidate`, and mixed-section splits still need real extraction. They do
@@ -354,7 +355,7 @@ experiments outside this static slice:
 The staged (8–12 KB) and L0-only (5–8 KB) candidate templates do not exist yet
 and are not part of this slice. On canonical source, the offline module-level
 layer budget shows neither provisional target is reachable by whole-module
-relocation alone (L0 9,411 B, staged 13,101 B); baseline production renders put
+relocation alone (L0 9,434 B, staged 13,124 B); baseline production renders put
 the same module subsets inside both ranges for six of eight L0 profiles and all
 eight staged profiles, but a real candidate still needs intra-module
 condensing/extraction and must publish rendered and delivered totals alongside

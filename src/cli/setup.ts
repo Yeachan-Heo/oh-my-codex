@@ -126,6 +126,7 @@ import {
 	TEAM_MODE_NATIVE_AGENT_NAMES,
 } from "../agents/policy.js";
 import { getPackageRoot } from "../utils/package.js";
+import { resolveGuidanceSchemaReference } from "../utils/version.js";
 import { readSessionState, classifySessionStateLiveness } from "../hooks/session.js";
 import { getCatalogHeadlineCounts } from "./catalog-contract.js";
 import { readCatalogManifest, tryReadCatalogManifest } from "../catalog/reader.js";
@@ -466,11 +467,13 @@ export function renderAgentsTemplate(
 	scope: SetupScope,
 	installMode: SetupInstallMode,
 	teamMode: SetupTeamMode,
+	templateContext: { packageRoot?: string } = {},
 ) {
 	const team = teamModeEnabled(teamMode);
 	const newline = content.includes("\r\n") ? "\r\n" : "\n";
 	const templateInputs = new Map<string, string>([
 		["codexHome", scope === "project" ? "./.codex" : "~/.codex"],
+		["guidanceSchemaUrl", resolveGuidanceSchemaReference(templateContext.packageRoot)],
 	]);
 	const options = new Map<string, string | null>([
 		["complement", team ? null : ""],
@@ -617,7 +620,7 @@ export async function matchesKnownPristineLegacyAgentsGuidance(
 			try {
 				candidates.push(
 					addGeneratedAgentsMarker(
-						renderAgentsTemplate(template, scope, installMode, teamMode).markdown,
+						renderAgentsTemplate(template, scope, installMode, teamMode, { packageRoot: pkgRoot }).markdown,
 					),
 				);
 			} catch {
@@ -5535,7 +5538,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				getAgentsModelTableDefinitionsForTeamMode(resolvedTeamMode);
 			const generatedAgentsContent = upsertAgentsModelTable(
 				addGeneratedAgentsMarker(
-					renderAgentsTemplate(content, resolvedScope.scope, "plugin", resolvedTeamMode).markdown,
+					renderAgentsTemplate(content, resolvedScope.scope, "plugin", resolvedTeamMode, { packageRoot: pkgRoot }).markdown,
 				),
 				modelTableContext,
 				modelTableDefinitions,
@@ -5948,7 +5951,7 @@ export async function setup(options: SetupOptions = {}): Promise<void> {
 				getAgentsModelTableDefinitionsForTeamMode(resolvedTeamMode);
 			const generatedAgentsContent = upsertAgentsModelTable(
 				addGeneratedAgentsMarker(
-					renderAgentsTemplate(content, resolvedScope.scope, "legacy", resolvedTeamMode).markdown,
+					renderAgentsTemplate(content, resolvedScope.scope, "legacy", resolvedTeamMode, { packageRoot: pkgRoot }).markdown,
 				),
 				modelTableContext,
 				modelTableDefinitions,

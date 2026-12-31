@@ -12,7 +12,8 @@ import { resolveCodexHomeForLaunch } from './codex-home.js';
 export const ASK_USAGE = [
   'Usage: omx ask <claude|gemini|throng> <question or task>',
   '   or: omx ask <claude|gemini|throng> -p "<prompt>"',
-  '   or: omx ask throng --via-mise "<prompt>" (download Throng 0.5.20 and run in plan mode)',
+  '   or: omx ask throng --model "codex/<model>@<effort>" --prompt "<prompt>" (Throng 0.6+, on PATH or with --via-mise)',
+  '   or: omx ask throng --via-mise "<prompt>" (download Throng 0.6.8 from GitLab via mise and run in plan mode)',
   '   or: omx ask claude --print "<prompt>"',
   '   or: omx ask gemini --prompt "<prompt>"',
   '   or: omx ask <claude|gemini|throng> --agent-prompt <role> "<prompt>"',
@@ -31,6 +32,7 @@ export interface ParsedAskArgs {
   prompt: string;
   agentPromptRole?: string;
   viaMise?: boolean;
+  model?: string;
 }
 
 function askUsageError(reason: string): Error {
@@ -124,12 +126,30 @@ export function parseAskArgs(args: readonly string[]): ParsedAskArgs {
 
   let viaMise = false;
   let agentPromptRole: string | undefined;
+  let model: string | undefined;
   let prompt = '';
 
   for (let i = 0; i < rest.length; i += 1) {
     const token = rest[i];
     if (provider === 'throng' && !prompt && token === '--via-mise') {
       viaMise = true;
+      continue;
+    }
+    if (provider === 'throng' && !prompt && token === '--model') {
+      const selector = rest[i + 1]?.trim();
+      if (!selector || selector.startsWith('-')) {
+        throw askUsageError('Missing model selector after --model.');
+      }
+      model = selector;
+      i += 1;
+      continue;
+    }
+    if (provider === 'throng' && !prompt && token.startsWith('--model=')) {
+      const selector = token.slice('--model='.length).trim();
+      if (!selector || selector.startsWith('-')) {
+        throw askUsageError('Missing model selector after --model=.');
+      }
+      model = selector;
       continue;
     }
     if (token === ASK_AGENT_PROMPT_FLAG) {
@@ -171,6 +191,7 @@ export function parseAskArgs(args: readonly string[]): ParsedAskArgs {
     prompt,
     ...(viaMise ? { viaMise: true } : {}),
     ...(agentPromptRole ? { agentPromptRole } : {}),
+    ...(model ? { model } : {}),
   };
 }
 
@@ -220,6 +241,7 @@ export async function askCommand(args: string[]): Promise<void> {
       advisorScriptPath,
       parsed.provider,
       ...(parsed.viaMise ? ['--via-mise'] : []),
+      ...(parsed.model ? ['--model', parsed.model] : []),
       // Keep literal prompt text distinct from installation consent.
       ...(parsed.provider === 'throng' ? ['--prompt'] : []),
       finalPrompt,
