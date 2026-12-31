@@ -168,7 +168,7 @@ export function renderLeaderOwnedUltragoalContext(
     `  - checkpoint_policy: ${guidance.checkpoint_policy}`,
     '  - Team workers provide task/evidence updates only; workers do not own ultragoal goal state or create worker ultragoal ledgers.',
     '  - No checkpoint command is emitted from approved-plan hints; concrete commands require verified leader-owned Ultragoal context.',
-    '  - Final aggregate story requires final quality gates before update_goal, then fresh get_goal and --quality-gate-json.',
+    '  - Final aggregate story: ordinary completion requires targeted verification; strict completion requires final quality gates before update_goal, then fresh get_goal and --strict with --quality-gate-json.',
   ];
 }
 

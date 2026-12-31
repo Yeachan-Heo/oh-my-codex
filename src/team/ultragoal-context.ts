@@ -28,6 +28,7 @@ export interface UltragoalCheckpointGuidance {
   command_templates: {
     intermediate_story: string;
     final_story: string;
+    final_strict_story: string;
     per_story: string;
     completed_wrong_legacy_goal_blocker: string;
   };
@@ -243,6 +244,7 @@ export function buildUltragoalCheckpointGuidance(
     command_templates: {
       intermediate_story: intermediateStoryCommand,
       final_story: finalStoryCommand,
+      final_strict_story: finalStrictCommand,
       per_story: `omx ultragoal checkpoint --goal-id ${goalId} --status complete --evidence "<team evidence mentioning .omx/ultragoal and ${goalId}>" --codex-goal-json <fresh-matching-get_goal-json-or-path>`,
       completed_wrong_legacy_goal_blocker: `omx ultragoal checkpoint --goal-id ${goalId} --status blocked --evidence "<completed legacy Codex goal blocks this ultragoal story>" --codex-goal-json <fresh-completed-wrong-get_goal-json-or-path>`,
     },
@@ -266,7 +268,7 @@ export function renderLeaderOwnedUltragoalContextSection(
     '- Team tasks/evidence feed leader checkpointing; workers do not own Ultragoal goal state.',
     '- Workers must not create worker Ultragoal ledgers, mutate `.omx/ultragoal`, auto-launch Team from Ultragoal, or claim shell commands changed Codex goal state.',
     `- Leader checkpoint command shape: ${guidance.command_templates.intermediate_story}`,
-    '- Final aggregate stories require leader final quality gates before `update_goal({status: "complete"})`, then a fresh `get_goal` snapshot and `--quality-gate-json`.',
+    '- Final aggregate stories: ordinary completion requires targeted verification; strict completion requires leader final quality gates before `update_goal({status: "complete"})`, then a fresh `get_goal` snapshot and `--strict` with `--quality-gate-json`.',
   ].join('\n');
 }
 
@@ -287,6 +289,7 @@ export function renderUltragoalCheckpointGuidanceText(
     `  evidence_requirements: ${guidance.evidence_requirements.join('; ')}`,
     `  intermediate_story: ${guidance.command_templates.intermediate_story}`,
     `  final_story: ${guidance.command_templates.final_story}`,
+    `  final_strict_story: ${guidance.command_templates.final_strict_story}`,
     `  per_story: ${guidance.command_templates.per_story}`,
     `  completed_wrong_legacy_goal_blocker: ${guidance.command_templates.completed_wrong_legacy_goal_blocker}`,
   ];
