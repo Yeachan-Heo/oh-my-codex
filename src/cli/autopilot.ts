@@ -81,6 +81,17 @@ function skippedGateReport(state: Record<string, unknown>): string | null {
     const record = (entry ?? {}) as Record<string, unknown>;
     const gate = typeof record.skippedGate === 'string' ? record.skippedGate : 'unknown gate';
     const missing = typeof record.missingEvidence === 'string' ? record.missingEvidence : 'unspecified evidence';
+    const outcome = typeof record.outcome === 'string' ? record.outcome : '';
+    const reason = typeof record.reason === 'string' ? record.reason : '';
+    const waiverReason = typeof record.waiverReason === 'string' ? record.waiverReason : '';
+    if (outcome === 'skipped' && reason) {
+      return waiverReason
+        ? `  - ${gate}: skipped (${reason}); waiver: ${waiverReason}`
+        : `  - ${gate}: skipped (${reason})`;
+    }
+    if (outcome === 'skip-unwaived') {
+      return `  - ${gate}: unwaived skip${reason ? ` (${reason})` : ''}; missing ${missing}`;
+    }
     return `  - ${gate}: missing ${missing}`;
   });
   return ['autopilot: complete with skipped gates', ...lines].join('\n');

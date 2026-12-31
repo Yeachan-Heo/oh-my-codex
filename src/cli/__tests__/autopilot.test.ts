@@ -155,4 +155,38 @@ describe('autopilot CLI supervisor', () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it('shows skipped UltraQA and waiver reasons in status output', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-autopilot-cli-qa-waiver-'));
+    const sessionId = 'sess-autopilot-cli-qa-waiver';
+    try {
+      await writeSession(cwd, sessionId);
+      await invoke(cwd, ['start', '--task', 'qa waiver reporting', '--session', sessionId]);
+      const statePath = join(cwd, '.omx', 'state', 'sessions', sessionId, 'autopilot-state.json');
+      const state = JSON.parse(await readFile(statePath, 'utf-8')) as Record<string, unknown>;
+      await writeFile(statePath, JSON.stringify({
+        ...state,
+        active: false,
+        current_phase: 'complete',
+        completion_status: 'complete-with-skipped-gates',
+        skipped_gates: [
+          {
+            skippedGate: 'ultraqa-skip',
+            missingEvidence: 'an executed UltraQA run (a policy-permitted UltraQA skip was recorded instead)',
+            message: 'Autopilot completed from ultraqa with a recorded policy-permitted QA skip.',
+            outcome: 'skipped',
+            reason: 'Docs-only change; QA not applicable.',
+            waiverReason: 'Owner allowed docs-only skip.',
+          },
+        ],
+      }));
+
+      const status = await invoke(cwd, ['status', '--session', sessionId]);
+      const rendered = status.join('\n');
+      assert.match(rendered, /ultraqa-skip: skipped \(Docs-only change; QA not applicable\.\)/);
+      assert.match(rendered, /waiver: Owner allowed docs-only skip\./);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
 });

@@ -1465,7 +1465,7 @@
       ]
     },
     "skills": {
-      "digest": "63dd18586cdfa0d18a4ebcfde4adafa6bdee63135695dbf68b275713bbbe5b1d",
+      "digest": "0fbdae2d87e9d2dc3d052fcede8743bb6f2df61089e93d7f23bec88b7ec3e9d2",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
@@ -1480,7 +1480,7 @@
           "path": "skills/ask/SKILL.md"
         },
         {
-          "digest": "9eae1e60afab80ad9bab33486f90315e841ae1773ce177063a497839e76a0786",
+          "digest": "954f82f97884d0bda174b3d04dc81aac5980318706bc448f24a00192a96c9ab4",
           "path": "skills/autopilot/SKILL.md"
         },
         {
