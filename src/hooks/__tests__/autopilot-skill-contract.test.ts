@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { autopilotCommand } from '../../cli/autopilot.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '../../..');
@@ -53,6 +54,27 @@ describe('autopilot canonical orchestrator contract', () => {
 
   it('keeps the plugin mirror byte-identical to the canonical skill', () => {
     assert.equal(pluginAutopilotSkill, autopilotSkill);
+  });
+
+  it('documents the supervisor CLI commands from help for starting and resuming runs', async () => {
+    const lines: string[] = [];
+    await autopilotCommand(['help'], { stdout: (line) => lines.push(line) });
+    const help = lines.join('\n');
+    assert.match(help, /omx autopilot start --task <text> \[--session <id>\] \[--json\]/);
+    assert.match(help, /omx autopilot status \[--session <id>\] \[--json\]/);
+    assert.match(help, /omx autopilot next \[--session <id>\] \[--json\]/);
+    assert.match(help, /omx autopilot advance --to <ralplan\|ultragoal> --handoff-json <json-or-path> \[--session <id>\] \[--json\]/);
+
+    assert.match(autopilotSkill, /omx autopilot start --task "<task>" --session "<session-id>" --json/);
+    assert.match(autopilotSkill, /omx autopilot status --session "<session-id>" --json/);
+    assert.match(autopilotSkill, /omx autopilot next --session "<session-id>" --json/);
+    assert.match(autopilotSkill, /omx autopilot advance --to <ralplan\|ultragoal> --handoff-json <json-or-path> --session "<session-id>" --json/);
+    assert.match(autopilotSkill, /If it reports an active run, use that run and do not call `start`/);
+    assert.match(autopilotSkill, /Generic state operations \(`omx state write` \/ `omx state clear`\) belong to lifecycle and recovery work/);
+    assert.doesNotMatch(
+      autopilotSkill,
+      /omx state write --input '{"mode":"autopilot","active":true,"current_phase":"deep-interview"/,
+    );
   });
 
   it('advertises the canonical chain in public workflow docs', () => {
