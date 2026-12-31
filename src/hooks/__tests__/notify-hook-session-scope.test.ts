@@ -81,7 +81,7 @@ describe('notify-hook session-scoped iteration updates', () => {
       const sessionScopedDir = join(stateDir, 'sessions', sessionId);
       await mkdir(sessionScopedDir, { recursive: true });
 
-      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: sessionId, cwd: wd }));
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: sessionId, native_session_id: 'th', cwd: wd }));
       await writeFile(join(sessionScopedDir, 'team-state.json'), JSON.stringify({ active: true, iteration: 0 }));
 
       const result = runNotifyHook({
@@ -110,7 +110,7 @@ describe('notify-hook session-scoped iteration updates', () => {
       const sessionScopedDir = join(stateDir, 'sessions', sessionId);
       await mkdir(sessionScopedDir, { recursive: true });
 
-      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: sessionId, cwd: wd }));
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: sessionId, native_session_id: 'th2', cwd: wd }));
       await writeFile(join(sessionScopedDir, 'ralph-state.json'), JSON.stringify({
         active: true,
         iteration: 1,
@@ -151,7 +151,7 @@ describe('notify-hook session-scoped iteration updates', () => {
       const sessionScopedDir = join(stateDir, 'sessions', sessionId);
       await mkdir(sessionScopedDir, { recursive: true });
 
-      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: sessionId, cwd: wd }));
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: sessionId, native_session_id: 'th2', cwd: wd }));
       await writeFile(join(sessionScopedDir, 'team-state.json'), JSON.stringify({
         active: true,
         iteration: 1,
@@ -187,6 +187,11 @@ describe('notify-hook session-scoped iteration updates', () => {
       const stateDir = join(wd, '.omx', 'state');
       await mkdir(stateDir, { recursive: true });
       await writeFile(join(wd, '.omx', 'managed'), 'test fixture managed workspace');
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({
+        session_id: 'codex-progress',
+        native_session_id: 'th-progress',
+        cwd: wd,
+      }));
 
       const result = runNotifyHook({
         cwd: wd,
@@ -227,7 +232,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         cwd: wd,
         session_id: nativeSessionId,
         type: 'agent-turn-complete',
-        thread_id: 'th-canonical',
+        thread_id: nativeSessionId,
         turn_id: 'tu-canonical',
         input_messages: [],
         last_assistant_message: 'ok',
@@ -264,7 +269,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         cwd: wd,
         session_id: nativeSessionId,
         type: 'agent-turn-complete',
-        thread_id: 'th-fork',
+        thread_id: nativeSessionId,
         turn_id: 'tu-fork',
         input_messages: ['$ultragoal continue'],
         last_assistant_message: 'ok',
@@ -282,7 +287,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         cwd: wd,
         session_id: nativeSessionId,
         type: 'agent-turn-complete',
-        thread_id: 'th-fork',
+        thread_id: nativeSessionId,
         turn_id: 'tu-fork-second',
         input_messages: [],
         last_assistant_message: 'continuing',
@@ -384,7 +389,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         cwd: wd,
         session_id: sessionId,
         type: 'agent-turn-complete',
-        thread_id: 'th-visual',
+        thread_id: sessionId,
         turn_id: 'tu-visual',
         input_messages: [],
         last_assistant_message: [
@@ -688,7 +693,7 @@ esac
       const result = runNotifyHook({
         cwd: wd,
         type: 'agent-turn-complete',
-        thread_id: 'th-logs-root',
+        thread_id: 'sess-logs-root',
         turn_id: 'tu-logs-root',
         input_messages: [],
         last_assistant_message: '## Verification Report\n**Status**: PASS\nAll good.',
@@ -832,6 +837,7 @@ esac
       await writeFile(join(wd, '.omx', 'managed'), 'test fixture managed workspace');
       await writeFile(join(stateDir, 'session.json'), JSON.stringify({
         session_id: sessionId,
+        owner_codex_session_id: threadId,
         started_at: new Date().toISOString(),
         cwd: wd,
       }));
@@ -866,6 +872,7 @@ esac
       await writeFile(join(stateDir, 'session.json'), JSON.stringify({
         session_id: sessionId,
         native_session_id: oldNativeId,
+        owner_codex_session_id: newThreadId,
         started_at: new Date().toISOString(),
         cwd: wd,
       }));

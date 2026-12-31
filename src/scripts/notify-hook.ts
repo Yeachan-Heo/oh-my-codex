@@ -797,6 +797,7 @@ async function main() {
           cwd,
           sessionId: effectiveSessionId,
           threadId,
+          pointerState: leaderWriteDecision?.pointerState,
           ...(trackingState ? { trackerState: trackingState } : {}),
         });
         notifyThreadOwnership = ownership;
@@ -838,6 +839,8 @@ async function main() {
   const canApplyLeaderScopedEffects = !isTeamWorker
     && canWriteLeaderScopedState
     && (notifyThreadOwnership === 'leader' || notifyThreadOwnership === 'subagent');
+  const canRunLeaderLifecycleEffect = !isTeamWorker
+    && (!canWriteLeaderScopedState || canApplyLeaderScopedEffects);
 
   // 1. Log the turn
   const normalizedInputMessages = normalizeInputMessages(payload);
@@ -1139,7 +1142,7 @@ async function main() {
   await dispatchTurnCompleteHookEvents(payload, cwd, payloadSessionId, getEffectiveSessionId());
 
   // 8. Dispatch session-idle lifecycle notification (lead session only, best effort)
-  if (canApplyLeaderScopedEffects) {
+  if (canRunLeaderLifecycleEffect) {
     try {
       const { notifyLifecycle } = await import('../notifications/index.js');
       const {
@@ -1225,7 +1228,7 @@ async function main() {
   }
 
   // 10.5. Visual verdict persistence (non-fatal, observable – issue #421)
-  if (canApplyLeaderScopedEffects) {
+  if (canRunLeaderLifecycleEffect) {
     try {
       const { maybePersistVisualVerdict } = await import('./notify-hook/visual-verdict.js');
       await maybePersistVisualVerdict({

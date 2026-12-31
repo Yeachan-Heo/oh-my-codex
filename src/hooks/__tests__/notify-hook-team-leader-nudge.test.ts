@@ -407,11 +407,11 @@ function runNotifyHook(
   const sessionPath = join(cwd, '.omx', 'state', 'session.json');
   if (!existsSync(sessionPath)) {
     mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
-    writeFileSync(sessionPath, JSON.stringify({ session_id: extraEnv.OMX_SESSION_ID || 'thread-test', native_session_id: 'thread-test' }));
+    writeFileSync(sessionPath, JSON.stringify({ session_id: extraEnv.OMX_SESSION_ID || 'thread-test', native_session_id: 'thread-test', cwd }));
   }
-  const sessionState = JSON.parse(readFileSync(sessionPath, 'utf8')) as { session_id?: string; native_session_id?: string };
-  if (sessionState.native_session_id !== 'thread-test') {
-    writeFileSync(sessionPath, JSON.stringify({ ...sessionState, native_session_id: 'thread-test' }));
+  const sessionState = JSON.parse(readFileSync(sessionPath, 'utf8')) as { session_id?: string; native_session_id?: string; cwd?: string };
+  if (sessionState.native_session_id !== 'thread-test' || !sessionState.cwd) {
+    writeFileSync(sessionPath, JSON.stringify({ ...sessionState, native_session_id: 'thread-test', cwd }));
   }
   const codexHome = extraEnv.CODEX_HOME || join(cwd, '.codex');
   mkdirSync(join(codexHome, 'sessions'), { recursive: true });

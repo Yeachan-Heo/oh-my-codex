@@ -11,7 +11,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildTmuxSessionName } from '../../cli/index.js';
@@ -165,6 +165,9 @@ async function setupFixture(cwd: string, paneInMode: '0' | '1', skipIfScrolling 
 }
 
 function runNotifyHook(cwd: string, fakeBinDir: string, threadId: string) {
+  const sessionPath = join(cwd, '.omx', 'state', 'session.json');
+  const sessionState = JSON.parse(readFileSync(sessionPath, 'utf8')) as Record<string, unknown>;
+  writeFileSync(sessionPath, JSON.stringify({ ...sessionState, native_session_id: threadId }));
   const codexHome = join(cwd, '.codex');
   mkdirSync(join(codexHome, 'sessions'), { recursive: true });
   writeFileSync(

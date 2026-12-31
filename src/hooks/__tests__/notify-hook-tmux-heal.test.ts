@@ -94,10 +94,11 @@ function fixtureProcessIdentity(pid: number) {
   return observation.identity;
 }
 
-async function writeManagedSessionState(stateDir: string, cwd: string, sessionId: string): Promise<void> {
+async function writeManagedSessionState(stateDir: string, cwd: string, sessionId: string, nativeSessionId?: string): Promise<void> {
   const processIdentity = fixtureProcessIdentity(process.pid);
   await writeJson(join(stateDir, 'session.json'), {
     session_id: sessionId,
+    ...(nativeSessionId ? { native_session_id: nativeSessionId } : {}),
     started_at: new Date().toISOString(),
     cwd,
     pid: process.pid,
@@ -544,7 +545,7 @@ exit 1
       await mkdir(logsDir, { recursive: true });
       await mkdir(fakeBinDir, { recursive: true });
 
-      await writeManagedSessionState(stateDir, cwd, sessionId);
+      await writeManagedSessionState(stateDir, cwd, sessionId, 'thread-tagged-instance');
       await writeJson(join(sessionStateDir, 'ralph-state.json'), { active: true, iteration: 0 });
       await writeJson(configPath, {
         enabled: true,
@@ -699,7 +700,7 @@ exit 1
       await mkdir(logsDir, { recursive: true });
       await mkdir(fakeBinDir, { recursive: true });
 
-      await writeManagedSessionState(stateDir, cwd, sessionId);
+      await writeManagedSessionState(stateDir, cwd, sessionId, 'thread-wrong-instance');
       await writeJson(join(sessionStateDir, 'ralph-state.json'), { active: true, iteration: 0 });
       await writeJson(configPath, {
         enabled: true,

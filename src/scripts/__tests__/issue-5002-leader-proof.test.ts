@@ -742,6 +742,42 @@ describe('issue #5002 explicit Leader ownership proof', () => {
     assert.equal(tracking.sessions[sessionId]?.threads?.[falseLeaderId]?.turn_count, 1);
   });
 
+  it('refuses a valid root transcript that is not bound to the selected Notify session', async () => {
+    const sessionId = 'omx-5002-notify-unbound';
+    const rootId = 'codex-5002-notify-bound-root';
+    const foreignRootId = 'codex-5002-notify-foreign-root';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    await writeRootTranscript(rootId);
+    await writeRootTranscript(foreignRootId);
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    const activeStatePath = join(sessionDir, 'autopilot-state.json');
+    await writeJson(activeStatePath, {
+      active: true,
+      mode: 'autopilot',
+      iteration: 0,
+      current_phase: 'executing',
+    });
+
+    const foreignNotify = runNotifyHook({
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      thread_id: foreignRootId,
+      turn_id: 'foreign-root-notify',
+      input_messages: ['root prompt'],
+      last_assistant_message: 'root done',
+    });
+    assert.equal(foreignNotify.status, 0, foreignNotify.stderr || foreignNotify.stdout);
+    const state = JSON.parse(await readFile(activeStatePath, 'utf8'));
+    assert.equal(state.iteration, 0);
+    assert.equal(state.last_turn_at, undefined);
+    assert.equal(existsSync(join(sessionDir, 'hud-state.json')), false);
+    const entry = (await readTurnLogEntries()).find((value) => value.turn_id === 'foreign-root-notify');
+    assert.equal(entry?.ownership, 'unknown');
+    const warnLog = join(cwd, '.omx', 'logs', `notify-hook-${new Date().toISOString().split('T')[0]}.jsonl`);
+    assert.match(await readFile(warnLog, 'utf8').catch(() => ''), /notify_ownership_unproven/);
+  });
+
   it('preserves proven subagent Notify behavior when leader-scoped gating is enabled', async () => {
     const sessionId = 'omx-5002-notify-subagent';
     const rootId = 'codex-5002-notify-subagent-root';

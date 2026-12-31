@@ -2,6 +2,7 @@ import { closeSync, openSync, readSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { normalizeSessionId } from '../hooks/session.js';
 import { listRolloutFiles, resolveSessionSearchCodexHomeDirs } from '../session-history/search.js';
+import type { SessionState } from '../hooks/session.js';
 import type { SubagentTrackingState } from './tracker.js';
 
 const MAX_SESSION_META_LINE_BYTES = 256 * 1024;
@@ -113,6 +114,18 @@ async function readTranscriptSessionMetaById(cwd: string, threadId: string): Pro
   return null;
 }
 
+function selectedPointerRootAliases(pointerState: SessionState | undefined): Set<string> {
+  if (!pointerState) return new Set();
+  return new Set([
+    pointerState.session_id,
+    pointerState.native_session_id,
+    pointerState.previous_native_session_id,
+    pointerState.owner_omx_session_id,
+    pointerState.owner_codex_session_id,
+    pointerState.codex_session_id,
+  ].map(normalizeSessionId).filter((value): value is string => Boolean(value)));
+}
+
 export async function isProvenRootThreadTranscript(cwd: string, threadId: string): Promise<boolean> {
   const normalizedThreadId = normalizeSessionId(threadId);
   if (!normalizedThreadId) return false;
@@ -128,6 +141,7 @@ export async function resolveNotifyThreadOwnership(options: {
   cwd: string;
   sessionId: string;
   threadId: string;
+  pointerState?: SessionState;
   trackerState?: SubagentTrackingState;
 }): Promise<ThreadOwnership> {
   const sessionId = normalizeSessionId(options.sessionId);
@@ -136,6 +150,10 @@ export async function resolveNotifyThreadOwnership(options: {
 
   const existing = options.trackerState?.sessions?.[sessionId]?.threads?.[threadId];
   if (existing?.kind === 'subagent') return 'subagent';
+
+  const rootAliases = selectedPointerRootAliases(options.pointerState);
+  const isSelectedRootThread = rootAliases.has(threadId) || threadId === sessionId;
+  if (!isSelectedRootThread) return 'unknown';
 
   return await isProvenRootThreadTranscript(options.cwd, threadId) ? 'leader' : 'unknown';
 }
