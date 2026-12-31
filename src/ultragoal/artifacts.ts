@@ -249,6 +249,7 @@ export interface CreateUltragoalOptions {
 export interface StartNextOptions {
   now?: Date;
   retryFailed?: boolean;
+  ensureCodexGoalToolCapability?: () => Promise<void>;
 }
 
 export interface CheckpointOptions {
@@ -1811,16 +1812,20 @@ export async function startNextUltragoal(cwd: string, options: StartNextOptions 
   if (plan.aggregateCompletion?.status === 'complete') return { plan, goal: null, resumed: false, done: true };
   const existing = plan.goals.find((goal) => goal.status === 'in_progress' && isScheduleEligibleGoal(goal));
   if (existing) {
+    if (options.ensureCodexGoalToolCapability) await options.ensureCodexGoalToolCapability();
     await appendLedger(cwd, { ts: now, event: 'goal_resumed', goalId: existing.id, status: existing.status, message: 'Resuming active ultragoal' });
     return { plan, goal: existing, resumed: true, done: false };
   }
 
   let next = plan.goals.find((goal) => goal.status === 'pending' && isScheduleEligible(goal));
+  let retried = false;
   if (!next && options.retryFailed) {
     next = plan.goals.find((goal) => goal.status === 'failed' && !goal.nonRetriable && isScheduleEligible(goal));
-    if (next) await appendLedger(cwd, { ts: now, event: 'goal_retried', goalId: next.id, status: 'pending', message: next.failureReason });
+    if (next) retried = true;
   }
   if (!next) return { plan, goal: null, resumed: false, done: isUltragoalDone(plan) };
+  if (options.ensureCodexGoalToolCapability) await options.ensureCodexGoalToolCapability();
+  if (retried && next) await appendLedger(cwd, { ts: now, event: 'goal_retried', goalId: next.id, status: 'pending', message: next.failureReason });
 
   next.status = 'in_progress';
   next.attempt += 1;

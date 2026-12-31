@@ -18,12 +18,16 @@ import {
 import { readHudConfig, readAllState, readUltragoalState } from '../../hud/state.js';
 import { renderHud } from '../../hud/render.js';
 import { parseCodexGoalSnapshot, reconcileCodexGoalSnapshot } from '../../goal-workflows/codex-goal-snapshot.js';
+import { persistCodexGoalToolCatalogFromPayload } from '../../goal-workflows/codex-goal-capability.js';
+import { getBaseStateDir } from '../../mcp/state-paths.js';
 import { ultragoalCommand, ULTRAGOAL_HELP } from '../ultragoal.js';
 
 async function withCwd<T>(run: (cwd: string) => Promise<T>): Promise<T> {
   const cwd = await mkdtemp(join(tmpdir(), 'omx-ultragoal-cli-'));
   const previous = process.cwd();
   try {
+    await mkdir(join(cwd, '.codex'), { recursive: true });
+    await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = true\n');
     process.chdir(cwd);
     return await run(cwd);
   } finally {
@@ -586,6 +590,160 @@ describe('cli/ultragoal', () => {
       assert.equal(parsed.summary.complete, 0);
       assert.equal(parsed.codexGoalFallback?.reason, 'tool_unavailable');
       assert.match(parsed.codexGoalFallback?.message ?? '', /native tool catalog/);
+    });
+  });
+
+  it('issue #5122: proceeds with the normal Ultragoal handoff when the native goal-tool catalog exposes all required tools', async () => {
+    await withCwd(async (cwd) => {
+      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = false\n');
+      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
+        available_tools: ['Read', 'get_goal', 'functions.create_goal', 'mcp__omx_goal__update_goal'],
+      }, { cwd });
+
+      const created = await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+      assert.equal(created.exitCode, undefined);
+      const next = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(next.exitCode, undefined, next.stderr.join('\n'));
+      const output = next.stdout.join('\n');
+      assert.match(output, /Ultragoal aggregate-goal handoff/);
+      assert.match(output, /First call get_goal/);
+      assert.match(output, /create_goal payload:/);
+
+      const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as {
+        goals: Array<{ status: string }>;
+        activeGoalId?: string;
+      };
+      assert.equal(plan.goals[0]?.status, 'in_progress');
+      assert.equal(plan.activeGoalId, 'G001-first-milestone');
+    });
+  });
+
+  it('issue #5122: reports the native goal-tool capability gap before any story advances to in_progress', async () => {
+    await withCwd(async (cwd) => {
+      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
+        available_tools: ['Read', 'get_goal', 'update_goal'],
+      }, { cwd });
+
+      const created = await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+      assert.equal(created.exitCode, undefined);
+      const goalsPath = join(cwd, '.omx/ultragoal/goals.json');
+      const ledgerPath = join(cwd, '.omx/ultragoal/ledger.jsonl');
+      const goalsBefore = await readFile(goalsPath, 'utf-8');
+      const ledgerBefore = await readFile(ledgerPath, 'utf-8');
+
+      const next = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(next.exitCode, 1);
+      const stderr = next.stderr.join('\n');
+      assert.match(stderr, /get_goal/);
+      assert.match(stderr, /create_goal/);
+      assert.match(stderr, /update_goal/);
+      assert.match(stderr, /Missing required native tool\(s\): create_goal/);
+      assert.match(stderr, /No Ultragoal story was marked in_progress/);
+      assert.match(stderr, /\[features\]\.goals = true/);
+
+      assert.equal(await readFile(goalsPath, 'utf-8'), goalsBefore);
+      assert.equal(await readFile(ledgerPath, 'utf-8'), ledgerBefore);
+      const plan = JSON.parse(goalsBefore) as { goals: Array<{ status: string }>; activeGoalId?: string };
+      assert.equal(plan.goals[0]?.status, 'pending');
+      assert.equal(plan.activeGoalId, undefined);
+      assert.doesNotMatch(plan.goals.map((goal) => goal.status).join(','), /in_progress|complete/);
+
+      const status = await capture(() => ultragoalCommand(['status', '--json']));
+      assert.equal(status.exitCode, undefined);
+      const parsed = JSON.parse(status.stdout.join('\n')) as { summary: { complete: number; inProgress: number } };
+      assert.equal(parsed.summary.complete, 0);
+      assert.equal(parsed.summary.inProgress, 0);
+    });
+  });
+
+  it('issue #5122: fails closed when no catalog evidence exists and goals feature is disabled or unreadable', async () => {
+    await withCwd(async (cwd) => {
+      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = false\n');
+      await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+
+      const disabled = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(disabled.exitCode, 1);
+      assert.match(disabled.stderr.join('\n'), /explicitly disables \[features\]\.goals/);
+      assert.match(disabled.stderr.join('\n'), /get_goal, create_goal, and update_goal/);
+
+      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = "not-a-boolean"\n');
+      const unset = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(unset.exitCode, 1);
+      assert.match(unset.stderr.join('\n'), /does not enable \[features\]\.goals/);
+
+      await rm(join(cwd, '.codex', 'config.toml'));
+      const unverified = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(unverified.exitCode, 1);
+      assert.match(unverified.stderr.join('\n'), /active Codex tool surface did not provide native goal-tool catalog/);
+
+      const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as { goals: Array<{ status: string }> };
+      assert.equal(plan.goals[0]?.status, 'pending');
+    });
+  });
+
+  it('issue #5122: keeps goal: null and available-tool runtime errors distinct from goal-tool absence', async () => {
+    await withCwd(async (cwd) => {
+      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
+        available_tools: ['get_goal', 'create_goal', 'update_goal'],
+      }, { cwd });
+      await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+      const next = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(next.exitCode, undefined, next.stderr.join('\n'));
+
+      const nullStatus = await capture(() => ultragoalCommand([
+        'status', '--codex-goal-json', JSON.stringify({ goal: null }), '--json',
+      ]));
+      assert.equal(nullStatus.exitCode, undefined);
+      const nullParsed = JSON.parse(nullStatus.stdout.join('\n')) as {
+        codexGoalFallback?: unknown;
+        reconciliation?: { snapshot: { available: boolean; unavailableReason?: string }; warnings: string[] };
+      };
+      assert.equal(nullParsed.codexGoalFallback, undefined);
+      assert.equal(nullParsed.reconciliation?.snapshot.available, false);
+      assert.equal(nullParsed.reconciliation?.snapshot.unavailableReason, undefined);
+      assert.match(nullParsed.reconciliation?.warnings.join('\n') ?? '', /call get_goal/);
+
+      const errorStatus = await capture(() => ultragoalCommand([
+        'status', '--codex-goal-json', JSON.stringify({ error: 'runtime get_goal failure' }), '--json',
+      ]));
+      assert.equal(errorStatus.exitCode, undefined);
+      const errorParsed = JSON.parse(errorStatus.stdout.join('\n')) as {
+        codexGoalFallback?: unknown;
+        reconciliation?: { snapshot: { available: boolean; unavailableReason?: string }; warnings: string[] };
+      };
+      assert.equal(errorParsed.codexGoalFallback, undefined);
+      assert.equal(errorParsed.reconciliation?.snapshot.available, false);
+      assert.equal(errorParsed.reconciliation?.snapshot.unavailableReason, 'tool_error');
+      assert.match(errorParsed.reconciliation?.warnings.join('\n') ?? '', /runtime get_goal failure/);
+    });
+  });
+
+  it('issue #5122: does not mark a story complete or infer completion from shell state when the native snapshot is unavailable', async () => {
+    await withCwd(async (cwd) => {
+      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
+        available_tools: ['Read'],
+      }, { cwd });
+      await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+      const goalsPath = join(cwd, '.omx/ultragoal/goals.json');
+      const before = await readFile(goalsPath, 'utf-8');
+
+      const next = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(next.exitCode, 1);
+      assert.equal(await readFile(goalsPath, 'utf-8'), before);
+
+      const checkpoint = await capture(() => ultragoalCommand([
+        'checkpoint', '--goal-id', 'G001-first-milestone', '--status', 'complete',
+        '--evidence', 'validated by local shell inspection',
+      ]));
+      assert.equal(checkpoint.exitCode, 1);
+      assert.match(checkpoint.stderr.join('\n'), /Codex goal snapshot is absent/);
+      assert.equal(await readFile(goalsPath, 'utf-8'), before);
+
+      const status = await capture(() => ultragoalCommand(['status', '--json']));
+      const parsed = JSON.parse(status.stdout.join('\n')) as { summary: { complete: number; aggregateComplete: boolean; artifactComplete: boolean } };
+      assert.equal(parsed.summary.complete, 0);
+      assert.equal(parsed.summary.aggregateComplete, false);
+      assert.equal(parsed.summary.artifactComplete, false);
     });
   });
 

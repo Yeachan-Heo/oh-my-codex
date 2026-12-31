@@ -8,6 +8,10 @@ import {
   reconcileCodexGoalSnapshot,
 } from '../goal-workflows/codex-goal-snapshot.js';
 import {
+  buildCodexGoalToolCapabilityErrorMessage,
+  resolveCodexGoalToolCapability,
+} from '../goal-workflows/codex-goal-capability.js';
+import {
   NATIVE_SUBAGENT_SUPPORT_BLOCKER_FILE,
   canonicalizeOriginCwd,
   resolveNativeSubagentSupportStatus,
@@ -219,6 +223,12 @@ async function readJsonIfExists<T>(path: string): Promise<T | null> {
   } catch {
     return null;
   }
+}
+
+async function assertCodexGoalToolCapability(cwd: string): Promise<void> {
+  const capability = await resolveCodexGoalToolCapability(cwd);
+  if (capability.status === 'available') return;
+  throw new UltragoalError(buildCodexGoalToolCapabilityErrorMessage(capability));
 }
 
 async function resolveCodexGoalNativeSubagentSupport(cwd: string) {
@@ -541,7 +551,10 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
     }
 
     if (command === 'complete' || command === 'complete-goals' || command === 'next' || command === 'start-next') {
-      const result = await startNextUltragoal(cwd, { retryFailed: hasFlag(rest, '--retry-failed') });
+      const result = await startNextUltragoal(cwd, {
+        retryFailed: hasFlag(rest, '--retry-failed'),
+        ensureCodexGoalToolCapability: () => assertCodexGoalToolCapability(cwd),
+      });
       if (!result.goal) {
         const handoff = blockedDecisionHandoff(result.plan);
         if (json) {
