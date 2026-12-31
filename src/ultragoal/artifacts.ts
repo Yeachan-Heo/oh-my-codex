@@ -249,6 +249,7 @@ export interface CreateUltragoalOptions {
 export interface StartNextOptions {
   now?: Date;
   retryFailed?: boolean;
+  ensureCodexGoalToolCapability?: () => Promise<void>;
 }
 
 export interface CheckpointOptions {
@@ -1806,7 +1807,15 @@ function validateQualityGate(value: unknown, requiredInvariants: readonly Requir
 
 export async function startNextUltragoal(cwd: string, options: StartNextOptions = {}): Promise<{ plan: UltragoalPlan; goal: UltragoalItem | null; resumed: boolean; done: boolean }> {
   return withUltragoalMutationLock(cwd, async () => {
-  const plan = await readUltragoalPlanUnderLock(cwd);
+  const rawPlan = await readUltragoalPlanFile(cwd);
+  // Check before the legacy objective migration, so a blocked start writes nothing.
+  const wouldActivate = rawPlan.aggregateCompletion?.status !== 'complete' && (
+    rawPlan.goals.some((goal) => goal.status === 'in_progress' && isScheduleEligibleGoal(goal))
+    || rawPlan.goals.some((goal) => goal.status === 'pending' && isScheduleEligible(goal))
+    || (options.retryFailed === true && rawPlan.goals.some((goal) => goal.status === 'failed' && !goal.nonRetriable && isScheduleEligible(goal)))
+  );
+  if (wouldActivate && options.ensureCodexGoalToolCapability) await options.ensureCodexGoalToolCapability();
+  const plan = await migrateAggregateObjectiveUnderLock(cwd, rawPlan);
   const now = iso(options.now);
   if (plan.aggregateCompletion?.status === 'complete') return { plan, goal: null, resumed: false, done: true };
   const existing = plan.goals.find((goal) => goal.status === 'in_progress' && isScheduleEligibleGoal(goal));
