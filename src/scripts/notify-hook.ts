@@ -496,6 +496,7 @@ function isNotifyFallbackTaskCompletePayload(payload: Record<string, unknown>): 
 interface LeaderNotifyWriteDecision {
   readonly context: ResolvedPromptTurnContext;
   readonly pointerContext: SessionPointerContext;
+  readonly pointerState?: SessionState;
   readonly scope?: NotifyStateScope;
 }
 
@@ -589,11 +590,13 @@ async function resolveLeaderNotifyWriteDecision(
     nowIso: new Date().toISOString(),
   });
   const preflightedContext = await preflightLeaderNotifyTarget(stateDir, context);
-  if (preflightedContext.status !== 'authorized') return { context: preflightedContext, pointerContext };
-  if (context.status !== 'authorized') return { context, pointerContext };
+  const pointerState = selectedPointer.status === 'usable' ? selectedPointer.state : undefined;
+  if (preflightedContext.status !== 'authorized') return { context: preflightedContext, pointerContext, pointerState };
+  if (context.status !== 'authorized') return { context, pointerContext, pointerState };
   return {
     context: preflightedContext,
     pointerContext,
+    pointerState,
     scope: {
       targetSessionId: preflightedContext.authorization.targetSessionId,
       ownerCodexSessionId: preflightedContext.authorization.ownerCodexSessionId,
@@ -731,6 +734,7 @@ async function main() {
     ? ''
     : leaderWriteDecision?.scope?.targetSessionId || '';
   const getEffectiveSessionId = () => currentOmxSessionId || payloadSessionId;
+  let notifyThreadOwnership: 'leader' | 'subagent' | 'unknown' | undefined;
 
   // Ensure directories exist
   await mkdir(logsDir, { recursive: true }).catch(() => {});
@@ -783,23 +787,28 @@ async function main() {
       if (effectiveSessionId && threadId) {
         const { readSubagentTrackingState, recordSubagentTurnForSession } = await import('../subagents/tracker.js');
         const { resolveSubagentFinalOutputReference } = await import('../subagents/output.js');
+        const { resolveNotifyThreadOwnership } = await import('../subagents/ownership.js');
+        const trackingState = await readSubagentTrackingState(cwd).catch(() => null);
+        const existingThread = !isNotifyFallbackTaskComplete
+          ? trackingState?.sessions?.[effectiveSessionId]?.threads?.[threadId]
+          : undefined;
+        const ownership = await resolveNotifyThreadOwnership({
+          cwd,
+          sessionId: effectiveSessionId,
+          threadId,
+          pointerState: leaderWriteDecision?.pointerState,
+          ...(trackingState ? { trackerState: trackingState } : {}),
+        });
+        notifyThreadOwnership = ownership;
         // Native SubagentStop completion is authoritative. A trailing notify
         // turn-complete for the same child must not erase that terminal
         // lifecycle or resurrect the child in the HUD; later child-scoped
         // native hook activity reopens the thread for a new turn.
-        const existingThread = !isNotifyFallbackTaskComplete
-          ? (await readSubagentTrackingState(cwd).catch(() => null))
-            ?.sessions?.[effectiveSessionId]?.threads?.[threadId]
-          : undefined;
         const preserveTerminalNativeChild = existingThread?.kind === 'subagent'
           && existingThread.completed_at !== undefined
           && existingThread.completion_source === 'native_stop_event';
-        const fallbackTrackedThread = isNotifyFallbackTaskComplete
-          ? (await readSubagentTrackingState(cwd).catch(() => null))
-            ?.sessions?.[effectiveSessionId]?.threads?.[threadId]
-          : undefined;
-        if (!preserveTerminalNativeChild) {
-          const resolvedOutputRef = isNotifyFallbackTaskComplete && fallbackTrackedThread?.kind === 'subagent'
+        if (ownership !== 'unknown' && !preserveTerminalNativeChild) {
+          const resolvedOutputRef = isNotifyFallbackTaskComplete && ownership === 'subagent'
             ? await resolveSubagentFinalOutputReference({
                 threadId,
                 ...(turnId ? { turnId } : {}),
@@ -808,6 +817,7 @@ async function main() {
           await recordSubagentTurnForSession(cwd, {
             sessionId: effectiveSessionId,
             threadId,
+            kind: ownership,
             ...(turnId ? { turnId } : {}),
             timestamp: new Date().toISOString(),
             mode: safeString(payload.mode || ''),
@@ -842,6 +852,7 @@ async function main() {
     input_message_count: normalizedInputMessages.length,
     output_preview: (payload['last-assistant-message'] || payload.last_assistant_message || '')
       .slice(0, 200),
+    ...(notifyThreadOwnership === 'unknown' ? { ownership: 'unknown' } : {}),
   };
 
   const logFile = join(logsDir, `turns-${new Date().toISOString().split('T')[0]}.jsonl`);

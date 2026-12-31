@@ -134,6 +134,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'leader-thread',
+      kind: 'leader',
       turnId: 'turn-1',
       timestamp: '2026-03-17T00:00:00.000Z',
       mode: 'ralph',
@@ -141,6 +142,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'sub-thread-1',
+      kind: 'subagent',
       turnId: 'turn-2',
       timestamp: '2026-03-17T00:00:30.000Z',
       mode: 'ralph',
@@ -148,6 +150,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'sub-thread-2',
+      kind: 'subagent',
       turnId: 'turn-3',
       timestamp: '2026-03-17T00:01:00.000Z',
       mode: 'ralph',
@@ -1393,6 +1396,62 @@ describe('subagents/tracker', () => {
     assert.deepEqual(summary?.allSubagentThreadIds, ['thread-architect', 'thread-critic']);
   });
 
+  it('does not infer a Leader from an unclassified first turn', () => {
+    const state = recordSubagentTurn(createSubagentTrackingState(), {
+      sessionId: 'sess-unclassified',
+      threadId: 'explore-child',
+      timestamp: '2026-05-28T17:59:43.270Z',
+    });
+    assert.deepEqual(state.sessions, {});
+  });
+
+  it('does not trust or refresh a preseeded Leader row from an unclassified turn', () => {
+    const state = createSubagentTrackingState();
+    state.sessions['sess-preseeded'] = {
+      session_id: 'sess-preseeded',
+      leader_thread_id: 'child-leader',
+      updated_at: '2026-05-28T17:00:00.000Z',
+      threads: {
+        'child-leader': {
+          thread_id: 'child-leader',
+          kind: 'leader',
+          first_seen_at: '2026-05-28T17:00:00.000Z',
+          last_seen_at: '2026-05-28T17:00:00.000Z',
+          turn_count: 1,
+        },
+      },
+    };
+    const next = recordSubagentTurn(state, {
+      sessionId: 'sess-preseeded',
+      threadId: 'child-leader',
+      turnId: 'turn-after-preseed',
+      timestamp: '2026-05-28T18:00:00.000Z',
+    });
+    assert.equal(next.sessions['sess-preseeded']?.threads['child-leader']?.kind, 'leader');
+    assert.equal(next.sessions['sess-preseeded']?.threads['child-leader']?.turn_count, 1);
+    assert.equal(next.sessions['sess-preseeded']?.threads['child-leader']?.last_turn_id, undefined);
+  });
+
+  it('does not mint a session Leader from child observation evidence', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-5002-child-observation-'));
+    try {
+      recordNativeSubagentAuthorityObservation(cwd, {
+        sessionIds: ['canonical'],
+        childThreadId: 'child',
+        parentThreadId: 'root',
+        rootNativeSessionId: 'root',
+        authorityEvidence: 'valid',
+      });
+      const state = await readSubagentTrackingState(cwd);
+      assert.equal(state.sessions.canonical?.leader_thread_id, undefined);
+      assert.equal(state.sessions.canonical?.threads.root, undefined);
+      assert.equal(state.sessions.canonical?.threads.child?.kind, 'subagent');
+      assert.equal(state.sessions.canonical?.threads.child?.direct_child_root_id, 'root');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
   it('keeps an explicitly spawned first-seen subagent as subagent after a generic follow-up turn', () => {
     let state = createSubagentTrackingState();
     state = recordSubagentTurn(state, {
@@ -1536,6 +1595,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-ralplan',
       threadId: 'thread-leader',
+      kind: 'leader',
       timestamp: '2026-05-28T17:59:40.000Z',
       mode: 'ralplan',
     });
@@ -1589,6 +1649,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'leader-thread',
+      kind: 'leader',
       turnId: 'turn-1',
       timestamp: '2026-03-17T00:00:00.000Z',
       mode: 'ralplan',
@@ -1596,6 +1657,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'sub-thread-1',
+      kind: 'subagent',
       turnId: 'turn-2',
       timestamp: '2026-03-17T00:00:30.000Z',
       mode: 'architect',
@@ -1603,6 +1665,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'sub-thread-1',
+      kind: 'subagent',
       turnId: 'turn-3',
       timestamp: '2026-03-17T00:00:45.000Z',
       mode: 'architect',
@@ -1625,6 +1688,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'leader-thread',
+      kind: 'leader',
       turnId: 'turn-1',
       timestamp: '2026-03-17T00:00:00.000Z',
       mode: 'ralplan',
@@ -1632,6 +1696,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'sub-thread-unavailable',
+      kind: 'subagent',
       turnId: 'turn-2',
       timestamp: '2026-03-17T00:00:30.000Z',
       mode: 'architect',
@@ -1640,6 +1705,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'sub-thread-closed',
+      kind: 'subagent',
       turnId: 'turn-3',
       timestamp: '2026-03-17T00:00:45.000Z',
       mode: 'critic',
@@ -1681,6 +1747,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'leader-thread',
+      kind: 'leader',
       turnId: 'turn-1',
       timestamp: '2026-03-17T00:00:00.000Z',
       mode: 'ralplan',
@@ -1688,6 +1755,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'sub-thread-1',
+      kind: 'subagent',
       turnId: 'turn-2',
       timestamp: '2026-03-17T00:00:30.000Z',
       mode: 'architect',
@@ -1697,6 +1765,7 @@ describe('subagents/tracker', () => {
     state = recordSubagentTurn(state, {
       sessionId: 'sess-1',
       threadId: 'sub-thread-1',
+      kind: 'subagent',
       turnId: 'turn-3',
       timestamp: '2026-03-17T00:01:00.000Z',
       mode: 'architect',

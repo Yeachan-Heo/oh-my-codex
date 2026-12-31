@@ -488,29 +488,71 @@ function readBoundedFirstLineSync(path: string): string {
 
 
 
-function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeSubagentSessionStartMetadata | null {
+type NativeSessionStartTranscriptEvidence =
+  | { kind: "unavailable" }
+  | { kind: "root"; validRoot: boolean; threadId?: string }
+  | { kind: "child"; metadata: NativeSubagentSessionStartMetadata }
+  | { kind: "child-invalid"; childSessionId?: string };
+
+function isNativeRootSessionPayload(payload: Record<string, unknown>, threadId: string): boolean {
+  const normalizedId = normalizeSessionId(payload.id);
+  if (!normalizedId || normalizedId !== threadId) return false;
+  const sourceValue = payload.source;
+  const source = safeObject(sourceValue);
+  const sourceName = safeString(sourceValue).trim().toLowerCase();
+  const knownRootSource = sourceName !== ""
+    && ["cli", "vscode", "exec", "mcp", "appserver"].includes(sourceName);
+  const customSource = safeString(source.custom).trim() !== "";
+  const childShape = Object.hasOwn(source, "subagent")
+    || Object.hasOwn(source, "subagent_spawn")
+    || safeString(payload.thread_source).trim().toLowerCase() === "subagent";
+  if (!(knownRootSource || customSource) || childShape) return false;
+  for (const record of [payload, safeObject(source.subagent), safeObject(safeObject(source.subagent).thread_spawn), safeObject(source.subagent_spawn)]) {
+    if (record && Object.hasOwn(record, "parent_thread_id")) return false;
+  }
+  return true;
+}
+
+function readNativeSessionStartTranscriptEvidence(transcriptPath: string): NativeSessionStartTranscriptEvidence {
   const normalizedPath = transcriptPath.trim();
-  if (!normalizedPath) return null;
+  if (!normalizedPath) return { kind: "unavailable" };
 
   try {
     const firstLine = readBoundedFirstLineSync(normalizedPath).trim();
-    if (!firstLine) return null;
+    if (!firstLine) return { kind: "unavailable" };
     const firstRecord = safeObject(JSON.parse(firstLine));
-    if (safeString(firstRecord.type) !== "session_meta") return null;
+    if (safeString(firstRecord.type) !== "session_meta") return { kind: "unavailable" };
 
     const payload = safeObject(firstRecord.payload);
-    const source = safeObject(payload.source);
+    const sourceValue = payload.source;
+    const source = safeObject(sourceValue);
     const subagent = safeObject(source.subagent);
     const threadSpawn = safeObject(subagent.thread_spawn);
-    // Codex has emitted both nested `thread_spawn.parent_thread_id` and
-    // top-level `parent_thread_id` (with `thread_source: "subagent"` or a
-    // string `source.subagent`) session metadata. Missing name metadata must
-    // still yield a descriptive child observation (fallback HUD ID), not drop
-    // an otherwise valid active child.
-    const parentThreadId = safeString(threadSpawn.parent_thread_id).trim()
-      || safeString(subagent.parent_thread_id).trim()
-      || safeString(payload.parent_thread_id).trim();
-    if (!parentThreadId) return null;
+    const subagentSpawn = safeObject(source.subagent_spawn);
+    const parentDeclarations: Array<{ declared: boolean; value: unknown }> = [];
+    for (const [record, key] of [[payload, "parent_thread_id"], [subagent, "parent_thread_id"],
+      [threadSpawn, "parent_thread_id"], [subagentSpawn, "parent_thread_id"]] as const) {
+      if (record && Object.hasOwn(record, key)) parentDeclarations.push({ declared: true, value: record[key] });
+    }
+    const childShaped = Object.hasOwn(source, "subagent")
+      || Object.hasOwn(source, "subagent_spawn")
+      || parentDeclarations.length > 0
+      || safeString(sourceValue).trim().toLowerCase() === "subagent";
+    const normalizedParents = parentDeclarations.map(({ value }) => safeString(value).trim());
+    const validParents = normalizedParents.filter((value) => value !== "");
+    const parentThreadId = validParents.length > 0 && parentDeclarations.every(({ value }) => safeString(value).trim() !== "")
+      && new Set(validParents).size === 1
+      ? validParents[0]! : "";
+    if (childShaped && !parentThreadId) {
+      return {
+        kind: "child-invalid",
+        ...(safeString(payload.id).trim() ? { childSessionId: safeString(payload.id).trim() } : {}),
+      };
+    }
+    if (!childShaped) {
+      const threadId = normalizeSessionId(payload.id);
+      return { kind: "root", validRoot: Boolean(threadId && isNativeRootSessionPayload(payload, threadId)), ...(threadId ? { threadId } : {}) };
+    }
 
     const agentNickname = safeString(
       threadSpawn.agent_nickname
@@ -520,7 +562,6 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
         ?? payload.agent_nickname
         ?? payload.agentNickname,
     ).trim();
-
     const agentPath = safeString(
       threadSpawn.agent_path
         ?? threadSpawn.agentPath
@@ -529,7 +570,6 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
         ?? payload.agent_path
         ?? payload.agentPath,
     ).trim();
-
     const agentRole = safeString(
       threadSpawn.agent_role
         ?? threadSpawn.agentRole
@@ -541,17 +581,18 @@ function readNativeSubagentSessionStartMetadata(transcriptPath: string): NativeS
         ?? payload.agentType,
     ).trim();
     return {
-      parentThreadId,
-      ...(safeString(payload.id).trim() ? { childSessionId: safeString(payload.id).trim() } : {}),
-      ...(Object.hasOwn(payload, "session_id") ? { rolloutSessionId: normalizeSessionId(payload.session_id) ?? null } : {}),
-      ...(agentNickname ? { agentNickname } : {}),
-      ...(agentRole ? { agentRole } : {}),
-      ...(agentPath ? { agentPath } : {}),
+      kind: "child",
+      metadata: {
+        parentThreadId,
+        ...(safeString(payload.id).trim() ? { childSessionId: safeString(payload.id).trim() } : {}),
+        ...(Object.hasOwn(payload, "session_id") ? { rolloutSessionId: normalizeSessionId(payload.session_id) ?? null } : {}),
+        ...(agentNickname ? { agentNickname } : {}),
+        ...(agentRole ? { agentRole } : {}),
+        ...(agentPath ? { agentPath } : {}),
+      },
     };
-
-
   } catch {
-    return null;
+    return { kind: "unavailable" };
   }
 }
 
@@ -2402,7 +2443,11 @@ async function buildPersistedSubagentReopenContext(
   // authenticated pointer/event root identity, because that would let a stale
   // or spurious marker keep a root-as-subagent inversion persisted forever.
   const sessionStartTranscriptPath = safeString(options.payload?.transcript_path ?? options.payload?.transcriptPath).trim();
-  const sessionStartChildMetadata = readNativeSubagentSessionStartMetadata(sessionStartTranscriptPath);
+  const sessionStartTranscriptEvidence = readNativeSessionStartTranscriptEvidence(sessionStartTranscriptPath);
+  const sessionStartChildMetadata = sessionStartTranscriptEvidence.kind === "child"
+    ? sessionStartTranscriptEvidence.metadata
+    : null;
+  if (sessionStartTranscriptEvidence.kind === "child-invalid") return null;
   if (sessionStartChildMetadata) {
     const markerParentId = sessionStartChildMetadata.parentThreadId.trim();
     const markerChildId = safeString(sessionStartChildMetadata.childSessionId).trim();
@@ -2432,6 +2477,22 @@ async function buildPersistedSubagentReopenContext(
       // Quarantine is best-effort; reopen output stays denied for this event.
     }
     return null;
+  }
+  const rootMetadataProvesRoot = sessionStartTranscriptEvidence.kind === "root"
+    && sessionStartTranscriptEvidence.validRoot
+    && sessionStartTranscriptEvidence.threadId === rootContext.rootNativeSessionId;
+  if (!rootMetadataProvesRoot) {
+    const trackerState = await readSubagentTrackingState(cwd).catch(() => null);
+    const hasVerifiedChildProof = Boolean(trackerState && Object.values(trackerState.sessions).some((session) =>
+      Object.values(session.threads).some((thread) => thread.kind === "subagent"
+        && thread.provenance_kind === "native_subagent"
+        && thread.direct_child_root_id === rootContext.rootNativeSessionId
+        && thread.direct_child_parent_id === rootContext.rootNativeSessionId
+        && thread.reopen_authority_revoked !== true)));
+    // The selected pointer is a bootstrap/session binding, not standalone root
+    // proof. Repair or consume persisted authority only with root metadata or
+    // already-verified child ownership.
+    if (!hasVerifiedChildProof) return null;
   }
   if (!shouldBuildSubagentReopenContext(options)) {
     // Reopen output is gated to startup/resume, but root identity repair is not:
@@ -23507,7 +23568,16 @@ async function recordNativeSubagentHookStart(
   // both fields. An event addressed to another session has no local scope.
   const eventCandidates = readSessionStartNativeCandidates(payload);
   if (!eventCandidates.includes(rootNativeSessionId) && !eventCandidates.includes(agentId)) return;
-  const metadata = readNativeSubagentSessionStartMetadata(transcriptPath);
+  const transcriptEvidence = readNativeSessionStartTranscriptEvidence(transcriptPath);
+  if (transcriptEvidence.kind === "child-invalid") {
+    const implicated = [...new Set([
+      agentId,
+      transcriptEvidence.childSessionId ?? "",
+    ].filter(Boolean))];
+    await revokeObservedNativeSubagentAuthority(cwd, state.session_id, agentId, implicated, "identity_untrusted");
+    return;
+  }
+  const metadata = transcriptEvidence.kind === "child" ? transcriptEvidence.metadata : null;
   if (!metadata) return;
 
   const eventId = readUnambiguousSessionStartNativeId(payload);
@@ -23808,18 +23878,27 @@ export async function dispatchCodexNativeHook(
     allowImplicitSessionSideEffects = false;
   }
 
+  const sessionStartTranscriptEvidence = hookEventName === "SessionStart"
+    ? readNativeSessionStartTranscriptEvidence(sessionStartTranscriptPath)
+    : { kind: "unavailable" as const };
+
   if (hookEventName === "SessionStart" && declaredTeamWorker && !authoritativeWorkerPayloadSessionId) {
     canonicalSessionId = "";
     resolvedNativeSessionId = nativeSessionId;
     skipCanonicalSessionStartContext = true;
     allowImplicitSessionSideEffects = false;
-  } else if (hookEventName === "SessionStart" && (nativeSessionId || readNativeSubagentSessionStartMetadata(sessionStartTranscriptPath))) {
+  } else if (hookEventName === "SessionStart" && (nativeSessionId
+    || sessionStartTranscriptEvidence.kind === "child"
+    || sessionStartTranscriptEvidence.kind === "child-invalid")) {
     const transcriptPath = sessionStartTranscriptPath;
-    const subagentSessionStart = readNativeSubagentSessionStartMetadata(transcriptPath);
+    const subagentSessionStart = sessionStartTranscriptEvidence.kind === "child"
+      ? sessionStartTranscriptEvidence.metadata
+      : null;
     const eventChildIdentity = readUnambiguousSessionStartNativeId(payload);
     const implicatedChildThreadIds = [...new Set([
       nativeSessionId,
       subagentSessionStart?.childSessionId ?? "",
+      sessionStartTranscriptEvidence.kind === "child-invalid" ? sessionStartTranscriptEvidence.childSessionId ?? "" : "",
       ...readSessionStartNativeCandidates(payload),
     ].filter(Boolean))];
     if (subagentSessionStart) {
@@ -23908,6 +23987,29 @@ export async function dispatchCodexNativeHook(
           "absent",
           implicatedChildThreadIds,
         );
+      }
+    } else if (sessionStartTranscriptEvidence.kind === "child-invalid") {
+      // Child-shaped metadata without a single unambiguous Parent cannot
+      // classify a root. Skip bootstrap, revoke any cached child authority, and
+      // quarantine root reopen authority when a selected root is present.
+      isSubagentSessionStart = true;
+      skipCanonicalSessionStartContext = true;
+      allowImplicitSessionSideEffects = false;
+      resolvedNativeSessionId = safeString(currentSessionState?.native_session_id).trim() || nativeSessionId;
+      await revokeObservedNativeSubagentAuthority(
+        cwd,
+        canonicalSessionId,
+        nativeSessionId,
+        implicatedChildThreadIds,
+        "identity_untrusted",
+      );
+      const rootNativeSessionId = safeString(currentSessionState?.native_session_id).trim();
+      if (canonicalSessionId && rootNativeSessionId) {
+        try {
+          quarantinePersistedRootAuthority(cwd, { sessionId: canonicalSessionId, rootNativeSessionId });
+        } catch {
+          // Quarantine is best-effort; the event remains non-bootstrapping.
+        }
       }
     } else if (declaredTeamWorker) {
       if (authoritativeWorkerPayloadSessionId && authoritativeWorkerPayloadSessionId === nativeSessionId) {
@@ -24444,6 +24546,7 @@ export async function dispatchCodexNativeHook(
         await recordSubagentTurnForSession(cwd, {
           sessionId: canonicalSessionId.trim(),
           threadId: threadId.trim(),
+          kind: "subagent",
           completed: false,
           timestamp: new Date().toISOString(),
         }).catch(() => {});
@@ -24610,6 +24713,7 @@ export async function dispatchCodexNativeHook(
             await recordSubagentTurnForSession(cwd, {
               sessionId: canonicalSessionId.trim(),
               threadId: threadId.trim(),
+              kind: 'subagent',
               turnId,
               completed: true,
               completionSource: 'native_stop_event',

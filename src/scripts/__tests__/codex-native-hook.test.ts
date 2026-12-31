@@ -4230,6 +4230,11 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       const canonicalSessionId = "omx-3284-other-source";
       const rootNativeSessionId = "codex-root-other-source";
       await writeSessionStart(cwd, canonicalSessionId, { nativeSessionId: rootNativeSessionId, pid: process.pid });
+      const transcriptPath = join(cwd, "rollout-root-other-source.jsonl");
+      await writeFile(transcriptPath, `${JSON.stringify({
+        type: "session_meta",
+        payload: { id: rootNativeSessionId, source: "cli" },
+      })}\n`);
       await writeJson(join(stateDir, "subagent-tracking.json"), {
         schemaVersion: 1,
         sessions: {
@@ -4241,7 +4246,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
         },
       });
       const result = await dispatchCodexNativeHook({ hook_event_name: "SessionStart", cwd,
-        session_id: rootNativeSessionId, source: "clear" }, { cwd, sessionOwnerPid: process.pid });
+        session_id: rootNativeSessionId, source: "clear", transcript_path: transcriptPath }, { cwd, sessionOwnerPid: process.pid });
       const context = String((result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })?.hookSpecificOutput?.additionalContext ?? "");
       assert.doesNotMatch(context, /\[Persisted subagent reopen\]/);
       const tracking = JSON.parse(await readFile(join(stateDir, "subagent-tracking.json"), "utf-8"));
@@ -5964,7 +5969,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
           threads?: Record<string, { kind?: string; mode?: string; direct_child_root_id?: string; direct_child_parent_id?: string }>;
         }>;
       };
-      assert.equal(tracking.sessions?.[canonicalSessionId]?.leader_thread_id, leaderNativeSessionId);
+      assert.equal(tracking.sessions?.[canonicalSessionId]?.leader_thread_id, undefined);
       assert.equal(tracking.sessions?.[canonicalSessionId]?.threads?.[childNativeSessionId]?.kind, "subagent");
       assert.equal(tracking.sessions?.[canonicalSessionId]?.threads?.[childNativeSessionId]?.mode, "critic");
       assert.equal(
@@ -5974,7 +5979,7 @@ describe("codex native hook dispatch", { concurrency: false }, () => {
       );
       assert.equal(tracking.sessions?.[canonicalSessionId]?.threads?.[childNativeSessionId]?.direct_child_root_id, leaderNativeSessionId);
       assert.equal(tracking.sessions?.[canonicalSessionId]?.threads?.[childNativeSessionId]?.direct_child_parent_id, leaderNativeSessionId);
-      assert.equal(tracking.sessions?.[leaderNativeSessionId]?.leader_thread_id, leaderNativeSessionId);
+      assert.equal(tracking.sessions?.[leaderNativeSessionId]?.leader_thread_id, undefined);
       assert.equal(tracking.sessions?.[leaderNativeSessionId]?.threads?.[childNativeSessionId]?.kind, "subagent");
       assert.equal(tracking.sessions?.[leaderNativeSessionId]?.threads?.[childNativeSessionId]?.mode, "critic");
       const rootResume = await dispatchCodexNativeHook(
@@ -7030,7 +7035,7 @@ export function onHookEvent(event) {
           threads?: Record<string, { kind?: string; mode?: string }>;
         }>;
       };
-      assert.equal(tracking.sessions?.[leaderNativeSessionId]?.leader_thread_id, leaderNativeSessionId);
+      assert.equal(tracking.sessions?.[leaderNativeSessionId]?.leader_thread_id, undefined);
       assert.equal(tracking.sessions?.[leaderNativeSessionId]?.threads?.[childNativeSessionId]?.kind, "subagent");
 
       await dispatchCodexNativeHook(
