@@ -138,8 +138,7 @@ function preserveUserPolicyBlocks(
   return `${body.trimEnd()}\n\n${missing.join("\n\n")}`;
 }
 
-async function readProjectRootTemplate(): Promise<string> {
-  const pkgRoot = getPackageRoot();
+async function readProjectRootTemplate(pkgRoot: string): Promise<string> {
   const templatePath = join(pkgRoot, "templates", "AGENTS.md");
   return readFile(templatePath, "utf-8");
 }
@@ -168,11 +167,13 @@ export async function renderManagedProjectRootAgents(
   existingContent?: string,
   capabilities: Partial<AgentsInitCapabilities> = resolveAgentsInitCapabilities(process.cwd()),
 ): Promise<string> {
+  const pkgRoot = getPackageRoot();
   const { markdown: template } = renderAgentsTemplate(
-    await readProjectRootTemplate(),
+    await readProjectRootTemplate(pkgRoot),
     "project",
     capabilities.installMode ?? "legacy",
     capabilities.teamMode ?? "enabled",
+    { packageRoot: pkgRoot },
   );
   const manual = extractManualSection(
     existingContent,

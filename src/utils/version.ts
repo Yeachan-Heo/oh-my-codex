@@ -42,6 +42,17 @@ export function readPackageVersion(packageRoot = getPackageRoot()): string | nul
     : null;
 }
 
+const GUIDANCE_SCHEMA_REPOSITORY_BASE = 'https://github.com/Yeachan-Heo/oh-my-codex/blob';
+const GUIDANCE_SCHEMA_DOCUMENT_PATH = 'docs/guidance-schema.md';
+
+export function resolveGuidanceSchemaReference(packageRoot = getPackageRoot()): string {
+  const version = readPackageVersion(packageRoot);
+  if (!version) {
+    throw new Error(`Unable to resolve installed OMX version for guidance schema reference from ${packageRoot}`);
+  }
+  return `${GUIDANCE_SCHEMA_REPOSITORY_BASE}/v${version}/${GUIDANCE_SCHEMA_DOCUMENT_PATH}`;
+}
+
 function readInstallVersionMetadata(stampPath = omxUserInstallStampPath()): InstallVersionMetadata | null {
   return readJsonFile(stampPath) as InstallVersionMetadata | null;
 }
