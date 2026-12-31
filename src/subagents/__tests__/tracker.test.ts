@@ -1009,7 +1009,7 @@ describe('subagents/tracker', () => {
       assert.match(contextUnknown, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextUnknown, /"child"/);
       assert.match(contextUnknown, /If the native resume_agent tool is callable, use it to reopen the exact saved ID/);
-      const retryIndex = contextUnknown.indexOf('retry each verified saved agent marked Unavailable once');
+      const retryIndex = contextUnknown.indexOf('retry each verified saved agent marked Unavailable up to two times');
       const replacementIndex = contextUnknown.indexOf('creating a replacement');
       const leaderIndex = contextUnknown.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
       assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex, 'SessionStart orders retry, one same-assignment replacement, then Leader fallback');
@@ -1084,7 +1084,7 @@ describe('subagents/tracker', () => {
       const contextEmptyObject = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: [{ name: undefined, tool_name: undefined, toolName: undefined }] }) ?? '';
       assert.match(contextEmptyObject, /Unknown: native child continuation tool availability could not be determined/);
       assert.match(contextEmptyObject, /If the native resume_agent tool is callable/);
-      const retryIndex = contextEmptyObject.indexOf('retry each verified saved agent marked Unavailable once');
+      const retryIndex = contextEmptyObject.indexOf('retry each verified saved agent marked Unavailable up to two times');
       const replacementIndex = contextEmptyObject.indexOf('creating a replacement');
       const leaderIndex = contextEmptyObject.indexOf('Use the Leader for delegated work only if subagents still cannot be created');
       assert.ok(retryIndex >= 0 && retryIndex < replacementIndex && replacementIndex < leaderIndex);
@@ -1126,7 +1126,7 @@ describe('subagents/tracker', () => {
       const context = consumeDirectChildReopenContext(cwd, { sessionId: 'root', rootNativeSessionId: 'root', source: 'resume', availableTools: ['resume_agent'] }) ?? '';
       assert.match(context, /saved subagent ids found: 1/);
       assert.match(context, /No saved agent is currently reopenable/);
-      assert.doesNotMatch(context, /retry each verified saved agent marked Unavailable once|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
+      assert.doesNotMatch(context, /retry each verified saved agent marked Unavailable up to two times|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
       assert.doesNotMatch(context, /Conductor Philosophy/);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -1169,7 +1169,7 @@ describe('subagents/tracker', () => {
         assert.match(context, /status: available/);
         assert.match(context, /Required independent reviewers must start clean/);
         assert.ok(!context.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
-        assert.doesNotMatch(context, /Reopen these persisted subagents|resume_agent\("child"\)|When there is work for a saved child, use the native collaboration followup_task|On newer collaboration surfaces, use followup_task|retry each verified saved agent marked Unavailable once|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
+        assert.doesNotMatch(context, /Reopen these persisted subagents|resume_agent\("child"\)|When there is work for a saved child, use the native collaboration followup_task|On newer collaboration surfaces, use followup_task|retry each verified saved agent marked Unavailable up to two times|attempt one replacement for the same verified assignment|Use the Leader only if subagent creation still fails/);
       }
     } finally {
       rmSync(cwd, { recursive: true, force: true });
@@ -1198,7 +1198,7 @@ describe('subagents/tracker', () => {
       // Should emit warning about unavailable resume_agent
       assert.match(contextUnavailable, /Warning: native subagent continuation is unavailable/);
       assert.doesNotMatch(contextUnavailable, /resume_agent\(/);
-      assert.match(contextUnavailable, /retry each verified saved agent marked Unavailable once/);
+      assert.match(contextUnavailable, /retry each verified saved agent marked Unavailable up to two times/);
       assert.match(contextUnavailable, /creating a replacement/);
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_SILVER_RULE), 'SessionStart carries the canonical Silver Rule verbatim');
       assert.ok(contextUnavailable.includes(LEADER_CONDUCTOR_BLOCK), 'generated SessionStart warning carries all exact canonical Conductor blocks');
