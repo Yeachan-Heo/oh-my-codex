@@ -54,6 +54,8 @@ export function readPackageVersion(packageRoot = getPackageRoot()): string | nul
 
 const GUIDANCE_SCHEMA_REPOSITORY_BASE = 'https://github.com/Yeachan-Heo/oh-my-codex/blob';
 const GUIDANCE_SCHEMA_DOCUMENT_PATH = 'docs/guidance-schema.md';
+export const GUIDANCE_SCHEMA_CHANNEL_ENV = 'OMX_GUIDANCE_SCHEMA_CHANNEL';
+export const GUIDANCE_SCHEMA_REVISION_ENV = 'OMX_GUIDANCE_SCHEMA_REVISION';
 
 interface GuidanceSchemaReferenceOptions {
   packageRoot?: string;
@@ -130,18 +132,20 @@ function resolveCurrentDevInstallFullRevision(
 }
 
 export function resolveGuidanceSchemaReference(
-  packageRootOrOptions: string | GuidanceSchemaReferenceOptions = getPackageRoot(),
-  extraOptions: Omit<GuidanceSchemaReferenceOptions, 'packageRoot'> = {},
+  options: GuidanceSchemaReferenceOptions = {},
 ): string {
-  const options: GuidanceSchemaReferenceOptions = typeof packageRootOrOptions === 'string'
-    ? { ...extraOptions, packageRoot: packageRootOrOptions }
-    : packageRootOrOptions;
   const packageRoot = options.packageRoot ?? getPackageRoot();
   const version = readPackageVersion(packageRoot);
   if (!version) {
     throw new Error(`Unable to resolve installed OMX version for guidance schema reference from ${packageRoot}`);
   }
-  const resolvedRevision = resolveCurrentDevInstallFullRevision(packageRoot, version, options);
+  const env = options.env ?? process.env;
+  const overrideChannel = env[GUIDANCE_SCHEMA_CHANNEL_ENV]?.trim().toLowerCase();
+  const resolvedRevision = overrideChannel === 'stable'
+    ? null
+    : overrideChannel === 'dev'
+      ? fullRevision(env[GUIDANCE_SCHEMA_REVISION_ENV])
+      : resolveCurrentDevInstallFullRevision(packageRoot, version, options);
   const reference = resolvedRevision ?? `v${version}`;
   return `${GUIDANCE_SCHEMA_REPOSITORY_BASE}/${reference}/${GUIDANCE_SCHEMA_DOCUMENT_PATH}`;
 }

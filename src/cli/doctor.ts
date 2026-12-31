@@ -3976,7 +3976,7 @@ export async function checkPluginVersionDiagnostics(
 	}
 	if (stamp?.install_channel === "dev") {
 		const devDisplay = stamp.dev_base_version && stamp.install_revision
-			? `v${stamp.dev_base_version}-dev-${stamp.install_revision}`
+			? `v${stamp.dev_base_version}-dev-${stamp.install_revision.slice(0, 12)}`
 			: null;
 		const stampDetail = [
 			`package/plugin manifest version ${manifestVersion}`,

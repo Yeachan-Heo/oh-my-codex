@@ -33,6 +33,10 @@ import {
   writeUserInstallStamp,
   type UserInstallStamp,
 } from '../scripts/postinstall-advisory.js';
+import {
+  GUIDANCE_SCHEMA_CHANNEL_ENV,
+  GUIDANCE_SCHEMA_REVISION_ENV,
+} from '../utils/version.js';
 import { hydrateOmxRuntime, hydrateOmxRuntimeNonFatal } from '../scripts/postinstall.js';
 import { publishLocalNativeBinary, resolveCachedNativeBinaryCandidatePaths } from './native-assets.js';
 import { isVerifiedCachedRuntimeBinarySync } from '../runtime/bridge.js';
@@ -68,6 +72,16 @@ export interface UpdateExecutionResult {
 }
 
 export type UpdateChannel = 'stable' | 'dev';
+
+export interface SetupRefreshGuidance {
+  channel: UpdateChannel;
+  revision: string | null;
+}
+
+function fullCommitRevision(value: string | null | undefined): string | null {
+  const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return /^[0-9a-f]{40}$/.test(normalized) ? normalized : null;
+}
 
 export interface UpdateChannelConfig {
   channel: UpdateChannel;
@@ -761,7 +775,7 @@ interface UpdateDependencies {
   resolvePackageManagerOwnership: () => Promise<PackageManagerOwnership | null>;
   runGlobalUpdate: (installSource: string, ownership?: PackageManagerOwnership) => RunGlobalUpdateResult;
   runDeferredGlobalUpdate: (cwd: string, ownership?: PackageManagerOwnership) => RunDeferredUpdateResult | Promise<RunDeferredUpdateResult>;
-  runSetupRefresh: (cwd: string, ownership?: PackageManagerOwnership) => Promise<RunSetupRefreshResult>;
+  runSetupRefresh: (cwd: string, ownership?: PackageManagerOwnership, guidance?: SetupRefreshGuidance) => Promise<RunSetupRefreshResult>;
   hydrateRuntime: (ownership?: PackageManagerOwnership) => Promise<string | undefined>;
   installDevRuntime: (runtime: DevRuntimeBuild, ownership?: PackageManagerOwnership) => Promise<string | undefined>;
   writeUpdateState: typeof writeUpdateState;
@@ -954,18 +968,36 @@ export async function resolveInstalledCliEntry(globalInstallRoot: string): Promi
   }
 }
 
+function setupRefreshChildEnvironment(
+  environment: NodeJS.ProcessEnv,
+  guidance: SetupRefreshGuidance,
+): NodeJS.ProcessEnv {
+  const childEnvironment: NodeJS.ProcessEnv = {
+    ...environment,
+    [GUIDANCE_SCHEMA_CHANNEL_ENV]: guidance.channel,
+  };
+  const revision = guidance.channel === 'dev' ? fullCommitRevision(guidance.revision) : null;
+  if (revision) {
+    childEnvironment[GUIDANCE_SCHEMA_REVISION_ENV] = revision;
+  } else {
+    delete childEnvironment[GUIDANCE_SCHEMA_REVISION_ENV];
+  }
+  return childEnvironment;
+}
+
 export async function spawnInstalledSetupRefresh(
   cliEntry: string,
   cwd: string,
   spawnProcess: SpawnSyncLike = spawnSync,
   command = process.execPath,
   environment: NodeJS.ProcessEnv = process.env,
+  guidance?: SetupRefreshGuidance,
 ): Promise<RunSetupRefreshResult> {
   const setupCodexHome = environment.CODEX_HOME || join(homedir(), '.codex');
   const setupArgs = await resolveSetupRefreshArgs(cwd, setupCodexHome);
   const result = spawnProcess(command, [cliEntry, ...setupArgs], {
     cwd,
-    env: environment,
+    env: guidance ? setupRefreshChildEnvironment(environment, guidance) : environment,
     stdio: 'inherit',
     windowsHide: true,
   });
@@ -984,7 +1016,11 @@ export async function spawnInstalledSetupRefresh(
   return { ok: true, stderr: '' };
 }
 
-async function runSetupRefresh(cwd: string, ownership?: PackageManagerOwnership): Promise<RunSetupRefreshResult> {
+async function runSetupRefresh(
+  cwd: string,
+  ownership?: PackageManagerOwnership,
+  guidance?: SetupRefreshGuidance,
+): Promise<RunSetupRefreshResult> {
   if (!ownership || !ownership.packageRoot) return { ok: false, stderr: 'A frozen package-manager ownership transaction is required for setup refresh.' };
   const cliEntry = await validatePackageManagerOwnership(ownership);
   if (!cliEntry) {
@@ -996,6 +1032,7 @@ async function runSetupRefresh(cwd: string, ownership?: PackageManagerOwnership)
     spawnSync,
     process.execPath,
     ownership.environment,
+    guidance,
   );
 }
 
@@ -1166,16 +1203,22 @@ async function executeUpdate(
     }
   }
 
-  const setupRefreshResult = await dependencies.runSetupRefresh(cwd, ownership ?? undefined);
+  const installedRevision = channelConfig.channel === 'dev'
+    ? ((await dependencies.getInstalledRevisionAfterUpdate(ownership ?? undefined)) ?? result.revision ?? null)
+    : null;
+  const guidanceRevision = channelConfig.channel === 'dev'
+    ? (fullCommitRevision(installedRevision) ?? fullCommitRevision(result.revision))
+    : null;
+  const setupRefreshResult = await dependencies.runSetupRefresh(cwd, ownership ?? undefined, {
+    channel: channelConfig.channel,
+    revision: guidanceRevision,
+  });
   if (!setupRefreshResult.ok) {
     console.log(
       `[omx] Update installed, but the setup refresh failed. Run \`omx setup\` with the new install. (${setupRefreshResult.stderr})`,
     );
     return { status: 'failed', currentVersion: current, latestVersion: latest };
   }
-  const installedRevision = channelConfig.channel === 'dev'
-    ? ((await dependencies.getInstalledRevisionAfterUpdate(ownership ?? undefined)) ?? result.revision ?? null)
-    : null;
   const devBaseVersion = channelConfig.channel === 'dev'
     ? (latest && installedVersion
         ? (isNewerVersion(latest, installedVersion) ? installedVersion : latest)

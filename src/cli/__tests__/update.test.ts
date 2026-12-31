@@ -24,9 +24,15 @@ import {
   shouldCheckForUpdates,
   spawnInstalledSetupRefresh,
   writeUserInstallStamp,
+  type SetupRefreshGuidance,
   type UserInstallStamp,
 } from '../update.js';
 import { resolveCachedNativeBinaryPath } from '../native-assets.js';
+import { renderAgentsTemplate } from '../setup.js';
+import {
+  GUIDANCE_SCHEMA_CHANNEL_ENV,
+  GUIDANCE_SCHEMA_REVISION_ENV,
+} from '../../utils/version.js';
 import {
   isWorkingTreeInstall,
   resolveBunGlobalBin,
@@ -2650,6 +2656,250 @@ describe('post-update setup refresh handoff', () => {
         '--mcp',
         'none',
       ]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('hands the installed channel and full revision to setup before writing the new stamp', async () => {
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const template = await readFile(join(repoRoot, 'templates', 'AGENTS.md'), 'utf-8');
+    const untaggedVersion = '0.0.0-untagged';
+    const oldRevision = '1111111111111111111111111111111111111111';
+    const newRevision = '2222222222222222222222222222222222222222';
+    const scenarios = [
+      {
+        label: 'stable to dev',
+        channel: 'dev' as const,
+        oldStamp: {
+          installed_version: untaggedVersion,
+          setup_completed_version: untaggedVersion,
+          install_channel: 'stable',
+        },
+        installRevision: newRevision,
+        expectedRevision: newRevision,
+        expectedReference:
+          `https://github.com/Yeachan-Heo/oh-my-codex/blob/${newRevision}/docs/guidance-schema.md`,
+      },
+      {
+        label: 'dev to newer dev',
+        channel: 'dev' as const,
+        oldStamp: {
+          installed_version: untaggedVersion,
+          setup_completed_version: untaggedVersion,
+          install_channel: 'dev',
+          dev_base_version: untaggedVersion,
+          install_revision: oldRevision,
+        },
+        installRevision: newRevision,
+        expectedRevision: newRevision,
+        expectedReference:
+          `https://github.com/Yeachan-Heo/oh-my-codex/blob/${newRevision}/docs/guidance-schema.md`,
+      },
+      {
+        label: 'dev to stable',
+        channel: 'stable' as const,
+        oldStamp: {
+          installed_version: untaggedVersion,
+          setup_completed_version: untaggedVersion,
+          install_channel: 'dev',
+          dev_base_version: untaggedVersion,
+          install_revision: oldRevision,
+        },
+        installRevision: null,
+        expectedRevision: null,
+        expectedReference:
+          `https://github.com/Yeachan-Heo/oh-my-codex/blob/v${untaggedVersion}/docs/guidance-schema.md`,
+      },
+      {
+        label: 'dev without a full revision',
+        channel: 'dev' as const,
+        oldStamp: {
+          installed_version: untaggedVersion,
+          setup_completed_version: untaggedVersion,
+          install_channel: 'dev',
+          dev_base_version: untaggedVersion,
+          install_revision: oldRevision,
+        },
+        installRevision: 'abcdef123456',
+        expectedRevision: null,
+        expectedReference:
+          `https://github.com/Yeachan-Heo/oh-my-codex/blob/v${untaggedVersion}/docs/guidance-schema.md`,
+      },
+    ];
+    const originalChannelEnv = process.env[GUIDANCE_SCHEMA_CHANNEL_ENV];
+    const originalRevisionEnv = process.env[GUIDANCE_SCHEMA_REVISION_ENV];
+
+    try {
+      for (const manager of ['npm', 'bun'] as const) {
+        const managerScenarios = manager === 'npm'
+          ? scenarios
+          : scenarios.filter((scenario) => scenario.channel === 'stable');
+        for (const scenario of managerScenarios) {
+          const cwd = await mkdtemp(join(tmpdir(), `omx-update-guidance-${manager}-`));
+          try {
+            const codexHome = join(cwd, 'codex-home');
+            const stampPath = join(codexHome, '.omx', 'install-state.json');
+            await mkdir(dirname(stampPath), { recursive: true });
+            await writeFile(stampPath, JSON.stringify(scenario.oldStamp, null, 2));
+            const packageRoot = join(cwd, 'installed-package');
+            await mkdir(join(packageRoot, 'templates'), { recursive: true });
+            await writeFile(
+              join(packageRoot, 'package.json'),
+              JSON.stringify({ name: 'oh-my-codex', version: untaggedVersion }),
+            );
+            await writeFile(join(packageRoot, 'templates', 'AGENTS.md'), template);
+            const ownership: PackageManagerOwnership = manager === 'npm'
+              ? {
+                  ...frozenNpmOwnership,
+                  packageRoot,
+                  environment: { ...frozenNpmOwnership.environment, CODEX_HOME: codexHome },
+                }
+              : {
+                  manager: 'bun',
+                  bunCommand: '/configured/runtime/bun',
+                  bunGlobalBin: '/configured/bun/bin',
+                  bunShim: '/configured/bun/bin/omx',
+                  bunInstallRoot: '/configured/bun',
+                  npmPrefix: '/configured',
+                  globalInstallRoot: '/configured/node_modules',
+                  packageRoot,
+                  environment: {
+                    OMX_UPDATE_TEST: '1',
+                    BUN_INSTALL: '/configured/bun',
+                    CODEX_HOME: codexHome,
+                  },
+                };
+            let childEnvironment: NodeJS.ProcessEnv | undefined;
+            let renderedGuidance: string | undefined;
+            let receivedGuidance: SetupRefreshGuidance | undefined;
+
+            const result = await runImmediateUpdate(cwd, {
+              resolvePackageManagerOwnership: async () => ownership,
+              getCurrentVersion: async () => '0.0.0-previous',
+              fetchLatestVersion: async () => untaggedVersion,
+              runGlobalUpdate: () => ({
+                ok: true,
+                stderr: '',
+                ...(scenario.installRevision ? { revision: scenario.installRevision } : {}),
+              }),
+              getInstalledVersionAfterUpdate: async () => untaggedVersion,
+              getInstalledRevisionAfterUpdate: async () => null,
+              hydrateRuntime: async () => undefined,
+              runSetupRefresh: async (
+                refreshCwd: string,
+                refreshOwnership?: PackageManagerOwnership,
+                guidance?: SetupRefreshGuidance,
+              ) => {
+                receivedGuidance = guidance;
+                const spawned = await spawnInstalledSetupRefresh(
+                  join(packageRoot, 'dist', 'cli', 'omx.js'),
+                  refreshCwd,
+                  ((_command, _args, options) => {
+                    childEnvironment = options?.env;
+                    return { status: 0, error: undefined };
+                  }) as typeof spawnSync,
+                  process.execPath,
+                  refreshOwnership?.environment,
+                  guidance,
+                );
+                assert.equal(spawned.ok, true);
+                assert.ok(childEnvironment);
+                const rendered = renderAgentsTemplate(
+                  template,
+                  'user',
+                  'legacy',
+                  'enabled',
+                  { packageRoot, stampPath, env: childEnvironment },
+                ).markdown;
+                renderedGuidance = rendered.match(/^Canonical guidance schema: .*?\((https:\/\/[^)]+)\)\.$/m)?.[1];
+                return spawned;
+              },
+            }, { channel: scenario.channel });
+
+            assert.equal(result.status, 'updated', `${manager} ${scenario.label} must complete`);
+            assert.deepEqual(receivedGuidance, {
+              channel: scenario.channel,
+              revision: scenario.expectedRevision,
+            }, `${manager} ${scenario.label} guidance handoff`);
+            assert.deepEqual(childEnvironment, {
+              ...ownership.environment,
+              [GUIDANCE_SCHEMA_CHANNEL_ENV]: scenario.channel,
+              ...(scenario.expectedRevision
+                ? { [GUIDANCE_SCHEMA_REVISION_ENV]: scenario.expectedRevision }
+                : {}),
+            }, `${manager} ${scenario.label} setup child environment`);
+            assert.equal(
+              renderedGuidance,
+              scenario.expectedReference,
+              `${manager} ${scenario.label} guidance link while old stamp is on disk`,
+            );
+            assert.equal(process.env[GUIDANCE_SCHEMA_CHANNEL_ENV], originalChannelEnv);
+            assert.equal(process.env[GUIDANCE_SCHEMA_REVISION_ENV], originalRevisionEnv);
+          } finally {
+            await rm(cwd, { recursive: true, force: true });
+          }
+        }
+      }
+    } finally {
+      if (originalChannelEnv === undefined) delete process.env[GUIDANCE_SCHEMA_CHANNEL_ENV];
+      else process.env[GUIDANCE_SCHEMA_CHANNEL_ENV] = originalChannelEnv;
+      if (originalRevisionEnv === undefined) delete process.env[GUIDANCE_SCHEMA_REVISION_ENV];
+      else process.env[GUIDANCE_SCHEMA_REVISION_ENV] = originalRevisionEnv;
+    }
+  });
+
+  it('leaves the install stamp unchanged when the setup refresh fails', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-guidance-failed-setup-'));
+    try {
+      const codexHome = join(cwd, 'codex-home');
+      const stampPath = join(codexHome, '.omx', 'install-state.json');
+      const oldStamp = {
+        installed_version: '0.0.0-untagged',
+        setup_completed_version: '0.0.0-untagged',
+        install_channel: 'stable',
+        updated_at: '2026-12-30T00:00:00.000Z',
+      };
+      await mkdir(dirname(stampPath), { recursive: true });
+      await writeFile(stampPath, JSON.stringify(oldStamp, null, 2));
+      let receivedGuidance: SetupRefreshGuidance | undefined;
+
+      const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: join(cwd, 'installed-package'),
+          environment: { ...frozenNpmOwnership.environment, CODEX_HOME: codexHome },
+        }),
+        getCurrentVersion: async () => '0.0.0-previous',
+        fetchLatestVersion: async () => '0.0.0-untagged',
+        runGlobalUpdate: () => ({
+          ok: true,
+          stderr: '',
+          revision: '3333333333333333333333333333333333333333',
+        }),
+        getInstalledVersionAfterUpdate: async () => '0.0.0-untagged',
+        getInstalledRevisionAfterUpdate: async () => null,
+        hydrateRuntime: async () => undefined,
+        runSetupRefresh: async (
+          _refreshCwd: string,
+          _refreshOwnership?: PackageManagerOwnership,
+          guidance?: SetupRefreshGuidance,
+        ) => {
+          receivedGuidance = guidance;
+          return { ok: false, stderr: 'setup failed' };
+        },
+      }, { channel: 'dev' });
+
+      assert.equal(result.status, 'failed');
+      assert.deepEqual(receivedGuidance, {
+        channel: 'dev',
+        revision: '3333333333333333333333333333333333333333',
+      });
+      assert.deepEqual(
+        JSON.parse(await readFile(stampPath, 'utf-8')),
+        oldStamp,
+        'failed setup must leave the prior install stamp untouched',
+      );
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

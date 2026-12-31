@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { resolveGuidanceSchemaReference, resolveOmxDisplayVersionSync } from '../version.js';
+import {
+  GUIDANCE_SCHEMA_CHANNEL_ENV,
+  GUIDANCE_SCHEMA_REVISION_ENV,
+  resolveGuidanceSchemaReference,
+  resolveOmxDisplayVersionSync,
+} from '../version.js';
 
 async function withVersionFixture(
   run: (fixture: { packageRoot: string; stampPath: string }) => Promise<void> | void,
@@ -217,6 +222,73 @@ describe('resolveGuidanceSchemaReference', () => {
 
       assert.equal(
         resolveGuidanceSchemaReference({ packageRoot, stampPath, env: {} }),
+        schemaReference('v0.18.8'),
+      );
+    });
+  });
+
+  it('lets an explicit stable refresh override a dev stamp on disk', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.8',
+        setup_completed_version: '0.18.8',
+        install_channel: 'dev',
+        install_revision: FULL_REVISION,
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({
+          packageRoot,
+          stampPath,
+          env: { [GUIDANCE_SCHEMA_CHANNEL_ENV]: 'stable' },
+        }),
+        schemaReference('v0.18.8'),
+      );
+    });
+  });
+
+  it('lets an explicit dev refresh full revision override the stamp on disk', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      const previousRevision = '1111111111111111111111111111111111111111';
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.8',
+        setup_completed_version: '0.18.8',
+        install_channel: 'dev',
+        install_revision: previousRevision,
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({
+          packageRoot,
+          stampPath,
+          env: {
+            [GUIDANCE_SCHEMA_CHANNEL_ENV]: 'dev',
+            [GUIDANCE_SCHEMA_REVISION_ENV]: FULL_REVISION,
+          },
+        }),
+        schemaReference(FULL_REVISION),
+      );
+    });
+  });
+
+  it('falls back to the release tag when an explicit dev refresh has no valid full revision', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.8',
+        setup_completed_version: '0.18.8',
+        install_channel: 'dev',
+        install_revision: FULL_REVISION,
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({
+          packageRoot,
+          stampPath,
+          env: {
+            [GUIDANCE_SCHEMA_CHANNEL_ENV]: 'dev',
+            [GUIDANCE_SCHEMA_REVISION_ENV]: FULL_REVISION.slice(0, 12),
+          },
+        }),
         schemaReference('v0.18.8'),
       );
     });
