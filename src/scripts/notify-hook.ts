@@ -73,6 +73,7 @@ import {
 } from './notify-hook/auto-nudge.js';
 import { isManagedOmxSessionAtPromptContext } from './notify-hook/managed-tmux.js';
 import { logNotifyHookEvent } from './notify-hook/log.js';
+import type { SubagentTrackingState } from '../subagents/tracker.js';
 import { evaluatePaneInjectionReadiness, mapPaneInjectionReadinessReason, sendPaneInput } from './notify-hook/team-tmux-guard.js';
 import {
   buildOperationalContext,
@@ -735,6 +736,7 @@ async function main() {
     : leaderWriteDecision?.scope?.targetSessionId || '';
   const getEffectiveSessionId = () => currentOmxSessionId || payloadSessionId;
   let notifyThreadOwnership: 'leader' | 'subagent' | 'unknown' | undefined;
+  let notifyTrackingState: SubagentTrackingState | null = null;
 
   // Ensure directories exist
   await mkdir(logsDir, { recursive: true }).catch(() => {});
@@ -743,9 +745,36 @@ async function main() {
     currentOmxSessionId = await readCurrentSessionId(stateDir).catch(() => '') || '';
   }
 
+  // Resolve Notify ownership before any leader-scoped write (dedupe state,
+  // metrics, tracking, or active-mode effects).
+  if (!isTeamWorker && canWriteLeaderScopedState) {
+    notifyThreadOwnership = 'unknown';
+    try {
+      const threadId = safeString(payload['thread-id'] || payload.thread_id || '');
+      const effectiveSessionId = getEffectiveSessionId();
+      if (effectiveSessionId && threadId) {
+        const { readSubagentTrackingState } = await import('../subagents/tracker.js');
+        const { resolveNotifyThreadOwnership } = await import('../subagents/ownership.js');
+        notifyTrackingState = await readSubagentTrackingState(cwd).catch(() => null);
+        notifyThreadOwnership = await resolveNotifyThreadOwnership({
+          cwd,
+          sessionId: effectiveSessionId,
+          threadId,
+          pointerState: leaderWriteDecision?.pointerState,
+          ...(notifyTrackingState ? { trackerState: notifyTrackingState } : {}),
+        });
+      }
+    } catch {
+      // Non-critical: unresolved ownership stays unknown
+    }
+  }
+  const ownershipUnknownInAuthorizedScope = !isTeamWorker
+    && canWriteLeaderScopedState
+    && notifyThreadOwnership === 'unknown';
+
   // Turn-level dedupe prevents double-processing when native notify and fallback
   // watcher both emit the same completed turn.
-  if (isTeamWorker || canWriteLeaderScopedState) {
+  if (isTeamWorker || (canWriteLeaderScopedState && !ownershipUnknownInAuthorizedScope)) {
     try {
       if (!workerStateRootResolved) throw new Error('worker_state_root_unresolved');
       const turnId = safeString(payload['turn-id'] || payload.turn_id || '');
@@ -780,27 +809,17 @@ async function main() {
 
   // 0.5. Track leader + native subagent thread activity (lead session only)
   if (!isTeamWorker && canWriteLeaderScopedState) {
-    notifyThreadOwnership = 'unknown';
     try {
       const threadId = safeString(payload['thread-id'] || payload.thread_id || '');
       const turnId = safeString(payload['turn-id'] || payload.turn_id || '');
       const effectiveSessionId = getEffectiveSessionId();
       if (effectiveSessionId && threadId) {
-        const { readSubagentTrackingState, recordSubagentTurnForSession } = await import('../subagents/tracker.js');
+        const { recordSubagentTurnForSession } = await import('../subagents/tracker.js');
         const { resolveSubagentFinalOutputReference } = await import('../subagents/output.js');
-        const { resolveNotifyThreadOwnership } = await import('../subagents/ownership.js');
-        const trackingState = await readSubagentTrackingState(cwd).catch(() => null);
         const existingThread = !isNotifyFallbackTaskComplete
-          ? trackingState?.sessions?.[effectiveSessionId]?.threads?.[threadId]
+          ? notifyTrackingState?.sessions?.[effectiveSessionId]?.threads?.[threadId]
           : undefined;
-        const ownership = await resolveNotifyThreadOwnership({
-          cwd,
-          sessionId: effectiveSessionId,
-          threadId,
-          pointerState: leaderWriteDecision?.pointerState,
-          ...(trackingState ? { trackerState: trackingState } : {}),
-        });
-        notifyThreadOwnership = ownership;
+        const ownership = notifyThreadOwnership ?? 'unknown';
         // Native SubagentStop completion is authoritative. A trailing notify
         // turn-complete for the same child must not erase that terminal
         // lifecycle or resurrect the child in the HUD; later child-scoped
@@ -838,7 +857,7 @@ async function main() {
   }
   const canApplyLeaderScopedEffects = !isTeamWorker
     && canWriteLeaderScopedState
-    && (notifyThreadOwnership === 'leader' || notifyThreadOwnership === 'subagent');
+    && notifyThreadOwnership === 'leader';
   const canRunLeaderLifecycleEffect = !isTeamWorker
     && (!canWriteLeaderScopedState || canApplyLeaderScopedEffects);
 
@@ -868,7 +887,7 @@ async function main() {
     return;
   }
 
-  if (!isTeamWorker && canWriteLeaderScopedState && notifyThreadOwnership === 'unknown') {
+  if (ownershipUnknownInAuthorizedScope) {
     await logNotifyHookEvent(logsDir, {
       timestamp: new Date().toISOString(),
       level: 'warn',
@@ -942,7 +961,7 @@ async function main() {
 
 
   // 3. Track subagent metrics (lead session only)
-  if (!isTeamWorker) {
+  if (!isTeamWorker && !ownershipUnknownInAuthorizedScope) {
     const metricsPath = join(omxRoot(cwd), 'metrics.json');
     try {
       let metrics = {

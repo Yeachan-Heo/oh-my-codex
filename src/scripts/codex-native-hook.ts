@@ -51,7 +51,7 @@ import {
 } from "../subagents/tracker.js";
 
 import { readRoleRoutingMarker, writeRoleRoutingMarker } from "../subagents/role-routing-marker.js";
-import { isProvenRootSessionPayload, isProvenRootThreadTranscript } from "../subagents/ownership.js";
+import { hasChildSessionShape, isProvenRootSessionPayload, isProvenRootThreadTranscript } from "../subagents/ownership.js";
 import { resolveSubagentFinalOutputReference } from "../subagents/output.js";
 import {
   readCurrentRalplanAdvisory,
@@ -506,8 +506,7 @@ function readNativeSessionStartTranscriptEvidence(transcriptPath: string): Nativ
     if (safeString(firstRecord.type) !== "session_meta") return { kind: "unavailable" };
 
     const payload = safeObject(firstRecord.payload);
-    const sourceValue = payload.source;
-    const source = safeObject(sourceValue);
+    const source = safeObject(payload.source);
     const subagent = safeObject(source.subagent);
     const threadSpawn = safeObject(subagent.thread_spawn);
     const subagentSpawn = safeObject(source.subagent_spawn);
@@ -516,10 +515,7 @@ function readNativeSessionStartTranscriptEvidence(transcriptPath: string): Nativ
       [threadSpawn, "parent_thread_id"], [subagentSpawn, "parent_thread_id"]] as const) {
       if (record && Object.hasOwn(record, key)) parentDeclarations.push({ declared: true, value: record[key] });
     }
-    const childShaped = Object.hasOwn(source, "subagent")
-      || Object.hasOwn(source, "subagent_spawn")
-      || parentDeclarations.length > 0
-      || safeString(sourceValue).trim().toLowerCase() === "subagent";
+    const childShaped = hasChildSessionShape(payload) || parentDeclarations.length > 0;
     const normalizedParents = parentDeclarations.map(({ value }) => safeString(value).trim());
     const validParents = normalizedParents.filter((value) => value !== "");
     const parentThreadId = validParents.length > 0 && parentDeclarations.every(({ value }) => safeString(value).trim() !== "")
@@ -2463,19 +2459,10 @@ async function buildPersistedSubagentReopenContext(
   const rootMetadataProvesRoot = sessionStartTranscriptEvidence.kind === "root"
     && sessionStartTranscriptEvidence.validRoot
     && sessionStartTranscriptEvidence.threadId === rootContext.rootNativeSessionId;
-  if (!rootMetadataProvesRoot) {
-    const trackerState = await readSubagentTrackingState(cwd).catch(() => null);
-    const hasVerifiedChildProof = Boolean(trackerState && Object.values(trackerState.sessions).some((session) =>
-      Object.values(session.threads).some((thread) => thread.kind === "subagent"
-        && thread.provenance_kind === "native_subagent"
-        && thread.direct_child_root_id === rootContext.rootNativeSessionId
-        && thread.direct_child_parent_id === rootContext.rootNativeSessionId
-        && thread.reopen_authority_revoked !== true)));
-    // The selected pointer is a bootstrap/session binding, not standalone root
-    // proof. Repair or consume persisted authority only with root metadata or
-    // already-verified child ownership.
-    if (!hasVerifiedChildProof) return null;
-  }
+  // The selected pointer is a bootstrap/session binding, not standalone root
+  // proof. Repair or consume persisted authority only with independently
+  // verified root metadata; child evidence never authorizes root repair.
+  if (!rootMetadataProvesRoot) return null;
   if (!shouldBuildSubagentReopenContext(options)) {
     // Reopen output is gated to startup/resume, but root identity repair is not:
     // a known root-as-subagent inversion must not survive merely because this
@@ -11598,7 +11585,8 @@ async function resolvePreToolUseWriteActor(
   const leaderNativeSessionId = rootSessionMatchesPointer
     ? safeString(rootSessionState?.native_session_id).trim()
     : "";
-  if (!payloadAgentId && !payloadThreadId && leaderNativeSessionId && payloadSessionId === leaderNativeSessionId) return "main-root";
+  if (!payloadAgentId && !payloadThreadId && leaderNativeSessionId && payloadSessionId === leaderNativeSessionId
+    && await isProvenRootThreadTranscript(cwd, leaderNativeSessionId)) return "main-root";
   if (hasSubagentThreadSpawnProvenance(payload)) return "native-child";
 
   if (payloadHasOwnerIdentityClaim(payload)) return "native-child";

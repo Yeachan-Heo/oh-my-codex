@@ -601,6 +601,7 @@ esac
       await writeFile(join(wd, '.omx', 'setup-scope.json'), '{}');
       await writeFile(join(stateDir, 'session.json'), JSON.stringify({
         session_id: 'sess-metrics-root',
+        native_session_id: 'th-metrics-root',
         cwd: wd,
         state_root: stateDir,
       }));

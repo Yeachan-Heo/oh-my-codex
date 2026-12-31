@@ -78,7 +78,7 @@ function parentDeclarationCount(payload: JsonObject): number {
   return count;
 }
 
-function hasChildSessionShape(payload: JsonObject): boolean {
+export function hasChildSessionShape(payload: Record<string, unknown>): boolean {
   const sourceValue = payload.source;
   const source = object(sourceValue);
   if (Object.hasOwn(source ?? {}, 'subagent') || Object.hasOwn(source ?? {}, 'subagent_spawn')) {

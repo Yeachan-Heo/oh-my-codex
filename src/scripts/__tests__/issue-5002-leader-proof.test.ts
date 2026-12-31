@@ -778,7 +778,7 @@ describe('issue #5002 explicit Leader ownership proof', () => {
     assert.match(await readFile(warnLog, 'utf8').catch(() => ''), /notify_ownership_unproven/);
   });
 
-  it('preserves proven subagent Notify behavior when leader-scoped gating is enabled', async () => {
+  it('withholds leader-scoped Notify effects for a proven subagent while keeping child tracking', async () => {
     const sessionId = 'omx-5002-notify-subagent';
     const rootId = 'codex-5002-notify-subagent-root';
     const childId = 'codex-5002-notify-subagent-child';
@@ -814,7 +814,223 @@ describe('issue #5002 explicit Leader ownership proof', () => {
       source: 'notify-fallback-watcher',
     });
     assert.equal(childNotify.status, 0, childNotify.stderr || childNotify.stdout);
-    assert.equal(JSON.parse(await readFile(activeStatePath, 'utf8')).iteration, 1);
+    const activeState = JSON.parse(await readFile(activeStatePath, 'utf8'));
+    assert.equal(activeState.iteration, 0);
+    assert.equal(activeState.last_turn_at, undefined);
+    assert.equal(existsSync(join(sessionDir, 'hud-state.json')), false);
+    const tracking = await readSubagentTrackingState(cwd);
+    const child = tracking.sessions[sessionId]?.threads?.[childId];
+    assert.equal(child?.kind, 'subagent');
+    assert.equal(child?.turn_count, 2);
+    assert.equal(child?.last_turn_id, 'proven-child-turn');
+    assert.equal(child?.last_completed_turn_id, 'proven-child-turn');
+    assert.equal(child?.completion_source, 'notify-fallback-watcher');
+    assert.ok(child?.completed_at);
+  });
+
+  it('requires root transcript proof for a no-thread no-agent cancel actor', async () => {
+    const sessionId = 'omx-5002-cancel-ids-missing';
+    const rootId = 'codex-5002-cancel-ids-missing-root';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    const sessionDir = await writeActiveCancelState(sessionId, rootId);
+    const autopilotPath = join(sessionDir, 'autopilot-state.json');
+    const runCancelWithoutIdentity = () => dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: rootId,
+      tool_name: 'Bash',
+      tool_input: { command: 'omx cancel' },
+    }, { cwd });
+
+    const unproven = await runCancelWithoutIdentity();
+    assert.equal(unproven.outputJson?.decision, 'block');
+    assert.doesNotMatch(JSON.stringify(unproven.outputJson), /cancelled_exact_session/);
+    assert.equal(JSON.parse(await readFile(autopilotPath, 'utf8')).active, true);
+
+    await writeRootTranscript(rootId);
+    const proven = await runCancelWithoutIdentity();
+    assert.equal(proven.outputJson?.decision, 'block');
+    assert.match(JSON.stringify(proven.outputJson), /cancelled_exact_session/);
+    assert.equal(JSON.parse(await readFile(autopilotPath, 'utf8')).active, false);
+  });
+
+  it('does not repair or consume persisted root reopen authority from child proof without root metadata', async () => {
+    const sessionId = 'omx-5002-reopen-root-missing';
+    const rootId = 'codex-5002-reopen-root-missing-root';
+    const childId = 'codex-5002-reopen-root-missing-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    const now = '2026-08-28T00:00:00.000Z';
+    await writeJson(join(cwd, '.omx', 'state', 'subagent-tracking.json'), {
+      schemaVersion: 1,
+      sessions: {
+        [sessionId]: {
+          session_id: sessionId,
+          updated_at: now,
+          threads: {
+            [rootId]: {
+              thread_id: rootId,
+              kind: 'subagent',
+              provenance_kind: 'native_subagent',
+              direct_child_root_id: rootId,
+              direct_child_parent_id: rootId,
+              resume_requested_at: now,
+              first_seen_at: now,
+              last_seen_at: now,
+              turn_count: 1,
+            },
+            [childId]: {
+              thread_id: childId,
+              kind: 'subagent',
+              status: 'available',
+              provenance_kind: 'native_subagent',
+              direct_child_root_id: rootId,
+              direct_child_parent_id: rootId,
+              first_seen_at: now,
+              last_seen_at: now,
+              turn_count: 1,
+            },
+          },
+        },
+      },
+    });
+
+    const result = await dispatchCodexNativeHook({
+      hook_event_name: 'SessionStart',
+      cwd,
+      session_id: rootId,
+      source: 'resume',
+      available_tools: ['resume_agent'],
+    }, { cwd, sessionOwnerPid: process.pid });
+    const context = String(
+      (result.outputJson as { hookSpecificOutput?: { additionalContext?: string } })
+        ?.hookSpecificOutput?.additionalContext ?? '',
+    );
+    assert.equal(context.includes('[Persisted subagent reopen]'), false);
+    assert.equal(context.includes(`resume_agent(${JSON.stringify(childId)})`), false);
+    const tracking = JSON.parse(
+      await readFile(join(cwd, '.omx', 'state', 'subagent-tracking.json'), 'utf8'),
+    );
+    assert.equal(tracking.sessions[sessionId].threads[rootId].kind, 'subagent');
+    assert.equal(tracking.sessions[sessionId].threads[rootId].resume_requested_at, now);
+    assert.equal(tracking.sessions[sessionId].threads[childId].resume_requested_at, undefined);
+    assert.equal(tracking.sessions[sessionId].leader_thread_id, undefined);
+  });
+
+  it('quarantines a top-level thread_source subagent SessionStart with no parent as child-invalid', async () => {
+    const sessionId = 'omx-5002-thread-source-invalid';
+    const rootId = 'codex-5002-thread-source-invalid-root';
+    const childId = 'codex-5002-thread-source-invalid-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    const now = '2026-08-28T00:00:00.000Z';
+    await writeJson(join(cwd, '.omx', 'state', 'subagent-tracking.json'), {
+      schemaVersion: 1,
+      sessions: {
+        [sessionId]: {
+          session_id: sessionId,
+          updated_at: now,
+          threads: {
+            [rootId]: {
+              thread_id: rootId,
+              kind: 'subagent',
+              provenance_kind: 'native_subagent',
+              direct_child_root_id: rootId,
+              direct_child_parent_id: rootId,
+              resume_requested_at: now,
+              first_seen_at: now,
+              last_seen_at: now,
+              turn_count: 1,
+            },
+          },
+        },
+      },
+    });
+    const transcriptPath = join(cwd, 'rollout-thread-source-invalid.jsonl');
+    await writeSessionMeta(transcriptPath, {
+      id: childId,
+      session_id: rootId,
+      thread_source: 'subagent',
+    });
+
+    const result = await dispatchCodexNativeHook({
+      hook_event_name: 'SessionStart',
+      cwd,
+      session_id: childId,
+      transcript_path: transcriptPath,
+      source: 'startup',
+    }, { cwd, sessionOwnerPid: process.pid });
+    assert.equal(result.outputJson, null);
+    const tracking = JSON.parse(
+      await readFile(join(cwd, '.omx', 'state', 'subagent-tracking.json'), 'utf8'),
+    );
+    const rootRecord = tracking.sessions[sessionId].threads[rootId];
+    assert.equal(rootRecord.kind, 'subagent');
+    assert.equal(rootRecord.reopen_authority_revoked, true);
+    assert.equal(rootRecord.reopen_authority_conflict_reason, 'contradictory_root_child_evidence');
+    assert.equal(rootRecord.resume_requested_at, undefined);
+  });
+
+  it('records a top-level thread_source subagent SessionStart with a valid parent as a child', async () => {
+    const sessionId = 'omx-5002-thread-source-valid';
+    const rootId = 'codex-5002-thread-source-valid-root';
+    const childId = 'codex-5002-thread-source-valid-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    const transcriptPath = join(cwd, 'rollout-thread-source-valid.jsonl');
+    await writeSessionMeta(transcriptPath, {
+      id: childId,
+      session_id: rootId,
+      parent_thread_id: rootId,
+      thread_source: 'subagent',
+    });
+
+    const result = await dispatchCodexNativeHook({
+      hook_event_name: 'SessionStart',
+      cwd,
+      session_id: childId,
+      transcript_path: transcriptPath,
+      source: 'startup',
+    }, { cwd, sessionOwnerPid: process.pid });
+    assert.ok(result.outputJson, 'valid child SessionStart keeps its child scoped context');
+    const tracking = await readSubagentTrackingState(cwd);
+    assert.equal(tracking.sessions[sessionId]?.leader_thread_id, undefined);
+    assert.equal(tracking.sessions[sessionId]?.threads?.[rootId], undefined);
+    assert.equal(tracking.sessions[sessionId]?.threads?.[childId]?.kind, 'subagent');
+  });
+
+  it('leaves dedupe and metrics state unchanged for unknown Notify ownership in an authorized scope', async () => {
+    const sessionId = 'omx-5002-unknown-writes';
+    const rootId = 'codex-5002-unknown-writes-root';
+    const unknownChildId = 'codex-5002-unknown-writes-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    const dedupePath = join(sessionDir, 'notify-hook-state.json');
+    const metricsPath = join(cwd, '.omx', 'metrics.json');
+    await writeJson(dedupePath, {
+      recent_turns: { sentinel: 1 },
+      last_event_at: 'sentinel',
+    });
+    await writeJson(metricsPath, {
+      total_turns: 7,
+      session_turns: 3,
+      last_activity: 'sentinel',
+      session_input_tokens: 0,
+      session_output_tokens: 0,
+      session_total_tokens: 0,
+    });
+    const dedupeBefore = await readFile(dedupePath, 'utf8');
+    const metricsBefore = await readFile(metricsPath, 'utf8');
+
+    const unknownNotify = runNotifyHook({
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      thread_id: unknownChildId,
+      turn_id: 'unknown-write-skip',
+      input_messages: ['unknown child work'],
+      last_assistant_message: 'done',
+    });
+    assert.equal(unknownNotify.status, 0, unknownNotify.stderr || unknownNotify.stdout);
+    assert.equal(await readFile(dedupePath, 'utf8'), dedupeBefore);
+    assert.equal(await readFile(metricsPath, 'utf8'), metricsBefore);
   });
 
   it('keeps already-verified child Stop and SubagentStop completion usable without a transcript', async () => {
