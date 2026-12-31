@@ -45,7 +45,7 @@ export const ULTRAGOAL_HELP = `omx ultragoal - Durable repo-native multi-goal wo
 
 Usage:
   omx ultragoal create-goals [--brief <text> | --brief-file <path> | --from-stdin] [--goal <title::objective>] [--token-budget <N>] [--codex-goal-mode <aggregate|per-story>] [--force] [--json]
-  omx ultragoal complete-goals [--retry-failed] [--json]
+  omx ultragoal complete-goals [--retry-failed] [--goal-tools-confirmed] [--json]
   omx ultragoal add-goal --title <title> --objective <text> [--evidence <text>] [--token-budget <N>] [--json]
   omx ultragoal steer --kind <mutation-kind> --evidence <text> --rationale <text> [--target-goal-id <id> | --target-goal-ids <id1,id2,...>] [--title <title>] [--objective <text>] [--json]
   omx ultragoal record-review-blockers --goal-id <id> --title <title> --objective <text> --evidence <review-findings> --codex-goal-json <active-json-or-path> [--json]
@@ -74,6 +74,9 @@ Codex goal integration:
   This command cannot directly invoke the interactive /goal tool from a shell.
   complete-goals writes durable state and prints a model-facing handoff that tells
   the active Codex agent when to call get_goal/create_goal/update_goal safely.
+  It stops before starting a story when the Codex config sets [features].goals = false.
+  If a launch option such as --enable goals turned goals on and all three tools are
+  callable, pass --goal-tools-confirmed.
   Ultragoal does not call /goal clear or hidden thread/goal/clear routes. For
   multiple sequential ultragoal runs in one Codex session/thread, manually run
   /goal clear in the Codex UI before creating the next aggregate goal.
@@ -553,7 +556,10 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
     if (command === 'complete' || command === 'complete-goals' || command === 'next' || command === 'start-next') {
       const result = await startNextUltragoal(cwd, {
         retryFailed: hasFlag(rest, '--retry-failed'),
-        ensureCodexGoalToolCapability: () => assertCodexGoalToolCapability(cwd),
+        // Config files do not show launch overrides such as `--enable goals`.
+        ...(hasFlag(rest, '--goal-tools-confirmed')
+          ? {}
+          : { ensureCodexGoalToolCapability: () => assertCodexGoalToolCapability(cwd) }),
       });
       if (!result.goal) {
         const handoff = blockedDecisionHandoff(result.plan);

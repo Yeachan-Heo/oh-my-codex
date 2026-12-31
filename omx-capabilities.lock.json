@@ -1465,7 +1465,7 @@
       ]
     },
     "skills": {
-      "digest": "6bf5ce94ca0aa0492a0c95e36bdbed7a8aab9caa3b544a3b62d2f304fa43bd2f",
+      "digest": "ad9409e7705374241ddb32f419bf815b02b4957db963cc653652634db9b0a2f2",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
@@ -1560,7 +1560,7 @@
           "path": "skills/team/SKILL.md"
         },
         {
-          "digest": "d648c86d369169189afc8b1dac8d13de039c3333773a36525a8fcac35ebd7fdb",
+          "digest": "5bd0059f6bb0ead90e950c201d2115ddf9e3bbcf9b22c06d947c8362570395c6",
           "path": "skills/ultragoal/SKILL.md"
         },
         {

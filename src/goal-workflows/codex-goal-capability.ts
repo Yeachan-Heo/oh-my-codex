@@ -190,8 +190,9 @@ export function buildCodexGoalToolCapabilityErrorMessage(capability: CodexGoalTo
     : '';
   return [
     'Ultragoal requires the native Codex goal tools get_goal, create_goal, and update_goal before it can mark a story in_progress,',
-    `but the active Codex surface does not provide them.${evidence}`,
+    `but the Codex config does not provide them.${evidence}`,
     'No Ultragoal story was marked in_progress.',
     `Recover by setting [features].goals = true in ${configPath}, refreshing the chat with \`/goal\` or starting a new session, then rerun \`omx ultragoal complete-goals\`.`,
+    'If this session enabled goals at launch and all three tools are callable, rerun with `--goal-tools-confirmed`.',
   ].join(' ');
 }

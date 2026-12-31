@@ -667,6 +667,28 @@ describe('cli/ultragoal', () => {
     });
   });
 
+  it('issue #5122: starts and resumes with confirmed goal tools when a launch override replaces goals=false', async () => {
+    await withCwd(async (cwd) => {
+      await withCodexHome(cwd, '[features]\ngoals = false\n', async () => {
+        await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+        const blocked = await capture(() => ultragoalCommand(['complete-goals']));
+        assert.equal(blocked.exitCode, 1);
+        assert.match(blocked.stderr.join('\n'), /--goal-tools-confirmed/);
+
+        for (const attempt of ['start', 'resume']) {
+          const next = await capture(() => ultragoalCommand(['complete-goals', '--goal-tools-confirmed']));
+          assert.equal(next.exitCode, undefined, `${attempt}: ${next.stderr.join('\n')}`);
+          assert.match(next.stdout.join('\n'), /First call get_goal/);
+        }
+        const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as {
+          goals: Array<{ status: string; attempt: number }>;
+        };
+        assert.equal(plan.goals[0]?.status, 'in_progress');
+        assert.equal(plan.goals[0]?.attempt, 1);
+      });
+    });
+  });
+
   it('issue #5122: blocks retry-failed without a retry ledger entry when goals are disabled', async () => {
     await withCwd(async (cwd) => {
       await withProjectScopeConfig(cwd, '[features]\ngoals = false\n');
