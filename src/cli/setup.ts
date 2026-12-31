@@ -467,13 +467,24 @@ export function renderAgentsTemplate(
 	scope: SetupScope,
 	installMode: SetupInstallMode,
 	teamMode: SetupTeamMode,
-	templateContext: { packageRoot?: string } = {},
+	templateContext: {
+		packageRoot?: string;
+		stampPath?: string;
+		env?: NodeJS.ProcessEnv;
+	} = {},
 ) {
 	const team = teamModeEnabled(teamMode);
 	const newline = content.includes("\r\n") ? "\r\n" : "\n";
 	const templateInputs = new Map<string, string>([
 		["codexHome", scope === "project" ? "./.codex" : "~/.codex"],
-		["guidanceSchemaUrl", resolveGuidanceSchemaReference(templateContext.packageRoot)],
+		[
+			"guidanceSchemaUrl",
+			resolveGuidanceSchemaReference({
+				packageRoot: templateContext.packageRoot,
+				stampPath: templateContext.stampPath,
+				env: templateContext.env,
+			}),
+		],
 	]);
 	const options = new Map<string, string | null>([
 		["complement", team ? null : ""],

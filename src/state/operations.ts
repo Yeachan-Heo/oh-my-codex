@@ -31,7 +31,7 @@ import { applyRunOutcomeContract, inferTerminalLifecycleOutcome, normalizeRunOut
 import { canResumeAutopilot, captureAutopilotSummary, readAutopilotRunIdentity, refreshAutopilotRunState } from '../runtime/run-state.js';
 import { normalizeTerminalWorkflowState } from './terminal-normalization.js';
 import {
-  hasCleanAutopilotReviewAndQaEvidence,
+  hasAcceptedAutopilotReviewAndQaEvidence,
   isAutopilotSuccessfulTerminalState,
   validateAutopilotCompletionTransition,
   type AutopilotCompletionAdvisory,
@@ -314,7 +314,7 @@ function normalizeCurrentPhaseAliasForWrite(
 }
 
 function normalizeCleanAutopilotCompletionEvidence(state: Record<string, unknown>): void {
-  if (!isAutopilotSuccessfulTerminalState(state) || !hasCleanAutopilotReviewAndQaEvidence(state)) return;
+  if (!isAutopilotSuccessfulTerminalState(state) || !hasAcceptedAutopilotReviewAndQaEvidence(state)) return;
 
   const reviewVerdict = state.review_verdict;
   const qaVerdict = state.qa_verdict;

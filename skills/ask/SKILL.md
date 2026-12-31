@@ -16,6 +16,7 @@ $ask throng <question or task>
 omx ask claude "<question or task>"
 omx ask gemini "<question or task>"
 omx ask throng "<question or task>"
+omx ask throng --model 'codex/<model>@high' --prompt "<question or task>"
 omx ask throng --via-mise "<question or task>"
 ```
 
@@ -23,7 +24,7 @@ omx ask throng --via-mise "<question or task>"
 
 - Use `claude` when the user asks for Claude, Anthropic, or the previous `$ask-claude` behavior.
 - Use `gemini` when the user asks for Gemini or the previous `$ask-gemini` behavior.
-- Use `throng` when the user asks for Throng. Throng runs in plan mode and receives the prompt on stdin.
+- Use `throng` when the user asks for Throng or a read-only plan-mode Codex advisor. Throng runs in plan mode and receives the prompt on stdin.
 - If no backend is specified, choose the installed backend that best matches the user request; if none is clearly available, explain that a local CLI is required.
 
 ## Local CLI commands
@@ -46,10 +47,13 @@ Throng:
 
 ```bash
 omx ask throng "{{ARGUMENTS}}"
+omx ask throng --model 'codex/<model>@high' --prompt "{{ARGUMENTS}}"
 omx ask throng --via-mise "{{ARGUMENTS}}"
 ```
 
-`omx ask throng --via-mise` explicitly downloads and runs pinned Throng 0.5.20 via mise/Aqua with project mise config disabled. It requires `mise` on PATH and network access on first use.
+Throng runs in read-only plan mode with the prompt on stdin. Use `--model '<provider>/<model>@<effort>'` (for example `codex/<model>@high`) to select the model and reasoning effort for one call; omit it to preserve the configured Throng default. `--model` requires Throng 0.6 or newer, either on PATH or through `--via-mise`.
+
+`omx ask throng --via-mise` explicitly downloads and runs pinned Throng 0.6.8 from GitLab via mise (`gitlab:mattbusel/throng@0.6.8`) with project mise config disabled. `--via-mise` supports Linux (x64/arm64) and Windows x64; on macOS, install Throng on PATH and omit `--via-mise`. It requires `mise` on PATH and network access on first use.
 
 If needed, adapt to the user's installed CLI variant while keeping local execution as the default path. Do not silently switch to an MCP or remote provider when the local binary is missing.
 
@@ -69,5 +73,7 @@ Minimum artifact sections:
 3. Raw CLI output
 4. Concise summary
 5. Action items / next steps
+
+When a per-call model selector is requested, the OMX artifact records the requested selection; report effective settings only when the backend confirms them.
 
 Task: {{ARGUMENTS}}
