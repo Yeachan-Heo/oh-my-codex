@@ -1491,39 +1491,69 @@ function prepareOmxSubcommandShellCommand(command: string): string {
     return { delimiter, nextIndex: cursor };
   };
 
-  const skipRedirectionTarget = (start: number): number => {
+  const scanRedirectionTarget = (start: number): { text: string; nextIndex: number } => {
     let cursor = start;
     while (cursor < command.length && (command[cursor] === " " || command[cursor] === "\t")) cursor += 1;
-    if (cursor >= command.length) return cursor;
-    const first = command[cursor] ?? "";
-    if (/\s/.test(first) || first === ";" || first === "&" || first === "|" || first === "<" || first === ">" || first === "(" || first === ")") {
-      return cursor;
-    }
+    if (cursor >= command.length) return { text: "", nextIndex: cursor };
+    const out: string[] = [];
     while (cursor < command.length) {
       const current = command[cursor] ?? "";
-      if (current === "'" || current === "\"") {
-        const closeQuote = current;
+      if (/\s/.test(current) || current === ";" || current === "&" || current === "|" || current === "(" || current === ")") {
+        break;
+      }
+      if ((current === "<" || current === ">") && command[cursor + 1] === "(") {
+        const process = scanTargetProcessSubstitution(cursor);
+        out.push(process.text);
+        cursor = process.nextIndex;
+        continue;
+      }
+      if (current === "<" || current === ">") break;
+      if (current === "'") {
         cursor += 1;
-        while (cursor < command.length && command[cursor] !== closeQuote) {
-          if (closeQuote === "\"" && command[cursor] === "\\" && cursor + 1 < command.length) {
-            cursor += 2;
-            continue;
-          }
-          cursor += 1;
-        }
+        while (cursor < command.length && command[cursor] !== "'") cursor += 1;
         if (cursor < command.length) cursor += 1;
+        continue;
+      }
+      if (current === "\"") {
+        const quoted = scanTargetDoubleQuoted(cursor + 1);
+        out.push(quoted.text);
+        cursor = quoted.nextIndex;
         continue;
       }
       if (current === "\\" && cursor + 1 < command.length) {
         cursor += 2;
         continue;
       }
-      if (/\s/.test(current) || current === ";" || current === "&" || current === "|" || current === "<" || current === ">" || current === "(" || current === ")") {
-        break;
+      if (current === "\\") {
+        cursor += 1;
+        continue;
+      }
+      if (current === "`") {
+        const backtick = scanTargetBacktick(cursor);
+        out.push(backtick.text);
+        cursor = backtick.nextIndex;
+        continue;
+      }
+      if (current === "$" && command[cursor + 1] === "(" && command[cursor + 2] === "(") {
+        const arithmetic = scanTargetArithmetic(cursor);
+        out.push(arithmetic.text);
+        cursor = arithmetic.nextIndex;
+        continue;
+      }
+      if (current === "$" && command[cursor + 1] === "(") {
+        const nested = scanShellCode(cursor + 2, true);
+        out.push("$(", nested.text);
+        if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+          out.push(")");
+          cursor = nested.nextIndex + 1;
+        } else {
+          cursor = nested.nextIndex;
+        }
+        continue;
       }
       cursor += 1;
     }
-    return cursor;
+    return { text: out.join(""), nextIndex: cursor };
   };
 
   const skipHereDocBodies = (start: number, pendingHereDocs: readonly OmxSubcommandHereDoc[]): number => {
@@ -1540,6 +1570,114 @@ function prepareOmxSubcommandShellCommand(command: string): string {
     }
     return cursor;
   };
+
+  function scanTargetProcessSubstitution(startIndex: number): { text: string; nextIndex: number } {
+    const opener = command.slice(startIndex, startIndex + 2);
+    const nested = scanShellCode(startIndex + 2, true);
+    const out = [opener, nested.text];
+    if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+      out.push(")");
+      return { text: out.join(""), nextIndex: nested.nextIndex + 1 };
+    }
+    return { text: out.join(""), nextIndex: nested.nextIndex };
+  }
+
+  function scanTargetBacktick(startIndex: number): { text: string; nextIndex: number } {
+    const nested = scanShellCode(startIndex + 1, false, true);
+    const out = ["`", nested.text];
+    if (nested.nextIndex < command.length && command[nested.nextIndex] === "`") {
+      out.push("`");
+      return { text: out.join(""), nextIndex: nested.nextIndex + 1 };
+    }
+    return { text: out.join(""), nextIndex: nested.nextIndex };
+  }
+
+  function scanTargetArithmetic(startIndex: number): { text: string; nextIndex: number } {
+    const out: string[] = [];
+    let index = startIndex + 3;
+    let parenDepth = 2;
+    while (index < command.length && parenDepth > 0) {
+      const char = command[index] ?? "";
+      if (char === "\\" && index + 1 < command.length) {
+        index += 2;
+        continue;
+      }
+      if (char === "'") {
+        index += 1;
+        while (index < command.length && command[index] !== "'") index += 1;
+        if (index < command.length) index += 1;
+        continue;
+      }
+      if (char === "\"") {
+        const quoted = scanTargetDoubleQuoted(index + 1);
+        out.push(quoted.text);
+        index = quoted.nextIndex;
+        continue;
+      }
+      if (char === "`") {
+        const backtick = scanTargetBacktick(index);
+        out.push(backtick.text);
+        index = backtick.nextIndex;
+        continue;
+      }
+      if (char === "$" && command[index + 1] === "(" && command[index + 2] !== "(") {
+        const nested = scanShellCode(index + 2, true);
+        out.push("$(", nested.text);
+        if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+          out.push(")");
+          index = nested.nextIndex + 1;
+        } else {
+          index = nested.nextIndex;
+        }
+        continue;
+      }
+      if (char === "(") parenDepth += 1;
+      else if (char === ")") parenDepth -= 1;
+      index += 1;
+    }
+    return { text: out.join(""), nextIndex: index };
+  }
+
+  function scanTargetDoubleQuoted(startIndex: number): { text: string; nextIndex: number } {
+    const out: string[] = [];
+    let index = startIndex;
+    while (index < command.length) {
+      const char = command[index] ?? "";
+      if (char === "\\" && index + 1 < command.length) {
+        index += 2;
+        continue;
+      }
+      if (char === "\"") {
+        index += 1;
+        return { text: out.join(""), nextIndex: index };
+      }
+      if (char === "$" && command[index + 1] === "(" && command[index + 2] === "(") {
+        const arithmetic = scanTargetArithmetic(index);
+        out.push(arithmetic.text);
+        index = arithmetic.nextIndex;
+        continue;
+      }
+      if (char === "$" && command[index + 1] === "(") {
+        const nested = scanShellCode(index + 2, true);
+        out.push("$(", nested.text);
+        if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+          out.push(")");
+          index = nested.nextIndex + 1;
+        } else {
+          index = nested.nextIndex;
+        }
+        continue;
+      }
+      if (char === "`") {
+        const backtick = scanTargetBacktick(index);
+        out.push(backtick.text);
+        index = backtick.nextIndex;
+        continue;
+      }
+      index += 1;
+    }
+    return { text: out.join(""), nextIndex: index };
+  }
 
   function scanDoubleQuoted(startIndex: number): { text: string; nextIndex: number } {
     const out: string[] = [];
@@ -1573,7 +1711,7 @@ function prepareOmxSubcommandShellCommand(command: string): string {
     return { text: out.join(""), nextIndex: index };
   }
 
-  function scanShellCode(startIndex: number, stopAtClosingParen: boolean): { text: string; nextIndex: number } {
+  function scanShellCode(startIndex: number, stopAtClosingParen: boolean, stopAtBacktick = false): { text: string; nextIndex: number } {
     const out: string[] = [];
     let index = startIndex;
     let atWordBoundary = true;
@@ -1583,6 +1721,10 @@ function prepareOmxSubcommandShellCommand(command: string): string {
 
     while (index < command.length) {
       const char = command[index] ?? "";
+
+      if (stopAtBacktick && char === "`") {
+        return { text: out.join(""), nextIndex: index };
+      }
 
       if (arithmeticParenDepth > 0) {
         if (char === "(") arithmeticParenDepth += 1;
@@ -1664,7 +1806,9 @@ function prepareOmxSubcommandShellCommand(command: string): string {
           }
           index = nextIndex;
         } else {
-          index = skipRedirectionTarget(index);
+          const target = scanRedirectionTarget(index);
+          out.push(target.text);
+          index = target.nextIndex;
         }
         atWordBoundary = true;
         continue;

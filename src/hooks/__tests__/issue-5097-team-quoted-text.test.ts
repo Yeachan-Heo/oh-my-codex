@@ -262,4 +262,54 @@ describe("issue #5097 native advisory ignores quoted and heredoc command text", 
       assert.equal(output, null, command);
     }
   });
+
+  it("still warns for executable substitutions inside redirection targets", () => {
+    const teamCommands = [
+      "cat <<<\"$(omx team status demo)\"",
+      "cat >\"$(omx team status demo)\"",
+      "cat > $(omx team status demo)",
+      "cat <<<\"`omx team status demo`\"",
+      "cat > `omx team status demo`",
+      "cat > \"`omx team status demo`\"",
+      "cat < <(omx team status demo)",
+      "cat > >(omx team status demo)",
+      "cat > $((1 + $(omx team status demo)))",
+      "cat > \"${x:-$(omx team status demo)}\"",
+    ];
+    for (const command of teamCommands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*team.*features require/i, command);
+    }
+
+    const hudCommands = [
+      "cat <<<\"$(omx hud --watch)\"",
+      "cat >\"$(omx hud --watch)\"",
+      "cat > `omx hud --watch`",
+      "cat < <(omx hud --watch)",
+      "cat > >(omx hud --watch)",
+    ];
+    for (const command of hudCommands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*HUD runtime/i, command);
+    }
+  });
+
+  it("still does not warn for literal redirection targets", () => {
+    const commands = [
+      "cat <<<\"omx team docs\"",
+      "cat <<<'$(omx team status demo)'",
+      "echo x > \"omx team\"",
+      "cat <<<\"\\$(omx team status demo)\"",
+      "cat <<<\"$(echo 'omx team docs')\"",
+      "cat >\"$(echo 'omx team docs')\"",
+      "cat < <(echo 'omx team docs')",
+      "cat > $((1 << 2))",
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.equal(output, null, command);
+    }
+  });
 });
