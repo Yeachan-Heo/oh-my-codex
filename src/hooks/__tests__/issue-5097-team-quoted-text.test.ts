@@ -176,6 +176,28 @@ describe("issue #5097 native advisory ignores quoted and heredoc command text", 
     }
   });
 
+  it("still warns for omx team invocations after double-quoted command substitutions and shell edge syntax", () => {
+    const commands = [
+      "((1<<2))\nomx team status demo",
+      "x=$((1<<2)) omx team status demo",
+      "cat <<EOF && omx team status demo\nhi\nEOF",
+      "((omx team status demo); echo hi)",
+      'echo "$(omx team status demo)"',
+      'bash -c "omx team status demo" >/tmp/a',
+      "echo a#b; omx team status demo",
+      "echo it\\'s; omx team status demo",
+      "diff <(omx team status demo) b",
+      "omx \\\n team status demo",
+      ">/tmp/a \\\nomx team status demo",
+      "cat <<EOF\r\nhi\r\nEOF\r\nomx team status demo",
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*team.*features require/i, command);
+    }
+  });
+
   it("does not warn for omx team inside multi-heredoc bodies, heredoc redirections, redirect targets, or quoted redirections", () => {
     const commands = [
       "cat > a.md <<'EOF'\nomx team x\nEOF",
@@ -184,10 +206,28 @@ describe("issue #5097 native advisory ignores quoted and heredoc command text", 
       "cat <<-'EOF'\n\tomx team x\n\tEOF",
       "echo hi > omx team",
       "echo '> omx team'",
+      `git commit -m "$(cat <<'EOF'\nfix\n\nomx team docs\nEOF\n)"`,
+      `git commit -m "$(cat <<'EOF'\nfix "quoted"\nomx team docs\nEOF\n)"`,
+      `gh pr create --body "$(cat <<'EOF'\nit's\nomx hud docs\nEOF\n)"`,
+      "x=$(cat <<EOF\nomx team docs\nEOF\n)",
+      "cat <<EOF # note\nomx team docs\nEOF",
+      'cat <<"E F"\nomx team docs\nE F',
     ];
     for (const command of commands) {
       const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
       assert.equal(output, null, command);
+    }
+  });
+
+  it("still warns for a real omx team command after a nested heredoc command substitution", () => {
+    const commands = [
+      `git commit -m "$(cat <<'EOF'\nfix\nomx team docs\nEOF\n)"; omx team status demo`,
+      `echo "$(cat <<'EOF'\nfix\nEOF\n)" && omx team status demo`,
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*team.*features require/i, command);
     }
   });
 
