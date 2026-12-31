@@ -312,4 +312,65 @@ describe("issue #5097 native advisory ignores quoted and heredoc command text", 
       assert.equal(output, null, command);
     }
   });
+
+  it("still warns for command and exec wrappers with options before an omx invocation", () => {
+    const teamCommands = [
+      "command -- omx team status demo",
+      "command -p omx team status demo",
+      "exec -c omx team status demo",
+      "exec -a name omx team status demo",
+      "exec -cl omx team status demo",
+    ];
+    for (const command of teamCommands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*team.*features require/i, command);
+    }
+
+    const output = buildNativePreToolUseOutput(outsideTmuxPayload("exec -l omx hud --watch"));
+    assert.ok(output, "exec -l omx hud --watch");
+    assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*HUD runtime/i, "exec -l omx hud --watch");
+  });
+
+  it("does not warn for command -v/-V name lookups", () => {
+    const commands = [
+      "command -v omx team",
+      "command -V omx team",
+      "command -pv omx team",
+    ];
+    for (const command of commands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.equal(output, null, command);
+    }
+  });
+
+  it("warns for npx -c/--call command strings and package-prefixed invocations", () => {
+    const teamCommands = [
+      "npx -c 'omx team status demo'",
+      "npx -y -c 'omx team status demo'",
+      "npx -p oh-my-codex omx team status demo",
+    ];
+    for (const command of teamCommands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*team.*features require/i, command);
+    }
+
+    const hudCommands = [
+      "npx --call 'omx hud --watch'",
+      "npx --call=\"omx hud --watch\"",
+    ];
+    for (const command of hudCommands) {
+      const output = buildNativePreToolUseOutput(outsideTmuxPayload(command));
+      assert.ok(output, command);
+      assert.match(String(output.systemMessage ?? ""), /Capability warning[\s\S]*HUD runtime/i, command);
+    }
+  });
+
+  it("does not warn for quoted text inside npx -c command strings", () => {
+    const output = buildNativePreToolUseOutput(
+      outsideTmuxPayload("npx -c 'echo \"omx team docs\"'"),
+    );
+    assert.equal(output, null);
+  });
 });

@@ -1369,6 +1369,7 @@ const SUDO_OPTIONS_WITH_VALUE = new Set([
 ]);
 const TIMEOUT_OPTIONS_WITH_VALUE = new Set(["-s", "--signal", "-k", "--kill-after"]);
 const NPX_OPTIONS_WITH_VALUE = new Set(["-p", "--package", "-c", "--call", "--shell"]);
+const EXEC_OPTIONS_WITH_VALUE = new Set(["-a"]);
 const SHELL_OPTIONS_WITH_VALUE = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
 const NODE_OPTIONS_WITH_VALUE = new Set([
   "-r",
@@ -1953,7 +1954,48 @@ function commandInvokesOmxSubcommand(command: string, subcommand: "team" | "hud"
           continue;
         }
         if (wrapper === "npx") {
-          index = skipCommandOptions(tokens, index + 1, commandEnd, NPX_OPTIONS_WITH_VALUE);
+          let npxIndex = index + 1;
+          let npxCallScript: string | null = null;
+          while (npxIndex < commandEnd) {
+            const npxToken = tokens[npxIndex]?.value ?? "";
+            if (npxToken === "--") {
+              npxIndex = Math.min(npxIndex + 1, commandEnd);
+              break;
+            }
+            if (!npxToken.startsWith("-") || npxToken === "-") break;
+            if (npxToken === "-c" || npxToken === "--call") {
+              npxCallScript = npxIndex + 1 < commandEnd ? (tokens[npxIndex + 1]?.value ?? "") : "";
+              npxIndex = Math.min(npxIndex + 2, commandEnd);
+              break;
+            }
+            if (npxToken.startsWith("--call=")) {
+              npxCallScript = npxToken.slice("--call=".length);
+              npxIndex += 1;
+              break;
+            }
+            npxIndex = Math.min(npxIndex + (NPX_OPTIONS_WITH_VALUE.has(npxToken) ? 2 : 1), commandEnd);
+          }
+          if (npxCallScript !== null && commandInvokesOmxSubcommand(npxCallScript, subcommand, depth + 1)) return true;
+          index = npxIndex;
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "command") {
+          const nextIndex = skipCommandOptions(tokens, index + 1, commandEnd, NO_OPTIONS_WITH_VALUE);
+          let lookupOnly = false;
+          for (let optionIndex = index + 1; optionIndex < nextIndex; optionIndex += 1) {
+            const optionToken = tokens[optionIndex]?.value ?? "";
+            if (!optionToken.startsWith("--") && /[vV]/.test(optionToken)) {
+              lookupOnly = true;
+              break;
+            }
+          }
+          index = lookupOnly ? commandEnd : nextIndex;
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "exec") {
+          index = skipCommandOptions(tokens, index + 1, commandEnd, EXEC_OPTIONS_WITH_VALUE);
           advanced = true;
           continue;
         }
