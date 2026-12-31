@@ -4,6 +4,7 @@ import { join } from 'path';
 import process from 'process';
 import { spawnSync } from 'child_process';
 import { CLAUDE_SKIP_PERMISSIONS_FLAG } from '../cli/constants.js';
+import { THRONG_VIA_MISE_MISE_SPEC, throngViaMiseUnsupportedMessage } from './throng-via-mise.js';
 
 const PROVIDER_BINARIES: Record<string, string> = {
   claude: 'claude',
@@ -174,6 +175,13 @@ async function main(): Promise<void> {
   const viaMise = argv[0]?.toLowerCase() === 'throng' && argv[1] === '--via-mise';
   if (viaMise) argv.splice(1, 1);
   const { provider, prompt } = parseArgs(argv);
+  if (viaMise) {
+    const unsupported = throngViaMiseUnsupportedMessage(process.platform, process.arch);
+    if (unsupported) {
+      console.error(unsupported);
+      process.exit(1);
+    }
+  }
   const binary = viaMise ? 'mise' : PROVIDER_BINARIES[provider];
   const originalTask = process.env[ASK_ORIGINAL_TASK_ENV] ?? prompt;
 
@@ -181,7 +189,7 @@ async function main(): Promise<void> {
 
   const launchArgs = provider === 'throng'
     ? [
-        ...(viaMise ? ['--no-config', 'x', 'aqua:Mattbusel/throng@0.5.20', '--', 'throng'] : []),
+        ...(viaMise ? ['--no-config', 'x', THRONG_VIA_MISE_MISE_SPEC, '--', 'throng'] : []),
         '--mode', 'plan', '-p', '-',
       ]
     : buildProviderLaunchArgs(provider, prompt, originalTask);

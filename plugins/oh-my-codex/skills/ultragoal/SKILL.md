@@ -47,7 +47,7 @@ Repeat until `omx ultragoal status` reports all goals complete:
    omx ultragoal checkpoint --goal-id <id> --status complete --evidence "<evidence>" --codex-goal-json <fresh-get-goal-json-or-path>
    ```
 5. For a blocked/failed story, use `--status blocked|failed` with evidence; resume failed work with `omx ultragoal complete-goals --retry-failed`.
-6. On the final story, complete the final gate below before `update_goal({status: "complete"})`; then call `get_goal` again and checkpoint the fresh complete snapshot.
+6. On the final story, complete the final gate below before `update_goal({status: "complete"})`; then call `get_goal` again and checkpoint the fresh complete snapshot. Ordinary completion requires targeted verification only; strict completion requires the full final gate and checkpointing with both `--strict` and `--quality-gate-json`.
 
 If `get_goal` returns `{"goal":null}` after `update_goal`, preserve the plan, ledger and evidence. Report the missing readback and stop. Do not create or clear a goal, repeat the work or substitute the update response. Retry only with a fresh complete readback of the original goal. This also applies to each per-story completion.
 
@@ -76,6 +76,11 @@ For parallel story execution, use the separate Team command. The leader records 
 
 Before final completion:
 
+- **Ordinary completion** requires targeted verification only: implementation evidence plus `verification` commands/evidence. Cleaner, review, and invariant lanes are advisory; omit `--strict`.
+- **Strict completion** requires the fail-closed gate below; checkpoint with both `--strict` and `--quality-gate-json`.
+
+Final gate steps:
+
 1. Run targeted story verification.
 2. Run `ai-slop-cleaner` on changed files, then rerun verification.
 3. Audit every architecture/domain invariant from the brief/spec/accepted steering against implementation, test, and review evidence.
@@ -83,6 +88,9 @@ Before final completion:
    ```bash
    omx ultragoal record-review-blockers --goal-id <id> --title "Resolve final code-review blockers" --objective "<objective>" --evidence "<findings>" --codex-goal-json <active-get-goal-json-or-path>
    ```
-5. If clean, call `update_goal({status: "complete"})`, call `get_goal`, and checkpoint with `--quality-gate-json` containing cleaner, verification, review, and architecture-invariant evidence.
+5. For strict completion, once steps 1-4 are clean: call `update_goal({status: "complete"})`, call `get_goal` to obtain a fresh matching complete snapshot, then checkpoint with both `--strict` and `--quality-gate-json` containing cleaner, verification, review, and architecture-invariant evidence:
+   ```bash
+   omx ultragoal checkpoint --goal-id <id> --status complete --evidence "<cleaner/verification/review evidence>" --codex-goal-json <fresh-complete-get-goal-json-or-path> --quality-gate-json <quality-gate-json-or-path> --strict
+   ```
 
 Report goal ids/statuses, ledger/checkpoint paths, fresh goal snapshot evidence, review verdicts, and any blocker. Never claim completion from OMX state alone.
