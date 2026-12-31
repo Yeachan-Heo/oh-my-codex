@@ -162,6 +162,62 @@ describe('ultragoal docs contract', () => {
     assert.match(readme, /Inside an Ultragoal story, use `\$team` only when that story benefits from coordinated parallel execution/);
   });
 
+  it('documents ordinary and strict final-checkpoint examples with both strict flags', () => {
+    const cards = [
+      loadDoc('skills/ultragoal/SKILL.md'),
+      loadDoc('plugins/oh-my-codex/skills/ultragoal/SKILL.md'),
+    ];
+    assert.equal(cards[0], cards[1], 'plugin Ultragoal card must mirror the canonical source');
+
+    for (const card of cards) {
+      assert.match(card, /Ordinary completion/);
+      assert.match(card, /Strict completion/);
+      assert.match(card, /Ordinary completion[^\n]*targeted verification only/i);
+      assert.match(card, /Strict completion[^\n]*final gate/i);
+
+      const strictCommand = card
+        .split(/\r?\n/)
+        .find((line) => line.includes('omx ultragoal checkpoint')
+          && line.includes('--strict')
+          && line.includes('--quality-gate-json'));
+      assert.ok(strictCommand, 'Ultragoal skill card must show a strict checkpoint command with both --strict and --quality-gate-json');
+
+      const strictSequence = card.match(/Strict completion[\s\S]*?omx ultragoal checkpoint[^\n]*--strict/);
+      assert.ok(strictSequence, 'Ultragoal skill card must show the strict completion sequence through its checkpoint command');
+      assert.match(
+        strictSequence[0],
+        /update_goal\(\{status: "complete"\}\)[\s\S]*get_goal[\s\S]*omx ultragoal checkpoint/,
+      );
+    }
+
+    const reference = loadDoc('docs/ultragoal.md');
+    assert.match(reference, /Ordinary completion/);
+    assert.match(reference, /Strict completion/);
+    const strictSequence = reference.match(
+      /Strict completion[\s\S]*?1\. Satisfy the mandatory final[\s\S]*?2\. Call `update_goal\(\{status: "complete"\}\)`[\s\S]*?3\. Call `get_goal`[\s\S]*?4\. Checkpoint with \*\*both\*\* `--strict` and `--quality-gate-json`[\s\S]*?omx ultragoal checkpoint[^\n]*/,
+    );
+    assert.ok(strictSequence, 'docs/ultragoal.md must show the strict completion sequence');
+    assert.match(strictSequence[0], /--strict/);
+    assert.match(strictSequence[0], /--quality-gate-json <quality-gate-json-or-path>/);
+
+    assert.match(
+      reference,
+      /For strict completion, if review and invariant proof are clean[\s\S]*--quality-gate-json <quality-gate-json-or-path> --strict/,
+    );
+
+    const teamCards = [
+      loadDoc('skills/team/SKILL.md'),
+      loadDoc('plugins/oh-my-codex/skills/team/SKILL.md'),
+    ];
+    assert.equal(teamCards[0], teamCards[1], 'plugin Team card must mirror the canonical source');
+    for (const card of teamCards) {
+      assert.match(
+        card,
+        /For the final aggregate story[\s\S]*ordinary completion[\s\S]*--quality-gate-json[\s\S]*strict completion[\s\S]*update_goal[\s\S]*get_goal[\s\S]*--strict[\s\S]*--quality-gate-json/,
+      );
+    }
+  });
+
   it('documents Team as the parallel execution engine while the leader owns checkpoints', () => {
     const docs = [
       loadDoc('docs/ultragoal.md'),
