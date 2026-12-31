@@ -1187,7 +1187,7 @@ async function executeUpdate(
     && current !== null
     && installedVersion !== null
     && stripLeadingV(current) === stripLeadingV(installedVersion);
-  if (sameVersionStableReinstall && installedVersion) {
+  if (sameVersionStableReinstall && installedVersion && postInstallStamp?.install_channel !== 'dev') {
     const refresh = await needsPluginSetupRefresh(cwd, ownership?.packageRoot ?? null, installedVersion, postInstallStamp, ownership?.environment);
     if (refresh === false) {
       await writeUserInstallStamp({

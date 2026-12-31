@@ -1290,6 +1290,149 @@ describe('runImmediateUpdate', () => {
     }
   });
 
+  async function createSameVersionPluginFixture(prefix: string) {
+    const root = await mkdtemp(join(tmpdir(), prefix));
+    const codexHome = join(root, 'codex');
+    const cwd = join(root, 'project');
+    const packageRoot = process.cwd();
+    const stampPath = join(codexHome, '.omx', 'install-state.json');
+    const packagedMarketplace = await resolvePackagedOmxMarketplace(packageRoot);
+    assert.ok(packagedMarketplace, 'test must run from the packaged repository root');
+    const environment = { ...frozenNpmOwnership.environment, CODEX_HOME: codexHome };
+    try {
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(codexHome, { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), JSON.stringify({ scope: 'user', installMode: 'plugin', teamMode: 'enabled' }));
+      await writeFile(
+        join(codexHome, 'config.toml'),
+        `[marketplaces."oh-my-codex-local"]\nsource_type = "local"\nsource = ${JSON.stringify(packageRoot)}\n\n[plugins."oh-my-codex@oh-my-codex-local"]\nenabled = true\n`,
+      );
+      const materialized = await materializePackagedOmxPluginCache(codexHome, packagedMarketplace, { teamMode: 'enabled' });
+      assert.equal(materialized.status, 'materialized');
+    } catch (error) {
+      await rm(root, { recursive: true, force: true });
+      throw error;
+    }
+    return {
+      cwd,
+      packageRoot,
+      stampPath,
+      environment,
+      cleanup: async () => {
+        await rm(root, { recursive: true, force: true });
+      },
+    };
+  }
+
+  it('refreshes setup when a same-version dev install switches to stable', async () => {
+    const fixture = await createSameVersionPluginFixture('omx-update-dev-to-stable-');
+    try {
+      const devStamp: UserInstallStamp = {
+        installed_version: '0.31.7',
+        setup_completed_version: '0.31.7',
+        setup_completed_package_root: fixture.packageRoot,
+        install_channel: 'dev',
+        install_source: 'github:Yeachan-Heo/oh-my-codex#dev',
+        install_revision: '8214377e3c1d',
+        dev_base_version: '0.31.6',
+        updated_at: '2026-12-28T00:00:00.000Z',
+      };
+      await writeUserInstallStamp(devStamp, fixture.stampPath);
+      assert.equal(
+        await needsPluginSetupRefresh(
+          fixture.cwd,
+          fixture.packageRoot,
+          '0.31.7',
+          await readUserInstallStamp(fixture.stampPath),
+          fixture.environment,
+        ),
+        false,
+      );
+      const setupGuidance: Array<SetupRefreshGuidance | undefined> = [];
+      const result = await runImmediateUpdate(fixture.cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: fixture.packageRoot,
+          environment: fixture.environment,
+        }),
+        getCurrentVersion: async () => '0.31.7',
+        fetchLatestVersion: async () => '0.31.7',
+        getInstalledVersionAfterUpdate: async () => '0.31.7',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        hydrateRuntime: async () => undefined,
+        runSetupRefresh: async (_refreshCwd, _refreshOwnership, guidance) => {
+          setupGuidance.push(guidance);
+          return { ok: true, stderr: '' };
+        },
+      });
+
+      assert.equal(result.status, 'updated');
+      assert.deepEqual(setupGuidance, [{ channel: 'stable', revision: null }]);
+      const stamp = await readUserInstallStamp(fixture.stampPath);
+      assert.equal(stamp?.install_channel, 'stable');
+      assert.equal(stamp?.install_source, 'oh-my-codex@latest');
+      assert.equal(stamp?.installed_version, '0.31.7');
+      assert.equal(stamp?.setup_completed_version, '0.31.7');
+      assert.equal(stamp?.setup_completed_package_root, fixture.packageRoot);
+      assert.equal(stamp?.install_revision, undefined);
+      assert.equal(stamp?.dev_base_version, undefined);
+      assert.equal(Object.hasOwn(stamp ?? {}, 'install_revision'), false);
+      assert.equal(Object.hasOwn(stamp ?? {}, 'dev_base_version'), false);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it('skips setup when a same-version stable install is already current', async () => {
+    const fixture = await createSameVersionPluginFixture('omx-update-stable-to-stable-');
+    try {
+      const stableStamp: UserInstallStamp = {
+        installed_version: '0.31.7',
+        setup_completed_version: '0.31.7',
+        setup_completed_package_root: fixture.packageRoot,
+        install_channel: 'stable',
+        install_source: 'oh-my-codex@latest',
+        updated_at: '2026-12-28T00:00:00.000Z',
+      };
+      await writeUserInstallStamp(stableStamp, fixture.stampPath);
+      assert.equal(
+        await needsPluginSetupRefresh(
+          fixture.cwd,
+          fixture.packageRoot,
+          '0.31.7',
+          await readUserInstallStamp(fixture.stampPath),
+          fixture.environment,
+        ),
+        false,
+      );
+      let setupCalls = 0;
+      const result = await runImmediateUpdate(fixture.cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: fixture.packageRoot,
+          environment: fixture.environment,
+        }),
+        getCurrentVersion: async () => '0.31.7',
+        fetchLatestVersion: async () => '0.31.7',
+        getInstalledVersionAfterUpdate: async () => '0.31.7',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        hydrateRuntime: async () => undefined,
+        runSetupRefresh: async () => {
+          setupCalls += 1;
+          return { ok: true, stderr: '' };
+        },
+      });
+
+      assert.equal(result.status, 'up-to-date');
+      assert.equal(setupCalls, 0);
+      const stamp = await readUserInstallStamp(fixture.stampPath);
+      assert.equal(stamp?.install_channel, 'stable');
+      assert.equal(stamp?.installed_version, '0.31.7');
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it('runs setup for registration-only drift and stamps the active package root', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-update-registration-drift-'));
     const stampPath = join(cwd, '.codex', '.omx', 'install-state.json');
