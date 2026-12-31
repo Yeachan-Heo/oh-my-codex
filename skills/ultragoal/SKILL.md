@@ -39,6 +39,8 @@ If refinement is needed, use explicit supported steering rather than editing dur
 
 Repeat until `omx ultragoal status` reports all goals complete:
 
+Before step 1, confirm `get_goal`, `create_goal`, and `update_goal` are callable in the active Codex surface; if they are deferred, confirm they are discoverable through `tool_search`. If any tool is not callable, do not run `omx ultragoal complete-goals`; report that the operator must enable `[features].goals = true` (and optionally set `[features].defer_goal_tools = false` for direct tools), refresh the chat with `/goal` or restart, then retry. If the tools are callable but the command reports `[features].goals = false`, rerun it with `--goal-tools-confirmed`.
+
 1. Run `omx ultragoal complete-goals` and read its handoff.
 2. Call `get_goal`. Use `create_goal` only at initial setup when no goal exists and this run (or current per-story objective) has never had one. Continue a matching active goal.
 3. Complete one OMX story and audit its objective against real artifacts and verification evidence.
