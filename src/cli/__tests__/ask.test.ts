@@ -171,6 +171,45 @@ describe('parseAskArgs', () => {
     assert.throws(() => parseAskArgs(['claude', '--agent-prompt', '--prompt', 'hello']), /Missing role after --agent-prompt/);
     assert.throws(() => parseAskArgs(['claude', '--agent-prompt= ', 'hello']), /Missing role after --agent-prompt=/);
   });
+
+  it('parses Throng --model selector without leaking it into the prompt', () => {
+    assert.deepEqual(parseAskArgs(['throng', '--model', 'codex/example-model@high', '--prompt', 'Review this design']), {
+      provider: 'throng',
+      prompt: 'Review this design',
+      model: 'codex/example-model@high',
+    });
+    assert.deepEqual(parseAskArgs(['throng', '--model=codex/example-model@high', '-p', 'Review --model literal']), {
+      provider: 'throng',
+      prompt: 'Review --model literal',
+      model: 'codex/example-model@high',
+    });
+    assert.deepEqual(parseAskArgs(['throng', '--via-mise', '--model', 'codex/example-model@high', 'task']), {
+      provider: 'throng',
+      prompt: 'task',
+      model: 'codex/example-model@high',
+      viaMise: true,
+    });
+    assert.deepEqual(parseAskArgs(['throng', '--model', 'codex/example-model@high', '--agent-prompt', 'planner', 'task']), {
+      provider: 'throng',
+      prompt: 'task',
+      model: 'codex/example-model@high',
+      agentPromptRole: 'planner',
+    });
+    assert.deepEqual(parseAskArgs(['throng', '-p', '--model', 'codex/literal']), {
+      provider: 'throng',
+      prompt: '--model codex/literal',
+    });
+    assert.deepEqual(parseAskArgs(['throng', 'explain', '--model', 'codex/literal']), {
+      provider: 'throng',
+      prompt: 'explain --model codex/literal',
+    });
+    assert.deepEqual(parseAskArgs(['claude', '--model', 'codex/literal']), {
+      provider: 'claude',
+      prompt: '--model codex/literal',
+    });
+    assert.throws(() => parseAskArgs(['throng', '--model', '--prompt', 'task']), /Missing model selector after --model/);
+    assert.throws(() => parseAskArgs(['throng', '--model=', 'task']), /Missing model selector after --model=/);
+  });
 });
 
 describe('Throng via-mise platform support', () => {
@@ -342,7 +381,90 @@ describe('omx ask', () => {
         input: task,
       });
       assert.match(await readFile(result.stdout.trim(), 'utf8'), /advisor output/);
+      assert.doesNotMatch(await readFile(result.stdout.trim(), 'utf8'), /Requested model/);
     }
+  });
+
+  it('forwards a per-call Throng --model selector and keeps the prompt on stdin', { skip: process.platform === 'win32' }, async (t) => {
+    const { root, project, env } = await createAskRoleFixture(t);
+    await writeFile(join(root, 'bin', 'throng'), [
+      '#!/usr/bin/env node',
+      'if (process.argv[2] === "--version") process.exit(0);',
+      'const fs = require("node:fs");',
+      'const input = fs.readFileSync(0, "utf8");',
+      'fs.writeFileSync(process.env.OMX_ASK_TEST_CAPTURE, JSON.stringify({ args: process.argv.slice(2), input }));',
+      'console.log("model advisor output");',
+      '',
+    ].join('\n'), { mode: 0o755 });
+
+    const result = runOmx(project, ['ask', 'throng', '--model', 'codex/example-model@high', '--prompt', 'Review this --model design'], env);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const captured = JSON.parse(await readFile(env.OMX_ASK_TEST_CAPTURE, 'utf8'));
+    assert.deepEqual(captured, {
+      args: ['--mode', 'plan', '--model', 'codex/example-model@high', '-p', '-'],
+      input: 'Review this --model design',
+    });
+    const artifact = await readFile(result.stdout.trim(), 'utf8');
+    assert.match(artifact, /- Requested model: codex\/example-model@high/);
+    assert.match(artifact, /## Final prompt\n\nReview this --model design/);
+    assert.doesNotMatch(artifact, /Effective model/i);
+    assert.match(artifact, /model advisor output/);
+  });
+
+  it('forwards --model with --via-mise in either option order and records the requested model', { skip: process.platform === 'win32' }, async (t) => {
+    const { root, project, env } = await createAskRoleFixture(t);
+    await writeFile(join(root, 'bin', 'mise'), [
+      '#!/usr/bin/env node',
+      'if (process.argv[2] === "--version") process.exit(0);',
+      'const fs = require("node:fs");',
+      'const input = fs.readFileSync(0, "utf8");',
+      'fs.writeFileSync(process.env.OMX_ASK_TEST_CAPTURE, JSON.stringify({ args: process.argv.slice(2), input }));',
+      'console.log("via-mise model advisor output");',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const preload = await writePlatformPreload(root, 'linux', 'x64');
+    const testEnv = { ...env, NODE_OPTIONS: nodeOptionsForPreload(preload) };
+    const selector = 'codex/example-model@high';
+    const optionOrders = [
+      ['--via-mise', '--model', selector],
+      ['--model', selector, '--via-mise'],
+    ];
+    const expectedArgs = [
+      '--no-config', 'x', 'gitlab:mattbusel/throng@0.6.8', '--', 'throng',
+      '--mode', 'plan', '--model', selector, '-p', '-',
+    ];
+
+    for (const options of optionOrders) {
+      const result = runOmx(project, ['ask', 'throng', ...options, '--prompt', 'Review this --model design'], testEnv);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const captured = JSON.parse(await readFile(env.OMX_ASK_TEST_CAPTURE, 'utf8'));
+      assert.deepEqual(captured, { args: expectedArgs, input: 'Review this --model design' });
+      const artifact = await readFile(result.stdout.trim(), 'utf8');
+      assert.match(artifact, /- Requested model: codex\/example-model@high/);
+      assert.match(artifact, /## Final prompt\n\nReview this --model design/);
+      assert.match(artifact, /via-mise model advisor output/);
+    }
+
+    const directCapture = join(root, 'direct-provider.json');
+    for (const options of optionOrders) {
+      const res = runProviderAdvisorScript(project, ['throng', ...options, '--prompt', 'task'], {
+        PATH: testEnv.PATH,
+        HOME: testEnv.HOME,
+        OMX_ASK_TEST_CAPTURE: directCapture,
+      }, ['--require', preload]);
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      const captured = JSON.parse(await readFile(directCapture, 'utf8'));
+      assert.deepEqual(captured, { args: expectedArgs, input: 'task' });
+      const artifact = await readFile(res.stdout.trim(), 'utf8');
+      assert.match(artifact, /- Requested model: codex\/example-model@high/);
+    }
+  });
+
+  it('documents Throng --model in omx ask --help', async (t) => {
+    const { project, env } = await createAskRoleFixture(t);
+    const result = runOmx(project, ['ask', '--help'], env);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /omx ask throng --model/);
   });
 
   it('script usage documents provider-specific long flags from CLI help', async () => {

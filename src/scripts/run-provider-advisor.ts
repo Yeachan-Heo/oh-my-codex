@@ -23,6 +23,7 @@ function usage(): void {
   console.error('Legacy direct usage: node scripts/run-provider-advisor.js <claude|gemini|throng> <prompt...>');
   console.error('                 or: node scripts/run-provider-advisor.js claude --print "<prompt>"');
   console.error('                 or: node scripts/run-provider-advisor.js gemini --prompt "<prompt>"');
+  console.error('                 or: node scripts/run-provider-advisor.js throng --model <selector> --prompt "<prompt>"');
 }
 
 function slugify(value: string): string {
@@ -37,7 +38,7 @@ function timestampToken(date = new Date()): string {
   return date.toISOString().replace(/[:.]/g, '-');
 }
 
-function parseArgs(argv: string[]): { provider: string; prompt: string } {
+function parseArgs(argv: string[]): { provider: string; prompt: string; viaMise?: boolean; model?: string } {
   const [providerRaw, ...rest] = argv;
   const provider = (providerRaw || '').toLowerCase();
 
@@ -51,16 +52,60 @@ function parseArgs(argv: string[]): { provider: string; prompt: string } {
     process.exit(1);
   }
 
-  if (rest[0] === '-p' || rest[0] === '--print' || rest[0] === '--prompt') {
-    const prompt = rest.slice(1).join(' ').trim();
-    if (!prompt) {
-      usage();
-      process.exit(1);
+  let index = 0;
+  let viaMise = false;
+  let model: string | undefined;
+  if (provider === 'throng') {
+    while (index < rest.length) {
+      const token = rest[index];
+      if (token === '--via-mise') {
+        viaMise = true;
+        index += 1;
+        continue;
+      }
+      if (token === '--model') {
+        const selector = rest[index + 1]?.trim();
+        if (!selector || selector.startsWith('-')) {
+          usage();
+          process.exit(1);
+        }
+        model = selector;
+        index += 2;
+        continue;
+      }
+      if (token.startsWith('--model=')) {
+        const selector = token.slice('--model='.length).trim();
+        if (!selector || selector.startsWith('-')) {
+          usage();
+          process.exit(1);
+        }
+        model = selector;
+        index += 1;
+        continue;
+      }
+      break;
     }
-    return { provider, prompt };
   }
 
-  return { provider, prompt: rest.join(' ').trim() };
+  const promptTokens = rest.slice(index);
+  if (promptTokens.length === 0) {
+    usage();
+    process.exit(1);
+  }
+
+  const isPromptFlag = promptTokens[0] === '-p' || promptTokens[0] === '--print' || promptTokens[0] === '--prompt';
+  const prompt = (isPromptFlag ? promptTokens.slice(1) : promptTokens).join(' ').trim();
+  if (!prompt) {
+    usage();
+    process.exit(1);
+  }
+
+  return {
+    provider,
+    prompt,
+    ...(viaMise ? { viaMise: true } : {}),
+    ...(model ? { model } : {}),
+  };
 }
 
 function ensureBinary(binary: string): void {
@@ -118,12 +163,13 @@ function buildActionItems(exitCode: number): string[] {
   return ['Inspect the raw output error details.', 'Fix CLI/auth/environment issues and rerun the command.'];
 }
 
-async function writeArtifact({ provider, originalTask, finalPrompt, rawOutput, exitCode }: {
+async function writeArtifact({ provider, originalTask, finalPrompt, rawOutput, exitCode, model }: {
   provider: string;
   originalTask: string;
   finalPrompt: string;
   rawOutput: string;
   exitCode: number;
+  model?: string;
 }): Promise<string> {
   const root = process.cwd();
   const artifactDir = join(root, '.omx', 'artifacts');
@@ -140,6 +186,7 @@ async function writeArtifact({ provider, originalTask, finalPrompt, rawOutput, e
     `- Provider: ${provider}`,
     `- Exit code: ${exitCode}`,
     `- Created at: ${new Date().toISOString()}`,
+    ...(model ? [`- Requested model: ${model}`] : []),
     '',
     '## Original task',
     '',
@@ -172,9 +219,7 @@ async function writeArtifact({ provider, originalTask, finalPrompt, rawOutput, e
 
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
-  const viaMise = argv[0]?.toLowerCase() === 'throng' && argv[1] === '--via-mise';
-  if (viaMise) argv.splice(1, 1);
-  const { provider, prompt } = parseArgs(argv);
+  const { provider, prompt, viaMise = false, model } = parseArgs(argv);
   if (viaMise) {
     const unsupported = throngViaMiseUnsupportedMessage(process.platform, process.arch);
     if (unsupported) {
@@ -190,7 +235,9 @@ async function main(): Promise<void> {
   const launchArgs = provider === 'throng'
     ? [
         ...(viaMise ? ['--no-config', 'x', THRONG_VIA_MISE_MISE_SPEC, '--', 'throng'] : []),
-        '--mode', 'plan', '-p', '-',
+        '--mode', 'plan',
+        ...(model ? ['--model', model] : []),
+        '-p', '-',
       ]
     : buildProviderLaunchArgs(provider, prompt, originalTask);
 
@@ -212,6 +259,7 @@ async function main(): Promise<void> {
     finalPrompt: prompt,
     rawOutput,
     exitCode,
+    ...(model ? { model } : {}),
   });
 
   console.log(artifactPath);

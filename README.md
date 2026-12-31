@@ -411,6 +411,7 @@ Use `omx ask` to send a task with role guidance to a local Claude, Gemini or Thr
 omx ask claude --agent-prompt executor "Review this change"
 omx ask gemini --agent-prompt=planner --prompt "Plan the migration"
 omx ask throng --agent-prompt planner "Review this migration plan"
+omx ask throng --model 'codex/example-model@high' --prompt "Review this design"
 ```
 
 Throng runs in plan mode and receives the prompt on stdin. Install it on PATH, or explicitly use
@@ -420,7 +421,12 @@ Throng runs in plan mode and receives the prompt on stdin. Install it on PATH, o
 Throng on PATH and omit `--via-mise`. This requires mise 2025.7.7 or newer on PATH and network
 access on first use. Use a trusted checkout and check
 the configured model provider before sending repository context. Remote models may charge
-for usage. As with other advisors, OMX saves the prompt and output in the local artifact.
+for usage. Use `--model 'codex/<model>@<effort>'` (for example `codex/example-model@high`) for
+per-call model and reasoning-effort selection; it requires Throng 0.6 or newer, either on PATH or
+through `--via-mise`. Omit it to preserve the configured Throng default. As with other advisors,
+OMX saves the prompt and
+output in the local artifact; the artifact records the requested selector and reports effective
+settings only when the backend confirms them.
 
 The command uses `CODEX_HOME` when set, the project's `.codex` after project setup, or `~/.codex` for user setup. It looks for the role in this order.
 
