@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { resolveOmxDisplayVersionSync } from '../version.js';
+import { resolveGuidanceSchemaReference, resolveOmxDisplayVersionSync } from '../version.js';
 
 async function withVersionFixture(
   run: (fixture: { packageRoot: string; stampPath: string }) => Promise<void> | void,
@@ -104,6 +104,121 @@ describe('resolveOmxDisplayVersionSync', () => {
       }, null, 2));
 
       assert.equal(resolveOmxDisplayVersionSync({ packageRoot, stampPath }), 'v0.18.8');
+    });
+  });
+});
+
+const FULL_REVISION = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+
+describe('resolveGuidanceSchemaReference', () => {
+  const schemaReference = (reference: string) =>
+    `https://github.com/Yeachan-Heo/oh-my-codex/blob/${reference}/docs/guidance-schema.md`;
+
+  it('uses the stable release tag when no current dev install stamp is present', async () => {
+    await withVersionFixture(({ packageRoot, stampPath }) => {
+      assert.equal(
+        resolveGuidanceSchemaReference({ packageRoot, stampPath, env: {} }),
+        schemaReference('v0.18.8'),
+      );
+    });
+  });
+
+  it('keeps the stable release tag for a current stable install stamp', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.8',
+        setup_completed_version: '0.18.8',
+        install_channel: 'stable',
+        install_revision: FULL_REVISION,
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({ packageRoot, stampPath, env: {} }),
+        schemaReference('v0.18.8'),
+      );
+    });
+  });
+
+  it('pins the full commit SHA for a current dev install stamp', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.8',
+        setup_completed_version: '0.18.8',
+        install_channel: 'dev',
+        install_revision: FULL_REVISION,
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({ packageRoot, stampPath, env: {} }),
+        schemaReference(FULL_REVISION),
+      );
+    });
+  });
+
+  it('degrades to the release tag when a current dev stamp only has an unverifiable short revision', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.8',
+        setup_completed_version: '0.18.8',
+        install_channel: 'dev',
+        install_revision: FULL_REVISION.slice(0, 12),
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({ packageRoot, stampPath, env: {} }),
+        schemaReference('v0.18.8'),
+      );
+    });
+  });
+
+  it('expands a short dev revision when installed package metadata proves the full commit SHA', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      await writeFile(join(packageRoot, 'package.json'), JSON.stringify({
+        version: '0.18.8',
+        gitHead: FULL_REVISION,
+      }, null, 2));
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.8',
+        setup_completed_version: '0.18.8',
+        install_channel: 'dev',
+        install_revision: FULL_REVISION.slice(0, 12),
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({ packageRoot, stampPath, env: {} }),
+        schemaReference(FULL_REVISION),
+      );
+    });
+  });
+
+  it('degrades to the release tag when a dev stamp revision is missing', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.8',
+        setup_completed_version: '0.18.8',
+        install_channel: 'dev',
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({ packageRoot, stampPath, env: {} }),
+        schemaReference('v0.18.8'),
+      );
+    });
+  });
+
+  it('uses the release tag when a dev stamp belongs to a different package version', async () => {
+    await withVersionFixture(async ({ packageRoot, stampPath }) => {
+      await writeFile(stampPath, JSON.stringify({
+        installed_version: '0.18.7',
+        setup_completed_version: '0.18.7',
+        install_channel: 'dev',
+        install_revision: FULL_REVISION,
+      }, null, 2));
+
+      assert.equal(
+        resolveGuidanceSchemaReference({ packageRoot, stampPath, env: {} }),
+        schemaReference('v0.18.8'),
+      );
     });
   });
 });

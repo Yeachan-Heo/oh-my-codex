@@ -324,7 +324,7 @@ function runDevGlobalUpdate(
       ? String(revisionResult.stdout || '').trim()
       : null;
     const installRevision = /^[0-9a-f]{7,40}$/i.test(clonedRevision ?? '')
-      ? String(clonedRevision).slice(0, 12)
+      ? String(clonedRevision)
       : null;
 
     const installResult = runNpmCommand(
@@ -915,7 +915,7 @@ async function getInstalledRevisionAfterUpdate(ownership?: PackageManagerOwnersh
     const content = await readFile(join(globalInstallRoot, PACKAGE_NAME, 'package.json'), 'utf-8');
     const pkg = JSON.parse(content) as { gitHead?: string };
     const revision = typeof pkg.gitHead === 'string' ? pkg.gitHead.trim() : '';
-    return /^[0-9a-f]{7,40}$/i.test(revision) ? revision.slice(0, 12) : null;
+    return /^[0-9a-f]{7,40}$/i.test(revision) ? revision : null;
   } catch {
     return null;
   }

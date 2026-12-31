@@ -976,6 +976,33 @@ describe('frozen package-manager update ownership', () => {
     }
   });
 
+  it('preserves the full dev commit SHA from the clone for guidance links', () => {
+    const fullRevision = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+    let checkoutDir = '';
+    const result = runGlobalUpdate('github:Yeachan-Heo/oh-my-codex#dev', ((command: string, args: readonly string[]) => {
+      if (command === 'git' && args[0] === 'clone') {
+        checkoutDir = String(args[args.length - 1]);
+        mkdirSync(checkoutDir, { recursive: true });
+        writeFileSync(join(checkoutDir, 'package.json'), JSON.stringify({ version: '9.9.9-dev' }));
+        return okResult();
+      }
+      if (command === 'git' && args[0] === 'rev-parse') {
+        return { ...okResult(), stdout: `${fullRevision}\n` };
+      }
+      if (args.includes('pack')) {
+        writeFileSync(join(checkoutDir, 'omx.tgz'), 'tarball');
+        return { ...okResult(), stdout: JSON.stringify([{ filename: 'omx.tgz' }]) };
+      }
+      if (command === 'cargo') {
+        return { ...okResult(), status: null, error: new Error('ENOENT') };
+      }
+      return okResult();
+    }) as typeof import('node:child_process').spawnSync, 'linux', frozenNpmOwnership);
+
+    assert.equal(result.ok, true);
+    assert.equal(result.revision, fullRevision);
+  });
+
 });
 
 describe('dev update native runtime (#4255)', () => {
