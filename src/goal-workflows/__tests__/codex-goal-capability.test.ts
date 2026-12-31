@@ -1,20 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { realpathSync } from 'node:fs';
 import {
   buildCodexGoalToolCapabilityErrorMessage,
-  buildCodexGoalToolCapabilityFromCatalog,
-  CODEX_GOAL_TOOL_CATALOG_FILE,
-  canonicalizeCodexGoalToolName,
-  persistCodexGoalToolCatalogFromPayload,
-  readAvailableToolNamesFromPayload,
   resolveCodexGoalToolCapability,
 } from '../codex-goal-capability.js';
-import { dispatchCodexNativeHook } from '../../scripts/codex-native-hook.js';
-import { getBaseStateDir } from '../../mcp/state-paths.js';
 
 async function withTempRepo<T>(run: (cwd: string) => Promise<T>): Promise<T> {
   const cwd = await mkdtemp(join(realpathSync(tmpdir()), 'omx-codex-goal-capability-'));
@@ -25,131 +18,117 @@ async function withTempRepo<T>(run: (cwd: string) => Promise<T>): Promise<T> {
   }
 }
 
+async function withCodexHome<T>(home: string, run: () => Promise<T>): Promise<T> {
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+  }
+}
+
+async function writeUserConfig(home: string, content: string): Promise<string> {
+  await mkdir(home, { recursive: true });
+  const path = join(home, 'config.toml');
+  await writeFile(path, content);
+  return path;
+}
+
 describe('codex goal tool capability', () => {
-  it('classifies catalog tool names including namespaced and flattened goal tool forms', () => {
-    assert.equal(canonicalizeCodexGoalToolName('get_goal'), 'get_goal');
-    assert.equal(canonicalizeCodexGoalToolName('functions.create_goal'), 'create_goal');
-    assert.equal(canonicalizeCodexGoalToolName('functionsupdate_goal'), 'update_goal');
-    assert.equal(canonicalizeCodexGoalToolName('mcp__omx_goal__update_goal'), 'update_goal');
-    assert.equal(canonicalizeCodexGoalToolName('functionsget_goal_extra'), null);
-
-    const available = buildCodexGoalToolCapabilityFromCatalog([
-      'Read',
-      'get_goal',
-      'functions.create_goal',
-      'mcp__omx_goal__update_goal',
-    ]);
-    assert.equal(available.status, 'available');
-    assert.deepEqual(available.missingTools, []);
-
-    const missing = buildCodexGoalToolCapabilityFromCatalog(['get_goal', 'update_goal']);
-    assert.equal(missing.status, 'unavailable');
-    assert.deepEqual(missing.missingTools, ['create_goal']);
-    assert.equal(missing.reason, 'tool_catalog_missing_tools');
-    const message = buildCodexGoalToolCapabilityErrorMessage(missing);
-    assert.match(message, /get_goal, create_goal, and update_goal/);
-    assert.match(message, /Missing required native tool\(s\): create_goal/);
-    assert.match(message, /in_progress/);
-    assert.match(message, /\[features\]\.goals = true/);
-  });
-
-  it('reads tool names from hook payload array entries with string and object shapes', () => {
-    assert.deepEqual(
-      readAvailableToolNamesFromPayload({
-        available_tools: ['Read', { name: 'get_goal' }, { tool_name: 'create_goal' }, { toolName: 'update_goal' }],
-      }),
-      ['Read', 'get_goal', 'create_goal', 'update_goal'],
-    );
-    assert.equal(readAvailableToolNamesFromPayload({ availableTools: 'not-an-array' }), null);
-    assert.equal(readAvailableToolNamesFromPayload({}), null);
-  });
-
-  it('persists the active hook payload catalog and prefers it over config fallback', async () => {
+  it('treats goals = true with defer_goal_tools = true as unknown, not verified or blocked', async () => {
     await withTempRepo(async (cwd) => {
-      await mkdir(join(cwd, '.codex'), { recursive: true });
-      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = true\n');
-
-      await dispatchCodexNativeHook({
-        hook_event_name: 'SessionStart',
-        cwd,
-        session_id: 'native-goal-catalog-session',
-        source: 'startup',
-        available_tools: ['Read', 'get_goal', 'create_goal'],
-      }, { cwd });
-
-      const stateDir = getBaseStateDir(cwd);
-      const persisted = JSON.parse(await readFile(join(stateDir, CODEX_GOAL_TOOL_CATALOG_FILE), 'utf-8')) as {
-        available_tools: string[];
-        cwd: string;
-        source: string;
-      };
-      assert.deepEqual(persisted.available_tools, ['Read', 'get_goal', 'create_goal']);
-      assert.equal(persisted.cwd, cwd);
-      assert.equal(persisted.source, 'hook_payload_available_tools');
-
-      const capability = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(capability.status, 'unavailable');
-      assert.equal(capability.reason, 'tool_catalog_missing_tools');
-      assert.deepEqual(capability.missingTools, ['update_goal']);
-
-      await dispatchCodexNativeHook({
-        hook_event_name: 'PreToolUse',
-        cwd,
-        session_id: 'native-goal-catalog-session',
-        tool_name: 'Bash',
-        tool_input: { command: 'true' },
-        available_tools: ['get_goal', 'functions.create_goal', 'functions.update_goal'],
-      }, { cwd });
-      const available = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(available.status, 'available');
-      assert.deepEqual(available.missingTools, []);
+      const home = join(cwd, 'codex-home');
+      await withCodexHome(home, async () => {
+        await writeUserConfig(home, '[features]\ngoals = true\ndefer_goal_tools = true\n');
+        const capability = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(capability.status, 'unknown');
+        assert.equal(capability.reason, 'capability_unverified');
+        assert.equal(capability.configPath, join(home, 'config.toml'));
+      });
     });
   });
 
-  it('falls back to deterministic Codex config evidence and fails closed without it', async () => {
+  it('blocks only on effective goals = false and reports the setting plus refresh recovery', async () => {
     await withTempRepo(async (cwd) => {
-      const missingConfig = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(missingConfig.status, 'unknown');
-      assert.equal(missingConfig.reason, 'capability_unverified');
-
-      await mkdir(join(cwd, '.codex'), { recursive: true });
-      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = false\n');
-      const disabled = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(disabled.status, 'unavailable');
-      assert.equal(disabled.reason, 'config_goals_feature_disabled');
-
-      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = "maybe"\n');
-      const unset = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(unset.status, 'unknown');
-      assert.equal(unset.reason, 'config_goals_feature_unset');
-
-      await writeFile(join(cwd, '.codex', 'config.toml'), '[features\ngoals = true\n');
-      const unreadable = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(unreadable.status, 'unknown');
-      assert.equal(unreadable.reason, 'config_unreadable');
-
-      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = true\n');
-      const enabled = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(enabled.status, 'available');
-
-      await mkdir(getBaseStateDir(cwd), { recursive: true });
-      await writeFile(join(getBaseStateDir(cwd), CODEX_GOAL_TOOL_CATALOG_FILE), '{broken');
-      const corruptCatalog = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(corruptCatalog.status, 'unknown');
-      assert.equal(corruptCatalog.reason, 'tool_catalog_unreadable');
+      const home = join(cwd, 'codex-home');
+      await withCodexHome(home, async () => {
+        const userConfig = await writeUserConfig(home, '[features]\ngoals = false\ndefer_goal_tools = false\n');
+        const capability = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(capability.status, 'unavailable');
+        assert.equal(capability.reason, 'config_goals_feature_disabled');
+        assert.equal(capability.configPath, userConfig);
+        const message = buildCodexGoalToolCapabilityErrorMessage(capability);
+        assert.match(message, /get_goal, create_goal, and update_goal/);
+        assert.match(message, /\[features\]\.goals = true/);
+        assert.match(message, /refreshing the chat with `\/goal`/);
+        assert.match(message, /in_progress/);
+      });
     });
   });
 
-  it('ignores persisted catalogs from another workspace cwd', async () => {
+  it('proceeds without any config and with an unparsable config', async () => {
     await withTempRepo(async (cwd) => {
-      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
-        available_tools: ['get_goal', 'create_goal', 'update_goal'],
-      }, { cwd: join(cwd, 'other-workspace') });
+      const home = join(cwd, 'codex-home');
+      await withCodexHome(home, async () => {
+        const missing = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(missing.status, 'unknown');
+
+        const invalidPath = await writeUserConfig(home, '[features\ngoals = false\n');
+        const unreadable = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(unreadable.status, 'unknown');
+        assert.equal(unreadable.configPath, invalidPath);
+
+        await writeUserConfig(home, '[features]\ngoals = "not-a-boolean"\n');
+        const invalidType = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(invalidType.status, 'unknown');
+        assert.equal(invalidType.configPath, join(home, 'config.toml'));
+      });
+    });
+  });
+
+  it('uses Codex layer precedence: trusted project config overrides user config, untrusted config is ignored', async () => {
+    await withTempRepo(async (cwd) => {
+      await mkdir(join(cwd, '.git'), { recursive: true });
       await mkdir(join(cwd, '.codex'), { recursive: true });
       await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = false\n');
-      const capability = await resolveCodexGoalToolCapability(cwd);
-      assert.equal(capability.status, 'unavailable');
-      assert.equal(capability.reason, 'config_goals_feature_disabled');
+      const home = join(cwd, 'codex-home');
+      await withCodexHome(home, async () => {
+        await writeUserConfig(home, '[features]\ngoals = true\n');
+        const untrusted = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(untrusted.status, 'unknown');
+
+        await writeUserConfig(home, `[features]\ngoals = true\n\n[projects."${cwd}"]\ntrust_level = "trusted"\n`);
+        const trustedProjectFalse = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(trustedProjectFalse.status, 'unavailable');
+        assert.equal(trustedProjectFalse.reason, 'config_goals_feature_disabled');
+        assert.equal(trustedProjectFalse.configPath, join(cwd, '.codex', 'config.toml'));
+
+        await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = true\n');
+        await writeUserConfig(home, `[features]\ngoals = false\n\n[projects."${cwd}"]\ntrust_level = "trusted"\n`);
+        const trustedProjectTrue = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(trustedProjectTrue.status, 'unknown');
+      });
+    });
+  });
+
+  it('uses project-local Codex home config when project setup scope selects .codex', async () => {
+    await withTempRepo(async (cwd) => {
+      await mkdir(join(cwd, '.omx'), { recursive: true });
+      await mkdir(join(cwd, '.codex'), { recursive: true });
+      await writeFile(join(cwd, '.omx', 'setup-scope.json'), `${JSON.stringify({ scope: 'project' })}\n`);
+      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = false\ndefer_goal_tools = true\n');
+      const previous = process.env.CODEX_HOME;
+      delete process.env.CODEX_HOME;
+      try {
+        const capability = await resolveCodexGoalToolCapability(cwd);
+        assert.equal(capability.status, 'unavailable');
+        assert.equal(capability.reason, 'config_goals_feature_disabled');
+        assert.equal(capability.configPath, join(cwd, '.codex', 'config.toml'));
+      } finally {
+        if (previous !== undefined) process.env.CODEX_HOME = previous;
+      }
     });
   });
 });

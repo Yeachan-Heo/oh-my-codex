@@ -18,21 +18,38 @@ import {
 import { readHudConfig, readAllState, readUltragoalState } from '../../hud/state.js';
 import { renderHud } from '../../hud/render.js';
 import { parseCodexGoalSnapshot, reconcileCodexGoalSnapshot } from '../../goal-workflows/codex-goal-snapshot.js';
-import { persistCodexGoalToolCatalogFromPayload } from '../../goal-workflows/codex-goal-capability.js';
-import { getBaseStateDir } from '../../mcp/state-paths.js';
 import { ultragoalCommand, ULTRAGOAL_HELP } from '../ultragoal.js';
 
 async function withCwd<T>(run: (cwd: string) => Promise<T>): Promise<T> {
   const cwd = await mkdtemp(join(tmpdir(), 'omx-ultragoal-cli-'));
   const previous = process.cwd();
   try {
-    await mkdir(join(cwd, '.codex'), { recursive: true });
-    await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = true\n');
     process.chdir(cwd);
     return await run(cwd);
   } finally {
     process.chdir(previous);
     await rm(cwd, { recursive: true, force: true });
+  }
+}
+
+async function withProjectScopeConfig(cwd: string, configContent: string): Promise<void> {
+  await mkdir(join(cwd, '.omx'), { recursive: true });
+  await mkdir(join(cwd, '.codex'), { recursive: true });
+  await writeFile(join(cwd, '.omx', 'setup-scope.json'), `${JSON.stringify({ scope: 'project' })}\n`);
+  await writeFile(join(cwd, '.codex', 'config.toml'), configContent);
+}
+
+async function withCodexHome<T>(cwd: string, configContent: string, run: () => Promise<T>): Promise<T> {
+  const home = join(cwd, 'codex-home');
+  await mkdir(home, { recursive: true });
+  await writeFile(join(home, 'config.toml'), configContent);
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  try {
+    return await run();
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
   }
 }
 
@@ -593,12 +610,9 @@ describe('cli/ultragoal', () => {
     });
   });
 
-  it('issue #5122: proceeds with the normal Ultragoal handoff when the native goal-tool catalog exposes all required tools', async () => {
+  it('issue #5122: proceeds with the normal handoff for the reported goals=true and defer_goal_tools=true configuration', async () => {
     await withCwd(async (cwd) => {
-      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = false\n');
-      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
-        available_tools: ['Read', 'get_goal', 'functions.create_goal', 'mcp__omx_goal__update_goal'],
-      }, { cwd });
+      await withProjectScopeConfig(cwd, '[features]\ngoals = true\ndefer_goal_tools = true\n');
 
       const created = await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
       assert.equal(created.exitCode, undefined);
@@ -618,74 +632,103 @@ describe('cli/ultragoal', () => {
     });
   });
 
-  it('issue #5122: reports the native goal-tool capability gap before any story advances to in_progress', async () => {
+  it('issue #5122: blocks on effective goals=false before any story advances and leaves plan and ledger byte-identical', async () => {
     await withCwd(async (cwd) => {
-      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
-        available_tools: ['Read', 'get_goal', 'update_goal'],
-      }, { cwd });
+      await withCodexHome(cwd, '[features]\ngoals = false\n', async () => {
+        const created = await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+        assert.equal(created.exitCode, undefined);
+        const goalsPath = join(cwd, '.omx/ultragoal/goals.json');
+        const ledgerPath = join(cwd, '.omx/ultragoal/ledger.jsonl');
+        const goalsBefore = await readFile(goalsPath, 'utf-8');
+        const ledgerBefore = await readFile(ledgerPath, 'utf-8');
 
+        const next = await capture(() => ultragoalCommand(['complete-goals']));
+        assert.equal(next.exitCode, 1);
+        const stderr = next.stderr.join('\n');
+        assert.match(stderr, /get_goal, create_goal, and update_goal/);
+        assert.match(stderr, /effectively disables \[features\]\.goals/);
+        assert.match(stderr, /setting \[features\]\.goals = true/);
+        assert.match(stderr, /refreshing the chat with `\/goal`/);
+        assert.match(stderr, /No Ultragoal story was marked in_progress/);
+
+        assert.equal(await readFile(goalsPath, 'utf-8'), goalsBefore);
+        assert.equal(await readFile(ledgerPath, 'utf-8'), ledgerBefore);
+        const plan = JSON.parse(goalsBefore) as { goals: Array<{ status: string }>; activeGoalId?: string };
+        assert.equal(plan.goals[0]?.status, 'pending');
+        assert.equal(plan.activeGoalId, undefined);
+        assert.doesNotMatch(plan.goals.map((goal) => goal.status).join(','), /in_progress|complete/);
+
+        const status = await capture(() => ultragoalCommand(['status', '--json']));
+        assert.equal(status.exitCode, undefined);
+        const parsed = JSON.parse(status.stdout.join('\n')) as { summary: { complete: number; inProgress: number } };
+        assert.equal(parsed.summary.complete, 0);
+        assert.equal(parsed.summary.inProgress, 0);
+      });
+    });
+  });
+
+  it('issue #5122: blocks retry-failed without a retry ledger entry when goals are disabled', async () => {
+    await withCwd(async (cwd) => {
+      await withProjectScopeConfig(cwd, '[features]\ngoals = false\n');
       const created = await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
       assert.equal(created.exitCode, undefined);
       const goalsPath = join(cwd, '.omx/ultragoal/goals.json');
       const ledgerPath = join(cwd, '.omx/ultragoal/ledger.jsonl');
+      const plan = JSON.parse(await readFile(goalsPath, 'utf-8')) as {
+        goals: Array<Record<string, unknown>>;
+        updatedAt?: string;
+      };
+      const first = plan.goals[0];
+      assert.ok(first);
+      first.status = 'failed';
+      first.attempt = 1;
+      first.failedAt = '2026-01-01T00:00:00.000Z';
+      first.failureReason = 'synthetic retry fixture';
+      await writeFile(goalsPath, `${JSON.stringify(plan, null, 2)}\n`);
       const goalsBefore = await readFile(goalsPath, 'utf-8');
       const ledgerBefore = await readFile(ledgerPath, 'utf-8');
 
-      const next = await capture(() => ultragoalCommand(['complete-goals']));
-      assert.equal(next.exitCode, 1);
-      const stderr = next.stderr.join('\n');
-      assert.match(stderr, /get_goal/);
-      assert.match(stderr, /create_goal/);
-      assert.match(stderr, /update_goal/);
-      assert.match(stderr, /Missing required native tool\(s\): create_goal/);
-      assert.match(stderr, /No Ultragoal story was marked in_progress/);
-      assert.match(stderr, /\[features\]\.goals = true/);
-
+      const retried = await capture(() => ultragoalCommand(['complete-goals', '--retry-failed']));
+      assert.equal(retried.exitCode, 1);
+      assert.match(retried.stderr.join('\n'), /\[features\]\.goals = true/);
       assert.equal(await readFile(goalsPath, 'utf-8'), goalsBefore);
       assert.equal(await readFile(ledgerPath, 'utf-8'), ledgerBefore);
-      const plan = JSON.parse(goalsBefore) as { goals: Array<{ status: string }>; activeGoalId?: string };
-      assert.equal(plan.goals[0]?.status, 'pending');
-      assert.equal(plan.activeGoalId, undefined);
-      assert.doesNotMatch(plan.goals.map((goal) => goal.status).join(','), /in_progress|complete/);
-
-      const status = await capture(() => ultragoalCommand(['status', '--json']));
-      assert.equal(status.exitCode, undefined);
-      const parsed = JSON.parse(status.stdout.join('\n')) as { summary: { complete: number; inProgress: number } };
-      assert.equal(parsed.summary.complete, 0);
-      assert.equal(parsed.summary.inProgress, 0);
+      assert.doesNotMatch(await readFile(ledgerPath, 'utf-8'), /goal_retried|goal_started/);
+      const after = JSON.parse(await readFile(goalsPath, 'utf-8')) as { goals: Array<{ status: string }> };
+      assert.equal(after.goals[0]?.status, 'failed');
     });
   });
 
-  it('issue #5122: fails closed when no catalog evidence exists and goals feature is disabled or unreadable', async () => {
+  it('issue #5122: proceeds without config and with an unparsable config instead of treating absence as failure', async () => {
     await withCwd(async (cwd) => {
-      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = false\n');
+      const home = join(cwd, 'empty-codex-home');
+      await mkdir(home, { recursive: true });
+      const previous = process.env.CODEX_HOME;
+      process.env.CODEX_HOME = home;
+      try {
+        await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+        const next = await capture(() => ultragoalCommand(['complete-goals']));
+        assert.equal(next.exitCode, undefined, next.stderr.join('\n'));
+        const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as { goals: Array<{ status: string }> };
+        assert.equal(plan.goals[0]?.status, 'in_progress');
+      } finally {
+        if (previous === undefined) delete process.env.CODEX_HOME;
+        else process.env.CODEX_HOME = previous;
+      }
+    });
+
+    await withCwd(async (cwd) => {
+      await withProjectScopeConfig(cwd, '[features\ngoals = false\n');
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
-
-      const disabled = await capture(() => ultragoalCommand(['complete-goals']));
-      assert.equal(disabled.exitCode, 1);
-      assert.match(disabled.stderr.join('\n'), /explicitly disables \[features\]\.goals/);
-      assert.match(disabled.stderr.join('\n'), /get_goal, create_goal, and update_goal/);
-
-      await writeFile(join(cwd, '.codex', 'config.toml'), '[features]\ngoals = "not-a-boolean"\n');
-      const unset = await capture(() => ultragoalCommand(['complete-goals']));
-      assert.equal(unset.exitCode, 1);
-      assert.match(unset.stderr.join('\n'), /does not enable \[features\]\.goals/);
-
-      await rm(join(cwd, '.codex', 'config.toml'));
-      const unverified = await capture(() => ultragoalCommand(['complete-goals']));
-      assert.equal(unverified.exitCode, 1);
-      assert.match(unverified.stderr.join('\n'), /active Codex tool surface did not provide native goal-tool catalog/);
-
+      const next = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(next.exitCode, undefined, next.stderr.join('\n'));
       const plan = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as { goals: Array<{ status: string }> };
-      assert.equal(plan.goals[0]?.status, 'pending');
+      assert.equal(plan.goals[0]?.status, 'in_progress');
     });
   });
 
   it('issue #5122: keeps goal: null and available-tool runtime errors distinct from goal-tool absence', async () => {
-    await withCwd(async (cwd) => {
-      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
-        available_tools: ['get_goal', 'create_goal', 'update_goal'],
-      }, { cwd });
+    await withCwd(async () => {
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
       const next = await capture(() => ultragoalCommand(['complete-goals']));
       assert.equal(next.exitCode, undefined, next.stderr.join('\n'));
@@ -720,16 +763,12 @@ describe('cli/ultragoal', () => {
 
   it('issue #5122: does not mark a story complete or infer completion from shell state when the native snapshot is unavailable', async () => {
     await withCwd(async (cwd) => {
-      await persistCodexGoalToolCatalogFromPayload(getBaseStateDir(cwd), {
-        available_tools: ['Read'],
-      }, { cwd });
+      await withProjectScopeConfig(cwd, '[features]\ngoals = true\ndefer_goal_tools = true\n');
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- First milestone']));
+      const next = await capture(() => ultragoalCommand(['complete-goals']));
+      assert.equal(next.exitCode, undefined, next.stderr.join('\n'));
       const goalsPath = join(cwd, '.omx/ultragoal/goals.json');
       const before = await readFile(goalsPath, 'utf-8');
-
-      const next = await capture(() => ultragoalCommand(['complete-goals']));
-      assert.equal(next.exitCode, 1);
-      assert.equal(await readFile(goalsPath, 'utf-8'), before);
 
       const checkpoint = await capture(() => ultragoalCommand([
         'checkpoint', '--goal-id', 'G001-first-milestone', '--status', 'complete',

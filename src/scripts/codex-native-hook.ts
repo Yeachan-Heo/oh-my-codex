@@ -216,7 +216,6 @@ import {
   isExplicitNullGoalReadback,
   unwrapNativeGoalResponse,
 } from "../goal-workflows/codex-goal-snapshot.js";
-import { persistCodexGoalToolCatalogFromPayload } from "../goal-workflows/codex-goal-capability.js";
 import { getRunContinuationSnapshot, shouldContinueRun } from "../runtime/run-loop.js";
 import {
   GOAL_READBACK_RECOVERY,
@@ -23985,15 +23984,6 @@ export async function dispatchCodexNativeHook(
     canonicalSessionId = safeString(currentSessionState?.session_id).trim();
   }
 
-  if (!declaredTeamWorker && !isSubagentSessionStart && !safeString(payload.agent_id ?? payload.agentId).trim()) {
-    const catalogSessionId = normalizeSessionId(canonicalSessionId)
-      ?? normalizeSessionId(rawPayloadSessionAlias)
-      ?? normalizeSessionId(nativeSessionId);
-    await persistCodexGoalToolCatalogFromPayload(stateDir, payload, {
-      cwd,
-      ...(catalogSessionId ? { sessionId: catalogSessionId } : {}),
-    }).catch(() => {});
-  }
 
   if (hookEventName === "Stop") {
     const stopPayloadSessionId = readPayloadSessionId(payload);

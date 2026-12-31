@@ -1807,12 +1807,21 @@ function validateQualityGate(value: unknown, requiredInvariants: readonly Requir
 
 export async function startNextUltragoal(cwd: string, options: StartNextOptions = {}): Promise<{ plan: UltragoalPlan; goal: UltragoalItem | null; resumed: boolean; done: boolean }> {
   return withUltragoalMutationLock(cwd, async () => {
-  const plan = await readUltragoalPlanUnderLock(cwd);
+  const rawPlan = await readUltragoalPlanFile(cwd);
+  const rawAggregateComplete = rawPlan.aggregateCompletion?.status === 'complete';
+  const wouldActivate = !rawAggregateComplete && (
+    rawPlan.goals.some((goal) => goal.status === 'in_progress' && isScheduleEligibleGoal(goal))
+    || rawPlan.goals.some((goal) => goal.status === 'pending' && isScheduleEligible(goal))
+    || (options.retryFailed === true && rawPlan.goals.some((goal) => goal.status === 'failed' && !goal.nonRetriable && isScheduleEligible(goal)))
+  );
+  if (wouldActivate && options.ensureCodexGoalToolCapability) await options.ensureCodexGoalToolCapability();
+  const plan = requiresAggregateObjectiveMigration(rawPlan, ultragoalStatePathPrefix(cwd))
+    ? await migrateAggregateObjectiveUnderLock(cwd, rawPlan)
+    : rawPlan;
   const now = iso(options.now);
   if (plan.aggregateCompletion?.status === 'complete') return { plan, goal: null, resumed: false, done: true };
   const existing = plan.goals.find((goal) => goal.status === 'in_progress' && isScheduleEligibleGoal(goal));
   if (existing) {
-    if (options.ensureCodexGoalToolCapability) await options.ensureCodexGoalToolCapability();
     await appendLedger(cwd, { ts: now, event: 'goal_resumed', goalId: existing.id, status: existing.status, message: 'Resuming active ultragoal' });
     return { plan, goal: existing, resumed: true, done: false };
   }
@@ -1824,7 +1833,6 @@ export async function startNextUltragoal(cwd: string, options: StartNextOptions 
     if (next) retried = true;
   }
   if (!next) return { plan, goal: null, resumed: false, done: isUltragoalDone(plan) };
-  if (options.ensureCodexGoalToolCapability) await options.ensureCodexGoalToolCapability();
   if (retried && next) await appendLedger(cwd, { ts: now, event: 'goal_retried', goalId: next.id, status: 'pending', message: next.failureReason });
 
   next.status = 'in_progress';

@@ -227,7 +227,7 @@ async function readJsonIfExists<T>(path: string): Promise<T | null> {
 
 async function assertCodexGoalToolCapability(cwd: string): Promise<void> {
   const capability = await resolveCodexGoalToolCapability(cwd);
-  if (capability.status === 'available') return;
+  if (capability.status !== 'unavailable') return;
   throw new UltragoalError(buildCodexGoalToolCapabilityErrorMessage(capability));
 }
 
