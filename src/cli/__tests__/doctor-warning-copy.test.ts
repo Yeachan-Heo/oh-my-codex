@@ -522,7 +522,7 @@ command = "node"
 			await writeFile(
 				join(codexDir, "config.toml"),
 				[
-					'developer_instructions = "You have oh-my-codex installed through Codex plugin mode. AGENTS.md is the orchestration brain and main control surface."',
+					'developer_instructions = ' + JSON.stringify("<omx version=\"1\">\nFollow the applicable `AGENTS.md` and active OMX skill for workflow routing and execution gates.\n</omx>"),
 					"plugin_hooks = true",
 					"goals = true",
 					"",

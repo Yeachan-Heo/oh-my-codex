@@ -81,6 +81,7 @@ import {
 	migrateManagedCodexHookTrustStateCoordinatesAfterRemovingManaged,
 	OMX_DEVELOPER_INSTRUCTIONS,
 	OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
+	PREVIOUS_OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
 	hasFirstPartyOmxMcpRegistrations,
 	extractFirstPartyOmxMcpSections,
 	stripFirstPartyOmxMcpSections,
@@ -3433,6 +3434,14 @@ function classifyPluginDeveloperInstructions(
 	}
 	if (
 		normalized ===
+		normalizeDeveloperInstructionsText(
+			PREVIOUS_OMX_PLUGIN_DEVELOPER_INSTRUCTIONS,
+		)
+	) {
+		return "historical";
+	}
+	if (
+		normalized ===
 		normalizeDeveloperInstructionsText(LEGACY_PLUGIN_DEVELOPER_INSTRUCTIONS)
 	) {
 		return "historical";
@@ -3573,7 +3582,8 @@ async function resolvePluginDeveloperInstructionsDecision(
 	return {
 		action: "preserve",
 		state: "custom",
-		reason: "custom or unknown developer_instructions preserved",
+		reason:
+			"custom or unknown developer_instructions preserved (mismatch with previous OMX plugin-mode default)",
 	};
 }
 
