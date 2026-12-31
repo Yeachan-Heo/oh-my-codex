@@ -11,7 +11,10 @@ import {
   resolvePersistedApprovedTeamExecutionContinuityState,
   writePersistedApprovedTeamExecutionBinding,
 } from '../approved-execution.js';
-import { renderLeaderOwnedUltragoalContextSection } from '../ultragoal-context.js';
+import {
+  renderLeaderOwnedUltragoalContextSection,
+  renderUltragoalCheckpointGuidanceText,
+} from '../ultragoal-context.js';
 import type { ApprovedExecutionLaunchHint } from '../../planning/artifacts.js';
 
 async function withUnboxedOmxRoot<T>(fn: () => Promise<T>): Promise<T> {
@@ -82,6 +85,29 @@ describe('approved execution binding', () => {
     assert.match(section, /--codex-goal-json/);
     assert.match(section, /workers do not own Ultragoal goal state/);
     assert.match(section, /fresh_leader_get_goal_required/);
+    assert.match(section, /--strict/);
+    assert.match(section, /--quality-gate-json/);
+  });
+
+  it('renders strict final checkpoint guidance with both --strict and --quality-gate-json', () => {
+    const context = {
+      kind: 'leader_owned_ultragoal_context' as const,
+      goalsPath: '.omx/ultragoal/goals.json' as const,
+      ledgerPath: '.omx/ultragoal/ledger.jsonl' as const,
+      activeGoalId: 'G001-team-runtime-bridge',
+      codexGoalMode: 'aggregate' as const,
+      checkpointPolicy: 'fresh_leader_get_goal_required' as const,
+    };
+
+    const lines = renderUltragoalCheckpointGuidanceText(context);
+    const strictLine = lines.find((line) => line.trimStart().startsWith('final_strict_story:'));
+    assert.ok(strictLine, 'guidance text must include a strict final checkpoint command');
+    assert.match(strictLine, /--quality-gate-json/);
+    assert.match(strictLine, /--strict/);
+
+    const ordinaryLine = lines.find((line) => line.trimStart().startsWith('final_story:'));
+    assert.ok(ordinaryLine, 'ordinary final checkpoint template must remain available');
+    assert.doesNotMatch(ordinaryLine, /--strict/);
   });
 
   it('buildApprovedTeamHandoffSection stays undefined outside Team handoffs', () => {
