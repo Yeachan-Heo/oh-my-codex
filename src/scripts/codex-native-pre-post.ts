@@ -1450,7 +1450,8 @@ function matchShellRedirectionOperator(
 
 // Local shell pre-pass for the omx team/hud detector: remove heredoc bodies
 // (honoring quotes, comments, arithmetic, here-strings, multiple heredocs per
-// line and `<<-` tab indentation), redirection operator+target pairs, and
+// line and `<<-` tab indentation), redirection operator+target pairs,
+// comments (the tokenizer would read their quotes as shell quotes), and
 // heredocs nested in double-quoted `$(...)` command substitutions while
 // preserving quoted text. Shared removeHereDocBodies and the tokenizer stay
 // unchanged for the question/apply_patch/git guards.
@@ -1622,10 +1623,7 @@ function prepareOmxSubcommandShellCommand(command: string): string {
       }
 
       if (atWordBoundary && char === "#") {
-        while (index < command.length && command[index] !== "\n") {
-          out.push(command[index] ?? "");
-          index += 1;
-        }
+        while (index < command.length && command[index] !== "\n") index += 1;
         continue;
       }
 
