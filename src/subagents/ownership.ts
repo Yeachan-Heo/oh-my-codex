@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { normalizeSessionId, type SessionState } from '../hooks/session.js';
+import { normalizeSessionId } from '../hooks/session.js';
 import { listRolloutFiles, resolveSessionSearchCodexHomeDirs } from '../session-history/search.js';
 import type { SubagentTrackingState } from './tracker.js';
 
@@ -87,7 +87,7 @@ function hasChildSessionShape(payload: JsonObject): boolean {
   return stringValue(payload.thread_source)?.toLowerCase() === 'subagent';
 }
 
-function isProvenRootSessionPayload(payload: JsonObject, threadId: string): boolean {
+export function isProvenRootSessionPayload(payload: JsonObject, threadId: string): boolean {
   if (normalizeSessionId(payload.id) !== threadId) return false;
   if (parentDeclarationCount(payload) > 0) return false;
   if (hasChildSessionShape(payload)) return false;
@@ -113,27 +113,21 @@ async function readTranscriptSessionMetaById(cwd: string, threadId: string): Pro
   return null;
 }
 
-function selectedPointerRootAliases(pointerState: SessionState | undefined): Set<string> {
-  if (!pointerState) return new Set();
-  return new Set([
-    pointerState.session_id,
-    pointerState.native_session_id,
-    pointerState.previous_native_session_id,
-    pointerState.owner_omx_session_id,
-    pointerState.owner_codex_session_id,
-    pointerState.codex_session_id,
-  ].map(normalizeSessionId).filter((value): value is string => Boolean(value)));
+export async function isProvenRootThreadTranscript(cwd: string, threadId: string): Promise<boolean> {
+  const normalizedThreadId = normalizeSessionId(threadId);
+  if (!normalizedThreadId) return false;
+  const payload = await readTranscriptSessionMetaById(cwd, normalizedThreadId);
+  return Boolean(payload && isProvenRootSessionPayload(payload, normalizedThreadId));
 }
 
 /**
  * Resolve notify thread ownership from already-recorded child state or exact
- * root transcript metadata. The session pointer is never standalone root proof.
+ * root transcript metadata. The session pointer alone is never root proof.
  */
 export async function resolveNotifyThreadOwnership(options: {
   cwd: string;
   sessionId: string;
   threadId: string;
-  pointerState?: SessionState;
   trackerState?: SubagentTrackingState;
 }): Promise<ThreadOwnership> {
   const sessionId = normalizeSessionId(options.sessionId);
@@ -143,12 +137,5 @@ export async function resolveNotifyThreadOwnership(options: {
   const existing = options.trackerState?.sessions?.[sessionId]?.threads?.[threadId];
   if (existing?.kind === 'subagent') return 'subagent';
 
-  const rootAliases = selectedPointerRootAliases(options.pointerState);
-  const isSelectedRootThread = rootAliases.size > 0
-    ? rootAliases.has(threadId)
-    : threadId === sessionId;
-  if (!isSelectedRootThread) return 'unknown';
-
-  const payload = await readTranscriptSessionMetaById(options.cwd, threadId);
-  return payload && isProvenRootSessionPayload(payload, threadId) ? 'leader' : 'unknown';
+  return await isProvenRootThreadTranscript(options.cwd, threadId) ? 'leader' : 'unknown';
 }

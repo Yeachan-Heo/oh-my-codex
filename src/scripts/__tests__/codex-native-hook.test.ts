@@ -25857,11 +25857,19 @@ exit 0
 
   it("lets omx cancel terminalize Autopilot deep-interview even when the skill mirror advanced (#3344)", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "omx-native-hook-3344-cancel-mismatch-"));
+    const priorCodexHome = process.env.CODEX_HOME;
     try {
       const stateDir = join(cwd, ".omx", "state");
       const sessionId = "sess-3344-cancel-mismatch";
       const leaderThreadId = "thread-3344-cancel-mismatch";
       await writeNativeMappedSessionState(cwd, stateDir, sessionId, leaderThreadId, leaderThreadId);
+      const codexHome = join(cwd, ".codex");
+      process.env.CODEX_HOME = codexHome;
+      await mkdir(join(codexHome, "sessions"), { recursive: true });
+      await writeFile(
+        join(codexHome, "sessions", `rollout-${leaderThreadId}.jsonl`),
+        `${JSON.stringify({ type: "session_meta", payload: { id: leaderThreadId, session_id: leaderThreadId, cwd, source: "cli" } })}\n`,
+      );
       await writeJson(join(stateDir, "sessions", sessionId, "skill-active-state.json"), {
         active: true,
         skill: "autopilot",
@@ -25911,6 +25919,8 @@ exit 0
       assert.equal(nextSkill.active, false);
       assert.equal(nextSkill.phase, "cancelled");
     } finally {
+      if (priorCodexHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = priorCodexHome;
       await rm(cwd, { recursive: true, force: true });
     }
   });

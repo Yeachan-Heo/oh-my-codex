@@ -780,6 +780,7 @@ async function main() {
 
   // 0.5. Track leader + native subagent thread activity (lead session only)
   if (!isTeamWorker && canWriteLeaderScopedState) {
+    notifyThreadOwnership = 'unknown';
     try {
       const threadId = safeString(payload['thread-id'] || payload.thread_id || '');
       const turnId = safeString(payload['turn-id'] || payload.turn_id || '');
@@ -796,7 +797,6 @@ async function main() {
           cwd,
           sessionId: effectiveSessionId,
           threadId,
-          pointerState: leaderWriteDecision?.pointerState,
           ...(trackingState ? { trackerState: trackingState } : {}),
         });
         notifyThreadOwnership = ownership;
@@ -835,6 +835,9 @@ async function main() {
       // Non-critical: tracking must never block the hook
     }
   }
+  const canApplyLeaderScopedEffects = !isTeamWorker
+    && canWriteLeaderScopedState
+    && (notifyThreadOwnership === 'leader' || notifyThreadOwnership === 'subagent');
 
   // 1. Log the turn
   const normalizedInputMessages = normalizeInputMessages(payload);
@@ -862,12 +865,23 @@ async function main() {
     return;
   }
 
+  if (!isTeamWorker && canWriteLeaderScopedState && notifyThreadOwnership === 'unknown') {
+    await logNotifyHookEvent(logsDir, {
+      timestamp: new Date().toISOString(),
+      level: 'warn',
+      type: 'notify_ownership_unproven',
+      reason: 'thread_ownership_unproven',
+      effect: 'leader_scoped_notify_effects_withheld',
+      session_id: getEffectiveSessionId(),
+      thread_id: safeString(payload['thread-id'] || payload.thread_id || ''),
+    }).catch(() => {});
+  }
 
   // #3497: ralph-session-resume gating deleted; notify-hook is notifications/team-dispatch only.
 
   // 2. Update active mode state (increment iteration)
   // GUARD: Skip when running inside a team worker to prevent state corruption
-  if (!isTeamWorker && canWriteLeaderScopedState) {
+  if (canApplyLeaderScopedEffects) {
     try {
       const scopedDirs = await getScopedStateDirsForCurrentSession(stateDir, getEffectiveSessionId());
       for (const scopedDir of scopedDirs) {
@@ -998,7 +1012,7 @@ async function main() {
   }
 
   // 4. Write HUD state summary for `omx hud` (lead session only)
-  if (!isTeamWorker && canWriteLeaderScopedState) {
+  if (canApplyLeaderScopedEffects) {
     try {
       const scope = leaderWriteDecision?.scope;
       if (!scope) return;
@@ -1035,7 +1049,7 @@ async function main() {
   let skillSyncResult: Awaited<ReturnType<typeof syncSkillStateFromTurn>> | null = null;
 
   // 4.45. Skill activation tracking: update skill-active-state.json before any nudge logic.
-  if (isTeamWorker || canWriteLeaderScopedState) {
+  if (isTeamWorker || canApplyLeaderScopedEffects) {
     if (latestUserInput) {
       await recordNotifySkillActivationNonFatal({
         stateDir,
@@ -1095,7 +1109,7 @@ async function main() {
 
   // 5. Optional tmux prompt injection workaround (non-fatal, opt-in)
   // Skip for team workers - only the lead should inject prompts
-  if (!isTeamWorker && canWriteLeaderScopedState) {
+  if (canApplyLeaderScopedEffects) {
     try {
       await handleTmuxInjection({ payload, cwd, stateDir, logsDir, context: leaderWriteDecision!.context });
     } catch {
@@ -1104,7 +1118,7 @@ async function main() {
   }
 
   // 5.5. Opportunistic team dispatch drain (leader session only).
-  if (!isTeamWorker && canWriteLeaderScopedState) {
+  if (canApplyLeaderScopedEffects) {
     try {
       await drainPendingTeamDispatch({ cwd, stateDir, logsDir, maxPerTick: 5 } as any);
     } catch {
@@ -1113,7 +1127,7 @@ async function main() {
   }
 
   // 6. Team leader nudge (lead session only): remind the leader to check teammate/mailbox state.
-  if (!isTeamWorker && canWriteLeaderScopedState && !deepInterviewStateActive) {
+  if (canApplyLeaderScopedEffects && !deepInterviewStateActive) {
     try {
       await maybeNudgeTeamLeader({ cwd, stateDir, logsDir, preComputedLeaderStale });
     } catch {
@@ -1125,7 +1139,7 @@ async function main() {
   await dispatchTurnCompleteHookEvents(payload, cwd, payloadSessionId, getEffectiveSessionId());
 
   // 8. Dispatch session-idle lifecycle notification (lead session only, best effort)
-  if (!isTeamWorker) {
+  if (canApplyLeaderScopedEffects) {
     try {
       const { notifyLifecycle } = await import('../notifications/index.js');
       const {
@@ -1195,7 +1209,7 @@ async function main() {
 
   // 9. Auto-nudge: detect Codex stall patterns and automatically send a continuation prompt.
   //    Works for both leader and worker contexts.
-  if ((isTeamWorker || canWriteLeaderScopedState) && (!deepInterviewStateActive || deepInterviewInputLockActive)) {
+  if ((isTeamWorker || canApplyLeaderScopedEffects) && (!deepInterviewStateActive || deepInterviewInputLockActive)) {
     try {
       await maybeAutoNudge({
         cwd,
@@ -1211,7 +1225,7 @@ async function main() {
   }
 
   // 10.5. Visual verdict persistence (non-fatal, observable – issue #421)
-  if (!isTeamWorker) {
+  if (canApplyLeaderScopedEffects) {
     try {
       const { maybePersistVisualVerdict } = await import('./notify-hook/visual-verdict.js');
       await maybePersistVisualVerdict({
@@ -1240,7 +1254,7 @@ async function main() {
 
   // 10. Code simplifier: delegate recently modified files for simplification.
   //     Opt-in via ~/.omx/config.json: { "codeSimplifier": { "enabled": true } }
-  if (!isTeamWorker && canWriteLeaderScopedState) {
+  if (canApplyLeaderScopedEffects) {
     try {
       const { processCodeSimplifier } = await import('../hooks/code-simplifier/index.js');
       const csResult = processCodeSimplifier(cwd, stateDir);

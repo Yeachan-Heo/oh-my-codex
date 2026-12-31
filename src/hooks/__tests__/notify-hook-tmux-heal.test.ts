@@ -40,6 +40,16 @@ async function writeJson(path: string, value: unknown): Promise<void> {
   await writeFile(path, JSON.stringify(value, null, 2));
 }
 
+async function writeRootTranscript(cwd: string, threadId: string): Promise<string> {
+  const codexHome = join(cwd, '.codex');
+  await mkdir(join(codexHome, 'sessions'), { recursive: true });
+  await writeFile(
+    join(codexHome, 'sessions', `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, cwd, source: 'cli' } })}\n`,
+  );
+  return codexHome;
+}
+
 async function readJson<T>(path: string): Promise<T> {
   return JSON.parse(await readFile(path, 'utf-8')) as T;
 }
@@ -640,6 +650,7 @@ exit 1
       await writeFile(fakeTmuxPath, fakeTmux);
       await chmod(fakeTmuxPath, 0o755);
 
+      const codexHome = await writeRootTranscript(cwd, 'thread-tagged-instance');
       const payload = {
         cwd,
         type: 'agent-turn-complete',
@@ -655,6 +666,7 @@ exit 1
         env: {
           ...process.env,
           PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+          CODEX_HOME: codexHome,
           OMX_TEAM_WORKER: '',
         },
       });
@@ -755,6 +767,7 @@ exit 1
       await writeFile(fakeTmuxPath, fakeTmux);
       await chmod(fakeTmuxPath, 0o755);
 
+      const codexHome = await writeRootTranscript(cwd, 'thread-wrong-instance');
       const payload = {
         cwd,
         type: 'agent-turn-complete',
@@ -770,6 +783,7 @@ exit 1
         env: {
           ...process.env,
           PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+          CODEX_HOME: codexHome,
           OMX_TEAM_WORKER: '',
         },
       });

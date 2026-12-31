@@ -11,13 +11,32 @@ import { reconcileRalplanAdvisory } from '../../ralplan/advisory.js';
 import { activateOrResumeRalplanAdvisory } from '../../ralplan/advisory-activation.js';
 
 const roots: string[] = [];
+const originalCodexHome = process.env.CODEX_HOME;
+const sharedCodexHome = join(tmpdir(), `omx-advisory-cli-codex-${process.pid}`);
+async function writeProvenRootTranscript(threadId: string): Promise<void> {
+  process.env.CODEX_HOME = sharedCodexHome;
+  const sessionsDir = join(sharedCodexHome, 'sessions');
+  await mkdir(sessionsDir, { recursive: true });
+  await writeFile(
+    join(sessionsDir, `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, source: 'cli' } })}\n`,
+  );
+}
 const activateRalplanAdvisory = async (input: {
   cwd: string; sessionId: string; rootThreadId: string; activationTurnId: string;
   generationId?: string; nowIso?: string;
-}) => (await activateOrResumeRalplanAdvisory({
-  ...input, prompt: '$ralplan --advisory cli fixture', producer: 'native', threadKind: 'root-or-drift',
-})).activation;
-afterEach(async () => Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true }))));
+}) => {
+  await writeProvenRootTranscript(input.rootThreadId);
+  return (await activateOrResumeRalplanAdvisory({
+    ...input, prompt: '$ralplan --advisory cli fixture', producer: 'native', threadKind: 'root-or-drift',
+  })).activation;
+};
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  await rm(sharedCodexHome, { recursive: true, force: true });
+  if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = originalCodexHome;
+});
 
 async function commitActivation(cwd: string, sessionId: string, activation: Awaited<ReturnType<typeof activateRalplanAdvisory>>): Promise<void> {
   const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);

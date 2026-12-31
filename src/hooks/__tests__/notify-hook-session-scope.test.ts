@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'fs/promises';
-import { existsSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
 import { spawnSync } from 'child_process';
@@ -14,11 +14,22 @@ import { readSubagentTrackingState, recordSubagentTurnForSession, recordNativeSu
 function runNotifyHook(payload: Record<string, unknown>, env: NodeJS.ProcessEnv = {}) {
   const testDir = dirname(fileURLToPath(import.meta.url));
   const repoRoot = join(testDir, '..', '..', '..');
+  const cwd = typeof payload.cwd === 'string' ? payload.cwd : '';
+  const codexHome = env.CODEX_HOME || (cwd ? join(cwd, '.codex') : '');
+  const threadId = String(payload['thread-id'] ?? payload.thread_id ?? payload.session_id ?? payload['session-id'] ?? '');
+  if (codexHome && threadId) {
+    mkdirSync(join(codexHome, 'sessions'), { recursive: true });
+    writeFileSync(
+      join(codexHome, 'sessions', `rollout-${threadId}.jsonl`),
+      `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, cwd, source: 'cli' } })}\n`,
+    );
+  }
   return spawnSync(process.execPath, ['dist/scripts/notify-hook.js', JSON.stringify(payload)], {
     cwd: repoRoot,
     encoding: 'utf-8',
     env: {
       ...process.env,
+      ...(codexHome ? { CODEX_HOME: codexHome } : {}),
       OMX_TEAM_WORKER: '',
       TMUX: '',
       TMUX_PANE: '',
@@ -249,7 +260,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         cwd: wd,
       }));
 
-      const result = spawnSync(process.execPath, ['dist/scripts/notify-hook.js', JSON.stringify({
+      const result = runNotifyHook({
         cwd: wd,
         session_id: nativeSessionId,
         type: 'agent-turn-complete',
@@ -257,17 +268,7 @@ describe('notify-hook session-scoped iteration updates', () => {
         turn_id: 'tu-fork',
         input_messages: ['$ultragoal continue'],
         last_assistant_message: 'ok',
-      })], {
-        cwd: join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..'),
-        encoding: 'utf-8',
-        env: {
-          ...process.env,
-          OMX_SESSION_ID: forkSessionId,
-          OMX_TEAM_WORKER: '',
-          TMUX: '',
-          TMUX_PANE: '',
-        },
-      });
+      }, { OMX_SESSION_ID: forkSessionId });
       assert.equal(result.status, 0, result.stderr || result.stdout);
 
       assert.equal(existsSync(join(forkDir, 'hud-state.json')), true);

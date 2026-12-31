@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isProvenRootThreadTranscript } from '../subagents/ownership.js';
 import { readSubagentTrackingStateStrict } from '../subagents/tracker.js';
 import { pinDirectory as pinPlatformDirectory } from './documented-leader-preflight.js';
 
@@ -408,8 +409,12 @@ export async function projectAdvisoryReviewLifecycle(input: {
   const architectThread = session?.threads[input.architect.threadId];
   const criticThread = session?.threads[input.critic.threadId];
   const generationScope = `ralplan-advisory:${input.generationId}`;
-  if (!session || session.session_id !== input.sessionId || session.leader_thread_id !== input.rootThreadId
-    || !architectThread || !criticThread
+  if (!session || session.session_id !== input.sessionId
+    || (session.leader_thread_id !== undefined && session.leader_thread_id !== input.rootThreadId)
+    || !(await isProvenRootThreadTranscript(input.cwd, input.rootThreadId))) {
+    throw new Error('ralplan_advisory_tracker_evidence_invalid');
+  }
+  if (!architectThread || !criticThread
     || architectThread.kind !== 'subagent' || criticThread.kind !== 'subagent'
     || architectThread.provenance_kind !== 'native_subagent' || criticThread.provenance_kind !== 'native_subagent'
     || architectThread.direct_child_root_id !== input.rootThreadId || criticThread.direct_child_root_id !== input.rootThreadId

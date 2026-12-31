@@ -41,7 +41,20 @@ async function readScopedRalplanState(cwd: string, sessionId: string): Promise<R
   return JSON.parse(await readFile(sessionStatePath(cwd, sessionId), 'utf-8'));
 }
 
+const sharedCodexHome = join(tmpdir(), `omx-ralplan-runtime-codex-${process.pid}`);
+const originalCodexHome = process.env.CODEX_HOME;
+
+async function writeProvenRuntimeRootTranscript(threadId: string): Promise<void> {
+  process.env.CODEX_HOME = sharedCodexHome;
+  await mkdir(join(sharedCodexHome, 'sessions'), { recursive: true });
+  await writeFile(
+    join(sharedCodexHome, 'sessions', `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, source: 'cli' } })}\n`,
+  );
+}
+
 async function writeNativeSubagentTracking(cwd: string, sessionId: string, postActivation = false): Promise<void> {
+  await writeProvenRuntimeRootTranscript('thread-leader');
   const architectCompletedAt = postActivation ? new Date(Date.now() + 1_000).toISOString() : '2026-05-28T00:00:00.000Z';
   const criticStartedAt = postActivation ? new Date(Date.now() + 2_000).toISOString() : '2026-05-28T00:05:00.000Z';
   const criticCompletedAt = postActivation ? new Date(Date.now() + 3_000).toISOString() : '2026-05-28T00:10:00.000Z';
@@ -184,13 +197,16 @@ describe('ralplan runtime', () => {
     delete process.env.OMX_SESSION_ID;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     __setRalplanAdvisoryLifecycleHooksForTests({});
     for (const key of ['OMX_ROOT', 'OMX_STATE_ROOT', 'OMX_TEAM_STATE_ROOT', 'OMX_SESSION_ID'] as const) {
       const value = savedOmxEnv[key];
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+    await rm(sharedCodexHome, { recursive: true, force: true });
+    if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = originalCodexHome;
   });
 
   it('preserves the primary failure when Advisory reconciliation verification throws', async () => {

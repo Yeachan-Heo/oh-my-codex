@@ -10,6 +10,7 @@ import {
   readSubagentTrackingState,
   recordNativeSubagentAuthorityObservation,
 } from '../../subagents/tracker.js';
+import { projectAdvisoryReviewLifecycle } from '../../ralplan/advisory-evidence.js';
 import { dispatchCodexNativeHook } from '../codex-native-hook.js';
 
 const TRACKED_ENV_KEYS = [
@@ -131,6 +132,95 @@ describe('issue #5002 explicit Leader ownership proof', () => {
       },
     });
     return path;
+  }
+
+  async function writeAdvisoryFixtures(sessionId: string, rootId: string, leaderThreadId?: string) {
+    await mkdir(join(cwd, '.omx', 'plans'), { recursive: true });
+    await mkdir(join(cwd, '.omx', 'artifacts'), { recursive: true });
+    await writeFile(join(cwd, '.omx', 'plans', 'plan.md'), '# plan\n');
+    await writeFile(join(cwd, '.omx', 'artifacts', 'architect.md'), 'APPROVE\n');
+    await writeFile(join(cwd, '.omx', 'artifacts', 'critic.md'), 'APPROVE\n');
+    const thread = (threadId: string, role: string, firstSeen: string, completed: string) => ({
+      thread_id: threadId,
+      kind: 'subagent',
+      role,
+      provenance_kind: 'native_subagent',
+      direct_child_root_id: rootId,
+      direct_child_parent_id: rootId,
+      scope: 'ralplan-advisory:generation-first-turn',
+      first_seen_at: firstSeen,
+      last_seen_at: completed,
+      completed_at: completed,
+      turn_count: 1,
+    });
+    await writeJson(join(cwd, '.omx', 'state', 'subagent-tracking.json'), {
+      schemaVersion: 1,
+      sessions: {
+        [sessionId]: {
+          session_id: sessionId,
+          ...(leaderThreadId ? { leader_thread_id: leaderThreadId } : {}),
+          updated_at: '2026-08-28T00:00:03.000Z',
+          threads: {
+            architect: thread('architect', 'architect', '2026-08-28T00:00:00.000Z', '2026-08-28T00:00:01.000Z'),
+            critic: thread('critic', 'critic', '2026-08-28T00:00:02.000Z', '2026-08-28T00:00:03.000Z'),
+          },
+        },
+      },
+    });
+  }
+
+  function advisoryLifecycleInput(sessionId: string, rootId: string) {
+    return {
+      cwd,
+      sessionId,
+      generationId: 'generation-first-turn',
+      activationTurnId: 'turn-a',
+      activationCreatedAt: '2026-08-27T23:59:59.000Z',
+      rootThreadId: rootId,
+      iteration: 1,
+      planPaths: ['.omx/plans/plan.md'],
+      architect: { threadId: 'architect', artifactPath: '.omx/artifacts/architect.md', verdict: 'approve' },
+      critic: { threadId: 'critic', artifactPath: '.omx/artifacts/critic.md', verdict: 'approve' },
+    };
+  }
+
+  async function writeActiveCancelState(sessionId: string, threadId: string) {
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    await writeJson(join(sessionDir, 'autopilot-state.json'), {
+      active: true,
+      mode: 'autopilot',
+      current_phase: 'deep-interview',
+      session_id: sessionId,
+      thread_id: threadId,
+      workingDirectory: cwd,
+    });
+    await writeJson(join(sessionDir, 'skill-active-state.json'), {
+      active: true,
+      skill: 'autopilot',
+      phase: 'deep-interview',
+      session_id: sessionId,
+      thread_id: threadId,
+      active_skills: [{
+        active: true,
+        skill: 'autopilot',
+        phase: 'deep-interview',
+        session_id: sessionId,
+        thread_id: threadId,
+      }],
+    });
+    return sessionDir;
+  }
+
+  async function runCancel(rootId: string, threadId: string, agentId?: string) {
+    return await dispatchCodexNativeHook({
+      hook_event_name: 'PreToolUse',
+      cwd,
+      session_id: rootId,
+      thread_id: threadId,
+      ...(agentId ? { agent_id: agentId } : {}),
+      tool_name: 'Bash',
+      tool_input: { command: 'omx cancel' },
+    }, { cwd });
   }
 
   it('does not promote a notify-fallback first child before the root is tracked (#5002 fixture)', async () => {
@@ -433,6 +523,262 @@ describe('issue #5002 explicit Leader ownership proof', () => {
     assert.equal(tracking.sessions[sessionId]?.threads?.[rootId], undefined);
     assert.equal(tracking.sessions[sessionId]?.threads?.[childId]?.kind, 'subagent');
     assert.equal(tracking.sessions[sessionId]?.threads?.[childId]?.direct_child_root_id, rootId);
+  });
+
+  it('projects advisory review lifecycle from a proven root transcript before the first root Notify', async () => {
+    const sessionId = 'omx-5002-advisory-first-turn';
+    const rootId = 'codex-5002-advisory-root';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    await writeRootTranscript(rootId);
+    await writeAdvisoryFixtures(sessionId, rootId);
+    const lifecycle = await projectAdvisoryReviewLifecycle(advisoryLifecycleInput(sessionId, rootId));
+    assert.equal(lifecycle.complete, true);
+  });
+
+  it('refuses advisory review completion for an unproven root, a child root and a preseeded false Leader', async () => {
+    const sessionId = 'omx-5002-advisory-negative';
+    const rootId = 'codex-5002-advisory-negative-root';
+    const falseLeaderId = 'codex-5002-advisory-false-leader';
+    const childId = 'codex-5002-advisory-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+
+    await writeAdvisoryFixtures(sessionId, rootId);
+    await assert.rejects(
+      projectAdvisoryReviewLifecycle(advisoryLifecycleInput(sessionId, rootId)),
+      /ralplan_advisory_tracker_evidence_invalid/,
+    );
+
+    await writeAdvisoryFixtures(sessionId, falseLeaderId, falseLeaderId);
+    await assert.rejects(
+      projectAdvisoryReviewLifecycle(advisoryLifecycleInput(sessionId, falseLeaderId)),
+      /ralplan_advisory_tracker_evidence_invalid/,
+    );
+
+    await writeChildTranscript(childId, rootId, 'architect');
+    await writeAdvisoryFixtures(sessionId, childId);
+    await assert.rejects(
+      projectAdvisoryReviewLifecycle(advisoryLifecycleInput(sessionId, childId)),
+      /ralplan_advisory_tracker_evidence_invalid/,
+    );
+  });
+
+  it('cancels from a proven first-turn root and refuses child, unproven and preseeded false Leader actors', async () => {
+    const sessionId = 'omx-5002-cancel-first-turn';
+    const rootId = 'codex-5002-cancel-root';
+    const childId = 'codex-5002-cancel-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    await writeRootTranscript(rootId);
+    const childTranscript = await writeChildTranscript(childId, rootId, 'explorer');
+    await dispatchCodexNativeHook({
+      hook_event_name: 'SubagentStart',
+      cwd,
+      session_id: rootId,
+      thread_id: rootId,
+      agent_id: childId,
+      agent_type: 'explorer',
+      transcript_path: childTranscript,
+      turn_id: 'child-start-before-root',
+    }, { cwd });
+    const preTracking = await readSubagentTrackingState(cwd);
+    assert.equal(preTracking.sessions[sessionId]?.leader_thread_id, undefined);
+    const sessionDir = await writeActiveCancelState(sessionId, rootId);
+
+    const rootCancel = await runCancel(rootId, rootId);
+    assert.equal(rootCancel.outputJson?.decision, 'block');
+    assert.match(JSON.stringify(rootCancel.outputJson), /cancelled_exact_session/);
+    assert.equal(JSON.parse(await readFile(join(sessionDir, 'autopilot-state.json'), 'utf8')).active, false);
+
+    const resetCancelState = async () => {
+      await writeActiveCancelState(sessionId, rootId);
+      return join(sessionDir, 'autopilot-state.json');
+    };
+
+    const autopilotPath = await resetCancelState();
+    const childCancel = await runCancel(rootId, childId, childId);
+    assert.equal(childCancel.outputJson?.decision, 'block');
+    assert.doesNotMatch(JSON.stringify(childCancel.outputJson), /cancelled_exact_session/);
+    assert.equal(JSON.parse(await readFile(autopilotPath, 'utf8')).active, true);
+
+    const now = '2026-08-28T00:00:00.000Z';
+    await writeJson(join(cwd, '.omx', 'state', 'subagent-tracking.json'), {
+      schemaVersion: 1,
+      sessions: {
+        [sessionId]: {
+          session_id: sessionId,
+          leader_thread_id: childId,
+          updated_at: now,
+          threads: { [childId]: { thread_id: childId, kind: 'leader', first_seen_at: now, last_seen_at: now, turn_count: 1 } },
+        },
+      },
+    });
+    const falseLeaderPath = await resetCancelState();
+    const falseLeaderCancel = await runCancel(rootId, childId, childId);
+    assert.equal(falseLeaderCancel.outputJson?.decision, 'block');
+    assert.doesNotMatch(JSON.stringify(falseLeaderCancel.outputJson), /cancelled_exact_session/);
+    assert.equal(JSON.parse(await readFile(falseLeaderPath, 'utf8')).active, true);
+
+    await writeJson(join(cwd, '.omx', 'state', 'subagent-tracking.json'), {
+      schemaVersion: 1,
+      sessions: {
+        [sessionId]: {
+          session_id: sessionId,
+          updated_at: now,
+          threads: { [childId]: { thread_id: childId, kind: 'subagent', first_seen_at: now, last_seen_at: now, turn_count: 1 } },
+        },
+      },
+    });
+    await rm(join(codexHome, 'sessions', `rollout-${rootId}.jsonl`), { force: true });
+    const unprovenPath = await resetCancelState();
+    const unprovenCancel = await runCancel(rootId, rootId);
+    assert.equal(unprovenCancel.outputJson?.decision, 'block');
+    assert.doesNotMatch(JSON.stringify(unprovenCancel.outputJson), /cancelled_exact_session/);
+    assert.equal(JSON.parse(await readFile(unprovenPath, 'utf8')).active, true);
+  });
+
+  it('updates leader-scoped Notify state from a proven first-turn root and withholds it for unknown ownership', async () => {
+    const sessionId = 'omx-5002-notify-gate';
+    const rootId = 'codex-5002-notify-gate-root';
+    const childId = 'codex-5002-notify-gate-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    await writeRootTranscript(rootId);
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    const activeStatePath = join(sessionDir, 'autopilot-state.json');
+    const writeActiveState = () => writeJson(activeStatePath, {
+      active: true,
+      mode: 'autopilot',
+      iteration: 0,
+      current_phase: 'executing',
+    });
+    await writeActiveState();
+
+    const rootNotify = runNotifyHook({
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      thread_id: rootId,
+      turn_id: 'root-first-turn',
+      input_messages: ['root prompt'],
+      last_assistant_message: 'root done',
+    });
+    assert.equal(rootNotify.status, 0, rootNotify.stderr || rootNotify.stdout);
+    assert.equal(JSON.parse(await readFile(activeStatePath, 'utf8')).iteration, 1);
+    assert.equal(existsSync(join(sessionDir, 'hud-state.json')), true);
+    let tracking = await readSubagentTrackingState(cwd);
+    assert.equal(tracking.sessions[sessionId]?.leader_thread_id, rootId);
+
+    const resetUnknownState = async () => {
+      await writeActiveState();
+      await rm(join(sessionDir, 'hud-state.json'), { force: true });
+      await rm(join(sessionDir, 'skill-active-state.json'), { force: true });
+    };
+    const assertWithheld = async (turnId: string) => {
+      const state = JSON.parse(await readFile(activeStatePath, 'utf8'));
+      assert.equal(state.iteration, 0, turnId);
+      assert.equal(state.last_turn_at, undefined, turnId);
+      assert.equal(existsSync(join(sessionDir, 'hud-state.json')), false, turnId);
+      assert.equal(existsSync(join(sessionDir, 'skill-active-state.json')), false, turnId);
+      const entry = (await readTurnLogEntries()).find((value) => value.turn_id === turnId);
+      assert.equal(entry?.ownership, 'unknown', turnId);
+      const warnLog = join(cwd, '.omx', 'logs', `notify-hook-${new Date().toISOString().split('T')[0]}.jsonl`);
+      assert.match(await readFile(warnLog, 'utf8').catch(() => ''), /notify_ownership_unproven/);
+    };
+
+    await resetUnknownState();
+    const childFirst = runNotifyHook({
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      'thread-id': childId,
+      'turn-id': 'child-first-unknown',
+      'input-messages': ['[notify-fallback] synthesized from rollout task_complete'],
+      'last-assistant-message': 'child done',
+      source: 'notify-fallback-watcher',
+    });
+    assert.equal(childFirst.status, 0, childFirst.stderr || childFirst.stdout);
+    await assertWithheld('child-first-unknown');
+
+    await rm(join(codexHome, 'sessions', `rollout-${rootId}.jsonl`), { force: true });
+    await resetUnknownState();
+    const unprovenNotify = runNotifyHook({
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      thread_id: rootId,
+      turn_id: 'root-missing-transcript',
+      input_messages: ['root prompt'],
+      last_assistant_message: 'root done',
+    });
+    assert.equal(unprovenNotify.status, 0, unprovenNotify.stderr || unprovenNotify.stdout);
+    await assertWithheld('root-missing-transcript');
+
+    const falseLeaderId = 'codex-5002-notify-false-leader';
+    const falseTime = '2026-08-28T00:00:00.000Z';
+    await writeJson(join(cwd, '.omx', 'state', 'subagent-tracking.json'), {
+      schemaVersion: 1,
+      sessions: {
+        [sessionId]: {
+          session_id: sessionId,
+          leader_thread_id: falseLeaderId,
+          updated_at: falseTime,
+          threads: {
+            [falseLeaderId]: { thread_id: falseLeaderId, kind: 'leader', first_seen_at: falseTime, last_seen_at: falseTime, turn_count: 1 },
+          },
+        },
+      },
+    });
+    await resetUnknownState();
+    const falseLeaderNotify = runNotifyHook({
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      thread_id: falseLeaderId,
+      turn_id: 'preseeded-false-leader',
+      input_messages: ['child prompt'],
+      last_assistant_message: 'done',
+    });
+    assert.equal(falseLeaderNotify.status, 0, falseLeaderNotify.stderr || falseLeaderNotify.stdout);
+    await assertWithheld('preseeded-false-leader');
+    tracking = await readSubagentTrackingState(cwd);
+    assert.equal(tracking.sessions[sessionId]?.threads?.[falseLeaderId]?.turn_count, 1);
+  });
+
+  it('preserves proven subagent Notify behavior when leader-scoped gating is enabled', async () => {
+    const sessionId = 'omx-5002-notify-subagent';
+    const rootId = 'codex-5002-notify-subagent-root';
+    const childId = 'codex-5002-notify-subagent-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    await writeRootTranscript(rootId);
+    const childTranscript = await writeChildTranscript(childId, rootId, 'explorer');
+    await dispatchCodexNativeHook({
+      hook_event_name: 'SubagentStart',
+      cwd,
+      session_id: rootId,
+      thread_id: rootId,
+      agent_id: childId,
+      agent_type: 'explorer',
+      transcript_path: childTranscript,
+      turn_id: 'child-start-proven',
+    }, { cwd });
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    const activeStatePath = join(sessionDir, 'autopilot-state.json');
+    await writeJson(activeStatePath, {
+      active: true,
+      mode: 'autopilot',
+      iteration: 0,
+      current_phase: 'executing',
+    });
+    const childNotify = runNotifyHook({
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      'thread-id': childId,
+      'turn-id': 'proven-child-turn',
+      'input-messages': ['[notify-fallback] synthesized from rollout task_complete'],
+      'last-assistant-message': 'child done',
+      source: 'notify-fallback-watcher',
+    });
+    assert.equal(childNotify.status, 0, childNotify.stderr || childNotify.stdout);
+    assert.equal(JSON.parse(await readFile(activeStatePath, 'utf8')).iteration, 1);
   });
 
   it('keeps already-verified child Stop and SubagentStop completion usable without a transcript', async () => {

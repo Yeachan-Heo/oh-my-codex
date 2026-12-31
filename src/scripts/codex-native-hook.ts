@@ -51,6 +51,7 @@ import {
 } from "../subagents/tracker.js";
 
 import { readRoleRoutingMarker, writeRoleRoutingMarker } from "../subagents/role-routing-marker.js";
+import { isProvenRootSessionPayload, isProvenRootThreadTranscript } from "../subagents/ownership.js";
 import { resolveSubagentFinalOutputReference } from "../subagents/output.js";
 import {
   readCurrentRalplanAdvisory,
@@ -494,25 +495,6 @@ type NativeSessionStartTranscriptEvidence =
   | { kind: "child"; metadata: NativeSubagentSessionStartMetadata }
   | { kind: "child-invalid"; childSessionId?: string };
 
-function isNativeRootSessionPayload(payload: Record<string, unknown>, threadId: string): boolean {
-  const normalizedId = normalizeSessionId(payload.id);
-  if (!normalizedId || normalizedId !== threadId) return false;
-  const sourceValue = payload.source;
-  const source = safeObject(sourceValue);
-  const sourceName = safeString(sourceValue).trim().toLowerCase();
-  const knownRootSource = sourceName !== ""
-    && ["cli", "vscode", "exec", "mcp", "appserver"].includes(sourceName);
-  const customSource = safeString(source.custom).trim() !== "";
-  const childShape = Object.hasOwn(source, "subagent")
-    || Object.hasOwn(source, "subagent_spawn")
-    || safeString(payload.thread_source).trim().toLowerCase() === "subagent";
-  if (!(knownRootSource || customSource) || childShape) return false;
-  for (const record of [payload, safeObject(source.subagent), safeObject(safeObject(source.subagent).thread_spawn), safeObject(source.subagent_spawn)]) {
-    if (record && Object.hasOwn(record, "parent_thread_id")) return false;
-  }
-  return true;
-}
-
 function readNativeSessionStartTranscriptEvidence(transcriptPath: string): NativeSessionStartTranscriptEvidence {
   const normalizedPath = transcriptPath.trim();
   if (!normalizedPath) return { kind: "unavailable" };
@@ -551,7 +533,7 @@ function readNativeSessionStartTranscriptEvidence(transcriptPath: string): Nativ
     }
     if (!childShaped) {
       const threadId = normalizeSessionId(payload.id);
-      return { kind: "root", validRoot: Boolean(threadId && isNativeRootSessionPayload(payload, threadId)), ...(threadId ? { threadId } : {}) };
+      return { kind: "root", validRoot: Boolean(threadId && isProvenRootSessionPayload(payload, threadId)), ...(threadId ? { threadId } : {}) };
     }
 
     const agentNickname = safeString(
@@ -11599,20 +11581,22 @@ async function resolvePreToolUseWriteActor(
   if (unofficialAgentId && !safeString(payload.agent_id).trim()) return "provenance-conflict";
   const unofficialThreadId = safeString(payload.threadId).trim();
   if (unofficialThreadId && !safeString(payload.thread_id).trim()) return "provenance-conflict";
-  const trackingState = await readSubagentTrackingState(cwd).catch(() => null);
-  const session = trackingState?.sessions?.[sessionId];
   const payloadThreadId = readPayloadThreadId(payload);
   const payloadAgentId = readPayloadAgentId(payload);
   if (payloadAgentId && payloadThreadId && payloadAgentId !== payloadThreadId) return "provenance-conflict";
 
-  const leaderAnchors = new Set<string>();
-  const trackerLeader = safeString(session?.leader_thread_id).trim();
-  if (trackerLeader) leaderAnchors.add(trackerLeader);
-  if (leaderAnchors.has(payloadAgentId) || leaderAnchors.has(payloadThreadId)) return "main-root";
   const rootSessionState = await readRootSessionStateFromStateDir(stateDir).catch(() => null);
   const payloadSessionId = readPayloadSessionId(payload);
-  const leaderNativeSessionId = rootSessionState && payloadMatchesSessionPointer(sessionId, rootSessionState)
-    ? safeString(rootSessionState.native_session_id).trim()
+  const rootSessionMatchesPointer = Boolean(rootSessionState && payloadMatchesSessionPointer(sessionId, rootSessionState));
+  const rootThreadCandidate = payloadThreadId || payloadAgentId;
+  if (rootSessionMatchesPointer
+    && rootThreadCandidate
+    && sessionPointerAliases(rootSessionState).has(rootThreadCandidate)
+    && await isProvenRootThreadTranscript(cwd, rootThreadCandidate)) {
+    return "main-root";
+  }
+  const leaderNativeSessionId = rootSessionMatchesPointer
+    ? safeString(rootSessionState?.native_session_id).trim()
     : "";
   if (!payloadAgentId && !payloadThreadId && leaderNativeSessionId && payloadSessionId === leaderNativeSessionId) return "main-root";
   if (hasSubagentThreadSpawnProvenance(payload)) return "native-child";

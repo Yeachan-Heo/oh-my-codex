@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -47,10 +47,17 @@ function runNotifyHook(
   envOverrides: Record<string, string> = {},
   payloadSessionId: string = SESSION_ID,
 ) {
+  const threadId = 'thread-session-idle';
+  const codexHome = envOverrides.CODEX_HOME || join(cwd, '.codex');
+  mkdirSync(join(codexHome, 'sessions'), { recursive: true });
+  writeFileSync(
+    join(codexHome, 'sessions', `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, cwd, source: 'cli' } })}\n`,
+  );
   const payload = {
     cwd,
     type: 'agent-turn-complete',
-    thread_id: 'thread-session-idle',
+    thread_id: threadId,
     turn_id: turnId,
     session_id: payloadSessionId,
     input_messages: [],
@@ -62,6 +69,7 @@ function runNotifyHook(
     encoding: 'utf-8',
     env: {
       ...process.env,
+      CODEX_HOME: codexHome,
       OMX_TEAM_WORKER: '',
       TMUX: '',
       TMUX_PANE: '',
