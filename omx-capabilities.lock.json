@@ -1465,7 +1465,7 @@
       ]
     },
     "skills": {
-      "digest": "2a93709727e3da8a4bed0b8d0a4e36635d1c4c104b86a0fa6409ce0a0523dfae",
+      "digest": "ad9409e7705374241ddb32f419bf815b02b4957db963cc653652634db9b0a2f2",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
@@ -1476,11 +1476,11 @@
           "path": "skills/analyze/SKILL.md"
         },
         {
-          "digest": "5301bee75b021060a7021bb27782c904e4bebff1217e158a3107285e649c65ed",
+          "digest": "0f9fb76ca4950d9500d3f66727497bda4cba1d8e3fd4e02a87dfaf2c615a7e6f",
           "path": "skills/ask/SKILL.md"
         },
         {
-          "digest": "bea66904d45423019b4d2a904742347a238d1a43232ed96d2b3329e9ce4df551",
+          "digest": "954f82f97884d0bda174b3d04dc81aac5980318706bc448f24a00192a96c9ab4",
           "path": "skills/autopilot/SKILL.md"
         },
         {
@@ -1556,11 +1556,11 @@
           "path": "skills/skill/SKILL.md"
         },
         {
-          "digest": "5f81308793e6253f7cbdb4a5a8daf4ea3cb8d4de4e5cfe85585692ec251c9c37",
+          "digest": "92d9b019164e6b5fc6cece1239c365a1652f57eba551210eabeb536d2902d3b4",
           "path": "skills/team/SKILL.md"
         },
         {
-          "digest": "ffde406b4e2f66976ed3940e6b7c31af0d9a4b82627e586e0feccfb637864354",
+          "digest": "5bd0059f6bb0ead90e950c201d2115ddf9e3bbcf9b22c06d947c8362570395c6",
           "path": "skills/ultragoal/SKILL.md"
         },
         {

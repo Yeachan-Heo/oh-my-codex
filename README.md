@@ -411,14 +411,22 @@ Use `omx ask` to send a task with role guidance to a local Claude, Gemini or Thr
 omx ask claude --agent-prompt executor "Review this change"
 omx ask gemini --agent-prompt=planner --prompt "Plan the migration"
 omx ask throng --agent-prompt planner "Review this migration plan"
+omx ask throng --model 'codex/example-model@high' --prompt "Review this design"
 ```
 
 Throng runs in plan mode and receives the prompt on stdin. Install it on PATH, or explicitly use
 `omx ask throng --via-mise "Review this plan"` to let mise download and run
-[Throng 0.5.20](https://github.com/Mattbusel/throng/releases/tag/v0.5.20) via Aqua.
-This requires mise on PATH and network access on first use. Use a trusted checkout and check
+[Throng 0.6.8](https://gitlab.com/mattbusel/throng/-/releases/v0.6.8) from GitLab via its
+`gitlab` backend. `--via-mise` supports Linux (x64/arm64) and Windows x64; on macOS, install
+Throng on PATH and omit `--via-mise`. This requires mise 2025.7.7 or newer on PATH and network
+access on first use. Use a trusted checkout and check
 the configured model provider before sending repository context. Remote models may charge
-for usage. As with other advisors, OMX saves the prompt and output in the local artifact.
+for usage. Use `--model 'codex/<model>@<effort>'` (for example `codex/example-model@high`) for
+per-call model and reasoning-effort selection; it requires Throng 0.6 or newer, either on PATH or
+through `--via-mise`. Omit it to preserve the configured Throng default. As with other advisors,
+OMX saves the prompt and
+output in the local artifact; the artifact records the requested selector and reports effective
+settings only when the backend confirms them.
 
 The command uses `CODEX_HOME` when set, the project's `.codex` after project setup, or `~/.codex` for user setup. It looks for the role in this order.
 
@@ -549,6 +557,7 @@ These are operator/support surfaces:
   - In a standalone OMX-generated `AGENTS.md`, wrap personal instructions between `<!-- USER:OMX:POLICY:START -->` and `<!-- USER:OMX:POLICY:END -->`. Setup refreshes retain these blocks. In both user and project scopes, `omx uninstall` leaves them in order in `AGENTS.md` and removes the generated guidance. If setup detects local edits inside a managed region, it preserves the file, writes a `.bak` backup, and prints one recovery command; see [AGENTS.md conflict recovery](./docs/troubleshooting.md#recover-from-an-agentsmd-managed-region-conflict).
   - `omx uninstall` removes OMX-managed wrappers from `.codex/hooks.json` but keeps the file when user hooks remain
 - `omx update` checks npm immediately, installs the newest global OMX build, then reruns the same interactive setup refresh path. If the stable package is already current, it still refreshes plugin-mode setup when the setup-completion stamp is missing or stale, its recorded package root differs from the active package root, the local marketplace registration does not match that root, the expected packaged plugin cache for the selected setup scope is missing or invalid, or the OMX plugin is missing or disabled in the selected `config.toml`.
+  An installation or setup-refresh failure exits with status 1 and prints recovery guidance.
 - launch-time update checks are throttled and prompt by default; use `OMX_AUTO_UPDATE=0` to disable them or `OMX_AUTO_UPDATE=defer` to schedule deferred updates without a prompt
 - On launch, OMX repairs known compatibility issues in the active `config.toml`. See [config repair and concurrent edits](./docs/troubleshooting.md#config-repair-and-concurrent-edits).
 - agent model tiers: frontier (`OMX_DEFAULT_FRONTIER_MODEL`) defaults to `gpt-6.3-astra` for `planner`, `architect`, and `critic`; standard (`OMX_DEFAULT_STANDARD_MODEL`) defaults to `gpt-6.2-sol` for every other non-spark role; spark (`OMX_DEFAULT_SPARK_MODEL`) defaults to `gpt-6-luna` for `explore`, `style-reviewer`, and `vision`. Standard never inherits frontier, and spark never inherits the main model. Per-role precedence is `.omx-config.json` `agentModels[role]` > tier env var > built-in tier default. The `config.toml` root model is for the main/leader session only (setup seeds `gpt-6.2-sol`) and does not affect agent tiers; `agentModels` is empty by default. Reasoning effort remains role-specific and can be overridden with `agentReasoning`

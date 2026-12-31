@@ -134,6 +134,8 @@ describe('approved execution lifecycle baseline matrix', () => {
     assert.match(section, /\.omx\/ultragoal\/ledger\.jsonl/);
     assert.match(section, /Team workers provide task\/evidence updates only/i);
     assert.match(section, /No checkpoint command is emitted from approved-plan hints/i);
+    assert.match(section, /--strict/);
+    assert.match(section, /--quality-gate-json/);
     assert.doesNotMatch(section, /omx ultragoal checkpoint --goal-id/i);
     assert.doesNotMatch(section, /auto[- ]launch.*team/i);
 

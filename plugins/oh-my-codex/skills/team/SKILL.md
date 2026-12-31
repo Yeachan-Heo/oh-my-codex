@@ -40,6 +40,7 @@ When a leader-owned `.omx/ultragoal/goals.json` exists, workers return task evid
 ```bash
 omx ultragoal checkpoint --goal-id <id> --status complete --evidence "<Team evidence>" --codex-goal-json <fresh-get-goal-json-or-path>
 ```
+For the final aggregate story, ordinary completion requires targeted verification only and checkpoints with `--quality-gate-json`; strict completion runs the mandatory final cleanup/review gate first, calls `update_goal({status: "complete"})`, captures a fresh `get_goal` complete snapshot, and checkpoints with both `--strict` and `--quality-gate-json`.
 Team launch remains an explicit separate action; it does not create hidden Codex goals.
 
 ## Team compositions and pipeline

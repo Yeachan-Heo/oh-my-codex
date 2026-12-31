@@ -70,7 +70,26 @@ For intermediate aggregate stories, do **not** call `update_goal`; checkpoint th
 omx ultragoal checkpoint --goal-id G001-example --status complete --evidence "npm test passed; docs updated" --codex-goal-json ./get-goal.json
 ```
 
-For the final story, ordinary mode requires targeted verification only (evidence that implementation is done plus `verification` commands/evidence). Cleaner, architect, and QA review lanes are advisory in ordinary mode. Pass `--strict` to preserve the fail-closed cohort gate: run the mandatory final `ai-slop-cleaner`, post-cleaner verification, architecture-invariant audit, and independent `$code-review` gate; if review is clean (`APPROVE` + `CLEAR` with distinct `code-reviewer` and `architect` subagent evidence) and every required architecture/domain invariant is proved, call `update_goal({status: "complete"})`, call `get_goal` again, and checkpoint with `--quality-gate-json --strict`. If review is non-clean or any invariant is unproved, do not call `update_goal`; use `omx ultragoal record-review-blockers` to append a durable blocker-resolution story and continue.
+Final-story checkpoints have two modes:
+
+- **Ordinary completion** (`--strict` omitted) requires targeted verification only: evidence that implementation is done plus `verification` commands/evidence. Cleaner, architect, and QA review lanes are advisory in ordinary mode.
+
+  ```sh
+  omx ultragoal checkpoint --goal-id <id> --status complete --evidence "<tests/files evidence>" --codex-goal-json <fresh-complete-get-goal-json-or-path> --quality-gate-json <quality-gate-json-or-path>
+  ```
+
+- **Strict completion** (`--strict` present) preserves the fail-closed cohort gate and follows this sequence:
+
+  1. Satisfy the mandatory final cleanup and review gate: `ai-slop-cleaner`, post-cleaner verification, architecture-invariant audit, and independent `$code-review` (`APPROVE` + `CLEAR` with distinct `code-reviewer` and `architect` subagent evidence), with every required architecture/domain invariant proved.
+  2. Call `update_goal({status: "complete"})`.
+  3. Call `get_goal` to obtain a fresh matching `complete` snapshot.
+  4. Checkpoint with **both** `--strict` and `--quality-gate-json`:
+
+     ```sh
+     omx ultragoal checkpoint --goal-id <id> --status complete --evidence "<cleaner/verification/review evidence>" --codex-goal-json <fresh-complete-get-goal-json-or-path> --quality-gate-json <quality-gate-json-or-path> --strict
+     ```
+
+If review is non-clean or any invariant is unproved, do not call `update_goal`; use `omx ultragoal record-review-blockers` to append a durable blocker-resolution story and continue.
 
 ### Missing completion readback
 
@@ -153,13 +172,13 @@ The leader checkpoints Ultragoal from Team evidence only after reconciling the C
 omx ultragoal checkpoint --goal-id <id> --status complete --evidence "<team evidence mentioning .omx/ultragoal and <id>>" --codex-goal-json <fresh-get_goal-json-or-path>
 ```
 
-For the final aggregate story, run the mandatory final cleanup/review gate first, call `update_goal({status: "complete"})` only when it is clean, call `get_goal` again, and checkpoint with `--quality-gate-json`.
+For the final aggregate story, ordinary completion requires targeted verification only and checkpoints with `--quality-gate-json`. For strict completion, run the mandatory final cleanup/review gate first, call `update_goal({status: "complete"})` only when it is clean, call `get_goal` again, and checkpoint with both `--strict` and `--quality-gate-json`.
 
 Workers do not own ultragoal goal state, do not create worker ultragoal ledgers, and do not checkpoint Ultragoal. Team launch is explicit operator action; `omx ultragoal` does not auto-launch Team and performs no hidden Codex goal mutation.
 
 ## Mandatory final cleanup and review gate
 
-The final ultragoal story is not complete until the active agent has run the final quality gate:
+The final ultragoal story is not complete until the active agent has run the final quality gate. This full gate is required for strict completion (`--strict`); ordinary completion requires targeted verification only:
 
 1. Run targeted verification for the story.
 2. Run `ai-slop-cleaner` on changed files only; if there are no relevant edits, the cleaner still runs and records a passed/no-op report.
@@ -175,14 +194,14 @@ The final ultragoal story is not complete until the active agent has run the fin
 
    This marks the current story `review_blocked`, appends a pending blocker-resolution story, keeps the Codex goal active, and lets `omx ultragoal complete-goals` start the blocker next. In legacy per-story mode, the blocker may need an available Codex goal context because the old per-story Codex goal remains active/incomplete.
 
-7. If review and invariant proof are clean, call `update_goal({status: "complete"})`, call `get_goal`, and checkpoint with a structured final gate:
+7. For strict completion, if review and invariant proof are clean, call `update_goal({status: "complete"})`, call `get_goal` to obtain a fresh matching complete snapshot, and checkpoint with both `--strict` and `--quality-gate-json`:
 
 
    ```sh
-   omx ultragoal checkpoint --goal-id <id> --status complete --evidence "<tests/files/review evidence>" --codex-goal-json <fresh-complete-get-goal-json-or-path> --quality-gate-json <quality-gate-json-or-path>
+   omx ultragoal checkpoint --goal-id <id> --status complete --evidence "<tests/files/review evidence>" --codex-goal-json <fresh-complete-get-goal-json-or-path> --quality-gate-json <quality-gate-json-or-path> --strict
    ```
 
-`--quality-gate-json` must include:
+For strict completion, `--quality-gate-json` must include:
 
 ```json
 {
@@ -229,6 +248,7 @@ The final ultragoal story is not complete until the active agent has run the fin
 - Some legacy hosts have no Codex goal-tool reset/new-goal surface for replacing a completed legacy thread goal. In per-story mode, if `get_goal` returns a different completed objective and `create_goal` rejects because the thread already has a goal, record `omx ultragoal checkpoint --status blocked` with that `get_goal` JSON, then continue only from a Codex goal context with no active/completed conflicting goal on the same branch/worktree and call `create_goal` there for the ultragoal payload.
 - Ultragoal owns durable plan and ledger state; Codex goal mode owns active-thread focus and accounting.
 - OMX never edits upstream Codex source such as `../../codex`, never shells out to a hidden `/goal` mutator, and never claims that `omx ultragoal checkpoint` changes Codex's active thread goal. The only Codex goal-mode handoff is explicit: `get_goal`, then `create_goal` only for initial setup in an empty goal context, then `update_goal({status: "complete"})` after the real completion audit passes.
+- Before `omx ultragoal complete-goals` starts or resumes a story `in_progress`, OMX blocks only on positive evidence from the effective Codex config that native goals are disabled (`[features].goals = false`, with trusted project config overriding user config). Missing, unreadable, or unconfirmed config does not block. Config files do not show launch overrides such as `--enable goals`; when all three tools are callable in such a session, pass `--goal-tools-confirmed`. Because the CLI cannot see the model tool list, the Ultragoal skill requires the agent to confirm `get_goal`, `create_goal`, and `update_goal` are callable (or discoverable via `tool_search` when deferred) before running `complete-goals`; if they are not, set `[features].goals = true` (and optionally `[features].defer_goal_tools = false` for direct tools), refresh the chat with `/goal` or restart, and retry.
 - Completion checkpoints require a fresh `get_goal` snapshot. Save or pass the JSON from `get_goal` with `--codex-goal-json <json-or-path>`; OMX compares the objective and enforces the mode-specific status (`active` for intermediate aggregate stories, `complete` for final aggregate or per-story completion).
 - Active or incomplete wrong Codex goals remain strict mismatch errors. The `--status blocked` path accepts either a different completed legacy Codex objective or a matching native Codex `blocked` snapshot with required evidence; it must not be used to bypass active-goal mismatch protection for active or wrong-objective goals.
 - A goal is not complete merely because tests pass or a ledger entry exists. The agent must audit the objective against files, commands, tests, PR state, or other concrete evidence.
