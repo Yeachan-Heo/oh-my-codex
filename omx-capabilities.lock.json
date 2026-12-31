@@ -2,7 +2,7 @@
   "kind": "omx_capabilities_lock",
   "surfaces": {
     "agents": {
-      "digest": "937037ca376c3c2296a5547ffdb4b91707e39cf1423d130dde414596426f2fac",
+      "digest": "ac01293bbeaa182381b8277ebfb8143e372aadfd1fb7afe4eccb439cdbdd103d",
       "files": [
         {
           "digest": "c4f74fb651155bb39281ea97fb582d22b6d5e8b33b45073633ec11baf1baa7f9",
@@ -69,7 +69,7 @@
           "path": "prompts/performance-reviewer.md"
         },
         {
-          "digest": "4570462c7ca62f661d6fbc8545626db960b23db9f780facdcf9cf88f8078ebe6",
+          "digest": "d228b326ba4aa782fe60893c4c594ae45b2dfd97d98979a81f76004a9695730a",
           "path": "prompts/planner.md"
         },
         {
@@ -1465,7 +1465,7 @@
       ]
     },
     "skills": {
-      "digest": "bda63cfe7317d6de914d2c8a58ed00b833a22e031507d02c09573fa871790b8f",
+      "digest": "ab7c1bee68d4b37707a5b6e498304aa36be5540d02f69e4227b9a50879224342",
       "files": [
         {
           "digest": "d81095f3480b4d15dc8607d85c9dd5c872fe0786e29561a3d101a117f104e77b",
@@ -1548,7 +1548,7 @@
           "path": "skills/ralph/SKILL.md"
         },
         {
-          "digest": "454c36150f928c45f4282155a313ac20d236d81071255fab085c2a1897e1d70d",
+          "digest": "23cea8b9d87dacafb21913f3dd3ae4c35d82120b695d8a4dcecbc933b81f635f",
           "path": "skills/ralplan/SKILL.md"
         },
         {
