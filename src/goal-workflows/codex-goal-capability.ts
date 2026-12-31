@@ -4,8 +4,6 @@ import { dirname, join, resolve } from 'node:path';
 import TOML from '@iarna/toml';
 import { resolveCodexConfigPathForLaunch } from '../cli/codex-home.js';
 
-export const REQUIRED_CODEX_GOAL_TOOLS = ['get_goal', 'create_goal', 'update_goal'] as const;
-
 export type CodexGoalToolCapabilityStatus = 'unavailable' | 'unknown';
 export type CodexGoalToolCapabilityReason =
   | 'config_goals_feature_disabled'
