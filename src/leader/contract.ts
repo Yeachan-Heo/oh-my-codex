@@ -34,7 +34,7 @@ export const LEADER_CONDUCTOR_PHILOSOPHY =
 export const LEADER_CONDUCTOR_GOLDEN_RULE =
   'Golden Rule\nNEVER make code changes directly. ALWAYS delegate to specialized agents. Your role is to guide, review, and orchestrate.\nAgents have specialized roles. The architect sees the big picture, the executor writes the code, and the verifier proves it works. Respecting this division ensures higher quality output.';
 export const LEADER_CONDUCTOR_SILVER_RULE =
-  'Silver Rule (subagent re-use): For follow-up on the same verified assignment (at minimum: same agent type and scope), reuse or resume its assigned agent whenever the host can continue that exact agent, before spawning a replacement. Required first-round reviewers start clean and do not inherit the Leader/author context (protocol V1 fork_context=false, protocol V2 fork_turns="none"). After restart or network error (HTTP 4XX), retry each verified saved agent marked Unavailable once before creating a replacement. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagents still cannot be created.';
+  'Silver Rule (subagent re-use): For follow-up on the same verified assignment (at minimum: same agent type and scope), reuse or resume its assigned agent whenever the host can continue that exact agent, before spawning a replacement. Required first-round reviewers start clean and do not inherit the Leader/author context (protocol V1 fork_context=false, protocol V2 fork_turns="none"). After restart or a network error (HTTP 4XX), retry each verified saved agent marked Unavailable up to two times before creating a replacement. If the subagent capacity limit is full, close confirmed stale or completed subagents, then retry creating the needed subagent. Use the Leader for delegated work only if subagents still cannot be created.';
 
 export const LEADER_CONDUCTOR_BLOCK = [
   LEADER_CONDUCTOR_PHILOSOPHY,
@@ -49,7 +49,7 @@ export const LEADER_CONDUCTOR_AUTHORITY_SUPPLEMENT =
 export const LEADER_CONDUCTOR_REVIEW_REPAIR_SUPPLEMENT =
   'Repair review: re-review only an authorized repair with ownership and scope confirmed; otherwise run a fresh full review. For authorized same-scope source-only repairs, reuse first-round reviewer lanes when available. Evaluate changed source with new evidence, never the old verdict. A clean replacement reviews requested fixes, keeps unresolved requests open, and checks for newly introduced CRITICAL/HIGH regressions. With unchanged inputs and no verified handle, report "independent review unavailable"; create a replacement only under the Silver Rule retry/replacement conditions.';
 export const LEADER_CONDUCTOR_REOPEN_FALLBACK_SUPPLEMENT =
-  'If the verified saved agent remains unavailable after its required one-time retry, attempt one replacement for the same verified assignment (same agent type and scope); use the Leader only if creating that replacement still fails.';
+  'If the verified saved agent remains unavailable after up to two retry attempts, attempt one replacement for the same verified assignment (same agent type and scope); use the Leader only if creating that replacement still fails.';
 
 export const LEADER_CONDUCTOR_REUSE_AND_LEDGER_RULES = [
   'Conductor mode is a Main-root contract only; typed subagents never receive this block.',
