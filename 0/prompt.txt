@@ -1,0 +1,1 @@
+$codex-session-scout:close-session
