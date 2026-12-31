@@ -415,8 +415,9 @@ omx ask throng --agent-prompt planner "Review this migration plan"
 
 Throng runs in plan mode and receives the prompt on stdin. Install it on PATH, or explicitly use
 `omx ask throng --via-mise "Review this plan"` to let mise download and run
-[Throng 0.5.20](https://github.com/Mattbusel/throng/releases/tag/v0.5.20) via Aqua.
-This requires mise on PATH and network access on first use. Use a trusted checkout and check
+[Throng 0.6.8](https://gitlab.com/mattbusel/throng/-/releases/v0.6.8) from GitLab via its
+`gitlab` backend. This requires mise 2025.7.7 or newer on PATH and network access on first use.
+Use a trusted checkout and check
 the configured model provider before sending repository context. Remote models may charge
 for usage. As with other advisors, OMX saves the prompt and output in the local artifact.
 

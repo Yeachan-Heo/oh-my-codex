@@ -181,7 +181,7 @@ async function main(): Promise<void> {
 
   const launchArgs = provider === 'throng'
     ? [
-        ...(viaMise ? ['--no-config', 'x', 'aqua:Mattbusel/throng@0.5.20', '--', 'throng'] : []),
+        ...(viaMise ? ['--no-config', 'x', 'gitlab:mattbusel/throng@0.6.8', '--', 'throng'] : []),
         '--mode', 'plan', '-p', '-',
       ]
     : buildProviderLaunchArgs(provider, prompt, originalTask);

@@ -168,6 +168,21 @@ describe('omx ask', () => {
     assert.throws(() => parseAskArgs(['throng', '--via-mise']), /Missing prompt/);
   });
 
+  it('documents the GitLab-backed Throng version in CLI help', async () => {
+    const wd = await mkdtemp(join(tmpdir(), 'omx-ask-help-'));
+    try {
+      const res = runOmx(wd, ['ask', '--help']);
+      if (shouldSkipForSpawnPermissions(res.error)) return;
+      assert.equal(res.status, 0, res.stderr || res.stdout);
+      assert.match(res.stdout, /omx ask throng --via-mise/);
+      assert.match(res.stdout, /Throng 0\.6\.8/);
+      assert.match(res.stdout, /GitLab/);
+      assert.doesNotMatch(res.stdout, /0\.5\.20/);
+    } finally {
+      await rm(wd, { recursive: true, force: true });
+    }
+  });
+
   it('accepts Throng installation consent before the prompt in either option order', () => {
     for (const args of [
       ['--agent-prompt', 'planner', '--via-mise', 'task'],
@@ -225,7 +240,7 @@ describe('omx ask', () => {
       const captured = JSON.parse(await readFile(env.OMX_ASK_TEST_CAPTURE, 'utf8'));
       assert.deepEqual(captured, {
         args: [
-          ...(install ? ['--no-config', 'x', 'aqua:Mattbusel/throng@0.5.20', '--', 'throng'] : []),
+          ...(install ? ['--no-config', 'x', 'gitlab:mattbusel/throng@0.6.8', '--', 'throng'] : []),
           '--mode', 'plan', '-p', '-',
         ],
         input: task,

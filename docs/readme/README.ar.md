@@ -424,7 +424,7 @@ omx ask throng --agent-prompt planner "Review this migration plan"
 
 يعمل Throng في وضع التخطيط ويتلقى الموجّه عبر stdin. ثبّته على PATH، أو استخدم صراحةً
 <code dir="ltr">omx ask throng --via-mise "Review this plan"</code> لتدع mise ينزّل
-[Throng 0.5.20](https://github.com/Mattbusel/throng/releases/tag/v0.5.20) ويشغّله عبر Aqua.
+[Throng 0.6.8](https://gitlab.com/mattbusel/throng/-/releases/v0.6.8) من GitLab عبر الواجهة الخلفية `gitlab`.
 ويتطلب ذلك وجود mise على PATH واتصالًا بالشبكة في أول استخدام. استخدم نسخة موثوقة وتحقق من
 مزوّد النموذج المهيأ قبل إرسال سياق المستودع. وقد تفرض النماذج البعيدة رسومًا
 على الاستخدام. وكما مع المستشارين الآخرين، يحفظ OMX الموجّه والمخرجات في ملف محلي.
