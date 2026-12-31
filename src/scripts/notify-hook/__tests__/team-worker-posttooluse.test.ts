@@ -91,7 +91,7 @@ describe('handleTeamWorkerPostToolUseSuccess', () => {
 
     const result = await handleTeamWorkerPostToolUseSuccess(successPayload, fixture.cwd, fixture.env);
 
-    assert.equal(result.status, 'applied', result.reason);
+    assert.equal(result.status, 'applied', result.reason ?? 'Expected worker checkpoint to be applied');
     assert.deepEqual(committedPaths(fixture.cwd), ['README.md']);
   });
 
@@ -102,7 +102,7 @@ describe('handleTeamWorkerPostToolUseSuccess', () => {
 
     const result = await handleTeamWorkerPostToolUseSuccess(successPayload, fixture.cwd, fixture.env);
 
-    assert.equal(result.status, 'applied', result.reason);
+    assert.equal(result.status, 'applied', result.reason ?? 'Expected worker checkpoint to be applied');
     assert.deepEqual(committedPaths(fixture.cwd), ['größe.txt', 'with space.txt']);
   });
 
