@@ -220,12 +220,20 @@ describe('regression-205: notify-hook ignores "if you want" for default auto-nud
       await mkdir(stateDir, { recursive: true });
       await mkdir(logsDir, { recursive: true });
       await mkdir(codexHome, { recursive: true });
+      await mkdir(join(codexHome, 'sessions'), { recursive: true });
       await mkdir(fakeBinDir, { recursive: true });
+      await writeFile(
+        join(codexHome, 'sessions', 'rollout-thread-test.jsonl'),
+        `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-test', session_id: 'thread-test', cwd, source: 'cli' } })}\n`,
+      );
 
       await writeJson(join(codexHome, '.omx-config.json'), {
         autoNudge: { enabled: true, delaySec: 0 },
       });
-      await writeSessionStart(cwd, 'sess-managed-regression');
+      await writeSessionStart(cwd, 'sess-managed-regression', {
+        nativeSessionId: 'thread-test',
+        pid: process.pid,
+      });
 
       await writeFile(join(fakeBinDir, 'tmux'), buildFakeTmux(tmuxLogPath));
       await chmod(join(fakeBinDir, 'tmux'), 0o755);

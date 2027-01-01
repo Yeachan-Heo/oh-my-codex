@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmod, mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildTmuxSessionName } from '../../cli/index.js';
@@ -144,6 +144,7 @@ function runNotifyHook(
   const sessionPath = join(stateDir, 'session.json');
   writeFileSync(sessionPath, JSON.stringify({
     session_id: 'sess-managed',
+    native_session_id: 'thread-test',
     started_at: new Date().toISOString(),
     cwd,
     pid: process.pid,
@@ -151,6 +152,11 @@ function runNotifyHook(
     identity_schema_version: 2,
     process_identity: fixtureProcessIdentity(process.pid),
   }, null, 2));
+  mkdirSync(join(codexHome, 'sessions'), { recursive: true });
+  writeFileSync(
+    join(codexHome, 'sessions', 'rollout-thread-test.jsonl'),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-test', session_id: 'thread-test', cwd, source: 'cli' } })}\n`,
+  );
   const payload = {
     cwd,
     type: 'agent-turn-complete',

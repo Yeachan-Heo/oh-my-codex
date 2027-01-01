@@ -14,9 +14,16 @@ async function fixture(sessionId = "session-hook-cancel") {
   const cwd = await mkdtemp(join(tmpdir(), "omx-3293-hook-cancel-"));
   const stateDir = join(cwd, ".omx", "state");
   const threadId = `thread-${sessionId}`;
-  const sessionDir = join(stateDir, "sessions", sessionId);
-  await json(join(stateDir, "session.json"), { session_id: sessionId, cwd, leader_thread_id: threadId });
-  await json(join(stateDir, "subagent-tracking.json"), { schemaVersion: 1, sessions: { [sessionId]: { session_id: sessionId, leader_thread_id: threadId, threads: { [threadId]: { thread_id: threadId, kind: "leader" } } } } });
+  const sessionDir = join(stateDir, 'sessions', sessionId);
+  const codexHome = join(cwd, '.codex');
+  process.env.CODEX_HOME = codexHome;
+  await mkdir(join(codexHome, 'sessions'), { recursive: true });
+  await writeFile(
+    join(codexHome, 'sessions', `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, cwd, source: 'cli' } })}\n`,
+  );
+  await json(join(stateDir, 'session.json'), { session_id: sessionId, native_session_id: threadId, cwd, leader_thread_id: threadId });
+  await json(join(stateDir, 'subagent-tracking.json'), { schemaVersion: 1, sessions: { [sessionId]: { session_id: sessionId, leader_thread_id: threadId, threads: { [threadId]: { thread_id: threadId, kind: 'leader' } } } } });
   await json(join(sessionDir, "autopilot-state.json"), { active: true, mode: "autopilot", current_phase: "deep-interview", session_id: sessionId, thread_id: threadId, workingDirectory: cwd });
   await json(join(sessionDir, "skill-active-state.json"), { active: true, skill: "autopilot", phase: "deep-interview", session_id: sessionId, thread_id: threadId, active_skills: [{ active: true, skill: "autopilot", phase: "deep-interview", session_id: sessionId, thread_id: threadId }] });
   return { cwd, stateDir, sessionDir, sessionId, threadId };

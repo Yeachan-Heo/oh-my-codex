@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -47,10 +47,17 @@ function runNotifyHook(
   envOverrides: Record<string, string> = {},
   payloadSessionId: string = SESSION_ID,
 ) {
+  const threadId = 'thread-session-idle';
+  const codexHome = envOverrides.CODEX_HOME || join(cwd, '.codex');
+  mkdirSync(join(codexHome, 'sessions'), { recursive: true });
+  writeFileSync(
+    join(codexHome, 'sessions', `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, cwd, source: 'cli' } })}\n`,
+  );
   const payload = {
     cwd,
     type: 'agent-turn-complete',
-    thread_id: 'thread-session-idle',
+    thread_id: threadId,
     turn_id: turnId,
     session_id: payloadSessionId,
     input_messages: [],
@@ -62,6 +69,7 @@ function runNotifyHook(
     encoding: 'utf-8',
     env: {
       ...process.env,
+      CODEX_HOME: codexHome,
       OMX_TEAM_WORKER: '',
       TMUX: '',
       TMUX_PANE: '',
@@ -83,7 +91,7 @@ describe('notify-hook session-idle dedupe', () => {
 
       await mkdir(stateDir, { recursive: true });
       await mkdir(hooksDir, { recursive: true });
-      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: SESSION_ID, cwd: wd }, null, 2));
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: SESSION_ID, native_session_id: 'thread-session-idle', cwd: wd }, null, 2));
       await writeFile(join(hooksDir, 'session-idle-counter.mjs'), buildSessionIdlePlugin(pluginStatePath), 'utf-8');
 
       const first = runNotifyHook(repoRoot, wd, 'Waiting for your next instruction.', 'turn-idle-1');
@@ -113,7 +121,7 @@ describe('notify-hook session-idle dedupe', () => {
 
       await mkdir(stateDir, { recursive: true });
       await mkdir(hooksDir, { recursive: true });
-      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: SESSION_ID, cwd: wd }, null, 2));
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: SESSION_ID, native_session_id: 'thread-session-idle', cwd: wd }, null, 2));
       await writeFile(join(hooksDir, 'session-idle-counter.mjs'), buildSessionIdlePlugin(pluginStatePath), 'utf-8');
 
       const first = runNotifyHook(repoRoot, wd, 'Waiting on review.', 'turn-idle-3');
@@ -143,7 +151,7 @@ describe('notify-hook session-idle dedupe', () => {
 
       await mkdir(join(stateDir, 'sessions', forkSessionId), { recursive: true });
       await mkdir(hooksDir, { recursive: true });
-      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: canonicalSessionId, cwd: wd }, null, 2));
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: canonicalSessionId, native_session_id: 'thread-session-idle', cwd: wd }, null, 2));
       await writeFile(join(hooksDir, 'session-idle-counter.mjs'), buildSessionIdlePlugin(pluginStatePath), 'utf-8');
 
       const result = runNotifyHook(repoRoot, wd, 'Waiting on forked review.', 'turn-idle-fork', {
@@ -171,7 +179,7 @@ describe('notify-hook session-idle dedupe', () => {
 
       await mkdir(stateDir, { recursive: true });
       await mkdir(hooksDir, { recursive: true });
-      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: SESSION_ID, cwd: wd }, null, 2));
+      await writeFile(join(stateDir, 'session.json'), JSON.stringify({ session_id: SESSION_ID, native_session_id: 'thread-session-idle', cwd: wd }, null, 2));
       await writeFile(join(hooksDir, 'session-idle-counter.mjs'), buildSessionIdlePlugin(pluginStatePath), 'utf-8');
 
       const first = runNotifyHook(repoRoot, wd, 'Waiting for your next instruction.', 'turn-idle-5', {

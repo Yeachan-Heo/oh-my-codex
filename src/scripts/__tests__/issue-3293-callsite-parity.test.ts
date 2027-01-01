@@ -19,10 +19,17 @@ async function fixture(mode: Mode, suffix: string) {
 	const stateDir = join(cwd, ".omx", "state");
 	const sessionId = `session-${suffix}`;
 	const threadId = `thread-${suffix}`;
-	const sessionDir = join(stateDir, "sessions", sessionId);
-	const skill = mode === "conductor" ? "ultragoal" : mode === "deep-interview" ? "autopilot" : "ralplan";
-	const phase = mode === "deep-interview" ? "deep-interview" : "planning";
-	await writeJson(join(stateDir, "session.json"), { session_id: sessionId, cwd, leader_thread_id: threadId });
+  const sessionDir = join(stateDir, "sessions", sessionId);
+  const skill = mode === "conductor" ? "ultragoal" : mode === "deep-interview" ? "autopilot" : "ralplan";
+  const phase = mode === "deep-interview" ? "deep-interview" : "planning";
+  const codexHome = join(cwd, ".codex");
+  process.env.CODEX_HOME = codexHome;
+  await mkdir(join(codexHome, "sessions"), { recursive: true });
+  await writeFile(
+    join(codexHome, "sessions", `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: "session_meta", payload: { id: threadId, session_id: threadId, cwd, source: "cli" } })}\n`,
+  );
+  await writeJson(join(stateDir, "session.json"), { session_id: sessionId, native_session_id: threadId, cwd, leader_thread_id: threadId });
 	await writeJson(join(stateDir, "subagent-tracking.json"), {
 		schemaVersion: 1,
 		sessions: { [sessionId]: { session_id: sessionId, leader_thread_id: threadId, threads: { [threadId]: { thread_id: threadId, kind: "leader" } } } },

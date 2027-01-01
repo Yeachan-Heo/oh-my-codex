@@ -29,6 +29,17 @@ import {
 } from '../advisory-activation.js';
 
 const roots: string[] = [];
+const originalCodexHome = process.env.CODEX_HOME;
+const sharedCodexHome = join(tmpdir(), `omx-advisory-codex-${process.pid}`);
+async function writeProvenRootTranscript(threadId: string): Promise<void> {
+  process.env.CODEX_HOME = sharedCodexHome;
+  const sessionsDir = join(sharedCodexHome, 'sessions');
+  await mkdir(sessionsDir, { recursive: true });
+  await writeFile(
+    join(sessionsDir, `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, source: 'cli' } })}\n`,
+  );
+}
 const activateOrResumeRalplanAdvisory = (
   input: Omit<ActivateOrResumeRalplanAdvisoryInput, 'producer' | 'threadKind' | 'resumeOnly'>,
 ) => activateRalplanAdvisoryWithProvenance({ ...input, producer: 'native', threadKind: 'root-or-drift' });
@@ -55,6 +66,7 @@ async function snapshotBytes(root: string): Promise<Array<[string, string]>> {
 async function fixture(): Promise<{ cwd: string; sessionId: string; lifecycle: Awaited<ReturnType<typeof projectAdvisoryReviewLifecycle>> }> {
   const cwd = await mkdtemp(join(tmpdir(), 'omx-advisory-'));
   roots.push(cwd);
+  await writeProvenRootTranscript('root-a');
   const sessionId = 'session-a';
   await mkdir(join(cwd, '.omx', 'plans'), { recursive: true });
   await mkdir(join(cwd, '.omx', 'artifacts'), { recursive: true });
@@ -101,6 +113,9 @@ async function ensureTerminalInactiveBinding(cwd: string, sessionId: string): Pr
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  await rm(sharedCodexHome, { recursive: true, force: true });
+  if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = originalCodexHome;
 });
 
 describe('ralplan advisory evidence', () => {

@@ -2,9 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { buildTmuxSessionName } from '../../cli/index.js';
 import { classifyKeywordInput, recordSkillActivation } from '../keyword-detector.js';
 import { recordNotifySkillActivation, recordNotifySkillActivationNonFatal } from '../../scripts/notify-hook.js';
@@ -201,21 +201,6 @@ function runNotifyHook(
   payloadOverrides: Record<string, unknown> = {},
   extraEnv: Record<string, string> = {},
 ): ReturnType<typeof spawnSync> {
-  if (extraEnv.OMX_TEST_UNMANAGED_SESSION !== '1' && !extraEnv.OMX_TEAM_WORKER) {
-    const sessionPath = join(cwd, '.omx', 'state', 'session.json');
-    const processIdentity = fixtureProcessIdentity(process.pid);
-    const sessionState = {
-      session_id: 'sess-managed',
-      started_at: new Date().toISOString(),
-      cwd,
-      pid: process.pid,
-      platform: process.platform,
-      identity_schema_version: 2,
-      process_identity: processIdentity,
-    };
-    writeFileSync(sessionPath, JSON.stringify(sessionState, null, 2));
-  }
-
   const payload = {
     cwd,
     type: 'agent-turn-complete',
@@ -226,6 +211,29 @@ function runNotifyHook(
     'last-assistant-message': 'done',
     ...payloadOverrides,
   };
+  const payloadRecord = payload as Record<string, unknown>;
+  const threadId = String(payloadRecord['thread-id'] ?? payloadRecord.thread_id ?? 'thread-test');
+  if (extraEnv.OMX_TEST_UNMANAGED_SESSION !== '1' && !extraEnv.OMX_TEAM_WORKER) {
+    const sessionPath = join(cwd, '.omx', 'state', 'session.json');
+    const processIdentity = fixtureProcessIdentity(process.pid);
+    const sessionState = {
+      session_id: 'sess-managed',
+      native_session_id: threadId,
+      started_at: new Date().toISOString(),
+      cwd,
+      pid: process.pid,
+      platform: process.platform,
+      identity_schema_version: 2,
+      process_identity: processIdentity,
+    };
+    mkdirSync(dirname(sessionPath), { recursive: true });
+    writeFileSync(sessionPath, JSON.stringify(sessionState, null, 2));
+    mkdirSync(join(codexHome, 'sessions'), { recursive: true });
+    writeFileSync(
+      join(codexHome, 'sessions', `rollout-${threadId}.jsonl`),
+      `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, cwd, source: 'cli' } })}\n`,
+    );
+  }
 
   return spawnSync(process.execPath, [NOTIFY_HOOK_SCRIPT.pathname, JSON.stringify(payload)], {
     encoding: 'utf8',

@@ -73,6 +73,7 @@ describe('session-status helper', () => {
         tracking = recordSubagentTurn(tracking, {
           sessionId: 'sess-1',
           threadId,
+          kind: threadId === 'leader-thread' ? 'leader' : 'subagent',
           turnId,
           timestamp: '2026-03-20T00:04:00.000Z',
           mode: 'ralph',
