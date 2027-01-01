@@ -333,6 +333,7 @@ describe('cli/ultragoal', () => {
       assert.match(output, /does not call \/goal clear/);
       assert.match(output, /After a completed aggregate run/);
       assert.match(output, /omx ultragoal checkpoint --goal-id G001-first-milestone --status complete/);
+      assert.doesNotMatch(output, /--strict/);
 
       const goals = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as { activeGoalId?: string; codexGoalMode?: string; codexObjective?: string };
       assert.equal(goals.activeGoalId, 'G001-first-milestone');
@@ -1421,6 +1422,14 @@ describe('cli/ultragoal', () => {
       assert.match(next.instruction, /This is the final pending story/);
       assert.match(next.instruction, /whose status is complete/);
       assert.match(next.instruction, /--quality-gate-json .* --strict/);
+      const resolverCommands = String(next.instruction)
+        .split('\n')
+        .filter((line: string) => line.trimStart().startsWith('omx ultragoal checkpoint --goal-id')
+          && line.includes('--status complete')
+          && line.includes(next.goal.id));
+      assert.equal(resolverCommands.length, 1, 'review resolver handoff must print only the strict checkpoint command');
+      assert.match(resolverCommands[0]!, /--quality-gate-json .* --strict$/);
+      assert.doesNotMatch(String(next.instruction), /ordinary completion checkpoint command/i);
       const checkpoint = (id: string, status: string) => [
         'checkpoint', '--goal-id', id, '--status', 'complete', '--evidence', 'Verified fixes',
         '--codex-goal-json', snapshot(status), '--strict', '--quality-gate-json', cleanQualityGate(),
@@ -1794,7 +1803,16 @@ describe('cli/ultragoal', () => {
   it('checkpoint --strict enforces cohort gate while ordinary does not', async () => {
     await withCwd(async (cwd) => {
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- Final milestone']));
-      await capture(() => ultragoalCommand(['complete-goals']));
+      const finalHandoff = await capture(() => ultragoalCommand(['complete-goals']));
+      const finalHandoffText = finalHandoff.stdout.join('\n');
+      assert.match(
+        finalHandoffText,
+        /ordinary completion checkpoint command[^\n]*\n\s+omx ultragoal checkpoint --goal-id G001-final-milestone --status complete[^\n]*--quality-gate-json "<quality gate JSON or path>"$/m,
+      );
+      assert.match(
+        finalHandoffText,
+        /strict completion checkpoint command[^\n]*\n\s+omx ultragoal checkpoint --goal-id G001-final-milestone --status complete[^\n]*--quality-gate-json "<quality gate JSON or path>" --strict$/m,
+      );
       const goals = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as { codexObjective: string };
       // Ordinary completes without gate.
       const ordinary = await capture(() => ultragoalCommand([
