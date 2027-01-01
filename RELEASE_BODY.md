@@ -1,34 +1,31 @@
-# oh-my-codex v0.36.0
+# oh-my-codex v0.36.1
 
-Original target date: 2026-12-31
+Original target date: 2027-01-01
 
 ## Highlights
 
-- **`omx ultragoal complete-goals` checks for native goal tools before starting a story:** the command now reads the effective Codex config and exits 1 before starting or resuming a story when `[features].goals = false`. Trusted project config overrides user config. On exit nothing is written: `goals.json` and `ledger.jsonl` stay byte-identical, no story is marked `in_progress`, and an already `in_progress` story is not reset. Missing, unreadable, or malformed config does not block. The error names the config file to fix and tells you to set `[features].goals = true`, refresh the chat with `/goal` or start a new session, then rerun (#5125, reported by @zhusha483611-glitch for #5122).
-- **New `--goal-tools-confirmed` option for `omx ultragoal complete-goals`:** skips the config check for sessions where goals were turned on at launch, for example with `--enable goals`, after you confirm `get_goal`, `create_goal`, and `update_goal` are callable (#5125, for #5122).
-- **Deferred goal tools are handled by the Ultragoal skill instruction, not by a CLI error:** Codex 0.176.0 and newer defers the goal tools by default (`features.defer_goal_tools`). The CLI check only blocks on an explicit `[features].goals = false` and cannot see whether tools are deferred, so the Ultragoal skill now tells the agent to confirm `get_goal`, `create_goal`, and `update_goal` are callable, through `tool_search` if they are deferred, before running `complete-goals`. If a tool is not callable, the agent reports that the operator must enable `[features].goals = true` (and optionally set `[features].defer_goal_tools = false` for direct tools), refresh the chat with `/goal` or restart, then retry. If the tools are callable but the command reports `[features].goals = false`, the agent reruns it with `--goal-tools-confirmed` (#5125).
-- **Leader guidance allows up to two retries of an unavailable saved agent:** after a restart or an HTTP 4XX network error, the Silver Rule guidance now permits up to two retries of a saved agent marked Unavailable before creating a replacement, instead of one (#5123 by @iqdoctor).
+- **Autopilot Ralplan plan ownership stays with the dedicated Planner:** when `planning_routing.owner` is `"planner"`, the dedicated Planner writes and revises the named `.omx/plans/prd-<slug>.md` and `.omx/plans/test-spec-<slug>.md` files (same slug, or the same timestamp prefix and slug when timestamped) and the named `.omx/specs/` file only when one exists. The Leader names those exact paths and either the existing spec file or the actual source artifact (such as `.omx/context/` or `.omx/interviews/`); the Planner does not invent a spec file. The Leader must not take over authoring, prohibit these edits, turn the assignment into a read-only advice request, or transcribe/revise the plan (#5128 by @iqdoctor).
+- **Autopilot creates tracker tickets only when the user asked or approved:** in an Autopilot Planner handoff, the Leader alone states the single `--ticket: yes|no` handoff field. It defaults to `no`; `yes` requires that the user asked for tickets or approved creating them in this task, the handoff states that approval, and the project actively uses its configured tracker. Otherwise the Planner creates no issues, dependency DAG, or issue links. Autopilot does not stop to offer tickets and continues with `no`. When enabled, the Planner uses the configured Beads system when active, otherwise `gh issue` only when the project uses GitHub Issues and `gh` is available and authenticated, records only identifiers and URLs returned by the tracker, and writes returned URLs into the named spec file when one exists, otherwise into the named PRD (#5131, issue #5130).
+- **These are agent instructions, not enforced by a hook or command:** the Ralplan skill and Planner prompt text carries the rules above; nothing blocks a handoff that does not follow them.
 
 ## Compatibility notes
 
-- Users whose effective Codex config sets `[features].goals = false` will now see an error from `omx ultragoal complete-goals`, and no story starts or resumes. To fix it, set `[features].goals = true` in the config file named by the error, refresh the chat with `/goal` or start a new session, then rerun. If this session enabled goals at launch (for example with `--enable goals`) and all three goal tools are callable, rerun with `--goal-tools-confirmed` instead.
-- Codex 0.176.0 and newer defer the goal tools by default. The deferred-tools case is handled by the Ultragoal skill instruction, not by a CLI error: the skill tells the agent to confirm the tools are callable through `tool_search` before running `complete-goals`. Setting `[features].defer_goal_tools = false` makes the tools direct.
-- Missing or unreadable Codex config does not block, and trusted project config overrides user config. A story that is already `in_progress` is not reset when the command blocks.
-- Leader guidance now permits up to two retries of a saved agent marked Unavailable after a restart or HTTP 4XX error before creating a replacement. No configuration change is needed.
+- These changes are instruction fixes only. No new command or option is added, and no configuration change is needed. `--ticket` is an Autopilot Planner handoff field, not a command-line option.
+- Known limit: `omx autopilot start` does not record `planning_routing` (only the keyword hook does, in `src/hooks/keyword-detector.ts:921`), so the dedicated-Planner rule does not take effect for runs started that way.
+- Standalone and Main-owned Ralplan behavior is unchanged; the ticket rule applies only to Autopilot Planner handoffs.
 
 ## Versioning rationale
 
-This is a minor release: #5125 adds a user-facing CLI option (`--goal-tools-confirmed` on `omx ultragoal complete-goals`), which is a new user-facing capability even though the PR is titled `fix(...)`. #5125 also adds the goal-tool check, #5123 changes the leader guidance retry count, #5124 is a test-only TypeScript fix, and #5121 brings the v0.35.1 release back into `dev` and bumps the base version to 0.35.2. Included PRs: #5121, #5123, #5124, #5125.
+This is a patch release: #5128 and #5131 change Ralplan skill and Planner prompt instructions only, with no new command, option, config source, or file section. `--ticket` is a handoff field, not a command-line option. #5131 also adds contract tests, and #5127 brings v0.36.0 back into `dev` and bumps the base version to 0.36.1. Included PRs: #5127, #5128, #5131.
 
 ## Merged PR inventory
 
-- [#5121](https://github.com/Yeachan-Heo/oh-my-codex/pull/5121) chore(dev): sync dev with main v0.35.1 and bump base version to 0.35.2
-- [#5123](https://github.com/Yeachan-Heo/oh-my-codex/pull/5123) fix(leader): allow two Silver Rule retries (by @iqdoctor)
-- [#5124](https://github.com/Yeachan-Heo/oh-my-codex/pull/5124) fix(test): handle optional worker checkpoint reason (by @iqdoctor)
-- [#5125](https://github.com/Yeachan-Heo/oh-my-codex/pull/5125) fix(ultragoal): check for native goal tools before starting a story (issue #5122, reported by @zhusha483611-glitch)
+- [#5127](https://github.com/Yeachan-Heo/oh-my-codex/pull/5127) chore(dev): sync dev with main v0.36.0 and bump base version to 0.36.1
+- [#5128](https://github.com/Yeachan-Heo/oh-my-codex/pull/5128) fix(ralplan): keep Autopilot plan ownership with Planner (by @iqdoctor)
+- [#5131](https://github.com/Yeachan-Heo/oh-my-codex/pull/5131) fix(ralplan): require user approval for planner tickets (issue #5130)
 
 ## Contributors
 
-Thanks to @zhusha483611-glitch for reporting issue #5122, and to @iqdoctor for #5123 and #5124.
+Thanks to @iqdoctor for #5128.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.35.1...v0.36.0
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.36.0...v0.36.1
