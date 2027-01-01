@@ -110,8 +110,8 @@ describe('execution-heavy skill guidance contract', () => {
         const artifacts = readPlanningArtifacts(tempDir);
         assert.equal(isPlanningComplete(artifacts), true, `planning should be complete for slug ${slug}`);
         const selection = readLatestPlanningArtifacts(tempDir);
-        assert.ok(selection.prdPath?.endsWith(`/prd-${slug}.md`));
-        assert.ok(selection.testSpecPaths.some((path) => path.endsWith(`/test-spec-${slug}.md`)));
+        assert.equal(selection.prdPath, join(plansDir, `prd-${slug}.md`));
+        assert.deepEqual(selection.testSpecPaths, [join(plansDir, `test-spec-${slug}.md`)]);
         await rm(plansDir, { recursive: true, force: true });
         await mkdir(plansDir, { recursive: true });
       }
