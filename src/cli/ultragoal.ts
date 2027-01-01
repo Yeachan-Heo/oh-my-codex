@@ -562,15 +562,21 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
           : { ensureCodexGoalToolCapability: () => assertCodexGoalToolCapability(cwd) }),
       });
       if (!result.goal) {
-        const handoff = blockedDecisionHandoff(result.plan);
+        const summary = summarizeUltragoalPlan(result.plan);
+        const stranded = !result.done && !result.retryable;
+        const handoff = result.done ? null : blockedDecisionHandoff(result.plan) ?? (stranded
+          ? 'ultragoal: blocked. No runnable goal remains and completion is unverified. Inspect goals.json and ledger.jsonl for unresolved review or steering blockers and missing completion evidence.'
+          : null);
         if (json) {
           printJson({
             ok: true,
             done: result.done,
             blocked: Boolean(handoff),
             handoff,
-            blockedGoals: result.plan.goals.filter((goal) => goal.status === 'needs_user_decision'),
-            summary: summarizeUltragoalPlan(result.plan),
+            blockedGoals: result.done ? [] : result.plan.goals.filter(goal => goal.status === 'needs_user_decision'
+              || goal.reviewBlockerResolution?.status === 'pending'
+              || (goal.status === 'review_blocked' && goal.reviewBlockerResolution?.status !== 'complete')),
+            summary,
           });
         } else console.log(handoff ?? (result.done ? 'ultragoal: all goals complete' : 'ultragoal: no pending goals (use --retry-failed to retry failed goals)'));
         return;
@@ -606,7 +612,7 @@ export async function ultragoalCommand(args: string[], deps: UltragoalCommandDep
         console.log(`ultragoal checkpoint: ${goalId} -> ${goal?.status ?? status}`);
         printStatus(plan);
         const summary = summarizeUltragoalPlan(plan);
-        if (status === 'complete' && (summary.aggregateComplete || summary.artifactComplete)) {
+        if (status === 'complete' && (summary.aggregateComplete || (plan.codexGoalMode !== 'aggregate' && summary.artifactComplete))) {
           console.log(buildCodexGoalTerminalCleanupNotice('Ultragoal completion'));
         }
       }

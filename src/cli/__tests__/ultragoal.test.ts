@@ -333,6 +333,7 @@ describe('cli/ultragoal', () => {
       assert.match(output, /does not call \/goal clear/);
       assert.match(output, /After a completed aggregate run/);
       assert.match(output, /omx ultragoal checkpoint --goal-id G001-first-milestone --status complete/);
+      assert.doesNotMatch(output, /--strict/);
 
       const goals = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as { activeGoalId?: string; codexGoalMode?: string; codexObjective?: string };
       assert.equal(goals.activeGoalId, 'G001-first-milestone');
@@ -1399,6 +1400,115 @@ describe('cli/ultragoal', () => {
     });
   });
 
+  it('finishes nested review blockers through the active leaf exactly once', async () => {
+    await withCwd(async (cwd) => {
+      const run = async (...args: string[]) => {
+        const result = await capture(() => ultragoalCommand([...args, '--json']));
+        assert.equal(result.exitCode, undefined, result.stderr.join('\n'));
+        return JSON.parse(result.stdout.join('\n'));
+      };
+      const { plan } = await run('create-goals', '--brief', 'Synthetic delivery');
+      const snapshot = (status: string) => JSON.stringify({ goal: { objective: plan.codexObjective, status } });
+      let next = await run('complete-goals');
+      const ids = [next.goal.id];
+      for (const title of ['First fix', 'Second fix']) {
+        const { addedGoal } = await run('record-review-blockers', '--goal-id', next.goal.id,
+          '--title', title, '--objective', 'Resolve review findings', '--evidence', 'REQUEST CHANGES',
+          '--codex-goal-json', snapshot('active'));
+        next = await run('complete-goals');
+        assert.equal(next.goal.id, addedGoal.id);
+        ids.push(next.goal.id);
+      }
+      assert.match(next.instruction, /This is the final pending story/);
+      assert.match(next.instruction, /whose status is complete/);
+      assert.match(next.instruction, /--quality-gate-json .* --strict/);
+      const resolverCommands = String(next.instruction)
+        .split('\n')
+        .filter((line: string) => line.trimStart().startsWith('omx ultragoal checkpoint --goal-id')
+          && line.includes('--status complete')
+          && line.includes(next.goal.id));
+      assert.equal(resolverCommands.length, 1, 'review resolver handoff must print only the strict checkpoint command');
+      assert.match(resolverCommands[0]!, /--quality-gate-json .* --strict$/);
+      assert.doesNotMatch(String(next.instruction), /ordinary completion checkpoint command/i);
+      const checkpoint = (id: string, status: string) => [
+        'checkpoint', '--goal-id', id, '--status', 'complete', '--evidence', 'Verified fixes',
+        '--codex-goal-json', snapshot(status), '--strict', '--quality-gate-json', cleanQualityGate(),
+      ];
+      const files = () => Promise.all(['goals.json', 'ledger.jsonl'].map(
+        name => readFile(join(cwd, '.omx/ultragoal', name), 'utf8'),
+      ));
+      const before = await files();
+      for (const args of [checkpoint(ids[2], 'active'), checkpoint(ids[1], 'complete')]) {
+        const rejected = await capture(() => ultragoalCommand(args));
+        assert.equal(rejected.exitCode, 1);
+        assert.deepEqual(await files(), before);
+      }
+      const final = checkpoint(ids[2], 'complete');
+      const result = await run(...final);
+      assert.equal(result.summary.complete, 3);
+      assert.equal(result.summary.reviewBlocked, 0);
+      assert.equal(result.summary.aggregateComplete, true);
+      assert.equal(result.summary.artifactComplete, true);
+      for (const i of [0, 1]) {
+        const resolution = result.plan.goals[i].reviewBlockerResolution;
+        assert.equal(resolution.resolverGoalId, ids[i + 1]);
+        assert.equal(resolution.status, 'complete');
+        assert.equal(resolution.evidence, 'Verified fixes');
+      }
+      const after = await files();
+      await run(...final);
+      assert.deepEqual(await files(), after);
+      const events = after[1].trim().split('\n').map(line => JSON.parse(line));
+      assert.equal(events.filter(row => row.event === 'final_review_failed').length, 2);
+      assert.deepEqual(events.filter(row => row.event === 'goal_completed').map(row => row.goalId), ids.reverse());
+      assert.equal(events.filter(row => row.event === 'aggregate_completed').length, 1);
+      assert.equal((await run('status')).summary.aggregateComplete, true);
+      for (const flags of [[], ['--retry-failed']]) {
+        const done = await run('complete-goals', ...flags);
+        assert.equal(done.done, true);
+        assert.equal(done.blocked, false);
+      }
+
+      // Older plans can retain the original review_blocked status after resolution.
+      result.plan.goals[0].status = 'review_blocked';
+      await writeFile(join(cwd, plan.goalsPath), JSON.stringify(result.plan));
+      const historical = await run('complete-goals');
+      assert.equal(historical.done, true);
+      assert.deepEqual(historical.blockedGoals, []);
+    });
+  });
+
+  it('reports stranded review work instead of completion even when all row statuses say complete', async () => {
+    await withCwd(async cwd => {
+      await capture(() => ultragoalCommand(['create-goals', '--brief', '- First\n- Fix']));
+      const path = join(cwd, '.omx/ultragoal/goals.json');
+      const plan = JSON.parse(await readFile(path, 'utf8'));
+      const [parent, child] = plan.goals;
+      parent.reviewBlockerResolution = { resolverGoalId: child.id, status: 'pending' };
+      child.resolvesReviewBlockedGoalId = parent.id;
+      child.status = 'complete';
+      for (const status of ['review_blocked', 'complete']) {
+        parent.status = status;
+        if (status === 'complete') plan.aggregateCompletion = { status: 'complete' };
+        await writeFile(path, JSON.stringify(plan));
+        for (const flags of [[], ['--retry-failed']]) {
+          const result = await capture(() => ultragoalCommand(['complete-goals', ...flags, '--json']));
+          const output = JSON.parse(result.stdout.join('\n'));
+          assert.equal(output.done, false);
+          assert.equal(output.blocked, true);
+          assert.match(output.handoff, /review/);
+          assert.equal(output.blockedGoals[0].id, parent.id);
+          assert.equal(output.summary.artifactComplete, false);
+          assert.equal(output.summary.aggregateComplete, false);
+          assert.equal(output.summary.reviewBlocked, 1);
+        }
+        const text = await capture(() => ultragoalCommand(['complete-goals']));
+        assert.match(text.stdout.join('\n'), /blocked/);
+        assert.doesNotMatch(text.stdout.join('\n'), /all goals complete|goal clear/);
+      }
+    });
+  });
+
   it('records final review blockers through the command surface', async () => {
     await withCwd(async (cwd) => {
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- Final milestone']));
@@ -1693,7 +1803,16 @@ describe('cli/ultragoal', () => {
   it('checkpoint --strict enforces cohort gate while ordinary does not', async () => {
     await withCwd(async (cwd) => {
       await capture(() => ultragoalCommand(['create-goals', '--brief', '- Final milestone']));
-      await capture(() => ultragoalCommand(['complete-goals']));
+      const finalHandoff = await capture(() => ultragoalCommand(['complete-goals']));
+      const finalHandoffText = finalHandoff.stdout.join('\n');
+      assert.match(
+        finalHandoffText,
+        /ordinary completion checkpoint command[^\n]*\n\s+omx ultragoal checkpoint --goal-id G001-final-milestone --status complete[^\n]*--quality-gate-json "<quality gate JSON or path>"$/m,
+      );
+      assert.match(
+        finalHandoffText,
+        /strict completion checkpoint command[^\n]*\n\s+omx ultragoal checkpoint --goal-id G001-final-milestone --status complete[^\n]*--quality-gate-json "<quality gate JSON or path>" --strict$/m,
+      );
       const goals = JSON.parse(await readFile(join(cwd, '.omx/ultragoal/goals.json'), 'utf-8')) as { codexObjective: string };
       // Ordinary completes without gate.
       const ordinary = await capture(() => ultragoalCommand([

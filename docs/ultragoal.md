@@ -194,6 +194,8 @@ The final ultragoal story is not complete until the active agent has run the fin
 
    This marks the current story `review_blocked`, appends a pending blocker-resolution story, keeps the Codex goal active, and lets `omx ultragoal complete-goals` start the blocker next. In legacy per-story mode, the blocker may need an available Codex goal context because the old per-story Codex goal remains active/incomplete.
 
+   If another review fails, record the new findings against the active resolver and start its successor. Only the active leaf can finish the chain. Use a fresh matching complete snapshot and a clean independent review gate with `--strict`. Review resolution always validates the full gate, even when the flag is omitted. One checkpoint resolves each parent through its immediate child and records one aggregate receipt. Do not checkpoint an inactive parent. Add ordinary work before starting the resolver. Once it starts, use `record-review-blockers` for further review findings. Splitting or superseding a review chain member would break its audit trail and is rejected. If no runnable goal remains and completion is unverified, inspect the plan and ledger before continuing.
+
 7. For strict completion, if review and invariant proof are clean, call `update_goal({status: "complete"})`, call `get_goal` to obtain a fresh matching complete snapshot, and checkpoint with both `--strict` and `--quality-gate-json`:
 
 
