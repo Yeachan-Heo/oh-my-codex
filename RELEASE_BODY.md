@@ -1,42 +1,33 @@
-# oh-my-codex v0.34.0
+# oh-my-codex v0.36.2
 
-Original target date: 2026-12-30
+Original target date: 2027-01-01
 
 ## Highlights
 
-- **Inspect the macOS state lock namespace:** `omx state locks inspect [--json]` is a new read-only command that reports the existing `.omx-state-locks` namespace and its `.identity.json` marker without taking a lease or creating either path. It distinguishes an absent or valid namespace from incomplete publication, unsafe ownership or type, a malformed or oversized marker, an identity mismatch, a legacy marker at risk after reboot or without enough boot evidence, unstable observations, unavailable APFS evidence, and platforms other than macOS. It exits 1 when the reported status is a failure. Run it from the directory where a state write was refused, with the same state-root selectors (#5086 by @kasparsj, for #5085).
-- **`omx doctor` reports the state lock namespace on macOS:** doctor now adds a `State lock namespace` check on macOS using the same read-only inspection. On macOS, doctor can now exit 1 where it exited 0 before when this check fails. Inspection never repairs or deletes anything: it does not take a lease, initialize the namespace or marker, or modify either path. The macOS refusal error for a changed or mismatched lock namespace now points to `omx state locks inspect --json` and reminds you to preserve the namespace and marker together (#5086 by @kasparsj, for #5085).
-- **`omx resume --codex-home <path>` checks the selected Codex home:** when `omx resume --codex-home <path>` launches Codex, the missing-SessionStart-hook readiness warning now inspects the Codex home chosen by `--codex-home` instead of the default home (#5087, #4524).
-
-## Documentation and chores
-
-- Documented `omx state locks inspect` and the macOS state lock namespace path in the troubleshooting guide (#5086).
-- Brought the v0.33.1 release back into `dev` and set the base version to 0.33.2 (#5084).
-- Added CLI and unit tests for lock namespace inspection, doctor output, marker classification, and the `resume --codex-home` SessionStart hook check (#5086, #5087).
-- Updated the native session context warning tests for the selected `--codex-home` (#5087).
+- **Native subagent ownership now requires explicit Leader proof:** a thread is recorded as the native Leader only when its root transcript metadata proves it is the selected session's root thread, bound to that session. A session pointer or parent reference on its own no longer marks a thread as the Leader (#5115, fixes #5002, supersedes #5006).
+- **Verified child ownership still covers completion and reviewer tracking:** subagent children whose ownership is already verified keep that ownership, so completion tracking and reviewer tracking continue to work (#5115).
+- **Unknown ownership withholds leader-scoped effects and turn-complete hook dispatch:** when ownership cannot be proven, leader-scoped effects and turn-complete hook dispatch are withheld instead of guessed, and the turn log records `ownership: "unknown"` (#5115).
 
 ## Compatibility notes
 
-- On macOS, `omx doctor` now includes a `State lock namespace` check and can exit 1 where it exited 0 before when the namespace or marker is incomplete, mismatched, malformed, unsafe, unstable, or unavailable. On platforms other than macOS, `omx state locks inspect` reports `unsupported` with a warning and exits 0, and doctor does not add a lock namespace check.
-- Inspection never repairs or deletes anything. `omx state locks inspect` and the doctor check only read existing paths; they do not take a lease, initialize or repair the namespace or marker, or remove either path. When inspection reports a failure, preserve the namespace and marker together.
-- No configuration or hook syntax changes are needed for existing setups.
+- No new command, option, config source, or file section is added, and no configuration change is needed.
+- Verified child ownership is unchanged for completion and reviewer tracking. A verified child's completion no longer advances the Leader's active-mode iteration.
+- Sessions whose transcript cannot prove root-thread ownership are no longer treated as the Leader, so leader-scoped effects and turn-complete hook dispatch are withheld for them.
+- This also applies to a real root session whose transcript is missing or unreadable. Such a session no longer gets repair or reopen guidance, and repeated events from it can add repeated turn-log lines and warnings.
+- A session marked as a subagent in its transcript metadata but without a parent is quarantined as an invalid child.
 
 ## Versioning rationale
 
-This is a minor release: #5086 adds a new user-facing command (`omx state locks inspect`), a new macOS `omx doctor` check that can change the exit code, and a new hint in the macOS refusal error. #5087 is a fix to the `--codex-home` hook readiness check, and #5084 is the dev sync with the base version bump to 0.33.2.
+This is a patch release: #5115 is a behavioral bug fix to native subagent ownership proof and hook dispatch, with no new command, option, config source, or file section. #5135 is test-only, and #5133 brings v0.36.1 back into `dev` and bumps the base version to 0.36.2. Included PRs: #5133, #5135, #5115.
 
 ## Merged PR inventory
 
-- [#5086](https://github.com/Yeachan-Heo/oh-my-codex/pull/5086) Diagnose APFS state lock namespace refusals on macOS (@kasparsj) (issue #5085)
-- [#5087](https://github.com/Yeachan-Heo/oh-my-codex/pull/5087) fix(cli): check resume --codex-home for SessionStart hook readiness (#4524)
-- [#5084](https://github.com/Yeachan-Heo/oh-my-codex/pull/5084) chore(dev): sync dev with main v0.33.1 and bump base version to 0.33.2
-
-## Verification
-
-`release/v0.34.0` is based on `dev` `8f2971347b7e4e2dcc431fc27769e14510df316f`, which already contains `main` `d56ab2e7c0d81f7a1afd0a509fb0b5dcad0bdbc8`. The range between `v0.33.1` and this release has 5 commits (1 merge commit) and 3 PRs (#5084, #5086, #5087 listed above). #5084 brought the v0.33.1 release back into `dev` and bumped the base version to 0.33.2. All local release gates and related tests passed; the local run details are recorded in `docs/qa/release-readiness-0.34.0.md`.
+- [#5133](https://github.com/Yeachan-Heo/oh-my-codex/pull/5133) chore(dev): sync dev with main v0.36.1 and bump base version to 0.36.2
+- [#5135](https://github.com/Yeachan-Heo/oh-my-codex/pull/5135) test(ask): simulate the platform only in the advisor process
+- [#5115](https://github.com/Yeachan-Heo/oh-my-codex/pull/5115) fix(subagents): require explicit leader proof for native ownership (fixes #5002, supersedes #5006)
 
 ## Contributors
 
-Thanks to @kasparsj.
+Thanks to @iqdoctor for reporting #5002 and reviewing #5115, and to @ev78394 for reporting #5134 and confirming the fix (#5135) on macOS arm64.
 
-**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.33.1...v0.34.0
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.36.1...v0.36.2

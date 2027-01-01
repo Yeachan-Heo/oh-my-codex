@@ -184,6 +184,26 @@ describe('prompt guidance contract', () => {
     }
   });
 
+  it('planner Autopilot handoff requires user approval for tickets and real planning artifact paths (#5130)', () => {
+    const content = loadSurface('prompts/planner.md');
+    assert.match(content, /`--ticket: yes\|no` handoff field/);
+    assert.match(content, /It defaults to `no`/);
+    assert.match(content, /handoff must state the user asked for tickets or approved creating them in this task/);
+    assert.match(content, /project actively uses its configured tracker/);
+    assert.match(content, /without that statement, create no issues/i);
+    assert.match(content, /\.omx\/plans\/prd-<slug>\.md/);
+    assert.match(content, /\.omx\/plans\/test-spec-<slug>\.md/);
+    assert.match(content, /write and revise both named/);
+    assert.match(content, /same slug/);
+    assert.match(content, /only when one exists/);
+    assert.match(content, /never invent a spec file/);
+    assert.match(content, /otherwise into the named PRD/);
+    assert.match(content, /For standalone planning, including `\$plan`, save the plan to `\.omx\/plans\/\{name\}\.md`/);
+    assert.match(content, /Standalone planning does not create tracker issues/);
+    assert.doesNotMatch(content, /write only the exact `\.omx\/specs\/<name>\.md` section and `\.omx\/plans\/<name>\.md` artifact/);
+    assert.doesNotMatch(content, /If yes and the project actively uses its configured tracker, create tracker issues/);
+  });
+
   it('keeps AUTO-CONTINUE vs ASK autonomy steering in AGENTS.md only', () => {
     for (const surface of listTrackedAgentSurfaces()) {
       const content = loadSurface(surface);

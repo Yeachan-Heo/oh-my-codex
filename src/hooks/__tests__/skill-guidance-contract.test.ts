@@ -1,5 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { isPlanningComplete, readLatestPlanningArtifacts, readPlanningArtifacts } from '../../planning/artifacts.js';
 import { SKILL_CONTRACTS } from '../prompt-guidance-contract.js';
 import { assertContractSurface, loadSurface } from './prompt-guidance-test-helpers.js';
 
@@ -71,6 +75,48 @@ describe('execution-heavy skill guidance contract', () => {
       // Verify the resume rule is explicit
       assert.match(content, /Resume and continue rule:.*When Ralplan is resumed with `latest_architect_verdict` set to `iterate` or `reject` and planning is incomplete, the next action is Planner revision/);
       assert.match(content, /incomplete plans with non-APPROVE Architect feedback automatically proceed to revision and re-review/);
+    }
+  });
+
+  it('ralplan Autopilot Planner handoff requires user approval for tickets and real planning artifact paths (#5130)', async () => {
+    const artifactTemplates = ['.omx/plans/prd-<slug>.md', '.omx/plans/test-spec-<slug>.md'];
+    for (const path of ['skills/ralplan/SKILL.md', 'plugins/oh-my-codex/skills/ralplan/SKILL.md']) {
+      const content = loadSurface(path);
+      assert.match(content, /`--ticket: yes\|no` handoff field \(not a command-line option\)/);
+      assert.match(content, /It defaults to `no`/);
+      assert.match(content, /only when the user asked for tickets or approved creating them in this task/);
+      assert.match(content, /the handoff states the user approved it/);
+      assert.match(content, /Without that statement Planner creates no issues/);
+      assert.match(content, /Autopilot must not stop to ask just to offer tickets; it continues with `no`/);
+      for (const template of artifactTemplates) {
+        assert.ok(content.includes(template), `${path} must name ${template}`);
+      }
+      assert.match(content, /same slug/);
+      assert.match(content, /either the existing `\.omx\/specs\/` file or, when none exists, the actual source artifact/);
+      assert.match(content, /must not invent a spec file/);
+      assert.match(content, /otherwise into the named PRD/);
+      assert.match(content, /does not change standalone or Main-owned Ralplan semantics/);
+      assert.doesNotMatch(content, /Yes applies only when the project actively uses its configured tracker/);
+    }
+
+    const tempDir = await mkdtemp(join(tmpdir(), 'omx-ralplan-artifact-names-'));
+    try {
+      const plansDir = join(tempDir, '.omx', 'plans');
+      await mkdir(plansDir, { recursive: true });
+      for (const slug of ['issue-5130', '20260427T153100Z-issue-5130']) {
+        for (const template of artifactTemplates) {
+          await writeFile(join(tempDir, template.replace('<slug>', slug)), '# Planning artifact\n');
+        }
+        const artifacts = readPlanningArtifacts(tempDir);
+        assert.equal(isPlanningComplete(artifacts), true, `planning should be complete for slug ${slug}`);
+        const selection = readLatestPlanningArtifacts(tempDir);
+        assert.equal(selection.prdPath, join(plansDir, `prd-${slug}.md`));
+        assert.deepEqual(selection.testSpecPaths, [join(plansDir, `test-spec-${slug}.md`)]);
+        await rm(plansDir, { recursive: true, force: true });
+        await mkdir(plansDir, { recursive: true });
+      }
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
     }
   });
 

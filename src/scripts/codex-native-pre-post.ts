@@ -560,7 +560,7 @@ function findGitCommandTokenIndex(tokens: ShellToken[]): number {
   return -1;
 }
 
-const APPLY_PATCH_COMMAND_WRAPPER_TOKENS = new Set(["sudo", "command", "exec"]);
+const SHELL_COMMAND_WRAPPER_TOKENS = new Set(["sudo", "command", "exec"]);
 
 // Detects a real `apply_patch` invocation at a shell command position using the
 // same tokenized command-head walk the git commit guard uses
@@ -617,7 +617,7 @@ export function commandInvokesApplyPatch(command: string): boolean {
         }
       }
 
-      while (index < commandEnd && APPLY_PATCH_COMMAND_WRAPPER_TOKENS.has((tokens[index]?.value ?? "").toLowerCase())) {
+      while (index < commandEnd && SHELL_COMMAND_WRAPPER_TOKENS.has((tokens[index]?.value ?? "").toLowerCase())) {
         index += 1;
         advanced = true;
       }
@@ -1328,26 +1328,765 @@ function commandHasQuestionReturnPane(command: string): boolean {
   return tokens.some(isQuestionReturnPaneAssignment);
 }
 
-function commandInvokesOmxTeam(command: string): boolean {
-  const tokens = tokenizeShellCommand(command)?.map((token) => token.toLowerCase()) ?? [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const rawToken = tokens[index] || '';
-    const token = rawToken.replace(/\\/g, '/').split('/').pop() || '';
-    if ((token === 'omx' || token === 'omx.js') && tokens[index + 1] === 'team') return true;
-    if ((token === 'node' || token === 'node.exe') && /(?:^|\/)omx\.js$/.test(tokens[index + 1] || '') && tokens[index + 2] === 'team') return true;
+const OMX_SUBCOMMAND_SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
+const SHELL_RESERVED_COMMAND_PREFIXES = new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "do",
+  "while",
+  "until",
+  "!",
+  "{",
+  "(",
+  ")",
+]);
+const SUDO_OPTIONS_WITH_VALUE = new Set([
+  "-u",
+  "-g",
+  "-h",
+  "-p",
+  "-C",
+  "-T",
+  "-r",
+  "-t",
+  "-U",
+  "-D",
+  "-R",
+  "--user",
+  "--group",
+  "--host",
+  "--prompt",
+  "--close-from",
+  "--command-timeout",
+  "--role",
+  "--type",
+  "--other-user",
+  "--chdir",
+  "--chroot",
+  "--login-class",
+]);
+const TIMEOUT_OPTIONS_WITH_VALUE = new Set(["-s", "--signal", "-k", "--kill-after"]);
+const NPX_OPTIONS_WITH_VALUE = new Set(["-p", "--package", "-c", "--call", "--shell"]);
+const EXEC_OPTIONS_WITH_VALUE = new Set(["-a"]);
+const SHELL_OPTIONS_WITH_VALUE = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"]);
+const NODE_OPTIONS_WITH_VALUE = new Set([
+  "-r",
+  "--require",
+  "--import",
+  "--loader",
+  "--experimental-loader",
+  "--input-type",
+  "--env-file",
+  "--env-file-if-exists",
+  "-C",
+  "--conditions",
+  "--title",
+  "--disable-warning",
+  "--redirect-warnings",
+  "--openssl-config",
+  "--icu-data-dir",
+  "--diagnostic-dir",
+  "--watch-path",
+  "--test-reporter",
+  "--test-reporter-destination",
+  "--test-concurrency",
+  "--inspect-port",
+]);
+const NODE_CODE_EXECUTION_OPTIONS = new Set(["-e", "--eval", "-p", "--print"]);
+const NO_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set();
+
+function skipCommandOptions(
+  tokens: ShellToken[],
+  startIndex: number,
+  commandEnd: number,
+  optionsWithValue: ReadonlySet<string>,
+): number {
+  let index = startIndex;
+  while (index < commandEnd) {
+    const token = tokens[index]?.value ?? "";
+    if (token === "--") return Math.min(index + 1, commandEnd);
+    if (!token.startsWith("-") || token === "-") break;
+    index = Math.min(index + (optionsWithValue.has(token) ? 2 : 1), commandEnd);
   }
-  return /\bomx\s+team\b/i.test(command) || /\bomx\.js['"]?\s+team\b/i.test(command);
+  return index;
+}
+
+function skipTimeoutCommandPrefix(tokens: ShellToken[], startIndex: number, commandEnd: number): number {
+  let index = skipCommandOptions(tokens, startIndex, commandEnd, TIMEOUT_OPTIONS_WITH_VALUE);
+  if (index < commandEnd) index += 1;
+  return Math.min(index, commandEnd);
+}
+
+interface OmxSubcommandHereDoc {
+  delimiter: string;
+  stripLeadingTabs: boolean;
+}
+
+function matchShellRedirectionOperator(
+  command: string,
+  index: number,
+): { operator: string; length: number } | null {
+  const triple = command.slice(index, index + 3);
+  if (triple === "<<<" || triple === "<<-" || triple === "&>>") {
+    return { operator: triple, length: 3 };
+  }
+  const pair = command.slice(index, index + 2);
+  if (
+    pair === "<<"
+    || pair === ">>"
+    || pair === ">|"
+    || pair === "<>"
+    || pair === "<&"
+    || pair === ">&"
+    || pair === "&>"
+  ) {
+    return { operator: pair, length: 2 };
+  }
+  const single = command[index];
+  if (single === "<" || single === ">") return { operator: single, length: 1 };
+  return null;
+}
+
+// Local shell pre-pass for the omx team/hud detector: remove heredoc bodies
+// (honoring quotes, comments, arithmetic, here-strings, multiple heredocs per
+// line and `<<-` tab indentation), redirection operator+target pairs,
+// comments (the tokenizer would read their quotes as shell quotes), and
+// heredocs nested in double-quoted `$(...)` command substitutions while
+// preserving quoted text. Shared removeHereDocBodies and the tokenizer stay
+// unchanged for the question/apply_patch/git guards.
+function prepareOmxSubcommandShellCommand(command: string): string {
+  const readHereDocDelimiter = (start: number): { delimiter: string; nextIndex: number } => {
+    let cursor = start;
+    while (cursor < command.length && (command[cursor] === " " || command[cursor] === "\t")) cursor += 1;
+    let delimiter = "";
+    while (cursor < command.length) {
+      const current = command[cursor] ?? "";
+      if (current === "'" || current === "\"") {
+        const closeQuote = current;
+        cursor += 1;
+        while (cursor < command.length && command[cursor] !== closeQuote) {
+          if (closeQuote === "\"" && command[cursor] === "\\" && cursor + 1 < command.length) {
+            delimiter += command[cursor + 1] ?? "";
+            cursor += 2;
+            continue;
+          }
+          delimiter += command[cursor] ?? "";
+          cursor += 1;
+        }
+        if (cursor < command.length) cursor += 1;
+        continue;
+      }
+      if (current === "\\" && cursor + 1 < command.length) {
+        delimiter += command[cursor + 1] ?? "";
+        cursor += 2;
+        continue;
+      }
+      if (/\s/.test(current) || current === ";" || current === "&" || current === "|" || current === "<" || current === ">" || current === "(" || current === ")") {
+        break;
+      }
+      delimiter += current;
+      cursor += 1;
+    }
+    return { delimiter, nextIndex: cursor };
+  };
+
+  const scanRedirectionTarget = (start: number): { text: string; nextIndex: number } => {
+    let cursor = start;
+    while (cursor < command.length && (command[cursor] === " " || command[cursor] === "\t")) cursor += 1;
+    if (cursor >= command.length) return { text: "", nextIndex: cursor };
+    const out: string[] = [];
+    while (cursor < command.length) {
+      const current = command[cursor] ?? "";
+      if (/\s/.test(current) || current === ";" || current === "&" || current === "|" || current === "(" || current === ")") {
+        break;
+      }
+      if ((current === "<" || current === ">") && command[cursor + 1] === "(") {
+        const process = scanTargetProcessSubstitution(cursor);
+        out.push(process.text);
+        cursor = process.nextIndex;
+        continue;
+      }
+      if (current === "<" || current === ">") break;
+      if (current === "'") {
+        cursor += 1;
+        while (cursor < command.length && command[cursor] !== "'") cursor += 1;
+        if (cursor < command.length) cursor += 1;
+        continue;
+      }
+      if (current === "\"") {
+        const quoted = scanTargetDoubleQuoted(cursor + 1);
+        out.push(quoted.text);
+        cursor = quoted.nextIndex;
+        continue;
+      }
+      if (current === "\\" && cursor + 1 < command.length) {
+        cursor += 2;
+        continue;
+      }
+      if (current === "\\") {
+        cursor += 1;
+        continue;
+      }
+      if (current === "`") {
+        const backtick = scanTargetBacktick(cursor);
+        out.push(backtick.text);
+        cursor = backtick.nextIndex;
+        continue;
+      }
+      if (current === "$" && command[cursor + 1] === "(" && command[cursor + 2] === "(") {
+        const arithmetic = scanTargetArithmetic(cursor);
+        out.push(arithmetic.text);
+        cursor = arithmetic.nextIndex;
+        continue;
+      }
+      if (current === "$" && command[cursor + 1] === "(") {
+        const nested = scanShellCode(cursor + 2, true);
+        out.push("$(", nested.text);
+        if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+          out.push(")");
+          cursor = nested.nextIndex + 1;
+        } else {
+          cursor = nested.nextIndex;
+        }
+        continue;
+      }
+      cursor += 1;
+    }
+    return { text: out.join(""), nextIndex: cursor };
+  };
+
+  const skipHereDocBodies = (start: number, pendingHereDocs: readonly OmxSubcommandHereDoc[]): number => {
+    let cursor = start;
+    for (const hereDoc of pendingHereDocs) {
+      while (cursor <= command.length) {
+        let lineEnd = cursor;
+        while (lineEnd < command.length && command[lineEnd] !== "\n") lineEnd += 1;
+        const line = command.slice(cursor, lineEnd).replace(/\r$/, "");
+        const candidate = hereDoc.stripLeadingTabs ? line.replace(/^\t+/, "") : line;
+        cursor = lineEnd < command.length ? lineEnd + 1 : lineEnd;
+        if (candidate === hereDoc.delimiter || lineEnd >= command.length) break;
+      }
+    }
+    return cursor;
+  };
+
+  function scanTargetProcessSubstitution(startIndex: number): { text: string; nextIndex: number } {
+    const opener = command.slice(startIndex, startIndex + 2);
+    const nested = scanShellCode(startIndex + 2, true);
+    const out = [opener, nested.text];
+    if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+      out.push(")");
+      return { text: out.join(""), nextIndex: nested.nextIndex + 1 };
+    }
+    return { text: out.join(""), nextIndex: nested.nextIndex };
+  }
+
+  function scanTargetBacktick(startIndex: number): { text: string; nextIndex: number } {
+    const nested = scanShellCode(startIndex + 1, false, true);
+    const out = ["`", nested.text];
+    if (nested.nextIndex < command.length && command[nested.nextIndex] === "`") {
+      out.push("`");
+      return { text: out.join(""), nextIndex: nested.nextIndex + 1 };
+    }
+    return { text: out.join(""), nextIndex: nested.nextIndex };
+  }
+
+  function scanTargetArithmetic(startIndex: number): { text: string; nextIndex: number } {
+    const out: string[] = [];
+    let index = startIndex + 3;
+    let parenDepth = 2;
+    while (index < command.length && parenDepth > 0) {
+      const char = command[index] ?? "";
+      if (char === "\\" && index + 1 < command.length) {
+        index += 2;
+        continue;
+      }
+      if (char === "'") {
+        index += 1;
+        while (index < command.length && command[index] !== "'") index += 1;
+        if (index < command.length) index += 1;
+        continue;
+      }
+      if (char === "\"") {
+        const quoted = scanTargetDoubleQuoted(index + 1);
+        out.push(quoted.text);
+        index = quoted.nextIndex;
+        continue;
+      }
+      if (char === "`") {
+        const backtick = scanTargetBacktick(index);
+        out.push(backtick.text);
+        index = backtick.nextIndex;
+        continue;
+      }
+      if (char === "$" && command[index + 1] === "(" && command[index + 2] !== "(") {
+        const nested = scanShellCode(index + 2, true);
+        out.push("$(", nested.text);
+        if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+          out.push(")");
+          index = nested.nextIndex + 1;
+        } else {
+          index = nested.nextIndex;
+        }
+        continue;
+      }
+      if (char === "(") parenDepth += 1;
+      else if (char === ")") parenDepth -= 1;
+      index += 1;
+    }
+    return { text: out.join(""), nextIndex: index };
+  }
+
+  function scanTargetDoubleQuoted(startIndex: number): { text: string; nextIndex: number } {
+    const out: string[] = [];
+    let index = startIndex;
+    while (index < command.length) {
+      const char = command[index] ?? "";
+      if (char === "\\" && index + 1 < command.length) {
+        index += 2;
+        continue;
+      }
+      if (char === "\"") {
+        index += 1;
+        return { text: out.join(""), nextIndex: index };
+      }
+      if (char === "$" && command[index + 1] === "(" && command[index + 2] === "(") {
+        const arithmetic = scanTargetArithmetic(index);
+        out.push(arithmetic.text);
+        index = arithmetic.nextIndex;
+        continue;
+      }
+      if (char === "$" && command[index + 1] === "(") {
+        const nested = scanShellCode(index + 2, true);
+        out.push("$(", nested.text);
+        if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+          out.push(")");
+          index = nested.nextIndex + 1;
+        } else {
+          index = nested.nextIndex;
+        }
+        continue;
+      }
+      if (char === "`") {
+        const backtick = scanTargetBacktick(index);
+        out.push(backtick.text);
+        index = backtick.nextIndex;
+        continue;
+      }
+      index += 1;
+    }
+    return { text: out.join(""), nextIndex: index };
+  }
+
+  function scanDoubleQuoted(startIndex: number): { text: string; nextIndex: number } {
+    const out: string[] = [];
+    let index = startIndex;
+    while (index < command.length) {
+      const char = command[index] ?? "";
+      if (char === "\\" && index + 1 < command.length) {
+        out.push(char, command[index + 1] ?? "");
+        index += 2;
+        continue;
+      }
+      if (char === "\"") {
+        out.push(char);
+        index += 1;
+        return { text: out.join(""), nextIndex: index };
+      }
+      if (char === "$" && command[index + 1] === "(" && command[index + 2] !== "(") {
+        const nested = scanShellCode(index + 2, true);
+        out.push("$(", nested.text);
+        if (nested.nextIndex < command.length && command[nested.nextIndex] === ")") {
+          out.push(")");
+          index = nested.nextIndex + 1;
+        } else {
+          index = nested.nextIndex;
+        }
+        continue;
+      }
+      out.push(char);
+      index += 1;
+    }
+    return { text: out.join(""), nextIndex: index };
+  }
+
+  function scanShellCode(startIndex: number, stopAtClosingParen: boolean, stopAtBacktick = false): { text: string; nextIndex: number } {
+    const out: string[] = [];
+    let index = startIndex;
+    let atWordBoundary = true;
+    let arithmeticParenDepth = 0;
+    let parenDepth = 0;
+    let pendingHereDocs: OmxSubcommandHereDoc[] = [];
+
+    while (index < command.length) {
+      const char = command[index] ?? "";
+
+      if (stopAtBacktick && char === "`") {
+        return { text: out.join(""), nextIndex: index };
+      }
+
+      if (arithmeticParenDepth > 0) {
+        if (char === "(") arithmeticParenDepth += 1;
+        else if (char === ")") arithmeticParenDepth -= 1;
+        out.push(char);
+        index += 1;
+        continue;
+      }
+
+      if (char === "'") {
+        out.push(char);
+        index += 1;
+        while (index < command.length && command[index] !== "'") {
+          out.push(command[index] ?? "");
+          index += 1;
+        }
+        if (index < command.length) {
+          out.push(command[index] ?? "");
+          index += 1;
+        }
+        atWordBoundary = false;
+        continue;
+      }
+
+      if (char === "\"") {
+        const quoted = scanDoubleQuoted(index + 1);
+        out.push("\"", quoted.text);
+        index = quoted.nextIndex;
+        atWordBoundary = false;
+        continue;
+      }
+
+      if (char === "\\" && index + 1 < command.length) {
+        out.push(char, command[index + 1] ?? "");
+        index += 2;
+        atWordBoundary = false;
+        continue;
+      }
+
+      if (atWordBoundary && char === "#") {
+        while (index < command.length && command[index] !== "\n") index += 1;
+        continue;
+      }
+
+      if (char === "$" && command[index + 1] === "(" && command[index + 2] === "(") {
+        out.push("$", "(", "(");
+        index += 3;
+        arithmeticParenDepth = 2;
+        atWordBoundary = false;
+        continue;
+      }
+
+      if (char === "(" && command[index + 1] === "(") {
+        out.push("(", "(");
+        index += 2;
+        arithmeticParenDepth = 2;
+        atWordBoundary = false;
+        continue;
+      }
+
+      let operatorIndex = index;
+      if (atWordBoundary) {
+        let digitsEnd = index;
+        while (digitsEnd < command.length && /[0-9]/.test(command[digitsEnd] ?? "")) digitsEnd += 1;
+        if (digitsEnd > index && matchShellRedirectionOperator(command, digitsEnd)) {
+          operatorIndex = digitsEnd;
+        }
+      }
+      const redirection = matchShellRedirectionOperator(command, operatorIndex);
+      if (redirection) {
+        index = operatorIndex + redirection.length;
+        if (redirection.operator === "<<" || redirection.operator === "<<-") {
+          const { delimiter, nextIndex } = readHereDocDelimiter(index);
+          if (delimiter) {
+            pendingHereDocs.push({
+              delimiter,
+              stripLeadingTabs: redirection.operator === "<<-",
+            });
+          }
+          index = nextIndex;
+        } else {
+          const target = scanRedirectionTarget(index);
+          out.push(target.text);
+          index = target.nextIndex;
+        }
+        atWordBoundary = true;
+        continue;
+      }
+
+      if (char === "\n") {
+        out.push(char);
+        index += 1;
+        atWordBoundary = true;
+        if (pendingHereDocs.length > 0) {
+          index = skipHereDocBodies(index, pendingHereDocs);
+          pendingHereDocs = [];
+        }
+        continue;
+      }
+
+      if (/\s/.test(char)) {
+        out.push(char);
+        index += 1;
+        atWordBoundary = true;
+        continue;
+      }
+
+      if (char === ")" && stopAtClosingParen && parenDepth === 0) {
+        return { text: out.join(""), nextIndex: index };
+      }
+
+      if (char === "(") {
+        parenDepth += 1;
+        out.push(char);
+        index += 1;
+        atWordBoundary = true;
+        continue;
+      }
+
+      if (char === ")") {
+        if (parenDepth > 0) parenDepth -= 1;
+        out.push(char);
+        index += 1;
+        atWordBoundary = true;
+        continue;
+      }
+
+      if (char === ";" || char === "&" || char === "|") {
+        out.push(char);
+        index += 1;
+        atWordBoundary = true;
+        continue;
+      }
+
+      out.push(char);
+      index += 1;
+      atWordBoundary = false;
+    }
+
+    return { text: out.join(""), nextIndex: index };
+  }
+
+  return scanShellCode(0, false).text;
+}
+
+function firstLineStartsOmxSubcommand(command: string, subcommand: "team" | "hud"): boolean {
+  const firstLine = command.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  const words = (firstLine.match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map((word) =>
+    word.replace(/^["']|["']$/g, "").toLowerCase(),
+  );
+  let index = 0;
+  while (index < words.length && isInlineShellEnvAssignment(words[index] ?? "")) index += 1;
+  const executable = shellCommandBasename(words[index] ?? "");
+  if ((executable === "omx" || executable === "omx.js") && words[index + 1] === subcommand) return true;
+  if (
+    (executable === "node" || executable === "node.exe")
+    && /(?:^|\/)omx\.js$/.test(words[index + 1] ?? "")
+    && words[index + 2] === subcommand
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function commandInvokesOmxSubcommand(command: string, subcommand: "team" | "hud", depth = 0): boolean {
+  if (depth > 3) return false;
+  const normalizedCommand = prepareOmxSubcommandShellCommand(command).replace(/\\\r?\n/g, "");
+  const tokens = tokenizeShellCommandWithBoundaries(normalizedCommand);
+  if (!tokens) return firstLineStartsOmxSubcommand(normalizedCommand, subcommand);
+
+  for (let commandStart = 0; commandStart < tokens.length; commandStart = nextCommandStart(tokens, commandStart)) {
+    const commandEnd = nextCommandStart(tokens, commandStart);
+    let index = commandStart;
+
+    let advanced = true;
+    while (advanced && index < commandEnd) {
+      advanced = false;
+
+      while (index < commandEnd && isInlineShellEnvAssignment(tokens[index]?.value ?? "")) {
+        index += 1;
+        advanced = true;
+      }
+
+      while (index < commandEnd && isEnvExecutableToken(tokens[index]?.value ?? "")) {
+        index += 1;
+        advanced = true;
+        while (index < commandEnd) {
+          const token = tokens[index]?.value ?? "";
+          if (token === "--") {
+            index += 1;
+            break;
+          }
+          if (isInlineShellEnvAssignment(token)) {
+            index += 1;
+            continue;
+          }
+          if (token === "-i" || token === "--ignore-environment" || token.startsWith("--unset=")) {
+            index += 1;
+            continue;
+          }
+          if (token.startsWith("-")) {
+            index += envOptionConsumesNextValue(token) ? 2 : 1;
+            continue;
+          }
+          break;
+        }
+      }
+
+      while (index < commandEnd) {
+        const token = tokens[index]?.value ?? "";
+        const lowerToken = token.toLowerCase();
+        const wrapper = shellCommandBasename(token);
+        if (SHELL_RESERVED_COMMAND_PREFIXES.has(lowerToken)) {
+          index += 1;
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "sudo") {
+          index = skipCommandOptions(tokens, index + 1, commandEnd, SUDO_OPTIONS_WITH_VALUE);
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "timeout") {
+          index = skipTimeoutCommandPrefix(tokens, index + 1, commandEnd);
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "npx") {
+          let npxIndex = index + 1;
+          let npxCallScript: string | null = null;
+          while (npxIndex < commandEnd) {
+            const npxToken = tokens[npxIndex]?.value ?? "";
+            if (npxToken === "--") {
+              npxIndex = Math.min(npxIndex + 1, commandEnd);
+              break;
+            }
+            if (!npxToken.startsWith("-") || npxToken === "-") break;
+            if (npxToken === "-c" || npxToken === "--call") {
+              npxCallScript = npxIndex + 1 < commandEnd ? (tokens[npxIndex + 1]?.value ?? "") : "";
+              npxIndex = Math.min(npxIndex + 2, commandEnd);
+              break;
+            }
+            if (npxToken.startsWith("--call=")) {
+              npxCallScript = npxToken.slice("--call=".length);
+              npxIndex += 1;
+              break;
+            }
+            npxIndex = Math.min(npxIndex + (NPX_OPTIONS_WITH_VALUE.has(npxToken) ? 2 : 1), commandEnd);
+          }
+          if (npxCallScript !== null && commandInvokesOmxSubcommand(npxCallScript, subcommand, depth + 1)) return true;
+          index = npxIndex;
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "command") {
+          const nextIndex = skipCommandOptions(tokens, index + 1, commandEnd, NO_OPTIONS_WITH_VALUE);
+          let lookupOnly = false;
+          for (let optionIndex = index + 1; optionIndex < nextIndex; optionIndex += 1) {
+            const optionToken = tokens[optionIndex]?.value ?? "";
+            if (!optionToken.startsWith("--") && /[vV]/.test(optionToken)) {
+              lookupOnly = true;
+              break;
+            }
+          }
+          index = lookupOnly ? commandEnd : nextIndex;
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "exec") {
+          index = skipCommandOptions(tokens, index + 1, commandEnd, EXEC_OPTIONS_WITH_VALUE);
+          advanced = true;
+          continue;
+        }
+        if (wrapper === "nohup" || wrapper === "time") {
+          index = skipCommandOptions(tokens, index + 1, commandEnd, NO_OPTIONS_WITH_VALUE);
+          advanced = true;
+          continue;
+        }
+        if (SHELL_COMMAND_WRAPPER_TOKENS.has(lowerToken)) {
+          index += 1;
+          advanced = true;
+          continue;
+        }
+        break;
+      }
+    }
+
+    if (index < commandEnd) {
+      const executable = shellCommandBasename(tokens[index]?.value ?? "");
+      const nextToken = index + 1 < commandEnd ? (tokens[index + 1]?.value ?? "").toLowerCase() : "";
+      if ((executable === "omx" || executable === "omx.js") && nextToken === subcommand) return true;
+      if (executable === "node" || executable === "node.exe") {
+        let nodeIndex = index + 1;
+        let usesEval = false;
+        while (nodeIndex < commandEnd) {
+          const token = tokens[nodeIndex]?.value ?? "";
+          if (token === "--") {
+            nodeIndex += 1;
+            break;
+          }
+          if (!token.startsWith("-") || token === "-") break;
+          if (
+            NODE_CODE_EXECUTION_OPTIONS.has(token)
+            || token.startsWith("--eval=")
+            || token.startsWith("--print=")
+          ) {
+            usesEval = true;
+            break;
+          }
+          nodeIndex = Math.min(nodeIndex + (NODE_OPTIONS_WITH_VALUE.has(token) ? 2 : 1), commandEnd);
+        }
+        if (!usesEval && nodeIndex < commandEnd) {
+          const script = tokens[nodeIndex]?.value.toLowerCase() ?? "";
+          const scriptSubcommand = nodeIndex + 1 < commandEnd ? (tokens[nodeIndex + 1]?.value ?? "").toLowerCase() : "";
+          if (/(?:^|\/)omx\.js$/.test(script) && scriptSubcommand === subcommand) return true;
+        }
+      }
+      if (OMX_SUBCOMMAND_SHELLS.has(executable)) {
+        let shellIndex = index + 1;
+        let commandStringIndex = -1;
+        while (shellIndex < commandEnd) {
+          const token = tokens[shellIndex]?.value ?? "";
+          if (token === "--") {
+            shellIndex += 1;
+            break;
+          }
+          if (token === "-" || !token.startsWith("-")) break;
+          if (SHELL_OPTIONS_WITH_VALUE.has(token)) {
+            shellIndex += 2;
+            continue;
+          }
+          if (token.startsWith("--")) {
+            shellIndex += 1;
+            continue;
+          }
+          if (token.slice(1).includes("c")) {
+            commandStringIndex = shellIndex + 1;
+            break;
+          }
+          shellIndex += 1;
+        }
+        if (commandStringIndex >= 0 && commandStringIndex < commandEnd) {
+          const script = tokens[commandStringIndex]?.value ?? "";
+          if (commandInvokesOmxSubcommand(script, subcommand, depth + 1)) return true;
+        }
+      }
+    }
+
+    if (commandEnd <= commandStart) break;
+    commandStart = commandEnd - 1;
+  }
+
+  return false;
+}
+
+function commandInvokesOmxTeam(command: string): boolean {
+  return commandInvokesOmxSubcommand(command, "team");
 }
 
 function commandInvokesOmxHud(command: string): boolean {
-  const tokens = tokenizeShellCommand(command)?.map((token) => token.toLowerCase()) ?? [];
-  for (let index = 0; index < tokens.length; index += 1) {
-    const rawToken = tokens[index] || '';
-    const token = rawToken.replace(/\\/g, '/').split('/').pop() || '';
-    if ((token === 'omx' || token === 'omx.js') && tokens[index + 1] === 'hud') return true;
-    if ((token === 'node' || token === 'node.exe') && /(?:^|\/)omx\.js$/.test(tokens[index + 1] || '') && tokens[index + 2] === 'hud') return true;
-  }
-  return /\bomx\s+hud\b/i.test(command) || /\bomx\.js['"]?\s+hud\b/i.test(command);
+  return commandInvokesOmxSubcommand(command, "hud");
 }
 
 function buildNativeOmxHudPreToolUseEnforcementOutput(

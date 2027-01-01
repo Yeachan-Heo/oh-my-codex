@@ -407,9 +407,18 @@ function runNotifyHook(
   const sessionPath = join(cwd, '.omx', 'state', 'session.json');
   if (!existsSync(sessionPath)) {
     mkdirSync(join(cwd, '.omx', 'state'), { recursive: true });
-    writeFileSync(sessionPath, JSON.stringify({ session_id: extraEnv.OMX_SESSION_ID || 'thread-test' }));
+    writeFileSync(sessionPath, JSON.stringify({ session_id: extraEnv.OMX_SESSION_ID || 'thread-test', native_session_id: 'thread-test', cwd }));
   }
-  const sessionState = JSON.parse(readFileSync(sessionPath, 'utf8')) as { session_id?: string };
+  const sessionState = JSON.parse(readFileSync(sessionPath, 'utf8')) as { session_id?: string; native_session_id?: string; cwd?: string };
+  if (sessionState.native_session_id !== 'thread-test' || !sessionState.cwd) {
+    writeFileSync(sessionPath, JSON.stringify({ ...sessionState, native_session_id: 'thread-test', cwd }));
+  }
+  const codexHome = extraEnv.CODEX_HOME || join(cwd, '.codex');
+  mkdirSync(join(codexHome, 'sessions'), { recursive: true });
+  writeFileSync(
+    join(codexHome, 'sessions', 'rollout-thread-test.jsonl'),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: 'thread-test', session_id: 'thread-test', cwd, source: 'cli' } })}\n`,
+  );
   const payload = {
     cwd,
     type: 'agent-turn-complete',
@@ -431,6 +440,7 @@ function runNotifyHook(
       OMX_TEAM_STATE_ROOT: '',
       OMX_TEAM_LEADER_CWD: '',
       OMX_MODEL_INSTRUCTIONS_FILE: '',
+      CODEX_HOME: codexHome,
       TMUX: '',
       TMUX_PANE: '',
       ...extraEnv,

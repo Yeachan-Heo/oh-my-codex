@@ -6,12 +6,23 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 
+async function writeRootTranscript(root: string, threadId: string): Promise<string> {
+	const codexHome = join(root, ".codex");
+	await mkdir(join(codexHome, "sessions"), { recursive: true });
+	await writeFile(
+		join(codexHome, "sessions", `rollout-${threadId}.jsonl`),
+		`${JSON.stringify({ type: "session_meta", payload: { id: threadId, session_id: threadId, source: "cli" } })}\n`,
+	);
+	return codexHome;
+}
+
 describe("notify-hook non-OMX project guard", () => {
 	it("co-locates boxed prompt skill mode detail and canonical skill state under OMX_ROOT", async () => {
 		const root = await mkdtemp(join(tmpdir(), "omx-notify-boxed-skill-"));
 		const wd = join(root, "source");
 		const omxRoot = join(root, "box");
 		const sessionId = "sess-notify-ralplan";
+		const codexHome = await writeRootTranscript(root, sessionId);
 		try {
 			await mkdir(join(wd, ".omx"), { recursive: true });
 			await writeFile(join(wd, ".omx", "managed"), "");
@@ -19,7 +30,7 @@ describe("notify-hook non-OMX project guard", () => {
 				cwd: wd,
 				type: "agent-turn-complete",
 				session_id: sessionId,
-				thread_id: "thread-notify",
+				thread_id: sessionId,
 				turn_id: "turn-notify",
 				"input-messages": ["$ralplan plan this change"],
 				"last-assistant-message": "working",
@@ -32,6 +43,7 @@ describe("notify-hook non-OMX project guard", () => {
 					encoding: "utf-8",
 					env: {
 						...process.env,
+						CODEX_HOME: codexHome,
 						OMX_ROOT: omxRoot,
 						OMX_STATE_ROOT: "",
 						OMX_TEAM_STATE_ROOT: "",
@@ -158,6 +170,7 @@ describe("notify-hook non-OMX project guard", () => {
 		const wd = join(root, "source");
 		const teamStateRoot = join(root, "team-state");
 		const sessionId = "sess-notify-team-root";
+		const codexHome = await writeRootTranscript(root, sessionId);
 		try {
 			await mkdir(join(wd, ".omx"), { recursive: true });
 			await writeFile(join(wd, ".omx", "managed"), "");
@@ -165,7 +178,7 @@ describe("notify-hook non-OMX project guard", () => {
 				cwd: wd,
 				type: "agent-turn-complete",
 				session_id: sessionId,
-				thread_id: "thread-notify-team-root",
+				thread_id: sessionId,
 				turn_id: "turn-notify-team-root",
 				"input-messages": ["$ralplan implement issue #1307"],
 				"last-assistant-message": "working",
@@ -178,6 +191,7 @@ describe("notify-hook non-OMX project guard", () => {
 					encoding: "utf-8",
 					env: {
 						...process.env,
+						CODEX_HOME: codexHome,
 						OMX_TEAM_STATE_ROOT: teamStateRoot,
 						OMX_ROOT: "",
 						OMX_STATE_ROOT: "",
@@ -203,6 +217,7 @@ describe("notify-hook non-OMX project guard", () => {
 		const runtimeRoot = join(root, "box");
 		const stateDir = join(runtimeRoot, ".omx", "state");
 		const sessionId = "sess-selected-root-guard";
+		const codexHome = await writeRootTranscript(root, sessionId);
 		try {
 			await mkdir(wd, { recursive: true });
 			await mkdir(stateDir, { recursive: true });
@@ -218,7 +233,7 @@ describe("notify-hook non-OMX project guard", () => {
 					cwd: wd,
 					type: "agent-turn-complete",
 					session_id: sessionId,
-					thread_id: "thread-selected-root",
+					thread_id: sessionId,
 					turn_id: "turn-selected-root",
 					input_messages: [],
 					last_assistant_message: "ok",
@@ -228,6 +243,7 @@ describe("notify-hook non-OMX project guard", () => {
 					encoding: "utf-8",
 					env: {
 						...process.env,
+						CODEX_HOME: codexHome,
 						OMX_ROOT: runtimeRoot,
 						OMX_STATE_ROOT: "",
 						OMX_TEAM_STATE_ROOT: "",
