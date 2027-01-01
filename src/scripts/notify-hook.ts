@@ -1157,8 +1157,11 @@ async function main() {
     }
   }
 
-  // 7. Dispatch native turn-complete hook event (best effort, post-dedupe)
-  await dispatchTurnCompleteHookEvents(payload, cwd, payloadSessionId, getEffectiveSessionId());
+  // 7. Dispatch native turn-complete hook event (best effort, post-dedupe;
+  // withheld for unknown ownership because it bypasses turn dedupe)
+  if (!ownershipUnknownInAuthorizedScope) {
+    await dispatchTurnCompleteHookEvents(payload, cwd, payloadSessionId, getEffectiveSessionId());
+  }
 
   // 8. Dispatch session-idle lifecycle notification (lead session only, best effort)
   if (canRunLeaderLifecycleEffect) {

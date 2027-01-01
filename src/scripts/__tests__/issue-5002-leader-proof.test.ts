@@ -104,6 +104,29 @@ describe('issue #5002 explicit Leader ownership proof', () => {
     return entries;
   }
 
+  async function installTurnCompleteCapturePlugin() {
+    const eventsPath = join(rootDir, 'plugin-turn-events.jsonl');
+    await mkdir(join(cwd, '.omx', 'hooks'), { recursive: true });
+    await writeFile(
+      join(cwd, '.omx', 'hooks', 'capture-turn-events.mjs'),
+      `import { appendFileSync } from 'node:fs';
+export function onHookEvent(event) {
+  appendFileSync(${JSON.stringify(eventsPath)}, JSON.stringify({
+    event: event.event,
+    source: event.source,
+    session_id: event.session_id,
+    thread_id: event.thread_id,
+    turn_id: event.turn_id,
+  }) + '\\n');
+}
+`,
+    );
+    return async () => {
+      const text = await readFile(eventsPath, 'utf8').catch(() => '');
+      return text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>);
+    };
+  }
+
   async function writeRootTranscript(threadId: string): Promise<void> {
     await writeSessionMeta(join(codexHome, 'sessions', `rollout-${threadId}.jsonl`), {
       id: threadId,
@@ -1031,6 +1054,104 @@ describe('issue #5002 explicit Leader ownership proof', () => {
     assert.equal(unknownNotify.status, 0, unknownNotify.stderr || unknownNotify.stdout);
     assert.equal(await readFile(dedupePath, 'utf8'), dedupeBefore);
     assert.equal(await readFile(metricsPath, 'utf8'), metricsBefore);
+  });
+
+  it('withholds turn-complete and derived hook dispatch for repeated unknown Notify ownership', async () => {
+    const sessionId = 'omx-5002-unknown-hooks';
+    const rootId = 'codex-5002-unknown-hooks-root';
+    const unknownChildId = 'codex-5002-unknown-hooks-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    const readPluginEvents = await installTurnCompleteCapturePlugin();
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    const dedupePath = join(sessionDir, 'notify-hook-state.json');
+    const metricsPath = join(cwd, '.omx', 'metrics.json');
+    await writeJson(dedupePath, {
+      recent_turns: { sentinel: 1 },
+      last_event_at: 'sentinel',
+    });
+    await writeJson(metricsPath, {
+      total_turns: 7,
+      session_turns: 3,
+      last_activity: 'sentinel',
+      session_input_tokens: 0,
+      session_output_tokens: 0,
+      session_total_tokens: 0,
+    });
+    const dedupeBefore = await readFile(dedupePath, 'utf8');
+    const metricsBefore = await readFile(metricsPath, 'utf8');
+    const unknownPayload = {
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      thread_id: unknownChildId,
+      turn_id: 'unknown-hook-skip',
+      input_messages: ['unknown child work'],
+      last_assistant_message: 'If you want, next I can retry this step.',
+    };
+    for (let delivery = 0; delivery < 2; delivery += 1) {
+      const delivered = runNotifyHook(unknownPayload);
+      assert.equal(delivered.status, 0, delivered.stderr || delivered.stdout);
+    }
+    assert.deepEqual(await readPluginEvents(), []);
+    assert.equal(await readFile(dedupePath, 'utf8'), dedupeBefore);
+    assert.equal(await readFile(metricsPath, 'utf8'), metricsBefore);
+  });
+
+  it('dispatches turn-complete once for a repeated proven root Notify and once for a proven child Notify', async () => {
+    const sessionId = 'omx-5002-hook-controls';
+    const rootId = 'codex-5002-hook-controls-root';
+    const childId = 'codex-5002-hook-controls-child';
+    await writeSessionStart(cwd, sessionId, { nativeSessionId: rootId, pid: process.pid });
+    await writeRootTranscript(rootId);
+    const readPluginEvents = await installTurnCompleteCapturePlugin();
+
+    const rootPayload = {
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      thread_id: rootId,
+      turn_id: 'proven-root-hook-turn',
+      input_messages: ['root prompt'],
+      last_assistant_message: 'root done',
+    };
+    for (let delivery = 0; delivery < 2; delivery += 1) {
+      const delivered = runNotifyHook(rootPayload);
+      assert.equal(delivered.status, 0, delivered.stderr || delivered.stdout);
+    }
+    const rootTurnComplete = (await readPluginEvents()).filter((event) => (
+      event.event === 'turn-complete' && event.turn_id === 'proven-root-hook-turn'
+    ));
+    assert.equal(rootTurnComplete.length, 1);
+    assert.equal(rootTurnComplete[0].source, 'native');
+    assert.equal(rootTurnComplete[0].thread_id, rootId);
+
+    const childTranscript = await writeChildTranscript(childId, rootId, 'explorer');
+    await dispatchCodexNativeHook({
+      hook_event_name: 'SubagentStart',
+      cwd,
+      session_id: rootId,
+      thread_id: rootId,
+      agent_id: childId,
+      agent_type: 'explorer',
+      transcript_path: childTranscript,
+      turn_id: 'proven-child-hook-start',
+    }, { cwd });
+    const childPayload = {
+      type: 'agent-turn-complete',
+      cwd,
+      session_id: sessionId,
+      thread_id: childId,
+      turn_id: 'proven-child-hook-turn',
+      input_messages: ['child work'],
+      last_assistant_message: 'child done',
+    };
+    const childDelivered = runNotifyHook(childPayload);
+    assert.equal(childDelivered.status, 0, childDelivered.stderr || childDelivered.stdout);
+    const childTurnComplete = (await readPluginEvents()).filter((event) => (
+      event.event === 'turn-complete' && event.turn_id === 'proven-child-hook-turn'
+    ));
+    assert.equal(childTurnComplete.length, 1);
+    assert.equal(childTurnComplete[0].thread_id, childId);
   });
 
   it('keeps already-verified child Stop and SubagentStop completion usable without a transcript', async () => {
