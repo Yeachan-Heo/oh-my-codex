@@ -45,9 +45,13 @@ function runProviderAdvisorScript(
 
 async function writePlatformPreload(root: string, platform: string, arch: string): Promise<string> {
   const preloadPath = join(root, 'platform-override.cjs');
+  // Simulate the platform only in the advisor process. The omx CLI loads native
+  // bindings for the real host, and NODE_OPTIONS reaches every Node child.
   await writeFile(preloadPath, [
-    `Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });`,
-    `Object.defineProperty(process, 'arch', { value: ${JSON.stringify(arch)} });`,
+    "if (require('node:path').basename(process.argv[1] ?? '') === 'run-provider-advisor.js') {",
+    `  Object.defineProperty(process, 'platform', { value: ${JSON.stringify(platform)} });`,
+    `  Object.defineProperty(process, 'arch', { value: ${JSON.stringify(arch)} });`,
+    '}',
     '',
   ].join('\n'));
   return preloadPath;
@@ -350,6 +354,17 @@ describe('omx ask', () => {
     assert.equal(res.status, 0, res.stderr || res.stdout);
     assert.equal(await readFile(capture, 'utf8'), '--mode plan -p -');
     assert.equal(existsSync(res.stdout.trim()), true, res.stdout);
+  });
+
+  it('simulates the platform for the advisor without breaking native bindings in the CLI', async (t) => {
+    const { root, project, env } = await createAskRoleFixture(t);
+    const preload = await writePlatformPreload(root, 'darwin', 'arm64');
+    const res = runOmx(project, ['ask', 'throng', '--via-mise', '--prompt', 'task'], {
+      ...env,
+      NODE_OPTIONS: nodeOptionsForPreload(preload),
+    });
+    assert.equal(res.status, 1, res.stderr || res.stdout);
+    assert.equal(res.stderr.trim(), throngViaMiseUnsupportedMessage('darwin', 'arm64'));
   });
 
   it('runs Throng in plan mode over stdin and preserves failures', { skip: process.platform === 'win32' }, async (t) => {
