@@ -624,54 +624,45 @@ async function snapshotObjectiveMapsToUltragoalPlan(cwd: string, snapshotObjecti
   }
 }
 
-function unresolvedReviewBlockedGoals(plan: UltragoalPlan): UltragoalItem[] {
-  return plan.goals.filter((candidate) => candidate.status === 'review_blocked' && !isReviewBlockedResolved(candidate, plan));
+function isActiveGoal(plan: UltragoalPlan, goal: UltragoalItem): boolean {
+  return goal.status === 'in_progress' && plan.activeGoalId === goal.id && isScheduleEligible(goal);
 }
 
-function isDesignatedReviewBlockerResolver(goal: UltragoalItem, parent: UltragoalItem | undefined): boolean {
-  return parent?.status === 'review_blocked'
-    && parent.id !== goal.id
-    && goal.resolvesReviewBlockedGoalId === parent.id
-    && parent.reviewBlockerResolution?.resolverGoalId === goal.id;
-}
+// Walk each reciprocal chain from its leaf. Only per-story plans can
+// accumulate completed chains before starting another independent review.
+function reviewAncestors(plan: UltragoalPlan): UltragoalItem[] | null {
+  const byId = new Map(plan.goals.map(goal => [goal.id, goal]));
+  if (byId.size !== plan.goals.length) return null;
+  const linked = plan.goals.filter(goal => goal.status === 'review_blocked'
+    || goal.reviewBlockerResolution !== undefined || goal.resolvesReviewBlockedGoalId !== undefined);
+  const leaves = linked.filter(goal => goal.reviewBlockerResolution === undefined);
+  if (codexGoalMode(plan) === 'aggregate' && leaves.length > 1) return null;
 
-function canUseCleanFinalResolverPathForReviewBlockedParent(
-  plan: UltragoalPlan,
-  goal: UltragoalItem,
-  finalRunCheckpoint: boolean,
-  allowActiveFinalCodexGoal: boolean | undefined,
-): boolean {
-  const unresolvedReviewBlocked = unresolvedReviewBlockedGoals(plan);
-  if (unresolvedReviewBlocked.length !== 1) return false;
-  return finalRunCheckpoint
-    && !allowActiveFinalCodexGoal
-    && isDesignatedReviewBlockerResolver(goal, unresolvedReviewBlocked[0]);
-}
-
-function hasReciprocalReviewBlockerResolver(goal: UltragoalItem, plan: UltragoalPlan): boolean {
-  const resolverId = goal.reviewBlockerResolution?.resolverGoalId;
-  if (!resolverId) return false;
-  const resolvers = plan.goals.filter((candidate) => candidate.id === resolverId);
-  if (resolvers.length !== 1) return false;
-  return resolvers[0]!.resolvesReviewBlockedGoalId === goal.id;
-}
-
-function hasUniqueGoalIds(plan: UltragoalPlan): boolean {
-  return new Set(plan.goals.map((candidate) => candidate.id)).size === plan.goals.length;
-}
-
-function canPersistNormalFinalAggregateCompletion(
-  plan: UltragoalPlan,
-  goal: UltragoalItem,
-  finalRunCheckpoint: boolean,
-  allowActiveFinalCodexGoal: boolean | undefined,
-): boolean {
-  if (!finalRunCheckpoint || allowActiveFinalCodexGoal) return false;
-  if (!hasUniqueGoalIds(plan)) return false;
-  if (!isScheduleEligible(goal)) return false;
-  if (goal.status !== 'in_progress' || plan.activeGoalId !== goal.id) return false;
-  if (unresolvedReviewBlockedGoals(plan).length === 0) return true;
-  return canUseCleanFinalResolverPathForReviewBlockedParent(plan, goal, finalRunCheckpoint, allowActiveFinalCodexGoal);
+  const visited = new Set<string>();
+  const pending: UltragoalItem[] = [];
+  for (const leaf of leaves) {
+    if (!leaf.resolvesReviewBlockedGoalId || leaf.status === 'review_blocked' || !isScheduleEligible(leaf)) return null;
+    const complete = leaf.status === 'complete';
+    if (complete && codexGoalMode(plan) === 'aggregate' && !plan.aggregateCompletion) return null;
+    if (!complete && pending.length) return null;
+    visited.add(leaf.id);
+    let child = leaf;
+    while (child.resolvesReviewBlockedGoalId !== undefined) {
+      const parent = byId.get(child.resolvesReviewBlockedGoalId);
+      if (!parent || visited.has(parent.id) || !isScheduleEligible(parent)
+        || parent.reviewBlockerResolution?.resolverGoalId !== child.id) return null;
+      if (complete) {
+        if (parent.reviewBlockerResolution.status !== 'complete' || !isResolvedStatus(parent.status)) return null;
+      } else {
+        if (parent.status !== 'review_blocked' || parent.reviewBlockerResolution.status !== 'pending') return null;
+        pending.push(parent);
+      }
+      visited.add(parent.id);
+      child = parent;
+    }
+  }
+  // An unvisited claim indicates a cycle, an extra parent or a broken link.
+  return visited.size === linked.length ? pending : null;
 }
 
 async function canReconcileCompletedTaskScopedAggregateSnapshot(
@@ -749,10 +740,6 @@ function isResolvedStatus(status: UltragoalStatus): boolean {
   return status === 'complete' || status === 'review_blocked';
 }
 
-function isScheduleEligibleGoal(goal: UltragoalItem): boolean {
-  return goal.steeringStatus !== 'superseded' && goal.steeringStatus !== 'blocked';
-}
-
 export const ULTRAGOAL_AGGREGATE_CODEX_OBJECTIVE = buildAggregateCodexObjective('');
 
 function buildAggregateCodexObjective(statePathPrefix: string): string {
@@ -795,25 +782,14 @@ function isSupersededResolved(goal: UltragoalItem, plan: UltragoalPlan): boolean
   });
 }
 
-function isReviewBlockedResolved(goal: UltragoalItem, plan: UltragoalPlan): boolean {
-  if (goal.status !== 'review_blocked') return false;
-  const resolverId = goal.reviewBlockerResolution?.resolverGoalId;
-  if (!resolverId || goal.reviewBlockerResolution?.status !== 'complete') return false;
-  if (!hasReciprocalReviewBlockerResolver(goal, plan)) return false;
-  const resolver = plan.goals.find((candidate) => candidate.id === resolverId);
-  return resolver?.status === 'complete';
-}
-
 function isCompletionBlocking(goal: UltragoalItem, plan: UltragoalPlan): boolean {
   if (goal.steeringStatus === 'superseded') return !isSupersededResolved(goal, plan);
   if (goal.steeringStatus === 'blocked') return true;
-  if (goal.status === 'review_blocked') return !isReviewBlockedResolved(goal, plan);
   return !isResolvedStatus(goal.status);
 }
 
 function isCompletionBlockingForFinalCandidate(candidate: UltragoalItem, finalCandidate: UltragoalItem, plan: UltragoalPlan): boolean {
   if (candidate.id === finalCandidate.id) return false;
-  if (candidate.status === 'review_blocked' && candidate.reviewBlockerResolution?.resolverGoalId === finalCandidate.id) return false;
   if (candidate.steeringStatus === 'superseded') {
     const replacements = candidate.supersededBy ?? [];
     if (replacements.length === 0) return true;
@@ -830,12 +806,18 @@ function isScheduleEligible(goal: UltragoalItem): boolean {
   return goal.steeringStatus !== 'superseded' && goal.steeringStatus !== 'blocked';
 }
 
+function hasNoOtherWork(plan: UltragoalPlan, goal: UltragoalItem): boolean {
+  return plan.goals.every(candidate => !isCompletionBlockingForFinalCandidate(candidate, goal, plan));
+}
+
 export function isFinalRunCompletionCandidate(plan: UltragoalPlan, goal: UltragoalItem): boolean {
-  return plan.goals.every((candidate) => !isCompletionBlockingForFinalCandidate(candidate, goal, plan));
+  return isActiveGoal(plan, goal) && reviewAncestors(plan) !== null
+    && hasNoOtherWork(plan, goal);
 }
 
 export function isUltragoalDone(plan: UltragoalPlan): boolean {
-  if (plan.aggregateCompletion?.status === 'complete') return true;
+  if (reviewAncestors(plan)?.length !== 0) return false;
+  if (codexGoalMode(plan) === 'aggregate') return plan.aggregateCompletion?.status === 'complete';
   if (plan.goals.length === 0) return true;
   if (plan.goals.some((goal) => isCompletionBlocking(goal, plan))) return false;
   const latestNonReviewBlocked = [...plan.goals].reverse().find((goal) => goal.status !== 'review_blocked' && goal.steeringStatus !== 'superseded');
@@ -1045,10 +1027,10 @@ function requiresAggregateObjectiveMigration(plan: UltragoalPlan, statePathPrefi
     || requiresCanonicalStatePathMigration(plan, statePathPrefix);
 }
 
-/** Durable legacy-objective migration; caller MUST hold the mutation lock. */
-async function migrateAggregateObjectiveUnderLock(cwd: string, parsed: UltragoalPlan): Promise<UltragoalPlan> {
+// Apply the canonical objective in memory so rejected proofs never migrate files.
+function prepareObjectiveMigration(cwd: string, parsed: UltragoalPlan): UltragoalLedgerEntry | undefined {
   const statePathPrefix = ultragoalStatePathPrefix(cwd);
-  if (!requiresAggregateObjectiveMigration(parsed, statePathPrefix)) return parsed;
+  if (!requiresAggregateObjectiveMigration(parsed, statePathPrefix)) return;
   const canonicalStatePathMigration = requiresCanonicalStatePathMigration(parsed, statePathPrefix);
   const previousObjective = parsed.codexObjective;
   const now = iso();
@@ -1056,8 +1038,7 @@ async function migrateAggregateObjectiveUnderLock(cwd: string, parsed: Ultragoal
   parsed.statePathPrefix = statePathPrefix === '' ? undefined : statePathPrefix;
   parsed.codexObjectiveAliases = Array.from(new Set([...(parsed.codexObjectiveAliases ?? []), previousObjective].filter((value): value is string => typeof value === 'string' && value.length > 0)));
   parsed.updatedAt = now;
-  await writePlan(cwd, parsed);
-  await appendLedger(cwd, {
+  return {
     ts: now,
     event: 'aggregate_objective_migrated',
     message: canonicalStatePathMigration
@@ -1065,7 +1046,15 @@ async function migrateAggregateObjectiveUnderLock(cwd: string, parsed: Ultragoal
       : 'Migrated legacy enumerated aggregate Codex objective to the stable pointer objective.',
     before: { codexObjective: previousObjective },
     after: { codexObjective: parsed.codexObjective },
-  });
+  };
+}
+
+async function migrateAggregateObjectiveUnderLock(cwd: string, parsed: UltragoalPlan): Promise<UltragoalPlan> {
+  const migration = prepareObjectiveMigration(cwd, parsed);
+  if (migration) {
+    await writePlan(cwd, parsed);
+    await appendLedger(cwd, migration);
+  }
   return parsed;
 }
 
@@ -1153,7 +1142,9 @@ export async function createUltragoalPlan(cwd: string, options: CreateUltragoalO
 }
 
 export function summarizeUltragoalPlan(plan: UltragoalPlan): { total: number; pending: number; inProgress: number; complete: number; failed: number; reviewBlocked: number; historicalReviewBlocked: number; needsUserDecision: number; superseded: number; steeringBlocked: number; aggregateComplete: boolean; artifactComplete: boolean; activeGoalId?: string } {
-  const activeReviewBlocked = plan.goals.filter((goal) => goal.status === 'review_blocked' && !isReviewBlockedResolved(goal, plan)).length;
+  const done = isUltragoalDone(plan);
+  const reviewRows = plan.goals.filter(goal => goal.status === 'review_blocked' || goal.reviewBlockerResolution !== undefined);
+  const activeReviewBlocked = reviewAncestors(plan)?.length ?? reviewRows.length;
   return {
     total: plan.goals.length,
     pending: plan.goals.filter((goal) => goal.status === 'pending').length,
@@ -1161,12 +1152,12 @@ export function summarizeUltragoalPlan(plan: UltragoalPlan): { total: number; pe
     complete: plan.goals.filter((goal) => goal.status === 'complete').length,
     failed: plan.goals.filter((goal) => goal.status === 'failed').length,
     reviewBlocked: activeReviewBlocked,
-    historicalReviewBlocked: plan.goals.filter((goal) => goal.status === 'review_blocked').length - activeReviewBlocked,
+    historicalReviewBlocked: reviewRows.length - activeReviewBlocked,
     needsUserDecision: plan.goals.filter((goal) => goal.status === 'needs_user_decision').length,
     superseded: plan.goals.filter((goal) => goal.steeringStatus === 'superseded').length,
     steeringBlocked: plan.goals.filter((goal) => goal.steeringStatus === 'blocked').length,
-    aggregateComplete: plan.aggregateCompletion?.status === 'complete',
-    artifactComplete: isUltragoalDone(plan),
+    aggregateComplete: done && plan.aggregateCompletion?.status === 'complete',
+    artifactComplete: done,
     activeGoalId: plan.activeGoalId,
   };
 }
@@ -1197,6 +1188,9 @@ export function parseUltragoalSteeringDirective(raw: string): UltragoalSteeringP
 
 
 function appendGoalToPlan(plan: UltragoalPlan, options: AddUltragoalGoalOptions & { tokenBudget?: number; resolvesReviewBlockedGoalId?: string }, nowOverride?: string): UltragoalItem {
+  if (!options.resolvesReviewBlockedGoalId && plan.goals.some(goal => isActiveGoal(plan, goal) && goal.resolvesReviewBlockedGoalId)) {
+    throw new UltragoalError('Cannot append work during an active review resolver. Record new review findings with record-review-blockers.');
+  }
   const now = nowOverride ?? iso(options.now);
   const title = assertNonEmpty(options.title, '--title');
   const objective = assertNonEmpty(options.objective, '--objective');
@@ -1375,6 +1369,10 @@ export function validateUltragoalSteeringProposal(plan: UltragoalPlan, proposal:
     rejectedReasons.push(message.replace(/^Unknown ultragoal id:/, 'unknown ultragoal id:'));
   }
   const target = targets[0];
+  if ((proposal.kind === 'split_subgoal' || proposal.kind === 'mark_blocked_superseded')
+    && (target?.resolvesReviewBlockedGoalId || target?.reviewBlockerResolution)) {
+    rejectedReasons.push('Cannot replace or block a designated review chain member.');
+  }
   if ((proposal.kind === 'split_subgoal' || proposal.kind === 'revise_pending_wording' || proposal.kind === 'mark_blocked_superseded') && !target) {
     rejectedReasons.push(`${proposal.kind} requires a target goal id.`);
   }
@@ -1418,11 +1416,12 @@ export function validateUltragoalSteeringProposal(plan: UltragoalPlan, proposal:
 
 export const validateSteeringProposal = validateUltragoalSteeringProposal;
 
-async function readSteeringLedgerEntries(cwd: string): Promise<UltragoalLedgerEntry[]> {
+async function readSteeringLedgerEntries(cwd: string, required = false): Promise<UltragoalLedgerEntry[]> {
   try {
     const raw = await readFile(ultragoalLedgerPath(cwd), 'utf-8');
     return raw.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as UltragoalLedgerEntry);
-  } catch {
+  } catch (error) {
+    if (required) throw new UltragoalError(`Cannot verify the Ultragoal ledger: ${error}`);
     return [];
   }
 }
@@ -1680,7 +1679,11 @@ function extractArchitectureInvariantsFromAcceptedSteering(entries: readonly Ult
 
 async function collectRequiredArchitectureInvariants(cwd: string): Promise<RequiredArchitectureInvariant[]> {
   const briefInvariants = extractArchitectureInvariantsFromBrief(await readFile(ultragoalBriefPath(cwd), 'utf-8'));
-  const steeringInvariants = extractArchitectureInvariantsFromAcceptedSteering(await readSteeringLedgerEntries(cwd));
+  const ledger = await readSteeringLedgerEntries(cwd, true);
+  if (ledger.some(entry => entry.event === 'aggregate_completed')) {
+    throw new UltragoalError('The ledger already records aggregate completion without a matching plan receipt. Preserve both files for inspection.');
+  }
+  const steeringInvariants = extractArchitectureInvariantsFromAcceptedSteering(ledger);
   return uniqueRequiredArchitectureInvariants([...briefInvariants, ...steeringInvariants]);
 }
 
@@ -1805,29 +1808,43 @@ function validateQualityGate(value: unknown, requiredInvariants: readonly Requir
   return gate as UltragoalQualityGate;
 }
 
-export async function startNextUltragoal(cwd: string, options: StartNextOptions = {}): Promise<{ plan: UltragoalPlan; goal: UltragoalItem | null; resumed: boolean; done: boolean }> {
+export async function startNextUltragoal(cwd: string, options: StartNextOptions = {}): Promise<{ plan: UltragoalPlan; goal: UltragoalItem | null; resumed: boolean; done: boolean; retryable?: boolean }> {
   return withUltragoalMutationLock(cwd, async () => {
   const rawPlan = await readUltragoalPlanFile(cwd);
   // Check before the legacy objective migration, so a blocked start writes nothing.
   const wouldActivate = rawPlan.aggregateCompletion?.status !== 'complete' && (
-    rawPlan.goals.some((goal) => goal.status === 'in_progress' && isScheduleEligibleGoal(goal))
+    rawPlan.goals.some((goal) => goal.status === 'in_progress' && isScheduleEligible(goal))
     || rawPlan.goals.some((goal) => goal.status === 'pending' && isScheduleEligible(goal))
     || (options.retryFailed === true && rawPlan.goals.some((goal) => goal.status === 'failed' && !goal.nonRetriable && isScheduleEligible(goal)))
   );
   if (wouldActivate && options.ensureCodexGoalToolCapability) await options.ensureCodexGoalToolCapability();
   const plan = await migrateAggregateObjectiveUnderLock(cwd, rawPlan);
   const now = iso(options.now);
-  if (plan.aggregateCompletion?.status === 'complete') return { plan, goal: null, resumed: false, done: true };
-  const existing = plan.goals.find((goal) => goal.status === 'in_progress' && isScheduleEligibleGoal(goal));
+  if (plan.aggregateCompletion?.status === 'complete' || reviewAncestors(plan) === null) {
+    return { plan, goal: null, resumed: false, done: isUltragoalDone(plan) };
+  }
+  const existing = plan.goals.find((goal) => goal.status === 'in_progress' && isScheduleEligible(goal));
   if (existing) {
+    if (!isActiveGoal(plan, existing) || (existing.resolvesReviewBlockedGoalId && !hasNoOtherWork(plan, existing))) {
+      return { plan, goal: null, resumed: false, done: false };
+    }
     await appendLedger(cwd, { ts: now, event: 'goal_resumed', goalId: existing.id, status: existing.status, message: 'Resuming active ultragoal' });
     return { plan, goal: existing, resumed: true, done: false };
   }
 
-  let next = plan.goals.find((goal) => goal.status === 'pending' && isScheduleEligible(goal));
-  if (!next && options.retryFailed) {
-    next = plan.goals.find((goal) => goal.status === 'failed' && !goal.nonRetriable && isScheduleEligible(goal));
-    if (next) await appendLedger(cwd, { ts: now, event: 'goal_retried', goalId: next.id, status: 'pending', message: next.failureReason });
+  // A resolver must run last, even if ordinary work was appended after review.
+  const pending = plan.goals.filter(goal => goal.status === 'pending' && isScheduleEligible(goal));
+  let next = pending.find(goal => !goal.resolvesReviewBlockedGoalId);
+  if (!next) {
+    const retry = plan.goals.find(goal => goal.status === 'failed' && !goal.nonRetriable && isScheduleEligible(goal)
+      && (!goal.resolvesReviewBlockedGoalId || hasNoOtherWork(plan, goal)));
+    if (retry && !options.retryFailed) return { plan, goal: null, resumed: false, done: false, retryable: true };
+    if (retry) {
+      next = retry;
+      await appendLedger(cwd, { ts: now, event: 'goal_retried', goalId: next.id, status: 'pending', message: next.failureReason });
+    } else if (pending[0] && hasNoOtherWork(plan, pending[0])) {
+      next = pending[0];
+    }
   }
   if (!next) return { plan, goal: null, resumed: false, done: isUltragoalDone(plan) };
 
@@ -1859,15 +1876,29 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
     && (codexGoalMode(plan) === 'per_story' || (!options.allowActiveFinalCodexGoal && isFinalRunCompletionCandidate(plan, goal)))) {
     throw new UltragoalError(`${MISSING_GOAL_READBACK} ${GOAL_READBACK_RECOVERY}`);
   }
-  await migrateAggregateObjectiveUnderLock(cwd, plan);
-  if (plan.aggregateCompletion?.status === 'complete' && options.status !== 'complete') {
+  if (plan.aggregateCompletion?.status === 'complete') {
+    const receipt = plan.aggregateCompletion;
+    const snapshot = parseCodexGoalSnapshot(options.codexGoal);
+    if (options.status === 'complete' && goal.status === 'complete' && !goal.reviewBlockerResolution
+      && isUltragoalDone(plan) && (await readSteeringLedgerEntries(cwd)).some(entry =>
+        entry.event === 'aggregate_completed' && entry.goalId === goal.id && entry.ts === receipt.completedAt)
+      && snapshot.status === 'complete' && snapshot.objective
+      && snapshot.objective === parseCodexGoalSnapshot(receipt.codexGoal).objective) return plan;
     throw new UltragoalError(`Cannot record a ${options.status} checkpoint for ${goal.id} after the aggregate ultragoal plan is complete; the terminal aggregate receipt is immutable.`);
   }
+  if (!isActiveGoal(plan, goal)) {
+    throw new UltragoalError(`Cannot checkpoint ${goal.id}. Expected the active in-progress goal.`);
+  }
+  const chain = options.status === 'complete' ? reviewAncestors(plan) : [];
+  const finalRunCheckpoint = options.status === 'complete' && hasNoOtherWork(plan, goal);
+  const resolving = chain?.[0]?.reviewBlockerResolution?.resolverGoalId === goal.id;
+  if (!chain || (chain.length && (resolving !== finalRunCheckpoint || options.allowActiveFinalCodexGoal))) {
+    throw new UltragoalError('Cannot complete an invalid or non-final review resolver chain. Only the active designated resolver may finish the review.');
+  }
+  const parents = resolving ? chain : [];
   const now = iso(options.now);
   if (options.status === 'blocked') {
-    if (goal.status !== 'in_progress') {
-      throw new UltragoalError(`Cannot record a blocked checkpoint for ${goal.id} while it is ${goal.status}; start or resume the ultragoal before recording a non-terminal blocker.`);
-    }
+    await migrateAggregateObjectiveUnderLock(cwd, plan);
     const snapshot = options.codexGoal === undefined ? null : parseCodexGoalSnapshot(options.codexGoal);
     if (snapshot?.unavailableReason === 'db_schema_context_error' || snapshot?.unavailableReason === 'tool_unavailable') {
       goal.updatedAt = now;
@@ -1941,12 +1972,13 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
     });
     return plan;
   }
+  const migration = prepareObjectiveMigration(cwd, plan);
   let aggregateCompletion: UltragoalAggregateCompletion | undefined;
-  let normalFinalAggregateCompletion: UltragoalAggregateCompletion | undefined;
+  let taskScoped = false;
   if (options.status === 'complete') {
     const expectedObjective = expectedCodexObjective(plan, goal);
     const aggregateMode = codexGoalMode(plan) === 'aggregate';
-    const finalRunCheckpoint = isFinalRunCompletionCandidate(plan, goal);
+
     const snapshot = options.codexGoal === undefined ? null : parseCodexGoalSnapshot(options.codexGoal);
     const reconciliation = reconcileCodexGoalSnapshot(
       snapshot,
@@ -1973,18 +2005,10 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
           options.evidence,
         );
       if (completedTaskScopedAggregateSnapshot) {
-        if (unresolvedReviewBlockedGoals(plan).length > 0) {
-          if (!canUseCleanFinalResolverPathForReviewBlockedParent(plan, goal, finalRunCheckpoint, options.allowActiveFinalCodexGoal)) {
-            throw new UltragoalError('Completed task-scoped aggregate reconciliation is not allowed while unresolved review_blocked parent goals exist; only the parent\'s designated resolver may continue through the clean final quality gate path.');
-          }
-        } else {
-          aggregateCompletion = {
-            status: 'complete',
-            completedAt: now,
-            evidence: assertNonEmpty(options.evidence, '--evidence'),
-            codexGoal: options.codexGoal,
-          };
+        if (chain.length && !resolving) {
+          throw new UltragoalError('Cannot reconcile task-scoped completion while review blockers remain.');
         }
+        taskScoped = true;
       } else {
         const taskScopedRequirement = aggregateMode && snapshot?.status === 'complete' && Boolean(snapshot.objective)
           ? ' Completed task-scoped aggregate reconciliation requires the checkpoint goal to be the active in-progress OMX goal, evidence that names that active OMX goal id, names .omx/ultragoal/goals.json or ledger.jsonl, includes completed implementation plus validation/review evidence, and a get_goal objective that maps to the ultragoal brief.'
@@ -2001,26 +2025,17 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
         throw new UltragoalError(`${formatCodexGoalReconciliation(reconciliation)}${taskScopedRequirement}${remediation}`);
       }
     }
-    if (
-      aggregateMode
-      && canPersistNormalFinalAggregateCompletion(
-        plan,
-        goal,
-        finalRunCheckpoint,
-        options.allowActiveFinalCodexGoal,
-      )
-    ) {
-      normalFinalAggregateCompletion = {
+    if (aggregateMode && (taskScoped || (finalRunCheckpoint && !options.allowActiveFinalCodexGoal))) {
+      aggregateCompletion = {
         status: 'complete',
         completedAt: now,
         evidence: assertNonEmpty(options.evidence, '--evidence'),
         codexGoal: options.codexGoal,
       };
     }
-    if (finalRunCheckpoint && !options.allowActiveFinalCodexGoal) goal.evidence = options.evidence;
   }
-  const isStrict = options.strict === true;
-  const isFinalGateCandidate = options.status === 'complete' && (aggregateCompletion !== undefined || (isFinalRunCompletionCandidate(plan, goal) && !options.allowActiveFinalCodexGoal));
+  const isStrict = options.strict === true || parents.length > 0;
+  const isFinalGateCandidate = options.status === 'complete' && (aggregateCompletion !== undefined || (finalRunCheckpoint && !options.allowActiveFinalCodexGoal));
   const requiredArchitectureInvariants = isFinalGateCandidate
     ? await collectRequiredArchitectureInvariants(cwd)
     : [];
@@ -2030,40 +2045,6 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
   if (isFinalGateCandidate && isStrict && !qualityGate) {
     throw new UltragoalError('Final ultragoal completion requires --quality-gate-json with ai-slop-cleaner, verification, code-review, and architecture-invariant evidence. Pass --strict to enforce the cohort gate; ordinary completes with targeted verification only.');
   }
-  if (aggregateCompletion) {
-    goal.status = 'complete';
-    goal.completedAt = now;
-    goal.updatedAt = now;
-    goal.evidence = options.evidence;
-    goal.failureReason = undefined;
-    goal.failedAt = undefined;
-    clearGoalBlockerFields(goal);
-    plan.aggregateCompletion = aggregateCompletion;
-    if (plan.activeGoalId === goal.id) delete plan.activeGoalId;
-    plan.updatedAt = now;
-    await writePlan(cwd, plan);
-    await appendLedger(cwd, {
-      ts: now,
-      event: 'goal_completed',
-      goalId: goal.id,
-      status: goal.status,
-      evidence: options.evidence,
-      codexGoal: options.codexGoal,
-      qualityGate,
-      message: 'Active repo-native microgoal completed while reconciling a completed task-scoped aggregate Codex goal snapshot.',
-    });
-    await appendLedger(cwd, {
-      ts: now,
-      event: 'aggregate_completed',
-      goalId: goal.id,
-      status: goal.status,
-      evidence: options.evidence,
-      codexGoal: options.codexGoal,
-      qualityGate,
-      message: 'Aggregate ultragoal plan completed via task-scoped Codex goal snapshot; checkpointed active microgoal row was reconciled to complete.',
-    });
-    return plan;
-  }
   goal.status = options.status;
   goal.updatedAt = now;
   if (options.status === 'complete') {
@@ -2072,16 +2053,13 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
     goal.failureReason = undefined;
     goal.failedAt = undefined;
     clearGoalBlockerFields(goal);
-    if (normalFinalAggregateCompletion) plan.aggregateCompletion = normalFinalAggregateCompletion;
-    const resolvedParent = goal.resolvesReviewBlockedGoalId
-      ? plan.goals.find((candidate) => candidate.id === goal.resolvesReviewBlockedGoalId)
-      : undefined;
-    if (resolvedParent?.status === 'review_blocked' && resolvedParent.reviewBlockerResolution?.resolverGoalId === goal.id && qualityGate) {
+    if (aggregateCompletion) plan.aggregateCompletion = aggregateCompletion;
+    for (const resolvedParent of parents) {
       resolvedParent.status = 'complete';
       resolvedParent.completedAt = now;
       resolvedParent.updatedAt = now;
       resolvedParent.reviewBlockerResolution = {
-        resolverGoalId: goal.id,
+        resolverGoalId: resolvedParent.reviewBlockerResolution!.resolverGoalId,
         status: 'complete',
         resolvedAt: now,
         evidence: options.evidence,
@@ -2107,9 +2085,9 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
     if (plan.activeGoalId === goal.id) delete plan.activeGoalId;
   }
   plan.updatedAt = now;
-  await writePlan(cwd, plan);
+  const entries: UltragoalLedgerEntry[] = migration ? [migration] : [];
   const blockerEvent = goal.status === 'needs_user_decision';
-  await appendLedger(cwd, {
+  entries.push({
     ts: now,
     event: options.status === 'complete' ? 'goal_completed' : blockerEvent ? 'goal_needs_user_decision' : 'goal_failed',
     goalId: goal.id,
@@ -2122,25 +2100,22 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
     requiredExternalDecision: goal.requiredExternalDecision,
     message: blockerEvent
       ? `Blocked on repeated external authorization. Required decision: ${goal.requiredExternalDecision}.`
-      : undefined,
+      : taskScoped ? 'Active repo-native microgoal completed while reconciling a completed task-scoped aggregate Codex goal snapshot.' : undefined,
   });
-  if (options.status === 'complete' && goal.resolvesReviewBlockedGoalId) {
-    const resolvedParent = plan.goals.find((candidate) => candidate.id === goal.resolvesReviewBlockedGoalId);
-    if (resolvedParent?.reviewBlockerResolution?.status === 'complete' && resolvedParent.reviewBlockerResolution.resolverGoalId === goal.id) {
-      await appendLedger(cwd, {
-        ts: now,
-        event: 'goal_completed',
-        goalId: resolvedParent.id,
-        status: resolvedParent.status,
-        evidence: options.evidence,
-        codexGoal: options.codexGoal,
-        qualityGate,
-        message: `Review-blocked final story resolved by ${goal.id}; original failed review remains in prior final_review_failed/goal_review_blocked ledger entries.`,
-      });
-    }
+  for (const parent of parents) {
+    entries.push({
+      ts: now,
+      event: 'goal_completed',
+      goalId: parent.id,
+      status: parent.status,
+      evidence: options.evidence,
+      codexGoal: options.codexGoal,
+      qualityGate,
+      message: `Review-blocked final story resolved by ${parent.reviewBlockerResolution!.resolverGoalId}; original failed review remains in prior final_review_failed/goal_review_blocked ledger entries.`,
+    });
   }
-  if (normalFinalAggregateCompletion) {
-    await appendLedger(cwd, {
+  if (aggregateCompletion) {
+    entries.push({
       ts: now,
       event: 'aggregate_completed',
       goalId: goal.id,
@@ -2148,23 +2123,31 @@ export async function checkpointUltragoal(cwd: string, options: CheckpointOption
       evidence: options.evidence,
       codexGoal: options.codexGoal,
       qualityGate,
-      message: 'Aggregate ultragoal plan completed with a clean final quality gate.',
+      message: taskScoped
+        ? 'Aggregate ultragoal plan completed via task-scoped Codex goal snapshot; checkpointed active microgoal row was reconciled to complete.'
+        : 'Aggregate ultragoal plan completed with a matching complete Codex goal snapshot.',
     });
   }
+  // Publish the receipt only after the complete audit batch was appended.
+  // If plan publication fails, the existing aggregate event prevents a duplicate.
+  if (!aggregateCompletion) await writePlan(cwd, plan);
+  await appendFile(ultragoalLedgerPath(cwd), entries.map(entry => JSON.stringify(entry) + '\n').join(''));
+  if (aggregateCompletion) await writePlan(cwd, plan);
   return plan;
   });
 }
 
 export async function recordFinalReviewBlockers(cwd: string, options: RecordFinalReviewBlockersOptions): Promise<{ plan: UltragoalPlan; blockedGoal: UltragoalItem; addedGoal: UltragoalItem }> {
   return withUltragoalMutationLock(cwd, async () => {
-  const plan = await readUltragoalPlanUnderLock(cwd);
+  const plan = await readUltragoalPlanFile(cwd);
+  const migration = prepareObjectiveMigration(cwd, plan);
   const goal = plan.goals.find((candidate) => candidate.id === options.goalId);
   if (!goal) throw new UltragoalError(`Unknown ultragoal id: ${options.goalId}`);
   assertNonEmpty(options.evidence, '--evidence');
   if (goal.status !== 'in_progress') {
     throw new UltragoalError(`Cannot record final review blockers for ${goal.id} while it is ${goal.status}; start or resume the ultragoal first.`);
   }
-  if (!isFinalRunCompletionCandidate(plan, goal)) {
+  if (plan.aggregateCompletion || !isFinalRunCompletionCandidate(plan, goal)) {
     throw new UltragoalError(`Cannot record final review blockers for ${goal.id}; it is not the only unresolved ultragoal story.`);
   }
 
@@ -2202,6 +2185,7 @@ export async function recordFinalReviewBlockers(cwd: string, options: RecordFina
   plan.updatedAt = now;
 
   await writePlan(cwd, plan);
+  if (migration) await appendLedger(cwd, migration);
   await appendLedger(cwd, {
     ts: now,
     event: 'final_review_failed',
@@ -2349,7 +2333,7 @@ function buildPerStoryCodexGoalInstruction(goal: UltragoalItem, plan: UltragoalP
       ? '- If final $code-review is clean (APPROVE + CLEAR + independent code-reviewer and architect subagent evidence), call update_goal({status: "complete"}), call get_goal again, then checkpoint with --quality-gate-json:'
       : null,
     finalStory
-      ? `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh complete get_goal JSON or path>" --quality-gate-json "<quality gate JSON or path>"`
+      ? `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh complete get_goal JSON or path>" --quality-gate-json "<quality gate JSON or path>"${goal.resolvesReviewBlockedGoalId ? ' --strict' : ''}`
       : null,
     finalStory
       ? '- After the final checkpoint command succeeds, treat `/goal clear` as the explicit terminal cleanup step before another same-thread goal.'
@@ -2410,7 +2394,7 @@ function buildAggregateCodexGoalInstruction(goal: UltragoalItem, plan: Ultragoal
       : null,
     `- Checkpoint this OMX story with a fresh get_goal snapshot whose objective matches the aggregate payload and whose status is ${checkpointStatus}:`,
     finalStory
-      ? `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh complete get_goal JSON or path>" --quality-gate-json "<quality gate JSON or path>"`
+      ? `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh complete get_goal JSON or path>" --quality-gate-json "<quality gate JSON or path>"${goal.resolvesReviewBlockedGoalId ? ' --strict' : ''}`
       : `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh get_goal JSON or path>"`,
     '- If blocked on a matching native Codex goal status, record a non-terminal blocker with: omx ultragoal checkpoint --goal-id ' + goal.id + ' --status blocked --evidence "<blocker evidence>" --codex-goal-json "<matching blocked get_goal JSON or path>". If failed, checkpoint with --status failed and the failure evidence; rerun complete-goals --retry-failed to resume.',
     '',
