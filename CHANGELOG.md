@@ -2,6 +2,36 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.36.2] - 2027-01-01
+
+Patch release with native subagent ownership proof and hook dispatch fixes since v0.36.1.
+
+### Fixed
+
+- **Native subagent Leader ownership requires exact root transcript proof:** a thread is recorded as the native Leader only when its root transcript metadata proves it is the selected session's root thread, bound to that session. A session pointer or parent reference on its own no longer marks a thread as the Leader (#5115, fixes #5002, supersedes #5006).
+- **Verified child ownership is preserved for completion and reviewer tracking:** subagent children whose ownership is already verified keep that ownership, so completion tracking and reviewer tracking continue to work (#5115).
+- **Unknown ownership withholds leader-scoped effects and turn-complete hook dispatch:** when ownership cannot be proven, leader-scoped effects and turn-complete hook dispatch are withheld instead of guessed, and the turn log records `ownership: "unknown"` (#5115).
+
+### Compatibility
+
+- No new command, option, config source, or file section is added, and no configuration change is needed.
+- Verified child ownership is unchanged for completion and reviewer tracking. A verified child's completion no longer advances the Leader's active-mode iteration.
+- Sessions whose transcript cannot prove root-thread ownership are no longer treated as the Leader, so leader-scoped effects and turn-complete hook dispatch are withheld for them.
+- This also applies to a real root session whose transcript is missing or unreadable. Such a session no longer gets repair or reopen guidance, and repeated events from it can add repeated turn-log lines and warnings.
+- A session marked as a subagent in its transcript metadata but without a parent is quarantined as an invalid child.
+
+### Tests and chores
+
+- Synced `dev` with v0.36.1 and bumped the base version to 0.36.2 (#5133).
+- Simulated the platform only in the advisor process in the ask tests (#5135, test-only).
+- Added regression tests for root transcript Leader proof, preserved child ownership, and withheld leader effects on unknown ownership (#5115, fixes #5002, supersedes #5006).
+
+### Contributors
+
+Thanks to @iqdoctor for reporting #5002 and reviewing #5115, and to @ev78394 for reporting #5134 and confirming the fix (#5135) on macOS arm64.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.36.1...v0.36.2
+
 ## [0.36.1] - 2027-01-01
 
 Patch release with Ralplan Planner ownership and ticket-approval instruction fixes since v0.36.0.

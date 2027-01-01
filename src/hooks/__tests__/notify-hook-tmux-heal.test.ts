@@ -40,6 +40,16 @@ async function writeJson(path: string, value: unknown): Promise<void> {
   await writeFile(path, JSON.stringify(value, null, 2));
 }
 
+async function writeRootTranscript(cwd: string, threadId: string): Promise<string> {
+  const codexHome = join(cwd, '.codex');
+  await mkdir(join(codexHome, 'sessions'), { recursive: true });
+  await writeFile(
+    join(codexHome, 'sessions', `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: threadId, session_id: threadId, cwd, source: 'cli' } })}\n`,
+  );
+  return codexHome;
+}
+
 async function readJson<T>(path: string): Promise<T> {
   return JSON.parse(await readFile(path, 'utf-8')) as T;
 }
@@ -84,10 +94,11 @@ function fixtureProcessIdentity(pid: number) {
   return observation.identity;
 }
 
-async function writeManagedSessionState(stateDir: string, cwd: string, sessionId: string): Promise<void> {
+async function writeManagedSessionState(stateDir: string, cwd: string, sessionId: string, nativeSessionId?: string): Promise<void> {
   const processIdentity = fixtureProcessIdentity(process.pid);
   await writeJson(join(stateDir, 'session.json'), {
     session_id: sessionId,
+    ...(nativeSessionId ? { native_session_id: nativeSessionId } : {}),
     started_at: new Date().toISOString(),
     cwd,
     pid: process.pid,
@@ -534,7 +545,7 @@ exit 1
       await mkdir(logsDir, { recursive: true });
       await mkdir(fakeBinDir, { recursive: true });
 
-      await writeManagedSessionState(stateDir, cwd, sessionId);
+      await writeManagedSessionState(stateDir, cwd, sessionId, 'thread-tagged-instance');
       await writeJson(join(sessionStateDir, 'ralph-state.json'), { active: true, iteration: 0 });
       await writeJson(configPath, {
         enabled: true,
@@ -640,6 +651,7 @@ exit 1
       await writeFile(fakeTmuxPath, fakeTmux);
       await chmod(fakeTmuxPath, 0o755);
 
+      const codexHome = await writeRootTranscript(cwd, 'thread-tagged-instance');
       const payload = {
         cwd,
         type: 'agent-turn-complete',
@@ -655,6 +667,7 @@ exit 1
         env: {
           ...process.env,
           PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+          CODEX_HOME: codexHome,
           OMX_TEAM_WORKER: '',
         },
       });
@@ -687,7 +700,7 @@ exit 1
       await mkdir(logsDir, { recursive: true });
       await mkdir(fakeBinDir, { recursive: true });
 
-      await writeManagedSessionState(stateDir, cwd, sessionId);
+      await writeManagedSessionState(stateDir, cwd, sessionId, 'thread-wrong-instance');
       await writeJson(join(sessionStateDir, 'ralph-state.json'), { active: true, iteration: 0 });
       await writeJson(configPath, {
         enabled: true,
@@ -755,6 +768,7 @@ exit 1
       await writeFile(fakeTmuxPath, fakeTmux);
       await chmod(fakeTmuxPath, 0o755);
 
+      const codexHome = await writeRootTranscript(cwd, 'thread-wrong-instance');
       const payload = {
         cwd,
         type: 'agent-turn-complete',
@@ -770,6 +784,7 @@ exit 1
         env: {
           ...process.env,
           PATH: `${fakeBinDir}:${process.env.PATH || ''}`,
+          CODEX_HOME: codexHome,
           OMX_TEAM_WORKER: '',
         },
       });

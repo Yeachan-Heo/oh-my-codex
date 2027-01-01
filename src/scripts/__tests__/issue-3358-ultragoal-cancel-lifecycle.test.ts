@@ -47,7 +47,14 @@ async function fixture() {
   const sessionId = "sess-3358";
   const threadId = "thread-3358";
   const sessionDir = join(stateDir, "sessions", sessionId);
+  const codexHome = join(cwd, ".codex");
+  process.env.CODEX_HOME = codexHome;
   await mkdir(sessionDir, { recursive: true });
+  await mkdir(join(codexHome, "sessions"), { recursive: true });
+  await writeFile(
+    join(codexHome, "sessions", `rollout-${threadId}.jsonl`),
+    `${JSON.stringify({ type: "session_meta", payload: { id: threadId, session_id: threadId, cwd, source: "cli" } })}\n`,
+  );
   await writeJson(join(stateDir, "session.json"), {
     session_id: sessionId,
     native_session_id: threadId,

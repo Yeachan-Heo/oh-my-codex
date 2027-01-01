@@ -1265,6 +1265,11 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
     return normalized;
   }
   const existingKind = existingThread?.kind === 'leader' || existingThread?.kind === 'subagent' ? existingThread.kind : undefined;
+  // An unclassified event must never infer or overwrite Leader identity. It may
+  // only refresh an existing, already-classified child row.
+  const effectiveKind: 'leader' | 'subagent' | undefined = requestedKind
+    ?? (existingThread && existingKind === 'subagent' ? 'subagent' : undefined);
+  if (!effectiveKind) return normalized;
   const activityOnly = input.activityOnly === true;
   if (activityOnly) {
     if (!existingThread || existingKind !== 'subagent'
@@ -1282,16 +1287,16 @@ export function recordSubagentTurn(state: SubagentTrackingState, input: RecordSu
   const requestedLeaderThread = requestedLeaderThreadId ? existingSession.threads[requestedLeaderThreadId] : undefined;
   const requestedLeaderWouldReclassifySubagent = requestedLeaderThread?.kind === 'subagent';
   const requestedSessionLeaderThreadId = requestedLeaderWouldReclassifySubagent ? undefined : requestedLeaderThreadId;
-  const preserveExistingSubagent = existingKind === 'subagent' && requestedKind !== 'subagent';
-  const preserveKnownLeader = requestedKind === 'subagent' && (existingKind === 'leader' || existingLeaderThreadId === threadId);
+  const preserveExistingSubagent = existingKind === 'subagent' && effectiveKind !== 'subagent';
+  const preserveKnownLeader = effectiveKind === 'subagent' && existingKind === 'leader';
   const leaderThreadId = preserveKnownLeader
     ? existingLeaderThreadId || threadId
-    : existingLeaderThreadId || requestedSessionLeaderThreadId || (requestedKind === 'subagent' || preserveExistingSubagent ? undefined : threadId);
+    : existingLeaderThreadId || requestedSessionLeaderThreadId || (effectiveKind === 'subagent' || preserveExistingSubagent ? undefined : threadId);
   const kind = preserveKnownLeader
     ? 'leader'
-    : requestedKind === 'leader' && existingKind === 'subagent'
+    : effectiveKind === 'leader' && existingKind === 'subagent'
       ? 'subagent'
-      : (requestedKind ?? (threadId === leaderThreadId ? 'leader' : (existingKind ?? 'subagent')));
+      : effectiveKind;
   const requestedStatus = normalizeSubagentStatus(input.status);
   const preservedStatus = normalizeSubagentStatus(existingThread?.status);
   const preserveCompletionEvidence = input.preserveCompletionEvidence === true;
@@ -1919,14 +1924,10 @@ export function recordNativeSubagentAuthorityObservation(
       }
     }
     for (const sessionId of sessionIds) {
-      if (parentThreadId && parentThreadId !== childThreadId) {
-        next = recordSubagentTurn(next, { sessionId, threadId: parentThreadId, kind: 'leader', timestamp });
-      }
       next = recordSubagentTurn(next, {
         sessionId,
         threadId: childThreadId,
         kind: 'subagent',
-        ...(parentThreadId && parentThreadId !== childThreadId ? { leaderThreadId: parentThreadId } : {}),
         mode: observation.mode,
         agentNickname: observation.agentNickname,
         agentPath: observation.agentPath,
