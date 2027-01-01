@@ -2217,7 +2217,7 @@ export async function recordFinalReviewBlockers(cwd: string, options: RecordFina
   });
 }
 
-export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions, finalStory = true): string {
+export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions, finalStory = true, reviewResolver = false): string {
   const codexHomeOverride = resolveCodexHomeForLaunch(options.cwd ?? process.cwd(), process.env);
   const conductorEnabled = readConductorConfig(codexHomeOverride).enabled;
   const conductorGuidance = conductorEnabled ? LEADER_CONDUCTOR_COMPLETE_GUIDANCE : '';
@@ -2241,9 +2241,13 @@ export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions,
       conductorGuidance,
       unsupportedGuidance,
       !options.autopilotSupervised
-        ? 'Native independent review unavailable: do not treat final review as clean, do not call update_goal for clean completion, and use omx ultragoal record-review-blockers to create a non-clean blocker for the missing native independent review.'
+        ? finalStory && !reviewResolver
+          ? 'Native independent review unavailable: do not treat strict final review as clean or claim independentReview evidence; ordinary completion still uses targeted verification only, while strict completion or review resolution must use record-review-blockers to create a non-clean blocker for the missing native independent review.'
+          : 'Native independent review unavailable: do not treat final review as clean, do not call update_goal for clean completion, and use omx ultragoal record-review-blockers to create a non-clean blocker for the missing native independent review.'
         : finalStory
-          ? 'Native independent review unavailable: do not treat final review as clean or call update_goal for clean completion; follow the final quality gate after story execution and verification.'
+          ? reviewResolver
+            ? 'Native independent review unavailable: do not treat final review as clean or call update_goal for clean completion; follow the final quality gate after story execution and verification.'
+            : 'Native independent review unavailable: do not treat strict final review as clean; ordinary completion still uses targeted verification only, while strict completion must satisfy the final gate or record review blockers.'
           : null,
     ].filter(Boolean).join('\n');
   }
@@ -2254,7 +2258,7 @@ export function codexGoalConductorGuidance(options: CodexGoalInstructionOptions,
   ].join('\n');
 }
 
-function autopilotExecutorHandoff(options: CodexGoalInstructionOptions): string | null {
+function autopilotExecutorHandoff(options: CodexGoalInstructionOptions, finalStory = true, reviewResolver = false): string | null {
   if (!options.autopilotSupervised) return null;
   const codexHomeOverride = resolveCodexHomeForLaunch(options.cwd ?? process.cwd(), process.env);
   const support = options.nativeSubagentSupport;
@@ -2277,7 +2281,9 @@ function autopilotExecutorHandoff(options: CodexGoalInstructionOptions): string 
     teamHandoff,
     'Otherwise: Check that the host exposes native role routing and the installed executor role; then dispatch or reuse a reachable performer with agent_type: "executor" before product edits. Give the story ID and objective, bounded file ownership, acceptance checks, and required changed-file and verification evidence; await and inspect its result.',
     'For the native executor lane, if the role or routing is unavailable, report the blocker and resume on a supported surface with the installed executor; do not silently fall back to Main. Read-only and Main-owned metadata work do not require an executor.',
-    'Main may initiate ai-slop-cleaner and independent review, but the selected performer lane performs any product edits they require; rerun verification after cleanup and keep the independent review gate.',
+    finalStory && !reviewResolver
+      ? 'Main may initiate ai-slop-cleaner and independent review; ordinary completion treats them as advisory, while strict completion requires the full final gate. The selected performer lane performs any product edits they require; rerun verification after cleanup.'
+      : 'Main may initiate ai-slop-cleaner and independent review, but the selected performer lane performs any product edits they require; rerun verification after cleanup and keep the independent review gate.',
   ].join('\n');
 }
 
@@ -2290,15 +2296,52 @@ export function buildCodexGoalInstruction(
   return buildPerStoryCodexGoalInstruction(goal, plan, options);
 }
 
+function finalStoryCompletionLines(
+  goal: UltragoalItem,
+  options: { legacyPerStoryBlockerNote?: boolean; aggregatePayload?: boolean } = {},
+): string[] {
+  const ordinaryCommand = `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh complete get_goal JSON or path>" --quality-gate-json "<quality gate JSON or path>"`;
+  const strictCommand = `${ordinaryCommand} --strict`;
+  const strictLines = [
+    '- Strict completion (--strict): run the mandatory final gate: ai-slop-cleaner on changed files even when it is a no-op, rerun verification, run the architecture-invariant audit with required proof, then run $code-review.',
+    '- Strict completion: final $code-review is clean only when it is APPROVE with architect status CLEAR and includes independentReview evidence from both code-reviewer and architect subagents.',
+    '- Strict completion: if final $code-review is non-clean, missing independentReview evidence, or independent delegation is unavailable/skipped/failed, do not call update_goal. Record blockers with:',
+    `  omx ultragoal record-review-blockers --goal-id ${goal.id} --title "Resolve final code-review blockers" --objective "<blocker-resolution objective>" --evidence "<review findings>" --codex-goal-json "<active get_goal JSON or path>"`,
+    ...(options.legacyPerStoryBlockerNote
+      ? ['- In legacy per-story mode, the blocker story may require an available Codex goal context because this story remains an active incomplete Codex goal; do not claim it is complete.']
+      : []),
+    '- If the strict gate is clean (APPROVE + CLEAR + independent code-reviewer and architect subagent evidence), call update_goal({status: "complete"}), call get_goal again for a fresh complete snapshot, then run the strict completion checkpoint command (`--quality-gate-json` with `--strict`):',
+    strictCommand,
+  ];
+  const aggregatePayloadLine = options.aggregatePayload
+    ? ['- Checkpoint this OMX story with a fresh get_goal snapshot whose objective matches the aggregate payload and whose status is complete.']
+    : [];
+  if (goal.resolvesReviewBlockedGoalId) {
+    return [
+      '- This is the final pending story and resolves a blocked review. Review resolution always validates the full gate, even when --strict is omitted; use strict completion only:',
+      ...aggregatePayloadLine,
+      ...strictLines,
+    ];
+  }
+  return [
+    '- This is the final pending story. Ordinary completion is the default; strict completion requires --strict.',
+    ...aggregatePayloadLine,
+    '- Ordinary completion (--strict omitted): run targeted verification only; cleanup, review, and architecture-invariant lanes are advisory. Then call update_goal({status: "complete"}), call get_goal again for a fresh complete snapshot, then run the ordinary completion checkpoint command (`--strict` omitted):',
+    ordinaryCommand,
+    ...strictLines,
+  ];
+}
+
 function buildPerStoryCodexGoalInstruction(goal: UltragoalItem, plan: UltragoalPlan, options: CodexGoalInstructionOptions): string {
   const createPayload = {
     objective: goal.objective,
     ...(goal.tokenBudget ? { token_budget: goal.tokenBudget } : {}),
   };
   const finalStory = isFinalRunCompletionCandidate(plan, goal);
+  const reviewResolver = Boolean(goal.resolvesReviewBlockedGoalId);
   return [
-    codexGoalConductorGuidance(options, finalStory),
-    autopilotExecutorHandoff(options),
+    codexGoalConductorGuidance(options, finalStory, reviewResolver),
+    autopilotExecutorHandoff(options, finalStory, reviewResolver),
     '',
     'Ultragoal active-goal handoff',
     `Plan: ${plan.goalsPath}`,
@@ -2314,27 +2357,13 @@ function buildPerStoryCodexGoalInstruction(goal: UltragoalItem, plan: UltragoalP
     '- If get_goal returns a different completed legacy/thread goal and create_goal rejects because this thread already has a completed goal, continue only from a Codex goal context with no active/completed conflicting goal in the same repo/worktree and create the payload there.',
     `- To preserve the durable ledger before switching threads, record the non-terminal blocker without failing this goal: omx ultragoal checkpoint --goal-id ${goal.id} --status blocked --evidence "<completed legacy Codex goal blocks create_goal in this thread>" --codex-goal-json "<get_goal JSON or path>"`,
     '- Work only this goal until its completion audit passes.',
-    finalStory
-      ? '- Final mandatory quality gate: run ai-slop-cleaner on changed files even when it is a no-op, rerun verification, then run $code-review.'
-      : '- This is not the final ultragoal story; do not run the final ai-slop-cleaner/$code-review gate yet.',
-    finalStory
-      ? '- Final $code-review is clean only when it is APPROVE with architect status CLEAR and includes independentReview evidence from both code-reviewer and architect subagents.'
-      : null,
-    finalStory
-      ? '- If final $code-review is non-clean, missing independentReview evidence, or independent delegation is unavailable/skipped/failed, do not call update_goal. Record blockers with:'
-      : '- After the goal is actually complete, call update_goal({status: "complete"}), call get_goal again for a fresh completion snapshot, then checkpoint the ledger with:',
-    finalStory
-      ? `  omx ultragoal record-review-blockers --goal-id ${goal.id} --title "Resolve final code-review blockers" --objective "<blocker-resolution objective>" --evidence "<review findings>" --codex-goal-json "<active get_goal JSON or path>"`
-      : `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh get_goal JSON or path>"`,
-    finalStory
-      ? '- In legacy per-story mode, the blocker story may require an available Codex goal context because this story remains an active incomplete Codex goal; do not claim it is complete.'
-      : null,
-    finalStory
-      ? '- If final $code-review is clean (APPROVE + CLEAR + independent code-reviewer and architect subagent evidence), call update_goal({status: "complete"}), call get_goal again, then checkpoint with --quality-gate-json:'
-      : null,
-    finalStory
-      ? `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh complete get_goal JSON or path>" --quality-gate-json "<quality gate JSON or path>"${goal.resolvesReviewBlockedGoalId ? ' --strict' : ''}`
-      : null,
+    ...(finalStory
+      ? finalStoryCompletionLines(goal, { legacyPerStoryBlockerNote: true })
+      : [
+          '- This is not the final ultragoal story; do not run the final ai-slop-cleaner/$code-review gate yet.',
+          '- After the goal is actually complete, call update_goal({status: "complete"}), call get_goal again for a fresh completion snapshot, then checkpoint the ledger with:',
+          `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh get_goal JSON or path>"`,
+        ]),
     finalStory
       ? '- After the final checkpoint command succeeds, treat `/goal clear` as the explicit terminal cleanup step before another same-thread goal.'
       : null,
@@ -2352,14 +2381,14 @@ function buildAggregateCodexGoalInstruction(goal: UltragoalItem, plan: Ultragoal
   const statePathPrefix = plan.statePathPrefix ?? '';
   const objective = plan.codexObjective ?? aggregateCodexObjective(statePathPrefix);
   const finalStory = isFinalRunCompletionCandidate(plan, goal);
+  const reviewResolver = Boolean(goal.resolvesReviewBlockedGoalId);
   const createPayload = {
     objective,
     ...(plan.tokenBudget ? { token_budget: plan.tokenBudget } : {}),
   };
-  const checkpointStatus = finalStory ? 'complete' : 'active';
   return [
-    codexGoalConductorGuidance(options, finalStory),
-    autopilotExecutorHandoff(options),
+    codexGoalConductorGuidance(options, finalStory, reviewResolver),
+    autopilotExecutorHandoff(options, finalStory, reviewResolver),
     '',
     'Ultragoal aggregate-goal handoff',
     `Plan: ${prefixedStatePath(statePathPrefix, ULTRAGOAL_GOALS)}`,
@@ -2374,28 +2403,16 @@ function buildAggregateCodexGoalInstruction(goal: UltragoalItem, plan: Ultragoal
     `- If get_goal reports status complete before create_goal, do not call create_goal over it. ${buildCompletedCodexGoalRemediation('Ultragoal preflight')}`,
     '- If a different active or incomplete Codex goal exists, finish/checkpoint that goal before starting this ultragoal; do not replace hidden Codex state from the shell.',
     '- Ultragoal does not call /goal clear. After a completed aggregate run, manually run /goal clear in the Codex UI before starting another ultragoal run in the same session/thread.',
-    finalStory
-      ? '- This is the final pending story: run the mandatory final ai-slop-cleaner pass, rerun verification, and run $code-review before any update_goal call.'
-      : '- This is not the final story: do not call update_goal yet; the aggregate Codex goal must remain active while later OMX stories remain.',
-    finalStory
-      ? '- Final $code-review is clean only when it is APPROVE with architect status CLEAR and includes independentReview evidence from both code-reviewer and architect subagents.'
-      : null,
-    finalStory
-      ? '- If final $code-review is non-clean, missing independentReview evidence, or independent delegation is unavailable/skipped/failed, do not call update_goal. Record durable blocker work first:'
-      : null,
-    finalStory
-      ? `  omx ultragoal record-review-blockers --goal-id ${goal.id} --title "Resolve final code-review blockers" --objective "<blocker-resolution objective>" --evidence "<review findings>" --codex-goal-json "<active get_goal JSON or path>"`
-      : null,
-    finalStory
-      ? '- If final $code-review is clean (APPROVE + CLEAR + independent code-reviewer and architect subagent evidence), call update_goal({status: "complete"}), call get_goal again for a fresh complete snapshot, then checkpoint with --quality-gate-json.'
-      : null,
+    ...(finalStory
+      ? finalStoryCompletionLines(goal, { aggregatePayload: true })
+      : [
+          '- This is not the final story: do not call update_goal yet; the aggregate Codex goal must remain active while later OMX stories remain.',
+          '- Checkpoint this OMX story with a fresh get_goal snapshot whose objective matches the aggregate payload and whose status is active:',
+          `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh get_goal JSON or path>"`,
+        ]),
     finalStory
       ? '- After the final checkpoint command succeeds, treat `/goal clear` as the explicit terminal cleanup step before another same-thread goal.'
       : null,
-    `- Checkpoint this OMX story with a fresh get_goal snapshot whose objective matches the aggregate payload and whose status is ${checkpointStatus}:`,
-    finalStory
-      ? `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh complete get_goal JSON or path>" --quality-gate-json "<quality gate JSON or path>"${goal.resolvesReviewBlockedGoalId ? ' --strict' : ''}`
-      : `  omx ultragoal checkpoint --goal-id ${goal.id} --status complete --evidence "<tests/files/PR evidence>" --codex-goal-json "<fresh get_goal JSON or path>"`,
     '- If blocked on a matching native Codex goal status, record a non-terminal blocker with: omx ultragoal checkpoint --goal-id ' + goal.id + ' --status blocked --evidence "<blocker evidence>" --codex-goal-json "<matching blocked get_goal JSON or path>". If failed, checkpoint with --status failed and the failure evidence; rerun complete-goals --retry-failed to resume.',
     '',
     'create_goal payload:',

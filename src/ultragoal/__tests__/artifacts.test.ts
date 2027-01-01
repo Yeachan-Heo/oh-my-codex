@@ -43,6 +43,14 @@ async function withTempRepo<T>(run: (cwd: string) => Promise<T>): Promise<T> {
   }
 }
 
+function completeCheckpointCommands(instruction: string, goalId: string): { line: string; preceding: string }[] {
+  const lines = instruction.split('\n');
+  const marker = `omx ultragoal checkpoint --goal-id ${goalId} --status complete`;
+  return lines.flatMap((line, index) => line.includes(marker)
+    ? [{ line, preceding: lines[index - 1] ?? '' }]
+    : []);
+}
+
 describe('Ultragoal Conductor opt-out capability guidance', () => {
   it('keeps native capability warnings when Conductor is explicitly disabled', async () => {
     await withTempRepo(async (cwd) => {
@@ -90,7 +98,9 @@ describe('Ultragoal Conductor opt-out capability guidance', () => {
       assert.ok(autopilotPrompt.includes(buildAutopilotUnsupportedNativeCapabilityGuidance(unsupported)));
       assert.match(autopilotPrompt, /Native independent review unavailable/);
       assert.match(autopilotPrompt, /Conductor is disabled\. Continue ordinary workflow execution within actual sandbox/);
-      assert.match(autopilotPrompt, /do not treat final review as clean or call update_goal for clean completion/);
+      assert.match(autopilotPrompt, /do not treat strict final review as clean/);
+      assert.match(autopilotPrompt, /ordinary completion still uses targeted verification only/);
+      assert.match(autopilotPrompt, /strict completion must satisfy the final gate/);
       assert.match(autopilotPrompt, /Do not call multi_agent_v1\.close_agent/);
       assert.ok(!autopilotPrompt.includes(LEADER_CONDUCTOR_COMPLETE_GUIDANCE));
       assert.doesNotMatch(autopilotPrompt, /Conductor Philosophy|ALWAYS delegate to specialized agents|Main owns orchestration, transport, and ledger writes|Strict Conductor remains active: Main must not perform product edits|Autopilot executor handoff: BLOCKED for product edits|Do not implement in Main/);
@@ -599,6 +609,22 @@ describe('ultragoal artifacts', () => {
       assert.match(perStoryInstruction, /independent delegation is unavailable\/skipped\/failed, do not call update_goal/);
       assert.match(perStoryInstruction, /APPROVE \+ CLEAR \+ independent code-reviewer and architect subagent evidence/);
       assert.match(perStoryInstruction, new RegExp(escapeRegExp(LEADER_CONDUCTOR_BLOCK)));
+      for (const [instruction, goal] of [[aggregateInstruction, started.goal!], [perStoryInstruction, perStory.goal!]] as const) {
+        const finalCheckpoints = completeCheckpointCommands(instruction, goal.id);
+        assert.equal(finalCheckpoints.length, 2, `${goal.id} ordinary final handoff must print ordinary and strict checkpoint commands`);
+        const ordinaryFinal = finalCheckpoints.find(({ preceding }) => /ordinary completion checkpoint command/i.test(preceding));
+        const strictFinal = finalCheckpoints.find(({ preceding }) => /strict completion checkpoint command/i.test(preceding));
+        assert.ok(ordinaryFinal, `${goal.id} final handoff must label the ordinary completion command`);
+        assert.ok(strictFinal, `${goal.id} final handoff must label the strict completion command`);
+        assert.match(ordinaryFinal.line, /--quality-gate-json "<quality gate JSON or path>"$/);
+        assert.doesNotMatch(ordinaryFinal.line, /--strict/);
+        assert.match(strictFinal.line, /--quality-gate-json "<quality gate JSON or path>" --strict$/);
+        const blockedCheckpoint = instruction
+          .split('\n')
+          .find((line) => line.includes(`omx ultragoal checkpoint --goal-id ${goal.id} --status blocked`));
+        assert.ok(blockedCheckpoint);
+        assert.doesNotMatch(blockedCheckpoint, /--strict/);
+      }
 
       const nativeSubagentSupport = {
         status: 'unsupported' as const,
@@ -815,6 +841,144 @@ describe('ultragoal artifacts', () => {
     });
   });
 
+  it('labels ordinary and strict final checkpoint commands in both Codex goal modes', async () => {
+    for (const codexGoalMode of ['aggregate', 'per_story'] as const) {
+      await withTempRepo(async (cwd) => {
+        await createUltragoalPlan(cwd, {
+          brief: `ordinary and strict final checkpoint text (${codexGoalMode})`,
+          codexGoalMode,
+          goals: [
+            { title: 'First', objective: 'Complete first milestone.' },
+            { title: 'Second', objective: 'Complete second milestone.' },
+          ],
+        });
+        const started = await startNextUltragoal(cwd);
+        assert.ok(started.goal);
+        assert.equal(isFinalRunCompletionCandidate(started.plan, started.goal), false);
+        const nonFinalInstruction = buildCodexGoalInstruction(started.goal, started.plan);
+        const nonFinalCheckpoints = completeCheckpointCommands(nonFinalInstruction, started.goal.id);
+        assert.equal(nonFinalCheckpoints.length, 1, `${codexGoalMode} non-final handoff must print one checkpoint command`);
+        assert.match(nonFinalCheckpoints[0]!.line, /--codex-goal-json/);
+        assert.doesNotMatch(nonFinalCheckpoints[0]!.line, /--strict/);
+        assert.doesNotMatch(nonFinalCheckpoints[0]!.line, /--quality-gate-json/);
+        for (const blockedLine of nonFinalInstruction.split('\n').filter((line) => line.includes('--status blocked'))) {
+          assert.doesNotMatch(blockedLine, /--strict/);
+        }
+      });
+
+      await withTempRepo(async (cwd) => {
+        await createUltragoalPlan(cwd, {
+          brief: `ordinary and strict final checkpoint text (${codexGoalMode})`,
+          codexGoalMode,
+          goals: [{ title: 'Final', objective: 'Complete final milestone.' }],
+        });
+        const started = await startNextUltragoal(cwd);
+        assert.ok(started.goal);
+        assert.equal(isFinalRunCompletionCandidate(started.plan, started.goal), true);
+        assert.equal(started.goal.resolvesReviewBlockedGoalId, undefined);
+        const finalInstruction = buildCodexGoalInstruction(started.goal, started.plan);
+        const finalCheckpoints = completeCheckpointCommands(finalInstruction, started.goal.id);
+        assert.equal(finalCheckpoints.length, 2, `${codexGoalMode} ordinary final handoff must print two checkpoint commands`);
+        const ordinaryFinal = finalCheckpoints.find(({ preceding }) => /ordinary completion checkpoint command/i.test(preceding));
+        const strictFinal = finalCheckpoints.find(({ preceding }) => /strict completion checkpoint command/i.test(preceding));
+        assert.ok(ordinaryFinal, `${codexGoalMode} final handoff must label the ordinary completion command`);
+        assert.ok(strictFinal, `${codexGoalMode} final handoff must label the strict completion command`);
+        assert.match(ordinaryFinal.line, /--quality-gate-json "<quality gate JSON or path>"$/);
+        assert.doesNotMatch(ordinaryFinal.line, /--strict/);
+        assert.match(strictFinal.line, /--quality-gate-json "<quality gate JSON or path>" --strict$/);
+        for (const blockedLine of finalInstruction.split('\n').filter((line) => line.includes('--status blocked'))) {
+          assert.doesNotMatch(blockedLine, /--strict/);
+        }
+      });
+
+      await withTempRepo(async (cwd) => {
+        await createUltragoalPlan(cwd, {
+          brief: `review resolver final checkpoint text (${codexGoalMode})`,
+          codexGoalMode,
+          goals: [{ title: 'Final', objective: 'Complete final milestone.' }],
+        });
+        const started = await startNextUltragoal(cwd);
+        assert.ok(started.goal);
+        const reviewObjective = codexGoalMode === 'aggregate' ? started.plan.codexObjective! : started.goal.objective;
+        await recordFinalReviewBlockers(cwd, {
+          goalId: started.goal.id,
+          title: 'Resolve final code-review blockers',
+          objective: 'Fix final code-review blockers and rerun final gates.',
+          evidence: 'code-reviewer REQUEST CHANGES before resolver',
+          codexGoal: { goal: { objective: reviewObjective, status: 'active' } },
+        });
+        const resolver = await startNextUltragoal(cwd);
+        assert.ok(resolver.goal);
+        assert.equal(resolver.goal.resolvesReviewBlockedGoalId, started.goal.id);
+        assert.equal(isFinalRunCompletionCandidate(resolver.plan, resolver.goal), true);
+        const resolverInstruction = buildCodexGoalInstruction(resolver.goal, resolver.plan);
+        assert.match(resolverInstruction, /Review resolution always validates the full gate/);
+        assert.doesNotMatch(resolverInstruction, /ordinary completion checkpoint command/i);
+        const resolverCheckpoints = completeCheckpointCommands(resolverInstruction, resolver.goal.id);
+        assert.equal(resolverCheckpoints.length, 1, `${codexGoalMode} review resolver handoff must print only a strict checkpoint command`);
+        assert.match(resolverCheckpoints[0]!.preceding, /strict completion checkpoint command/i);
+        assert.match(resolverCheckpoints[0]!.line, /--quality-gate-json "<quality gate JSON or path>" --strict$/);
+        for (const blockedLine of resolverInstruction.split('\n').filter((line) => line.includes('--status blocked'))) {
+          assert.doesNotMatch(blockedLine, /--strict/);
+        }
+      });
+    }
+  });
+
+  it('keeps review resolver handoffs strict-only across conductor and autopilot guidance', async () => {
+    const unsupportedSupport = {
+      status: 'unsupported' as const,
+      reason: 'native_subagents_unsupported' as const,
+      source: 'persisted_support_blocker' as const,
+      evidenceSummary: 'native support disabled',
+    };
+    const supportedSupport = {
+      status: 'supported' as const,
+      source: 'hook_payload_available_tools' as const,
+      evidenceSummary: 'native agent available',
+    };
+    for (const codexGoalMode of ['aggregate', 'per_story'] as const) {
+      await withTempRepo(async (cwd) => {
+        await createUltragoalPlan(cwd, {
+          brief: `review resolver guidance text (${codexGoalMode})`,
+          codexGoalMode,
+          goals: [{ title: 'Final', objective: 'Complete final milestone.' }],
+        });
+        const started = await startNextUltragoal(cwd);
+        assert.ok(started.goal);
+        const reviewObjective = codexGoalMode === 'aggregate' ? started.plan.codexObjective! : started.goal.objective;
+        await recordFinalReviewBlockers(cwd, {
+          goalId: started.goal.id,
+          title: 'Resolve final code-review blockers',
+          objective: 'Fix final code-review blockers and rerun final gates.',
+          evidence: 'code-reviewer REQUEST CHANGES before resolver',
+          codexGoal: { goal: { objective: reviewObjective, status: 'active' } },
+        });
+        const resolver = await startNextUltragoal(cwd);
+        assert.ok(resolver.goal);
+        assert.equal(resolver.goal.resolvesReviewBlockedGoalId, started.goal.id);
+
+        const standaloneUnsupported = buildCodexGoalInstruction(resolver.goal, resolver.plan, { nativeSubagentSupport: unsupportedSupport });
+        const autopilotUnsupported = buildCodexGoalInstruction(resolver.goal, resolver.plan, { autopilotSupervised: true, nativeSubagentSupport: unsupportedSupport });
+        const autopilotSupported = buildCodexGoalInstruction(resolver.goal, resolver.plan, { autopilotSupervised: true, nativeSubagentSupport: supportedSupport });
+        for (const [label, instruction] of [
+          ['standalone unsupported', standaloneUnsupported],
+          ['autopilot unsupported', autopilotUnsupported],
+          ['autopilot supported', autopilotSupported],
+        ] as const) {
+          assert.doesNotMatch(instruction, /ordinary completion/i, `${codexGoalMode} ${label} resolver handoff must not offer ordinary completion`);
+          assert.match(instruction, /--quality-gate-json "<quality gate JSON or path>" --strict/);
+          assert.match(instruction, /omx ultragoal record-review-blockers/);
+        }
+        assert.match(standaloneUnsupported, /do not call update_goal for clean completion/);
+        assert.match(standaloneUnsupported, /create a non-clean blocker/);
+        assert.match(autopilotUnsupported, /do not treat final review as clean or call update_goal for clean completion/);
+        assert.match(autopilotUnsupported, /follow the final quality gate after story execution and verification/);
+        assert.match(autopilotSupported, /keep the independent review gate/);
+      });
+    }
+  });
+
   it('requires aggregate Codex goal completion only for the final story', async () => {
     await withTempRepo(async (cwd) => {
       await createUltragoalPlan(cwd, {
@@ -827,6 +991,13 @@ describe('ultragoal artifacts', () => {
 
       const first = await startNextUltragoal(cwd);
       const aggregateObjective = first.plan.codexObjective!;
+      const firstInstruction = buildCodexGoalInstruction(first.goal!, first.plan);
+      const nonFinalCheckpoint = firstInstruction
+        .split('\n')
+        .find((line) => line.includes(`omx ultragoal checkpoint --goal-id ${first.goal!.id} --status complete`));
+      assert.ok(nonFinalCheckpoint, 'non-final aggregate handoff must print a checkpoint command');
+      assert.match(nonFinalCheckpoint, /--codex-goal-json/);
+      assert.doesNotMatch(nonFinalCheckpoint, /--strict/);
       await checkpointUltragoal(cwd, {
         goalId: first.goal!.id,
         status: 'complete',
@@ -841,6 +1012,11 @@ describe('ultragoal artifacts', () => {
       assert.equal(summarizeUltragoalPlan(midRunPlan).aggregateComplete, false);
 
       const second = await startNextUltragoal(cwd);
+      const finalInstruction = buildCodexGoalInstruction(second.goal!, second.plan);
+      const finalCheckpoints = completeCheckpointCommands(finalInstruction, second.goal!.id);
+      assert.equal(finalCheckpoints.length, 2, 'final aggregate handoff must print ordinary and strict checkpoint commands');
+      assert.ok(finalCheckpoints.some(({ line }) => /--quality-gate-json "<quality gate JSON or path>"$/.test(line) && !line.includes('--strict')));
+      assert.ok(finalCheckpoints.some(({ line }) => /--quality-gate-json "<quality gate JSON or path>" --strict$/.test(line)));
       await checkpointUltragoal(cwd, {
         goalId: second.goal!.id,
         status: 'complete',
