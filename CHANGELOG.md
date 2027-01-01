@@ -2,6 +2,36 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.36.3] - 2027-01-01
+
+Patch release with nested Ultragoal review completion fixes and clearer final-story completion handoffs since v0.36.2.
+
+### Fixed
+
+- **Nested Ultragoal review failures can be completed from the active resolver:** when a final Ultragoal review fails more than once, each blocker-resolution story can record new findings and start its successor, and completing the active leaf resolver resolves every review-blocked parent through its immediate child and records one aggregate completion receipt in aggregate mode. Previously only the immediate parent was updated, so an earlier review-blocked story stayed unresolved and the plan could not complete (#5094).
+- **Ultragoal validates the review chain and completion proof:** reciprocal review links, unique goal IDs, a single leaf, and no cycle or extra parent are required; only the active leaf resolver can finish the chain, as the final checkpoint with no other unresolved work. Review resolution always validates the full gate even when `--strict` is omitted. Terminal audit rows are appended before the aggregate completion receipt is published, stranded review work is reported as blocked instead of complete, and an identical repeated final checkpoint is idempotent while other post-completion checkpoints are rejected (#5094).
+- **Final-story handoffs separate ordinary and strict completion:** ordinary completion is the default and uses targeted verification only, with cleanup, review, and architecture-invariant lanes advisory; strict completion requires `--strict` and the full gate. A story that resolves a blocked review is instructed to use strict completion only (#5139).
+
+### Compatibility
+
+- An aggregate plan whose goals are all complete but which has no aggregate completion receipt is no longer reported as done. Ordinary final checkpoints have written that receipt since v0.20.4. On a small aggregate test plan with one complete goal and its receipt removed, `omx ultragoal status` prints the ordinary progress line (`ultragoal: 1/1 complete, 0 pending, 0 in progress, 0 failed, 0 review-blocked, 0 needs-user-decision`) and JSON reports `aggregateComplete: false` and `artifactComplete: false`; `omx ultragoal complete-goals` exits 0 with the blocked handoff `ultragoal: blocked. No runnable goal remains and completion is unverified. Inspect goals.json and ledger.jsonl for unresolved review or steering blockers and missing completion evidence.` (JSON `done: false`, `blocked: true`, `blockedGoals: []` for such a plan).
+- `omx ultragoal checkpoint` rejects a goal that is not the active in-progress story (`in_progress`, matching `activeGoalId`, and not superseded or steering-blocked) with `Cannot checkpoint <id>. Expected the active in-progress goal.` After aggregate completion, an identical repeated final checkpoint is idempotent and writes nothing new, while any other checkpoint, including `failed` or `blocked`, is rejected because the terminal aggregate receipt is immutable.
+- Review resolution always validates the full gate, even when `--strict` is omitted: it requires a fresh matching complete Codex goal snapshot and a clean quality gate with ai-slop-cleaner, verification, architecture-invariant proof, and independent `code-reviewer` and `architect` review evidence (APPROVE + CLEAR). Only the active leaf resolver may finish the chain, and only as the final checkpoint with no other unresolved work.
+- Adding or steering work that would break a review chain is rejected: ordinary `omx ultragoal add-goal` work is rejected while a review resolver is active with `Cannot append work during an active review resolver. Record new review findings with record-review-blockers.` Work added before the resolver starts is allowed; `omx ultragoal complete-goals` runs ordinary pending stories before the resolver, and a resolver runs last. Steering `split_subgoal` or `mark_blocked_superseded` targeting any review-chain member is rejected with `Cannot replace or block a designated review chain member.`, and adding a subgoal while a resolver is active is rejected without changing the plan. A failed resolver is retried only with `complete-goals --retry-failed` and only when no other work remains.
+- Review completion requires a readable ledger and rejects a malformed ledger or one that already records `aggregate_completed` without a matching plan receipt, preserving both files for inspection. `omx ultragoal complete-goals` JSON now lists pending review resolutions and unresolved review-blocked goals in `blockedGoals` and returns an empty list when the plan is done; stranded plans print the blocked handoff.
+- Checkpoint validation, options, and defaults did not change in #5139: ordinary final completion remains the default without `--strict` and can complete without the cohort gate, while `--strict` still enforces the full gate. Conductor and Autopilot guidance for unavailable native independent review now treats it as blocking strict completion and review resolution, while ordinary completion still uses targeted verification only.
+
+### Tests and chores
+
+- Synced `dev` with v0.36.2 and bumped the base version to 0.36.3 (#5138).
+- Added regression tests for nested review chains, review-chain validation, completion receipt immutability, added work and steering restrictions, and ordinary versus strict final-story handoffs (#5094, #5139).
+
+### Contributors
+
+Thanks to @kasparsj for #5094.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.36.2...v0.36.3
+
 ## [0.36.2] - 2027-01-01
 
 Patch release with native subagent ownership proof and hook dispatch fixes since v0.36.1.
