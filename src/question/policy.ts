@@ -6,6 +6,7 @@ import {
   AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV,
   canStartAutopilotDeepInterviewQuestion,
 } from './autopilot-wait.js';
+import { reconcilePendingAutopilotDeepInterviewQuestionWait } from './deep-interview.js';
 
 const BLOCKED_EXECUTION_SKILLS = new Set([
   'autopilot',
@@ -94,16 +95,37 @@ export async function evaluateQuestionPolicy(
   if (blocked.length > 0) {
     const source = safeString(options.questionSource).trim();
     if (source === 'deep-interview' && onlyControlledAutopilotQuestionBlock(blocked)) {
+      const ownerObligationId = env[AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV];
+      const reconciliation = await reconcilePendingAutopilotDeepInterviewQuestionWait(
+        options.cwd,
+        sessionId,
+      );
       const canStartAutopilotQuestion = await canStartAutopilotDeepInterviewQuestion(
         options.cwd,
         sessionId,
-        { ownerObligationId: env[AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV] },
+        { ownerObligationId },
       );
       if (canStartAutopilotQuestion) {
         return {
           allowed: true,
           fallbackAllowed: true,
           sessionId,
+          activeModes,
+          activeSkills,
+          activeTeams,
+        };
+      }
+      const pendingWaitObligationId = reconciliation.pendingWait?.obligationId;
+      if (pendingWaitObligationId) {
+        const answerHint = reconciliation.openQuestionId
+          ? `the user still needs to answer the open question (${reconciliation.openQuestionId})`
+          : 'the user still needs to answer the open question';
+        return {
+          allowed: false,
+          sessionId,
+          code: 'active_execution_mode_blocked',
+          message: `omx question is blocked by a pending autopilot deep-interview wait (${pendingWaitObligationId}); ${answerHint} before retrying.`,
+          fallbackAllowed: false,
           activeModes,
           activeSkills,
           activeTeams,

@@ -8,6 +8,7 @@ import {
   type OmxQuestionClientOptions,
   type OmxQuestionSuccessPayload,
 } from './client.js';
+import { appendQuestionAnsweredEventOnce } from './events.js';
 import {
   getQuestionRecordPath,
   getQuestionStateDir,
@@ -18,6 +19,7 @@ import type { QuestionInput, QuestionRecord } from './types.js';
 import {
   AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV,
   claimAutopilotDeepInterviewQuestionWaiting,
+  type AutopilotDeepInterviewQuestionWaitState,
   readAutopilotDeepInterviewQuestionWaitState,
   resolveAutopilotDeepInterviewQuestionWaiting,
 } from './autopilot-wait.js';
@@ -268,6 +270,123 @@ export async function reconcileDeepInterviewQuestionEnforcementFromAnsweredRecor
   );
 }
 
+export interface AutopilotDeepInterviewWaitReconciliationResult {
+  reconciled: boolean;
+  obligationId?: string;
+  questionId?: string;
+  openQuestionId?: string;
+  pendingWait?: AutopilotDeepInterviewQuestionWaitState;
+}
+
+export async function reconcilePendingAutopilotDeepInterviewQuestionWait(
+  cwd: string,
+  sessionId: string | undefined,
+  now = new Date(),
+): Promise<AutopilotDeepInterviewWaitReconciliationResult> {
+  const normalizedSessionId = safeString(sessionId).trim();
+  if (!normalizedSessionId) return { reconciled: false };
+
+  const pendingWait = await readAutopilotDeepInterviewQuestionWaitState(cwd, normalizedSessionId);
+  if (!pendingWait) return { reconciled: false };
+
+  const state = await readDeepInterviewStateIfExists(cwd, normalizedSessionId);
+  const matchingEnforcement =
+    state?.question_enforcement?.obligation_id === pendingWait.obligationId
+      ? state.question_enforcement
+      : undefined;
+  const targetEnforcement: DeepInterviewQuestionEnforcementState = matchingEnforcement ?? {
+    obligation_id: pendingWait.obligationId,
+    source: 'omx-question',
+    status: 'pending',
+    lifecycle_outcome: 'askuserQuestion',
+    requested_at: pendingWait.requestedAt ?? '',
+  };
+
+  const requestedAtMs = parseTimestampMs(targetEnforcement.requested_at);
+  const exactId = safeString(targetEnforcement.question_id).trim();
+
+  let answeredRecord: QuestionRecord | null = null;
+  if (exactId) {
+    const exactRecord = await readQuestionRecord(
+      getQuestionRecordPath(cwd, exactId, normalizedSessionId),
+    );
+    if (isAnsweredDeepInterviewRecordForObligation(exactRecord, normalizedSessionId, targetEnforcement)) {
+      answeredRecord = exactRecord;
+    }
+  }
+  if (!answeredRecord && requestedAtMs !== null) {
+    answeredRecord = await findAnsweredDeepInterviewRecordForObligation(
+      cwd,
+      normalizedSessionId,
+      targetEnforcement,
+    );
+  }
+  if (!answeredRecord) {
+    let openQuestionId: string | undefined;
+    if (exactId) {
+      const rec = await readQuestionRecord(getQuestionRecordPath(cwd, exactId, normalizedSessionId));
+      if (rec && isSameSessionQuestionRecord(rec, normalizedSessionId) && (rec.status === 'pending' || rec.status === 'prompting')) {
+        openQuestionId = rec.question_id;
+      }
+    }
+    if (!openQuestionId && requestedAtMs !== null) {
+      try {
+        const entries = await readdir(getQuestionStateDir(cwd, normalizedSessionId));
+        const openCandidates: QuestionRecord[] = [];
+        for (const entry of entries) {
+          if (!entry.endsWith('.json')) continue;
+          const rec = await readQuestionRecord(join(getQuestionStateDir(cwd, normalizedSessionId), entry));
+          if (!rec || !isSameSessionQuestionRecord(rec, normalizedSessionId)) continue;
+          if (rec.status !== 'pending' && rec.status !== 'prompting') continue;
+          if (safeString(rec.source).trim() !== 'deep-interview') continue;
+          const createdAtMs = parseTimestampMs(rec.created_at);
+          if (createdAtMs === null || createdAtMs < requestedAtMs) continue;
+          openCandidates.push(rec);
+        }
+        openCandidates.sort((a, b) => (parseTimestampMs(b.created_at) ?? 0) - (parseTimestampMs(a.created_at) ?? 0));
+        openQuestionId = openCandidates[0]?.question_id;
+      } catch {
+        // ignore missing question directory
+      }
+    }
+    return { reconciled: false, pendingWait, ...(openQuestionId ? { openQuestionId } : {}) };
+  }
+
+  await appendQuestionAnsweredEventOnce(cwd, answeredRecord, {
+    recordPath: getQuestionRecordPath(cwd, answeredRecord.question_id, normalizedSessionId),
+  });
+
+  if (isPendingDeepInterviewQuestionEnforcement(matchingEnforcement)) {
+    await updateDeepInterviewQuestionEnforcement(
+      cwd,
+      normalizedSessionId,
+      (current) => (
+        current?.obligation_id === pendingWait.obligationId
+          && isPendingDeepInterviewQuestionEnforcement(current)
+          ? satisfyDeepInterviewQuestionObligation(current, answeredRecord.question_id, now)
+          : current
+      ),
+    );
+  }
+
+  const resolved = await resolveAutopilotDeepInterviewQuestionWaiting(
+    cwd,
+    normalizedSessionId,
+    pendingWait.obligationId,
+    'satisfied',
+    { questionId: answeredRecord.question_id, now },
+  );
+  if (!resolved) {
+    return { reconciled: false, pendingWait };
+  }
+
+  return {
+    reconciled: true,
+    obligationId: pendingWait.obligationId,
+    questionId: answeredRecord.question_id,
+  };
+}
+
 export async function runDeepInterviewQuestion(
   input: Partial<QuestionInput> & { question: string },
   options: OmxQuestionClientOptions = {},
@@ -275,7 +394,13 @@ export async function runDeepInterviewQuestion(
   const cwd = options.cwd ?? process.cwd();
   const sessionId = safeString(input.session_id).trim() || await readCurrentSessionId(cwd);
   const obligation = createDeepInterviewQuestionObligation();
-  const existingAutopilotWait = await readAutopilotDeepInterviewQuestionWaitState(cwd, sessionId);
+  let existingAutopilotWait = await readAutopilotDeepInterviewQuestionWaitState(cwd, sessionId);
+  if (existingAutopilotWait) {
+    const reconciliation = await reconcilePendingAutopilotDeepInterviewQuestionWait(cwd, sessionId);
+    if (reconciliation.reconciled) {
+      existingAutopilotWait = await readAutopilotDeepInterviewQuestionWaitState(cwd, sessionId);
+    }
+  }
 
   if (existingAutopilotWait) {
     throw new OmxQuestionError(
