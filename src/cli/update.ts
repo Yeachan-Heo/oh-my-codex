@@ -41,6 +41,7 @@ import { hydrateOmxRuntime, hydrateOmxRuntimeNonFatal } from '../scripts/postins
 import { publishLocalNativeBinary, resolveCachedNativeBinaryCandidatePaths } from './native-assets.js';
 import { isVerifiedCachedRuntimeBinarySync } from '../runtime/bridge.js';
 import { codexHome, omxUserInstallStampPath } from '../utils/paths.js';
+import { spawnPlatformCommandSync } from '../utils/platform-command.js';
 import { discoverOmxPluginCacheDirs, hasExpectedOmxPluginCache, hasLocalOmxPluginEnablement, inspectLocalOmxMarketplaceRegistration, resolvePackagedOmxMarketplace } from './plugin-marketplace.js';
 import { sameFilePath } from '../utils/paths.js';
 export {
@@ -65,10 +66,29 @@ interface PackageManifest {
   version?: string;
 }
 
+export interface CodexUpdateCommand {
+  command: string;
+  args: string[];
+  manualCommand: string;
+}
+
+export interface RunCodexUpdateResult {
+  ok: boolean;
+  manualCommand: string;
+  reason: string;
+}
+
+export interface CodexUpdateOutcome {
+  ok: boolean;
+  manualCommand: string;
+  reason?: string;
+}
+
 export interface UpdateExecutionResult {
   status: 'updated' | 'scheduled' | 'up-to-date' | 'declined' | 'failed' | 'skipped' | 'unavailable';
   currentVersion: string | null;
   latestVersion: string | null;
+  codex?: CodexUpdateOutcome;
 }
 
 export type UpdateChannel = 'stable' | 'dev';
@@ -481,6 +501,61 @@ export function runGlobalUpdate(
   return { ok: true, stderr: '' };
 }
 
+export function resolveCodexUpdateCommand(channel: UpdateChannel): CodexUpdateCommand {
+  if (channel === 'dev') {
+    return {
+      command: 'npm',
+      args: ['install', '-g', '@openai/codex@alpha'],
+      manualCommand: 'npm install -g @openai/codex@alpha',
+    };
+  }
+  return {
+    command: 'codex',
+    args: ['update'],
+    manualCommand: 'codex update',
+  };
+}
+
+export function runCodexUpdate(
+  channel: UpdateChannel,
+  spawnProcess: SpawnSyncLike = spawnSync,
+  platform: NodeJS.Platform = process.platform,
+  environment: NodeJS.ProcessEnv = process.env,
+): RunCodexUpdateResult {
+  const spec = resolveCodexUpdateCommand(channel);
+  const { result } = spawnPlatformCommandSync(
+    spec.command,
+    spec.args,
+    {
+      encoding: 'utf-8',
+      stdio: 'inherit',
+      windowsHide: true,
+      env: environment,
+    },
+    platform,
+    environment,
+    undefined,
+    spawnProcess,
+  );
+  let reason = '';
+  if (result.error) {
+    reason = result.error.message;
+  } else if (result.signal) {
+    reason = `terminated by signal ${result.signal}`;
+  } else if (result.status !== 0) {
+    reason = `exited with status ${result.status ?? 'unknown'}`;
+  }
+  return { ok: reason === '', manualCommand: spec.manualCommand, reason };
+}
+
+export function formatCodexUpdateFailure(
+  result: RunCodexUpdateResult,
+  omxStatus?: UpdateExecutionResult['status'],
+): string {
+  const detail = result.reason ? ` (${result.reason})` : '';
+  const kept = omxStatus === 'updated' ? ' The completed oh-my-codex update was kept.' : '';
+  return `[omx] Warning: failed to update Codex CLI${detail}. Run \`${result.manualCommand}\` manually to update Codex CLI.${kept}`;
+}
 
 function hasOmxLegacySkillBadge(skillMdPath: string): boolean {
   try {
@@ -774,6 +849,7 @@ interface UpdateDependencies {
   readUserInstallStamp: typeof readUserInstallStamp;
   resolvePackageManagerOwnership: () => Promise<PackageManagerOwnership | null>;
   runGlobalUpdate: (installSource: string, ownership?: PackageManagerOwnership) => RunGlobalUpdateResult;
+  runCodexUpdate: (channel: UpdateChannel) => RunCodexUpdateResult;
   runDeferredGlobalUpdate: (cwd: string, ownership?: PackageManagerOwnership) => RunDeferredUpdateResult | Promise<RunDeferredUpdateResult>;
   runSetupRefresh: (cwd: string, ownership?: PackageManagerOwnership, guidance?: SetupRefreshGuidance) => Promise<RunSetupRefreshResult>;
   hydrateRuntime: (ownership?: PackageManagerOwnership) => Promise<string | undefined>;
@@ -798,6 +874,7 @@ const defaultUpdateDependencies: UpdateDependencies = {
   readUserInstallStamp,
   resolvePackageManagerOwnership: resolveCurrentPackageManagerOwnership,
   runGlobalUpdate: (installSource, ownership) => runGlobalUpdate(installSource, spawnSync, process.platform, ownership),
+  runCodexUpdate: (channel) => runCodexUpdate(channel),
   runDeferredGlobalUpdate: (cwd, ownership) => runDeferredGlobalUpdate(cwd, spawn, process.platform, process.pid, ownership),
   runSetupRefresh,
   hydrateRuntime: (ownership) => hydrateOmxRuntimeNonFatal({
@@ -1259,17 +1336,37 @@ async function executeUpdate(
 export async function runImmediateUpdate(
   cwd = process.cwd(),
   dependencies: Partial<UpdateDependencies> = {},
-  options: { channel?: UpdateChannel } = {},
+  options: { channel?: UpdateChannel; codex?: boolean } = {},
 ): Promise<UpdateExecutionResult> {
   const updateDependencies = { ...defaultUpdateDependencies, ...dependencies };
-  return executeUpdate({
+  const channel = options.channel ?? 'stable';
+  const result = await executeUpdate({
     cwd,
     dependencies: updateDependencies,
     prompt: false,
     immediate: true,
-    channel: options.channel ?? 'stable',
+    channel,
     forceInstall: true,
   });
+  if (!options.codex || result.status === 'failed') return result;
+  console.log(`[omx] Running: ${resolveCodexUpdateCommand(channel).manualCommand}`);
+  const codexResult = updateDependencies.runCodexUpdate(channel);
+  if (!codexResult.ok) {
+    console.log(formatCodexUpdateFailure(codexResult, result.status));
+    return {
+      ...result,
+      codex: {
+        ok: false,
+        manualCommand: codexResult.manualCommand,
+        ...(codexResult.reason ? { reason: codexResult.reason } : {}),
+      },
+    };
+  }
+  console.log(`[omx] Codex CLI update completed with: ${codexResult.manualCommand}`);
+  return {
+    ...result,
+    codex: { ok: true, manualCommand: codexResult.manualCommand },
+  };
 }
 
 export async function maybeCheckAndPromptUpdate(

@@ -24,7 +24,7 @@ import {
   findResumeCodexSubcommandIndex,
   CODEX_GLOBAL_OPTIONS_WITH_SPLIT_VALUE,
   isCodexVersionRequest,
-  resolveUpdateChannelArg,
+  resolveUpdateArgs,
   commandOwnsLocalHelp,
   resolveCodexLaunchPolicy,
   resolveEffectiveLeaderLaunchPolicyOverride,
@@ -2689,18 +2689,38 @@ describe("resolveCliInvocation", () => {
     });
   });
 
-  it("resolves update channel flags and rejects invalid combinations", () => {
-    assert.equal(resolveUpdateChannelArg([]), "stable");
-    assert.equal(resolveUpdateChannelArg(["--stable"]), "stable");
-    assert.equal(resolveUpdateChannelArg(["--dev"]), "dev");
+  it("resolves update channel and --codex flags and rejects invalid combinations", () => {
+    assert.deepEqual(resolveUpdateArgs([]), { channel: "stable", codex: false });
+    assert.deepEqual(resolveUpdateArgs(["--stable"]), { channel: "stable", codex: false });
+    assert.deepEqual(resolveUpdateArgs(["--dev"]), { channel: "dev", codex: false });
+    assert.deepEqual(resolveUpdateArgs(["--codex"]), { channel: "stable", codex: true });
+    assert.deepEqual(resolveUpdateArgs(["--stable", "--codex"]), { channel: "stable", codex: true });
+    assert.deepEqual(resolveUpdateArgs(["--codex", "--stable"]), { channel: "stable", codex: true });
+    assert.deepEqual(resolveUpdateArgs(["--dev", "--codex"]), { channel: "dev", codex: true });
+    assert.deepEqual(resolveUpdateArgs(["--codex", "--dev"]), { channel: "dev", codex: true });
+    assert.deepEqual(resolveUpdateArgs(["--codex", "--codex"]), { channel: "stable", codex: true });
     assert.throws(
-      () => resolveUpdateChannelArg(["--dev", "--stable"]),
+      () => resolveUpdateArgs(["--dev", "--stable"]),
       /mutually exclusive/,
     );
     assert.throws(
-      () => resolveUpdateChannelArg(["--beta"]),
+      () => resolveUpdateArgs(["--dev", "--stable", "--codex"]),
+      /mutually exclusive/,
+    );
+    assert.throws(
+      () => resolveUpdateArgs(["--codex", "--dev", "--stable"]),
+      /mutually exclusive/,
+    );
+    assert.throws(
+      () => resolveUpdateArgs(["--beta"]),
       /Unknown omx update option: --beta/,
     );
+    assert.throws(
+      () => resolveUpdateArgs(["--codex", "--bogus"]),
+      /Unknown omx update option: --bogus.*--codex/,
+    );
+    assert.match(HELP, /omx update --codex/);
+    assert.match(HELP, /npm install -g @openai\/codex@alpha/);
   });
 
   it("resolves hooks to hooks command", () => {
