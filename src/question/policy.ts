@@ -96,27 +96,15 @@ export async function evaluateQuestionPolicy(
     const source = safeString(options.questionSource).trim();
     if (source === 'deep-interview' && onlyControlledAutopilotQuestionBlock(blocked)) {
       const ownerObligationId = env[AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV];
-      let canStartAutopilotQuestion = await canStartAutopilotDeepInterviewQuestion(
+      const reconciliation = await reconcilePendingAutopilotDeepInterviewQuestionWait(
+        options.cwd,
+        sessionId,
+      );
+      const canStartAutopilotQuestion = await canStartAutopilotDeepInterviewQuestion(
         options.cwd,
         sessionId,
         { ownerObligationId },
       );
-      let pendingWaitObligationId: string | undefined;
-      if (!canStartAutopilotQuestion) {
-        const reconciliation = await reconcilePendingAutopilotDeepInterviewQuestionWait(
-          options.cwd,
-          sessionId,
-        );
-        if (reconciliation.reconciled) {
-          canStartAutopilotQuestion = await canStartAutopilotDeepInterviewQuestion(
-            options.cwd,
-            sessionId,
-            { ownerObligationId },
-          );
-        } else {
-          pendingWaitObligationId = reconciliation.pendingWait?.obligationId;
-        }
-      }
       if (canStartAutopilotQuestion) {
         return {
           allowed: true,
@@ -127,12 +115,16 @@ export async function evaluateQuestionPolicy(
           activeTeams,
         };
       }
+      const pendingWaitObligationId = reconciliation.pendingWait?.obligationId;
       if (pendingWaitObligationId) {
+        const answerHint = reconciliation.openQuestionId
+          ? `answer the open question (${reconciliation.openQuestionId}) via \`omx question --answer-question-id ${reconciliation.openQuestionId}\``
+          : 'answer the open question';
         return {
           allowed: false,
           sessionId,
           code: 'active_execution_mode_blocked',
-          message: `omx question is blocked by a pending autopilot deep-interview wait (${pendingWaitObligationId}) with no matching answered question record; answer the pending question or resume with ${AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV}=${pendingWaitObligationId} before retrying.`,
+          message: `omx question is blocked by a pending autopilot deep-interview wait (${pendingWaitObligationId}); ${answerHint} before retrying.`,
           fallbackAllowed: false,
           activeModes,
           activeSkills,

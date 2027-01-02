@@ -420,5 +420,118 @@ describe('evaluateQuestionPolicy autopilot deep-interview wait', { concurrency: 
     assert.equal(decision.allowed, false);
     assert.equal(decision.code, 'active_execution_mode_blocked');
     assert.match(decision.message ?? '', /obligation-live-1/);
+    assert.doesNotMatch(decision.message ?? '', /OMX_AUTOPILOT_DEEP_INTERVIEW_QUESTION_OBLIGATION_ID/);
+  });
+
+  it('reconciles stale wait even when matching owner obligation ID is set in env', { concurrency: false }, async () => {
+    const cwd = await makeRepo();
+    const sessionId = 'sess-reconcile-owner';
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(join(sessionDir, 'autopilot-state.json'), JSON.stringify({
+      mode: 'autopilot',
+      active: true,
+      current_phase: 'waiting-for-user',
+      run_outcome: 'blocked_on_user',
+      lifecycle_outcome: 'askuserQuestion',
+      state: {
+        deep_interview_question: {
+          status: 'waiting_for_user',
+          source: 'omx-question',
+          obligation_id: 'obligation-owner-1',
+          previous_phase: 'deep-interview',
+          requested_at: '2027-01-02T10:00:00.000Z',
+        },
+      },
+    }));
+    const created = await createQuestionRecord(
+      cwd,
+      {
+        question: 'Choose a database?',
+        options: [{ label: 'Postgres', value: 'postgres' }],
+        source: 'deep-interview',
+        allow_other: false,
+        other_label: 'Other',
+        multi_select: false,
+      },
+      sessionId,
+      new Date('2027-01-02T10:01:00.000Z'),
+    );
+    await submitQuestionAnswerById(
+      cwd,
+      created.record.question_id,
+      { answer: { kind: 'option', value: 'postgres', selected_labels: ['Postgres'], selected_values: ['postgres'] } },
+      { sessionId },
+    );
+    const eventsPath = join(cwd, '.omx', 'state', 'question-events.jsonl');
+    const rawEvents = (await readFile(eventsPath, 'utf-8')).split(/\r?\n/).filter((line) => line && !line.includes('question-answered'));
+    await writeFile(eventsPath, `${rawEvents.join('\n')}\n`);
+
+    const decision = await evaluateQuestionPolicy({
+      cwd,
+      explicitSessionId: sessionId,
+      questionSource: 'deep-interview',
+      env: {
+        ...process.env,
+        OMX_TEAM_WORKER: '',
+        [AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV]: 'obligation-owner-1',
+      },
+    });
+    assert.equal(decision.allowed, true);
+
+    const autopilotState = JSON.parse(await readFile(join(sessionDir, 'autopilot-state.json'), 'utf-8'));
+    assert.equal(autopilotState.state.deep_interview_question.status, 'satisfied');
+
+    const events = await readQuestionEvents(cwd);
+    const answeredEvents = events.filter((e) => e.type === 'question-answered' && e.question_id === created.record.question_id);
+    assert.equal(answeredEvents.length, 1);
+  });
+
+  it('includes open question ID without leaking owner env var when question is still open', { concurrency: false }, async () => {
+    const cwd = await makeRepo();
+    const sessionId = 'sess-open-question';
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(join(sessionDir, 'autopilot-state.json'), JSON.stringify({
+      mode: 'autopilot',
+      active: true,
+      current_phase: 'waiting-for-user',
+      run_outcome: 'blocked_on_user',
+      lifecycle_outcome: 'askuserQuestion',
+      state: {
+        deep_interview_question: {
+          status: 'waiting_for_user',
+          source: 'omx-question',
+          obligation_id: 'obligation-open-1',
+          previous_phase: 'deep-interview',
+          requested_at: '2027-01-02T11:00:00.000Z',
+        },
+      },
+    }));
+    const open = await createQuestionRecord(
+      cwd,
+      {
+        question: 'Still waiting?',
+        options: [{ label: 'Yes', value: 'yes' }],
+        source: 'deep-interview',
+        allow_other: false,
+        other_label: 'Other',
+        multi_select: false,
+      },
+      sessionId,
+      new Date('2027-01-02T11:00:30.000Z'),
+    );
+
+    const decision = await evaluateQuestionPolicy({
+      cwd,
+      explicitSessionId: sessionId,
+      questionSource: 'deep-interview',
+      env: { ...process.env, OMX_TEAM_WORKER: '' },
+    });
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.code, 'active_execution_mode_blocked');
+    assert.match(decision.message ?? '', /obligation-open-1/);
+    assert.match(decision.message ?? '', new RegExp(open.record.question_id));
+    assert.doesNotMatch(decision.message ?? '', /OMX_AUTOPILOT_DEEP_INTERVIEW_QUESTION_OBLIGATION_ID/);
   });
 });

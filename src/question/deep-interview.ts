@@ -274,6 +274,7 @@ export interface AutopilotDeepInterviewWaitReconciliationResult {
   reconciled: boolean;
   obligationId?: string;
   questionId?: string;
+  openQuestionId?: string;
   pendingWait?: AutopilotDeepInterviewQuestionWaitState;
 }
 
@@ -307,7 +308,32 @@ export async function reconcilePendingAutopilotDeepInterviewQuestionWait(
     targetEnforcement,
   );
   if (!answeredRecord) {
-    return { reconciled: false, pendingWait };
+    let openQuestionId: string | undefined;
+    const exactId = safeString(targetEnforcement.question_id).trim();
+    if (exactId) {
+      const rec = await readQuestionRecord(getQuestionRecordPath(cwd, exactId, normalizedSessionId));
+      if (rec && (rec.status === 'pending' || rec.status === 'prompting')) {
+        openQuestionId = rec.question_id;
+      }
+    }
+    if (!openQuestionId) {
+      try {
+        const entries = await readdir(getQuestionStateDir(cwd, normalizedSessionId));
+        const openCandidates: QuestionRecord[] = [];
+        for (const entry of entries) {
+          if (!entry.endsWith('.json')) continue;
+          const rec = await readQuestionRecord(join(getQuestionStateDir(cwd, normalizedSessionId), entry));
+          if (!rec || (rec.status !== 'pending' && rec.status !== 'prompting')) continue;
+          if (safeString(rec.source).trim() !== 'deep-interview') continue;
+          openCandidates.push(rec);
+        }
+        openCandidates.sort((a, b) => (parseTimestampMs(b.created_at) ?? 0) - (parseTimestampMs(a.created_at) ?? 0));
+        openQuestionId = openCandidates[0]?.question_id;
+      } catch {
+        // ignore missing question directory
+      }
+    }
+    return { reconciled: false, pendingWait, ...(openQuestionId ? { openQuestionId } : {}) };
   }
 
   await appendQuestionAnsweredEventOnce(cwd, answeredRecord, {
