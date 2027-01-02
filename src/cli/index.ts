@@ -321,6 +321,9 @@ Usage:
                 Install/rollback to npm stable (oh-my-codex@latest), then refresh setup
   omx update --dev
                 Install the upstream dev branch, then refresh setup
+  omx update --codex
+                Also update Codex CLI after OMX succeeds
+                (stable: codex update; dev: npm install -g @openai/codex@alpha)
   omx native-runtime hydrate
                 Retry native runtime cache hydration in the foreground and report errors
   omx uninstall Remove OMX configuration and clean up installed artifacts
@@ -872,10 +875,16 @@ export function resolveCliInvocation(args: string[]): ResolvedCliInvocation {
   return { command: firstArg, launchArgs: [] };
 }
 
-export function resolveUpdateChannelArg(args: string[]): UpdateChannel {
+export interface ResolvedUpdateArgs {
+  channel: UpdateChannel;
+  codex: boolean;
+}
+
+export function resolveUpdateArgs(args: string[]): ResolvedUpdateArgs {
   let channel: UpdateChannel = 'stable';
   let sawStable = false;
   let sawDev = false;
+  let codex = false;
 
   for (const arg of args) {
     if (arg === '--stable') {
@@ -888,8 +897,12 @@ export function resolveUpdateChannelArg(args: string[]): UpdateChannel {
       channel = 'dev';
       continue;
     }
+    if (arg === '--codex') {
+      codex = true;
+      continue;
+    }
     throw new Error(
-      `Unknown omx update option: ${arg}. Expected no flags, --stable, or --dev.`,
+      `Unknown omx update option: ${arg}. Expected no flags, --stable, --dev, or --codex.`,
     );
   }
 
@@ -897,7 +910,7 @@ export function resolveUpdateChannelArg(args: string[]): UpdateChannel {
     throw new Error('omx update --dev and --stable are mutually exclusive.');
   }
 
-  return channel;
+  return { channel, codex };
 }
 
 export function resolveNotifyTempContract(
@@ -5373,8 +5386,12 @@ if (command !== "launch" && command !== "resume") {
         });
         break;
       case "update": {
-        const result = await runImmediateUpdate(process.cwd(), {}, { channel: resolveUpdateChannelArg(args.slice(1)) });
-        if (result.status === "failed") process.exitCode = 1;
+        const updateArgs = resolveUpdateArgs(args.slice(1));
+        const result = await runImmediateUpdate(process.cwd(), {}, {
+          channel: updateArgs.channel,
+          codex: updateArgs.codex,
+        });
+        if (result.status === "failed" || result.codex?.ok === false) process.exitCode = 1;
         break;
       }
       case "native-runtime":
