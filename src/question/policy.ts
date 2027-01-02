@@ -6,6 +6,7 @@ import {
   AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV,
   canStartAutopilotDeepInterviewQuestion,
 } from './autopilot-wait.js';
+import { reconcilePendingAutopilotDeepInterviewQuestionWait } from './deep-interview.js';
 
 const BLOCKED_EXECUTION_SKILLS = new Set([
   'autopilot',
@@ -94,16 +95,45 @@ export async function evaluateQuestionPolicy(
   if (blocked.length > 0) {
     const source = safeString(options.questionSource).trim();
     if (source === 'deep-interview' && onlyControlledAutopilotQuestionBlock(blocked)) {
-      const canStartAutopilotQuestion = await canStartAutopilotDeepInterviewQuestion(
+      const ownerObligationId = env[AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV];
+      let canStartAutopilotQuestion = await canStartAutopilotDeepInterviewQuestion(
         options.cwd,
         sessionId,
-        { ownerObligationId: env[AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV] },
+        { ownerObligationId },
       );
+      let pendingWaitObligationId: string | undefined;
+      if (!canStartAutopilotQuestion) {
+        const reconciliation = await reconcilePendingAutopilotDeepInterviewQuestionWait(
+          options.cwd,
+          sessionId,
+        );
+        if (reconciliation.reconciled) {
+          canStartAutopilotQuestion = await canStartAutopilotDeepInterviewQuestion(
+            options.cwd,
+            sessionId,
+            { ownerObligationId },
+          );
+        } else {
+          pendingWaitObligationId = reconciliation.pendingWait?.obligationId;
+        }
+      }
       if (canStartAutopilotQuestion) {
         return {
           allowed: true,
           fallbackAllowed: true,
           sessionId,
+          activeModes,
+          activeSkills,
+          activeTeams,
+        };
+      }
+      if (pendingWaitObligationId) {
+        return {
+          allowed: false,
+          sessionId,
+          code: 'active_execution_mode_blocked',
+          message: `omx question is blocked by a pending autopilot deep-interview wait (${pendingWaitObligationId}) with no matching answered question record; answer the pending question or resume with ${AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV}=${pendingWaitObligationId} before retrying.`,
+          fallbackAllowed: false,
           activeModes,
           activeSkills,
           activeTeams,

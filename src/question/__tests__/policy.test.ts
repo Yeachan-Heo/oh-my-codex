@@ -4,7 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { AUTOPILOT_DEEP_INTERVIEW_QUESTION_OWNER_ENV } from '../autopilot-wait.js';
+import { readFile } from 'node:fs/promises';
 import { evaluateQuestionPolicy } from '../policy.js';
+import { readQuestionEvents } from '../events.js';
+import { createQuestionRecord, submitQuestionAnswerById } from '../state.js';
 
 const tempDirs: string[] = [];
 const originalOmxRoot = process.env.OMX_ROOT;
@@ -283,5 +286,139 @@ describe('evaluateQuestionPolicy autopilot deep-interview wait', { concurrency: 
 
     assert.equal(result.allowed, false);
     assert.equal(result.code, 'active_execution_mode_blocked');
+  });
+
+  it('reconciles an answered deep-interview question and resolves stale autopilot wait before rejecting retries', { concurrency: false }, async () => {
+    const cwd = await makeRepo();
+    const sessionId = 'sess-reconcile';
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    const requestedAt = '2027-01-02T10:00:00.000Z';
+    await writeFile(join(sessionDir, 'autopilot-state.json'), JSON.stringify({
+      mode: 'autopilot',
+      active: true,
+      current_phase: 'waiting-for-user',
+      run_outcome: 'blocked_on_user',
+      lifecycle_outcome: 'askuserQuestion',
+      state: {
+        deep_interview_question: {
+          status: 'waiting_for_user',
+          source: 'omx-question',
+          obligation_id: 'obligation-stale-1',
+          previous_phase: 'deep-interview',
+          requested_at: requestedAt,
+        },
+      },
+    }));
+    await writeFile(join(sessionDir, 'deep-interview-state.json'), JSON.stringify({
+      active: false,
+      question_enforcement: {
+        obligation_id: 'obligation-stale-1',
+        source: 'omx-question',
+        status: 'pending',
+        lifecycle_outcome: 'askuserQuestion',
+        requested_at: requestedAt,
+      },
+    }));
+
+    // Simulate an answered question record whose process was interrupted before resolving the wait or emitting the answer event.
+    const created = await createQuestionRecord(
+      cwd,
+      {
+        question: 'Which database should we target?',
+        options: [{ label: 'SQLite', value: 'sqlite' }],
+        source: 'deep-interview',
+        allow_other: false,
+        other_label: 'Other',
+        multi_select: false,
+      },
+      sessionId,
+      new Date('2027-01-02T10:00:05.000Z'),
+      { emitEvent: true },
+    );
+    await submitQuestionAnswerById(
+      cwd,
+      created.record.question_id,
+      { answer: { kind: 'option', value: 'sqlite', selected_labels: ['SQLite'], selected_values: ['sqlite'] } },
+      { sessionId },
+    );
+    // Remove the answer event to mirror an interrupted answer flow that left only the creation event.
+    const eventsPath = join(cwd, '.omx', 'state', 'question-events.jsonl');
+    const rawEvents = (await readFile(eventsPath, 'utf-8')).split(/\r?\n/).filter((line) => line && !line.includes('question-answered'));
+    await writeFile(eventsPath, `${rawEvents.join('\n')}\n`);
+
+    const decision = await evaluateQuestionPolicy({
+      cwd,
+      explicitSessionId: sessionId,
+      questionSource: 'deep-interview',
+      env: { ...process.env, OMX_TEAM_WORKER: '' },
+    });
+    assert.equal(decision.allowed, true);
+
+    const autopilotState = JSON.parse(await readFile(join(sessionDir, 'autopilot-state.json'), 'utf-8'));
+    assert.equal(autopilotState.current_phase, 'deep-interview');
+    assert.equal(autopilotState.state.deep_interview_question.status, 'satisfied');
+    assert.equal(autopilotState.state.deep_interview_question.question_id, created.record.question_id);
+
+    const deepInterviewState = JSON.parse(await readFile(join(sessionDir, 'deep-interview-state.json'), 'utf-8'));
+    assert.equal(deepInterviewState.question_enforcement.status, 'satisfied');
+    assert.equal(deepInterviewState.question_enforcement.question_id, created.record.question_id);
+
+    const events = await readQuestionEvents(cwd);
+    const answeredEvents = events.filter((e) => e.type === 'question-answered' && e.question_id === created.record.question_id);
+    assert.equal(answeredEvents.length, 1);
+  });
+
+  it('keeps duplicate protection and returns actionable error when pending wait has no matching answered record', { concurrency: false }, async () => {
+    const cwd = await makeRepo();
+    const sessionId = 'sess-still-pending';
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(join(sessionDir, 'autopilot-state.json'), JSON.stringify({
+      mode: 'autopilot',
+      active: true,
+      current_phase: 'waiting-for-user',
+      run_outcome: 'blocked_on_user',
+      lifecycle_outcome: 'askuserQuestion',
+      state: {
+        deep_interview_question: {
+          status: 'waiting_for_user',
+          source: 'omx-question',
+          obligation_id: 'obligation-live-1',
+          previous_phase: 'deep-interview',
+          requested_at: '2027-01-02T11:00:00.000Z',
+        },
+      },
+    }));
+    // An older answered record from before requested_at must not satisfy the newer wait.
+    const earlier = await createQuestionRecord(
+      cwd,
+      {
+        question: 'Earlier question?',
+        options: [{ label: 'Yes', value: 'yes' }],
+        source: 'deep-interview',
+        allow_other: false,
+        other_label: 'Other',
+        multi_select: false,
+      },
+      sessionId,
+      new Date('2027-01-02T10:00:00.000Z'),
+    );
+    await submitQuestionAnswerById(
+      cwd,
+      earlier.record.question_id,
+      { answer: { kind: 'option', value: 'yes', selected_labels: ['Yes'], selected_values: ['yes'] } },
+      { sessionId },
+    );
+
+    const decision = await evaluateQuestionPolicy({
+      cwd,
+      explicitSessionId: sessionId,
+      questionSource: 'deep-interview',
+      env: { ...process.env, OMX_TEAM_WORKER: '' },
+    });
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.code, 'active_execution_mode_blocked');
+    assert.match(decision.message ?? '', /obligation-live-1/);
   });
 });
