@@ -8,22 +8,26 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir as osTmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
+  formatCodexUpdateFailure,
   isInstallVersionBump,
   isNewerVersion,
   maybeCheckAndPromptUpdate,
   readUserInstallStamp,
   resolveAutoUpdateMode,
+  resolveCodexUpdateCommand,
   resolveInstalledCliEntry,
   formatDeferredSetupCommand,
   resolveSetupRefreshArgs,
   installDevRuntime,
   needsPluginSetupRefresh,
+  runCodexUpdate,
   runDeferredGlobalUpdate,
   runGlobalUpdate,
   runImmediateUpdate,
   shouldCheckForUpdates,
   spawnInstalledSetupRefresh,
   writeUserInstallStamp,
+  type RunCodexUpdateResult,
   type SetupRefreshGuidance,
   type UserInstallStamp,
 } from '../update.js';
@@ -1433,6 +1437,45 @@ describe('runImmediateUpdate', () => {
     }
   });
 
+  it('runs the Codex update after an up-to-date OMX update when --codex is requested', async () => {
+    const fixture = await createSameVersionPluginFixture('omx-update-codex-up-to-date-');
+    const codexCalls: string[] = [];
+    try {
+      const stableStamp: UserInstallStamp = {
+        installed_version: '0.31.7',
+        setup_completed_version: '0.31.7',
+        setup_completed_package_root: fixture.packageRoot,
+        install_channel: 'stable',
+        install_source: 'oh-my-codex@latest',
+        updated_at: '2026-12-28T00:00:00.000Z',
+      };
+      await writeUserInstallStamp(stableStamp, fixture.stampPath);
+      const result = await runImmediateUpdate(fixture.cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot: fixture.packageRoot,
+          environment: fixture.environment,
+        }),
+        getCurrentVersion: async () => '0.31.7',
+        fetchLatestVersion: async () => '0.31.7',
+        getInstalledVersionAfterUpdate: async () => '0.31.7',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        hydrateRuntime: async () => undefined,
+        runSetupRefresh: async () => ({ ok: true, stderr: '' }),
+        runCodexUpdate: (channel) => {
+          codexCalls.push(channel);
+          return { ok: true, manualCommand: 'codex update', reason: '' };
+        },
+      }, { codex: true });
+
+      assert.equal(result.status, 'up-to-date');
+      assert.deepEqual(codexCalls, ['stable']);
+      assert.equal(result.codex?.ok, true);
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it('runs setup for registration-only drift and stamps the active package root', async () => {
     const cwd = await mkdtemp(join(tmpdir(), 'omx-update-registration-drift-'));
     const stampPath = join(cwd, '.codex', '.omx', 'install-state.json');
@@ -2022,6 +2065,239 @@ describe('runImmediateUpdate failure diagnostics', () => {
       await rm(cwd, { recursive: true, force: true });
     }
   });
+
+  it('runs the Codex update after a skipped OMX update when --codex is requested', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-codex-skipped-'));
+    const codexCalls: string[] = [];
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(' '));
+    };
+    try {
+      const result = await runImmediateUpdate(cwd, {
+        isWorkingTreeInstall: () => true,
+        resolvePackageManagerOwnership: async () => null,
+        runCodexUpdate: (channel) => {
+          codexCalls.push(channel);
+          return {
+            ok: true,
+            manualCommand: channel === 'dev' ? 'npm install -g @openai/codex@alpha' : 'codex update',
+            reason: '',
+          };
+        },
+      }, { codex: true });
+
+      assert.equal(result.status, 'skipped');
+      assert.deepEqual(codexCalls, ['stable']);
+      assert.deepEqual(result.codex, { ok: true, manualCommand: 'codex update' });
+      assert.match(logs.join('\n'), /\[omx\] Running: codex update/);
+      assert.match(logs.join('\n'), /Codex CLI update completed with: codex update/);
+    } finally {
+      console.log = originalLog;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('passes the dev channel to the Codex runner when --dev --codex is requested', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-codex-dev-'));
+    const codexCalls: string[] = [];
+    const logs: string[] = [];
+    const originalLog = console.log;
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(' '));
+    };
+    try {
+      const result = await runImmediateUpdate(cwd, {
+        isWorkingTreeInstall: () => true,
+        resolvePackageManagerOwnership: async () => null,
+        runCodexUpdate: (channel) => {
+          codexCalls.push(channel);
+          return {
+            ok: true,
+            manualCommand: 'npm install -g @openai/codex@alpha',
+            reason: '',
+          };
+        },
+      }, { channel: 'dev', codex: true });
+
+      assert.equal(result.status, 'skipped');
+      assert.deepEqual(codexCalls, ['dev']);
+      assert.deepEqual(result.codex, {
+        ok: true,
+        manualCommand: 'npm install -g @openai/codex@alpha',
+      });
+      assert.match(logs.join('\n'), /\[omx\] Running: npm install -g @openai\/codex@alpha/);
+    } finally {
+      console.log = originalLog;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('never calls the Codex runner without --codex or when the OMX update fails', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-codex-not-called-'));
+    let codexCalls = 0;
+    try {
+      const skipped = await runImmediateUpdate(cwd, {
+        isWorkingTreeInstall: () => true,
+        resolvePackageManagerOwnership: async () => null,
+        runCodexUpdate: () => {
+          codexCalls += 1;
+          return { ok: true, manualCommand: 'codex update', reason: '' };
+        },
+      });
+      assert.equal(skipped.status, 'skipped');
+      assert.equal(skipped.codex, undefined);
+      assert.equal(codexCalls, 0);
+
+      const failed = await runImmediateUpdate(cwd, {
+        isWorkingTreeInstall: () => false,
+        resolvePackageManagerOwnership: async () => null,
+        runCodexUpdate: () => {
+          codexCalls += 1;
+          return { ok: true, manualCommand: 'codex update', reason: '' };
+        },
+      }, { codex: true });
+      assert.equal(failed.status, 'failed');
+      assert.equal(failed.codex, undefined);
+      assert.equal(codexCalls, 0);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+
+  it('reports Codex failure after a completed OMX update and keeps the update', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'omx-update-codex-failure-'));
+    const codexHome = join(cwd, 'codex-home');
+    const packageRoot = join(cwd, 'installed-package');
+    const stampPath = join(codexHome, '.omx', 'install-state.json');
+    const originalCodexHome = process.env.CODEX_HOME;
+    const originalLog = console.log;
+    const logs: string[] = [];
+    process.env.CODEX_HOME = codexHome;
+    console.log = (...args: unknown[]) => {
+      logs.push(args.map((arg) => String(arg)).join(' '));
+    };
+    try {
+      const result = await runImmediateUpdate(cwd, {
+        resolvePackageManagerOwnership: async () => ({
+          ...frozenNpmOwnership,
+          packageRoot,
+          environment: { ...frozenNpmOwnership.environment, CODEX_HOME: codexHome },
+        }),
+        isWorkingTreeInstall: () => false,
+        getCurrentVersion: async () => '0.14.0',
+        fetchLatestVersion: async () => '0.14.1',
+        runGlobalUpdate: () => ({ ok: true, stderr: '' }),
+        hydrateRuntime: async () => undefined,
+        runSetupRefresh: async () => ({ ok: true, stderr: '' }),
+        runCodexUpdate: (_channel): RunCodexUpdateResult => ({
+          ok: false,
+          manualCommand: 'codex update',
+          reason: 'exited with status 9',
+        }),
+      }, { codex: true });
+
+      assert.equal(result.status, 'updated');
+      assert.deepEqual(result.codex, {
+        ok: false,
+        manualCommand: 'codex update',
+        reason: 'exited with status 9',
+      });
+      assert.match(logs.join('\n'), /\[omx\] Running: codex update/);
+      assert.match(logs.join('\n'), /Warning: failed to update Codex CLI \(exited with status 9\)\. Run `codex update` manually/);
+      assert.match(logs.join('\n'), /completed oh-my-codex update was kept/);
+      const stamp = await readUserInstallStamp(stampPath);
+      assert.equal(stamp?.installed_version, '0.14.1');
+    } finally {
+      console.log = originalLog;
+      if (typeof originalCodexHome === 'string') process.env.CODEX_HOME = originalCodexHome;
+      else delete process.env.CODEX_HOME;
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('runCodexUpdate', () => {
+  type Spawn = typeof import('node:child_process').spawnSync;
+  const ok = { status: 0, signal: null, error: undefined, stdout: '', stderr: '', output: [null, '', ''], pid: 0 };
+
+  it('runs codex update for stable and npm install -g @openai/codex@alpha for dev with inherited stdio', () => {
+    assert.deepEqual(resolveCodexUpdateCommand('stable'), {
+      command: 'codex',
+      args: ['update'],
+      manualCommand: 'codex update',
+    });
+    assert.deepEqual(resolveCodexUpdateCommand('dev'), {
+      command: 'npm',
+      args: ['install', '-g', '@openai/codex@alpha'],
+      manualCommand: 'npm install -g @openai/codex@alpha',
+    });
+
+    const calls: Array<{ command: string; args: string[]; options: Record<string, unknown> }> = [];
+    const stable = runCodexUpdate('stable', ((command: string, args: readonly string[], options: Record<string, unknown>) => {
+      calls.push({ command, args: [...args], options });
+      return { ...ok };
+    }) as unknown as Spawn, 'linux');
+    assert.deepEqual(calls.map(({ command, args }) => ({ command, args })), [{ command: 'codex', args: ['update'] }]);
+    assert.equal(calls[0]?.options.stdio, 'inherit');
+    assert.equal(Object.hasOwn(calls[0]?.options ?? {}, 'timeout'), false);
+    assert.equal(stable.ok, true);
+    assert.equal(stable.manualCommand, 'codex update');
+
+    calls.length = 0;
+    const dev = runCodexUpdate('dev', ((command: string, args: readonly string[], options: Record<string, unknown>) => {
+      calls.push({ command, args: [...args], options });
+      return { ...ok };
+    }) as unknown as Spawn, 'linux');
+    assert.deepEqual(calls.map(({ command, args }) => ({ command, args })), [
+      { command: 'npm', args: ['install', '-g', '@openai/codex@alpha'] },
+    ]);
+    assert.equal(calls[0]?.options.stdio, 'inherit');
+    assert.equal(Object.hasOwn(calls[0]?.options ?? {}, 'timeout'), false);
+    assert.equal(dev.ok, true);
+    assert.equal(dev.manualCommand, 'npm install -g @openai/codex@alpha');
+  });
+
+  it('treats a missing program as failure and names the manual command', () => {
+    const result = runCodexUpdate('stable', (() => ({
+      ...ok,
+      status: null,
+      error: Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' }),
+    })) as unknown as Spawn, 'linux');
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /ENOENT/);
+    const warning = formatCodexUpdateFailure(result, 'updated');
+    assert.match(warning, /Warning: failed to update Codex CLI/);
+    assert.match(warning, /Run `codex update` manually/);
+    assert.match(warning, /completed oh-my-codex update was kept/);
+    assert.doesNotMatch(formatCodexUpdateFailure(result, 'skipped'), /kept/);
+    assert.doesNotMatch(formatCodexUpdateFailure(result, 'up-to-date'), /kept/);
+  });
+
+  it('treats non-zero exit and signal as failure with the channel manual command', () => {
+    const nonZero = runCodexUpdate('dev', (() => ({
+      ...ok,
+      status: 7,
+    })) as unknown as Spawn, 'linux');
+    assert.equal(nonZero.ok, false);
+    assert.match(nonZero.reason, /exited with status 7/);
+    const devWarning = formatCodexUpdateFailure(nonZero, 'updated');
+    assert.match(devWarning, /Run `npm install -g @openai\/codex@alpha` manually/);
+    assert.match(devWarning, /completed oh-my-codex update was kept/);
+    assert.doesNotMatch(formatCodexUpdateFailure(nonZero, 'skipped'), /kept/);
+
+    const signaled = runCodexUpdate('stable', (() => ({
+      ...ok,
+      status: null,
+      signal: 'SIGTERM',
+    })) as unknown as Spawn, 'linux');
+    assert.equal(signaled.ok, false);
+    assert.match(signaled.reason, /SIGTERM/);
+    const signalWarning = formatCodexUpdateFailure(signaled, 'updated');
+    assert.match(signalWarning, /Run `codex update` manually/);
+    assert.match(signalWarning, /completed oh-my-codex update was kept/);
+  });
 });
 
 it('reports the outcome of an immediate update in the CLI exit status', async (t) => {
@@ -2102,6 +2378,222 @@ it('reports the outcome of an immediate update in the CLI exit status', async (t
   }
 });
 
+
+it('handles omx update --codex with isolated stub binaries', async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), 'omx-update-codex-cli-'));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const globalRoot = join(cwd, 'node_modules');
+  const packageRoot = join(globalRoot, PACKAGE_NAME);
+  const dist = fileURLToPath(new URL('../../', import.meta.url));
+  await mkdir(packageRoot, { recursive: true });
+  await cp(dist, join(packageRoot, 'dist'), {
+    recursive: true,
+    filter: (path) => !path.split(/[\\/]/).includes('__tests__') && !/\.(?:map|ts)$/.test(path),
+  });
+  await symlink(join(dirname(dist), 'node_modules'), join(packageRoot, 'node_modules'), 'junction');
+
+  const cli = join(packageRoot, 'dist', 'cli', 'omx.js');
+  const manifest = join(packageRoot, 'package.json');
+  const npm = join(cwd, 'npm-double.cjs');
+  const setup = join(packageRoot, 'setup-double.cjs');
+  const registry = join(cwd, 'registry-double.mjs');
+  const failMarker = join(cwd, 'fail-install');
+  const codexLog = join(cwd, 'codex-invocations.jsonl');
+  const codexHome = join(cwd, 'codex-home');
+  const binDir = join(cwd, 'bin');
+  await mkdir(binDir, { recursive: true });
+
+  const pkg = { name: PACKAGE_NAME, type: 'module', version: '1.0.0', bin: { omx: 'dist/cli/omx.js' } };
+  const installedManifest = JSON.stringify({ ...pkg, version: '1.0.1', bin: { omx: 'setup-double.cjs' } });
+  await writeFile(registry, `
+    globalThis.fetch = async (url) => {
+      if (String(url) === 'https://registry.npmjs.org/oh-my-codex/latest') {
+        return Response.json({ version: '1.0.1' });
+      }
+      return new Response(null, { status: 404 });
+    };
+  `);
+  await writeFile(npm, `
+    const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    if (args.join(' ') === 'root -g') console.log(${JSON.stringify(globalRoot)});
+    else if (args.join(' ') === 'prefix -g') console.log(${JSON.stringify(cwd)});
+    else if (args[0] === 'install' && args.includes('oh-my-codex@latest')) {
+      if (fs.existsSync(${JSON.stringify(failMarker)})) {
+        console.error('fixture install denied');
+        process.exitCode = 13;
+      } else {
+        fs.writeFileSync(${JSON.stringify(manifest)}, ${JSON.stringify(installedManifest)});
+      }
+    } else {
+      console.error('Unexpected npm arguments: ' + args.join(' '));
+      process.exitCode = 95;
+    }
+  `);
+  await writeFile(setup, `
+    if (process.argv[2] !== 'setup') throw new Error('Expected the setup command');
+    console.log('fixture setup invoked');
+  `);
+
+  // Only stub programs are on PATH; the real host codex/npm cannot be reached.
+  await writeFile(join(binDir, 'npm'), '#!/bin/sh\necho unexpected PATH npm invocation >&2\nexit 97\n');
+  await chmod(join(binDir, 'npm'), 0o755);
+  await writeFile(join(binDir, 'npm.cmd'), '@echo unexpected PATH npm invocation 1>&2\r\n@exit /b 97\r\n');
+  const codexJs = join(cwd, 'codex-double.cjs');
+  await writeFile(codexJs, `
+    const fs = require('node:fs');
+    fs.appendFileSync(process.env.FAKE_CODEX_LOG, JSON.stringify({ args: process.argv.slice(2) }) + '\\n');
+    console.log('fixture-codex-output');
+    if (process.env.FAKE_CODEX_SIGNAL) process.kill(process.pid, process.env.FAKE_CODEX_SIGNAL);
+    if (process.env.FAKE_CODEX_EXIT) process.exitCode = Number(process.env.FAKE_CODEX_EXIT);
+  `);
+  const codexPosix = join(binDir, 'codex');
+  const codexCmd = join(binDir, 'codex.cmd');
+  const setCodexStub = async (present: boolean) => {
+    if (!present) {
+      await rm(codexPosix, { force: true });
+      await rm(codexCmd, { force: true });
+      return;
+    }
+    await writeFile(codexPosix, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(codexJs)} "$@"\n`);
+    await chmod(codexPosix, 0o755);
+    await writeFile(codexCmd, `@"${process.execPath}" "${codexJs}" %*\r\n`);
+  };
+  const resetCase = async () => {
+    await writeFile(manifest, JSON.stringify(pkg));
+    await rm(codexLog, { force: true });
+    await rm(failMarker, { force: true });
+    await rm(codexHome, { recursive: true, force: true });
+  };
+  const runUpdate = (args: string[], envOverrides: Record<string, string> = {}) => spawnSync(
+    process.execPath,
+    ['--import', pathToFileURL(registry).href, cli, ...args],
+    {
+      cwd,
+      env: {
+        CODEX_HOME: codexHome,
+        HOME: cwd,
+        USERPROFILE: cwd,
+        SystemRoot: process.env.SystemRoot,
+        ComSpec: process.env.ComSpec,
+        PATH: binDir,
+        npm_execpath: npm,
+        FAKE_CODEX_LOG: codexLog,
+        ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+        ...envOverrides,
+      },
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  );
+  const readCodexInvocations = async (): Promise<Array<{ args: string[] }>> => {
+    if (!existsSync(codexLog)) return [];
+    const content = await readFile(codexLog, 'utf8');
+    return content.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line) as { args: string[] });
+  };
+
+  await t.test('without --codex leaves Codex untouched', async () => {
+    await resetCase();
+    await setCodexStub(true);
+    const child = runUpdate(['update']);
+    const output = child.stdout + child.stderr;
+    assert.ifError(child.error);
+    assert.equal(child.status, 0, output);
+    assert.match(output, /Updated stable channel to v1\.0\.1/);
+    assert.equal(existsSync(codexLog), false, output);
+  });
+
+  await t.test('runs codex update for --codex with stable flags in any order', async () => {
+    for (const args of [
+      ['update', '--codex'],
+      ['update', '--codex', '--stable'],
+      ['update', '--stable', '--codex'],
+    ]) {
+      await resetCase();
+      await setCodexStub(true);
+      const child = runUpdate(args);
+      const output = child.stdout + child.stderr;
+      assert.ifError(child.error);
+      assert.equal(child.status, 0, output);
+      assert.match(output, /fixture-codex-output/);
+      assert.match(output, /Codex CLI update completed with: codex update/);
+      assert.match(child.stdout, /fixture setup invoked/);
+      assert.deepEqual(await readCodexInvocations(), [{ args: ['update'] }]);
+    }
+  });
+
+  await t.test('exits 1 and warns with the manual command when codex exits non-zero', async () => {
+    await resetCase();
+    await setCodexStub(true);
+    const child = runUpdate(['update', '--codex'], { FAKE_CODEX_EXIT: '7' });
+    const output = child.stdout + child.stderr;
+    assert.ifError(child.error);
+    assert.equal(child.status, 1, output);
+    assert.match(output, /fixture-codex-output/);
+    assert.match(output, /Updated stable channel to v1\.0\.1/);
+    assert.match(output, /Warning: failed to update Codex CLI/);
+    assert.match(output, /Run `codex update` manually/);
+    assert.match(output, /completed oh-my-codex update was kept/);
+    assert.equal(JSON.parse(await readFile(manifest, 'utf8')).version, '1.0.1');
+  });
+
+  await t.test('exits 1 and warns with the manual command when codex is missing', async () => {
+    await resetCase();
+    await setCodexStub(false);
+    const child = runUpdate(['update', '--codex']);
+    const output = child.stdout + child.stderr;
+    assert.ifError(child.error);
+    assert.equal(child.status, 1, output);
+    assert.match(output, /Updated stable channel to v1\.0\.1/);
+    assert.match(output, /Warning: failed to update Codex CLI/);
+    assert.match(output, /ENOENT/);
+    assert.match(output, /Run `codex update` manually/);
+    assert.match(output, /completed oh-my-codex update was kept/);
+  });
+
+  await t.test('exits 1 and warns when codex is terminated by a signal', async () => {
+    await resetCase();
+    await setCodexStub(true);
+    const child = runUpdate(['update', '--codex'], { FAKE_CODEX_SIGNAL: 'SIGTERM' });
+    const output = child.stdout + child.stderr;
+    assert.ifError(child.error);
+    assert.equal(child.status, 1, output);
+    assert.match(output, /Warning: failed to update Codex CLI/);
+    if (process.platform !== 'win32') assert.match(output, /SIGTERM/);
+    assert.match(output, /Run `codex update` manually/);
+    assert.match(output, /completed oh-my-codex update was kept/);
+  });
+
+  await t.test('does not run Codex when the OMX update fails', async () => {
+    await resetCase();
+    await setCodexStub(true);
+    await writeFile(failMarker, 'fail\n');
+    const child = runUpdate(['update', '--codex']);
+    const output = child.stdout + child.stderr;
+    assert.ifError(child.error);
+    assert.equal(child.status, 1, output);
+    assert.match(output, /fixture install denied/);
+    assert.doesNotMatch(output, /failed to update Codex CLI/);
+    assert.equal(existsSync(codexLog), false, output);
+  });
+
+  await t.test('rejects invalid flags before any update or Codex step starts', async () => {
+    await resetCase();
+    await setCodexStub(true);
+    for (const args of [
+      ['update', '--codex', '--bogus'],
+      ['update', '--dev', '--stable', '--codex'],
+    ]) {
+      const child = runUpdate(args);
+      const output = child.stdout + child.stderr;
+      assert.ifError(child.error);
+      assert.equal(child.status, 1, output);
+      assert.equal((await readCodexInvocations()).length, 0, output);
+      assert.equal(JSON.parse(await readFile(manifest, 'utf8')).version, '1.0.0');
+      assert.equal(existsSync(join(codexHome, '.omx', 'install-state.json')), false);
+    }
+  });
+});
 
 describe('runDeferredGlobalUpdate', () => {
   it('launches a detached Node worker with a frozen ownership payload on Windows', async () => {
