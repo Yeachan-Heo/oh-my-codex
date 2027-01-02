@@ -2,6 +2,35 @@
 
 All notable changes to this project are documented in this file.
 
+## [0.37.0] - 2027-01-02
+
+Minor release with an optional Codex CLI update in `omx update` and a LongMemory MCP setup guide since v0.36.3.
+
+### Added
+
+- **`omx update --codex` also updates Codex CLI:** after a non-failed OMX update, `--codex` runs `codex update` on the stable channel (default or `--stable`), and `--dev --codex` runs `npm install -g @openai/codex@alpha`. Without `--codex`, Codex is not touched (#5144, requested by @iqdoctor for #5143).
+
+### Compatibility
+
+- `--codex` is optional and changes nothing without it: `omx update`, `omx update --stable`, and `omx update --dev` still update only OMX and do not touch Codex.
+- Update flags work in any order, including `--codex` before or after `--stable` or `--dev`. Unknown flags and the mutually exclusive `--dev --stable` combination are rejected before any OMX update or Codex step starts.
+- The Codex step does not run when the OMX update fails. It runs when the OMX update is already up to date and when OMX runs from a source checkout, where the OMX update itself is skipped.
+- The Codex command's output is shown live. If the command is missing, exits non-zero, or is terminated by a signal, OMX prints a warning naming the command to run manually and exits with status 1; a completed OMX update is kept.
+- `docs/longmemory-integration.md` documents connecting LongMemory's own MCP server to Codex directly. No OMX adapter, OMX dependency, or code change is involved.
+
+### Documentation and chores
+
+- Added `docs/longmemory-integration.md` with Codex `config.toml` setup for LongMemory's own MCP server, including the Node.js 20 or newer requirement and `.longmemory/` directory behavior (#5142 by @Nightmaregodss).
+- Updated `omx update` help text, README, and getting-started documentation to describe `--codex`, the stable and dev commands, and the failure behavior (#5144).
+- Added tests for `--codex` flag parsing and ordering, stable and dev command selection, live output, missing and failing Codex commands, signal termination, keeping a completed OMX update, skipping Codex after an OMX failure, and running Codex after an up-to-date or skipped OMX update (#5144).
+- Synced `dev` with v0.36.3 and bumped the base version to 0.36.4 (#5141).
+
+### Contributors
+
+Thanks to @iqdoctor for requesting issue #5143, and to @Nightmaregodss for #5142.
+
+**Full Changelog**: https://github.com/Yeachan-Heo/oh-my-codex/compare/v0.36.3...v0.37.0
+
 ## [0.36.3] - 2027-01-01
 
 Patch release with nested Ultragoal review completion fixes and clearer final-story completion handoffs since v0.36.2.
