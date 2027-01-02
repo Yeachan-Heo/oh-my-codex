@@ -118,8 +118,8 @@ export async function evaluateQuestionPolicy(
       const pendingWaitObligationId = reconciliation.pendingWait?.obligationId;
       if (pendingWaitObligationId) {
         const answerHint = reconciliation.openQuestionId
-          ? `answer the open question (${reconciliation.openQuestionId}) via \`omx question --answer-question-id ${reconciliation.openQuestionId}\``
-          : 'answer the open question';
+          ? `the user still needs to answer the open question (${reconciliation.openQuestionId})`
+          : 'the user still needs to answer the open question';
         return {
           allowed: false,
           sessionId,

@@ -532,6 +532,106 @@ describe('evaluateQuestionPolicy autopilot deep-interview wait', { concurrency: 
     assert.equal(decision.code, 'active_execution_mode_blocked');
     assert.match(decision.message ?? '', /obligation-open-1/);
     assert.match(decision.message ?? '', new RegExp(open.record.question_id));
+    assert.match(decision.message ?? '', /user still needs to answer the open question/);
+    assert.doesNotMatch(decision.message ?? '', /--answer-question-id/);
     assert.doesNotMatch(decision.message ?? '', /OMX_AUTOPILOT_DEEP_INTERVIEW_QUESTION_OBLIGATION_ID/);
+  });
+
+  it('ignores open questions created before pending wait requested_at', { concurrency: false }, async () => {
+    const cwd = await makeRepo();
+    const sessionId = 'sess-older-open-question';
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(join(sessionDir, 'autopilot-state.json'), JSON.stringify({
+      mode: 'autopilot',
+      active: true,
+      current_phase: 'waiting-for-user',
+      run_outcome: 'blocked_on_user',
+      lifecycle_outcome: 'askuserQuestion',
+      state: {
+        deep_interview_question: {
+          status: 'waiting_for_user',
+          source: 'omx-question',
+          obligation_id: 'obligation-new-10am',
+          previous_phase: 'deep-interview',
+          requested_at: '2027-01-02T10:00:00.000Z',
+        },
+      },
+    }));
+    const earlierOpen = await createQuestionRecord(
+      cwd,
+      {
+        question: 'Older open question from 09:00?',
+        options: [{ label: 'Yes', value: 'yes' }],
+        source: 'deep-interview',
+        allow_other: false,
+        other_label: 'Other',
+        multi_select: false,
+      },
+      sessionId,
+      new Date('2027-01-02T09:00:00.000Z'),
+    );
+
+    const decision = await evaluateQuestionPolicy({
+      cwd,
+      explicitSessionId: sessionId,
+      questionSource: 'deep-interview',
+      env: { ...process.env, OMX_TEAM_WORKER: '' },
+    });
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.code, 'active_execution_mode_blocked');
+    assert.match(decision.message ?? '', /obligation-new-10am/);
+    assert.doesNotMatch(decision.message ?? '', new RegExp(earlierOpen.record.question_id));
+  });
+
+  it('stays blocked when pending wait lacks requested_at and has no exact question_id', { concurrency: false }, async () => {
+    const cwd = await makeRepo();
+    const sessionId = 'sess-missing-requested-at';
+    const sessionDir = join(cwd, '.omx', 'state', 'sessions', sessionId);
+    await mkdir(sessionDir, { recursive: true });
+    await writeFile(join(sessionDir, 'autopilot-state.json'), JSON.stringify({
+      mode: 'autopilot',
+      active: true,
+      current_phase: 'waiting-for-user',
+      run_outcome: 'blocked_on_user',
+      lifecycle_outcome: 'askuserQuestion',
+      state: {
+        deep_interview_question: {
+          status: 'waiting_for_user',
+          source: 'omx-question',
+          obligation_id: 'obligation-no-ts',
+          previous_phase: 'deep-interview',
+        },
+      },
+    }));
+    const olderAnswered = await createQuestionRecord(
+      cwd,
+      {
+        question: 'Previous session question?',
+        options: [{ label: 'Yes', value: 'yes' }],
+        source: 'deep-interview',
+        allow_other: false,
+        other_label: 'Other',
+        multi_select: false,
+      },
+      sessionId,
+      new Date('2027-01-02T08:00:00.000Z'),
+    );
+    await submitQuestionAnswerById(
+      cwd,
+      olderAnswered.record.question_id,
+      { answer: { kind: 'option', value: 'yes', selected_labels: ['Yes'], selected_values: ['yes'] } },
+      { sessionId },
+    );
+
+    const decision = await evaluateQuestionPolicy({
+      cwd,
+      explicitSessionId: sessionId,
+      questionSource: 'deep-interview',
+      env: { ...process.env, OMX_TEAM_WORKER: '' },
+    });
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.code, 'active_execution_mode_blocked');
+    assert.match(decision.message ?? '', /obligation-no-ts/);
   });
 });

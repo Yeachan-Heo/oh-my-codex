@@ -302,29 +302,45 @@ export async function reconcilePendingAutopilotDeepInterviewQuestionWait(
     requested_at: pendingWait.requestedAt ?? '',
   };
 
-  const answeredRecord = await findAnsweredDeepInterviewRecordForObligation(
-    cwd,
-    normalizedSessionId,
-    targetEnforcement,
-  );
+  const requestedAtMs = parseTimestampMs(targetEnforcement.requested_at);
+  const exactId = safeString(targetEnforcement.question_id).trim();
+
+  let answeredRecord: QuestionRecord | null = null;
+  if (exactId) {
+    const exactRecord = await readQuestionRecord(
+      getQuestionRecordPath(cwd, exactId, normalizedSessionId),
+    );
+    if (isAnsweredDeepInterviewRecordForObligation(exactRecord, normalizedSessionId, targetEnforcement)) {
+      answeredRecord = exactRecord;
+    }
+  }
+  if (!answeredRecord && requestedAtMs !== null) {
+    answeredRecord = await findAnsweredDeepInterviewRecordForObligation(
+      cwd,
+      normalizedSessionId,
+      targetEnforcement,
+    );
+  }
   if (!answeredRecord) {
     let openQuestionId: string | undefined;
-    const exactId = safeString(targetEnforcement.question_id).trim();
     if (exactId) {
       const rec = await readQuestionRecord(getQuestionRecordPath(cwd, exactId, normalizedSessionId));
-      if (rec && (rec.status === 'pending' || rec.status === 'prompting')) {
+      if (rec && isSameSessionQuestionRecord(rec, normalizedSessionId) && (rec.status === 'pending' || rec.status === 'prompting')) {
         openQuestionId = rec.question_id;
       }
     }
-    if (!openQuestionId) {
+    if (!openQuestionId && requestedAtMs !== null) {
       try {
         const entries = await readdir(getQuestionStateDir(cwd, normalizedSessionId));
         const openCandidates: QuestionRecord[] = [];
         for (const entry of entries) {
           if (!entry.endsWith('.json')) continue;
           const rec = await readQuestionRecord(join(getQuestionStateDir(cwd, normalizedSessionId), entry));
-          if (!rec || (rec.status !== 'pending' && rec.status !== 'prompting')) continue;
+          if (!rec || !isSameSessionQuestionRecord(rec, normalizedSessionId)) continue;
+          if (rec.status !== 'pending' && rec.status !== 'prompting') continue;
           if (safeString(rec.source).trim() !== 'deep-interview') continue;
+          const createdAtMs = parseTimestampMs(rec.created_at);
+          if (createdAtMs === null || createdAtMs < requestedAtMs) continue;
           openCandidates.push(rec);
         }
         openCandidates.sort((a, b) => (parseTimestampMs(b.created_at) ?? 0) - (parseTimestampMs(a.created_at) ?? 0));
